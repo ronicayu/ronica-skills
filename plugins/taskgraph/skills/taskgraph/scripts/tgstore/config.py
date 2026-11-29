@@ -11,7 +11,7 @@ from tgstore.base import StoreError
 
 NAME = ".taskgraph.toml"
 BACKENDS = ("github",)
-KEYS = {"backend", "repo", "label", "cache_ttl", "full_every", "cache", "claimant", "meta", "results"}
+KEYS = {"backend", "repo", "label", "cache_ttl", "full_every", "lock_wait", "cache", "claimant", "meta", "results"}
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class Entry:
     label: str = "taskgraph"
     cache_ttl: float = 30
     full_every: float = 600
+    lock_wait: float = 30  # seconds a tg waits for another tg's refresh
     cache: str | None = None
     claimant: str | None = None
     local: tuple = ()
@@ -137,6 +138,7 @@ def entry_from(name, table):
         bad(name, "results takes only local")
     return Entry(
         name, backend, repo, table.get("label", "taskgraph"), number(name, table, "cache_ttl", 30, 0), number(name, table, "full_every", 600, 60),
+        number(name, table, "lock_wait", 30, 1),
         table.get("cache"), table.get("claimant"), local, deferred, words(name, results, "local", "results", "result kinds"),
     )
 

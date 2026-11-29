@@ -1,0 +1,188 @@
+"""How a refresh of the GitHub cache keeps its calls to a minimum: the one-item probe, the incremental pull, the waiter."""
+import fcntl
+import io
+import json
+import sqlite3
+import threading
+import time
+from contextlib import closing, redirect_stderr, redirect_stdout
+
+import pytest
+
+import tg
+from tgstore.cached import CachedRemoteStore
+from tgstore.config import Entry
+from tgstore.github.remote import GitHubRemote
+
+PROBE = "issues?labels=taskgraph&state=all&sort=updated&direction=desc&per_page=1"
+COMMENTS = "issues/comments?sort=updated&direction=desc&per_page=1"
+
+
+class Env:
+    def __init__(self, fake, tmp_path, monkeypatch, **entry):
+        self.fake = fake
+        self.cache = tmp_path / "cache.db"
+        self.entry = Entry("demo", "github", "o/demo", cache=str(self.cache), **entry)
+        monkeypatch.setattr(tg, "open_store", lambda args: CachedRemoteStore(GitHubRemote(self.entry), self.entry, tg.load, "demo"))
+
+    def run(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = tg.main(["--project", "demo", "--json", *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def ok(self, *args):
+        code, out, err = self.run(*args)
+        assert code == 0, err
+        return json.loads(out) if out.strip() else None
+
+    def age(self, seconds=31):
+        with closing(sqlite3.connect(self.cache)) as db, db:
+            db.execute("UPDATE sync_state SET value=? WHERE key='last_pull_at'", (json.dumps(time.time() - seconds),))
+
+    def refresh(self):
+        self.age()
+        self.fake.clear_log()
+        return self.ok("ls")
+
+    def paths(self):
+        return [c["path"].split("/", 3)[-1] for c in self.fake.calls()]
+
+    def titles(self):
+        return {t["id"]: t["title"] for t in self.ok("ls")}
+
+
+@pytest.fixture
+def env(fake, tmp_path, monkeypatch):
+    return Env(fake, tmp_path, monkeypatch)
+
+
+def walked(env):
+    return [p for p in env.paths() if p.startswith("issues?labels") and "sort=created" in p]
+
+
+def pulled_since(env):
+    return [p for p in env.paths() if "since=" in p and "issues/comments" not in p]
+
+
+def test_the_first_pull_walks_every_page(env, fake):
+    for i in range(3):
+        fake.add_issue(f"t{i}")
+    env.ok("ls")
+    paths = env.paths()
+    assert any("sort=created" in p and "page=1" in p for p in paths) and not pulled_since(env)
+    assert env.titles() == {1: "t0", 2: "t1", 3: "t2"}
+
+
+def test_nothing_changed_costs_the_probe_and_the_comments_probe_and_no_page(env, fake):
+    with fake.locked() as s:
+        for i in range(250):
+            fake.new_issue(s, f"t{i}", labels=["taskgraph"])
+    fake.fault(clock_offset=60)  # the newest issue has settled
+    env.ok("ls")
+    env.refresh()
+    assert env.paths() == [PROBE, COMMENTS]
+    assert [(c["status"], c["counted"]) for c in fake.calls()] == [(304, False)] * 2
+
+
+def test_an_edited_issue_is_pulled_alone_and_updates_the_cache(env, fake):
+    a, b = fake.add_issue("a")["number"], fake.add_issue("b")["number"]
+    env.ok("ls")
+    fake.edit_issue(a, title="renamed", body="new notes")
+    env.refresh()
+    assert not walked(env) and len(pulled_since(env)) == 1
+    assert env.titles() == {a: "renamed", b: "b"}
+    assert env.ok("show", str(a))["notes"] == "new notes"
+
+
+def test_an_edit_in_the_second_of_the_newest_update_is_not_missed(env, fake):
+    a, b = fake.add_issue("a")["number"], fake.add_issue("b")["number"]
+    env.ok("ls")  # b is the newest and has not settled: the probe stays unconditional
+    fake.edit_issue(a, title="same second")
+    env.refresh()
+    assert env.titles() == {a: "same second", b: "b"}
+
+
+def test_a_new_issue_is_picked_up_and_a_closed_one_changes_status(env, fake):
+    a = fake.add_issue("a")["number"]
+    env.ok("ls")
+    n = fake.add_issue("made by a person")["number"]
+    fake.edit_issue(a, state="closed")
+    env.refresh()
+    assert not walked(env) and len(pulled_since(env)) == 1
+    assert {t["id"]: t["status"] for t in env.ok("ls", "--status", "open", "done")} == {a: "done", n: "open"}
+    fake.edit_issue(a, state="open")
+    env.refresh()
+    assert env.titles() == {a: "a", n: "made by a person"}
+
+
+def test_a_label_change_on_a_labelled_issue_and_a_new_comment_are_seen(env, fake):
+    a = fake.add_issue("a")["number"]
+    env.ok("ls")
+    fake.edit_issue(a, labels=["taskgraph", "tg:in-progress"])
+    env.refresh()
+    assert env.ok("show", str(a))["status"] == "in_progress"
+    fake.add_comment(a, "just talk")
+    env.refresh()
+    assert not walked(env) and any(p.startswith(f"issues/{a}/comments") for p in env.paths())
+
+
+def test_an_issue_that_lost_the_label_goes_at_the_next_full_walk(env, fake):
+    a, b = fake.add_issue("a")["number"], fake.add_issue("b")["number"]
+    fake.edit_issue(b, created_at="2026-01-01T00:00:00Z")  # old enough for a full walk to drop it
+    env.ok("ls")
+    fake.edit_issue(b, labels=[])
+    env.refresh()
+    assert set(env.titles()) == {a, b}  # the incremental pull cannot see an issue that left the listing
+    env.ok("sync", "--full")
+    assert set(env.titles()) == {a}
+
+
+def test_a_full_pull_walks_the_pages_again(env, fake):
+    fake.add_issue("a")
+    env.ok("ls")
+    fake.clear_log()
+    env.ok("sync", "--full")
+    assert PROBE in env.paths() and len(walked(env)) == 1
+
+
+def test_debug_says_how_the_refresh_went(env, fake, monkeypatch):
+    monkeypatch.setenv("TASKGRAPH_DEBUG", "1")
+    a = fake.add_issue("a")["number"]
+    fake.fault(clock_offset=60)
+    assert "walked every page" in env.run("ls")[2]
+    env.age()
+    assert "stopped at the probe" in env.run("ls")[2]
+    fake.edit_issue(a, title="b")
+    env.age()
+    assert "pulled the issues updated since the last pull; 1 changed" in env.run("ls")[2]
+
+
+def test_a_waiter_uses_the_refresh_that_finished_while_it_waited(env, fake):
+    fake.add_issue("a")
+    env.ok("ls")
+
+    def other_refresh_ends(held):
+        time.sleep(0.3)
+        with closing(sqlite3.connect(env.cache)) as db, db:  # the other tg finished a pull: the pull time moves
+            db.execute("UPDATE sync_state SET value=? WHERE key='last_pull_at'", (json.dumps(time.time()),))
+        fcntl.flock(held, fcntl.LOCK_UN)
+
+    with open(f"{env.cache}.lock", "a+") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        fake.clear_log()
+        thread = threading.Thread(target=other_refresh_ends, args=(held,))
+        thread.start()
+        env.ok("--fresh", "ls")  # asks for a refresh, waits for the lock, finds the fresh cache
+        thread.join()
+    assert fake.calls() == []
+
+
+def test_a_waiter_that_never_gets_the_lock_fails_after_lock_wait(fake, tmp_path, monkeypatch):
+    env = Env(fake, tmp_path, monkeypatch, lock_wait=1)
+    fake.add_issue("a")
+    env.ok("ls")
+    with open(f"{env.cache}.lock", "a+") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        code, _, err = env.run("--fresh", "ls")
+    assert code == 1 and "did not finish in 1 s" in err

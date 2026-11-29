@@ -80,6 +80,7 @@ class Fake:
         with open(self.path, "r+") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             state = json.load(f)
+            OFFSET[0] = state["clock_offset"]  # a test that edits an issue stamps it with the fake's clock
             yield state
             f.seek(0)
             f.truncate()
@@ -260,7 +261,10 @@ class Fake:
         wanted = [x for x in query.get("labels", [""])[0].split(",") if x]
         state = query.get("state", ["open"])[0]
         found = [i for i in s["issues"].values() if all(w in i["labels"] for w in wanted) and state in ("all", i["state"]) and i["number"] not in s["hide_from_list"]]
-        found.sort(key=lambda i: i["number"], reverse=query.get("direction", ["desc"])[0] == "desc")
+        since = query.get("since", [None])[0]
+        found = [i for i in found if not since or i["updated_at"] >= since]
+        by = (lambda i: (i["updated_at"], i["number"])) if query.get("sort", ["created"])[0] == "updated" else (lambda i: i["number"])
+        found.sort(key=by, reverse=query.get("direction", ["desc"])[0] == "desc")
         return self.etag_response([self.issue_json(s, i) for i in self.page(found, query)], {"if-none-match": self.header})
 
     def repo_comments(self, s, query):

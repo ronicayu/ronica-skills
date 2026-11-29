@@ -38,6 +38,8 @@ class SyncState:
     fingerprints: dict = field(default_factory=dict)  # task number -> {"all", "edges", "comments"}
     removed: set = field(default_factory=set)  # numbers of issues that carry the removed label
     comments_etag: str | None = None  # of the probe that finds created and edited comments
+    latest_etag: str | None = None  # of the one-item probe of the most recently updated issue
+    pulled_to: float | None = None  # epoch (remote clock, minus a margin) from which an incremental pull reads; None: walk the pages
 
 
 @dataclass
@@ -45,6 +47,13 @@ class Probe:
     pages: dict  # page -> items of the pages that changed (a 200 answer)
     info: dict  # page -> {"etag", "ids", "count"} of every page walked
     changed: bool = False
+
+
+@dataclass
+class Latest:
+    changed: bool  # the most recently updated issue is not the one the stored etag describes
+    etag: str | None
+    since: float | None  # remote clock at the answer, minus a margin: where the next incremental pull starts
 
 
 @dataclass
@@ -127,6 +136,10 @@ class ClaimOutcome:
 
 class Remote(Protocol):
     def probe(self, state: SyncState) -> Probe: ...
+
+    def latest(self, state: SyncState) -> Latest: ...
+
+    def probe_since(self, state: SyncState, since: float) -> Probe: ...  # only the issues updated since `since`
 
     def comment_changes(self, state: SyncState, since: float | None) -> tuple: ...  # (task numbers with a created or edited comment, probe etag)
 

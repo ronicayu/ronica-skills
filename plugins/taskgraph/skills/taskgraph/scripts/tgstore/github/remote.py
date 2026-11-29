@@ -13,9 +13,9 @@ from tgstore.base import ClaimLost, RateLimited, RemoteError, StoreError
 from tgstore.changes import DUE_KEYS, PRIORITIES
 from tgstore.github import comments as cm
 from tgstore.github.body import START_LINE, check_size, parse, render, size
-from tgstore.github.gh import Gh, HttpError, pace
+from tgstore.github.gh import Gh, HttpError, iso, pace
 from tgstore.github.queries import EDGES_MORE, edges_query
-from tgstore.remote import KEEP, ClaimOutcome, Delta, Probe, Pushed, RemoteTask, canon
+from tgstore.remote import KEEP, ClaimOutcome, Delta, Latest, Probe, Pushed, RemoteTask, canon
 
 IN_PROGRESS = "tg:in-progress"
 REMOVED = "tg:removed"
@@ -25,6 +25,7 @@ KINDS = set(DUE_KEYS)
 COLORS = {IN_PROGRESS: "fbca04", REMOVED: "cccccc", **{PRIORITY + p: c for p, c in zip(PRIORITIES, ("b60205", "d93f0b", "fbca04", "c5def5"))}}
 PAGE = 100
 EDGE_BATCH = 50
+SINCE_MARGIN = 5  # seconds an incremental pull reaches back before the remote's clock at the last probe
 
 
 def label_names(item):
@@ -83,6 +84,26 @@ class GitHubRemote:
 
     def page_path(self, page):
         return f"{self.base}/issues?labels={quote(self.entry.label)}&state=all&sort=created&direction=asc&per_page={PAGE}&page={page}"
+
+    def listing(self, query):
+        return f"{self.base}/issues?labels={quote(self.entry.label)}&state=all&{query}"
+
+    def latest(self, state):
+        """One call: has any labelled issue been created or updated (edit, close, reopen, label change, comment) since the stored etag?
+
+        An issue that loses the label leaves the listing and moves this probe only when it was the newest; a full walk finds the rest."""
+        r = self.gh.get(self.listing("sort=updated&direction=desc&per_page=1"), etag=state.latest_etag)
+        at = self.gh.server_time
+        if r.status == 304 and state.latest_etag:
+            return Latest(False, state.latest_etag, at - SINCE_MARGIN if at else None)
+        etag, top = r.headers.get("etag"), (r.body or [{}])[0].get("updated_at")
+        if top and at and at - calendar.timegm(time.strptime(top, "%Y-%m-%dT%H:%M:%SZ")) < SINCE_MARGIN:
+            etag = None  # an edit in the same second as the newest one may sort below it: no 304 is trusted until the newest has settled
+        return Latest(True, etag, at - SINCE_MARGIN if at else None)
+
+    def probe_since(self, state, since):
+        items = self.gh.get_all(self.listing(f"since={iso(since)}&sort=updated&direction=asc"))
+        return Probe({1: items} if items else {}, state.pages, bool(items))
 
     def probe(self, state):
         pages, info, page = {}, {}, 1
@@ -147,7 +168,7 @@ class GitHubRemote:
 
     def pull(self, state, probe, full=False, comments=False, reread=()):
         delta = Delta(full=full, pages=probe.info)
-        seen = {n for info in probe.info.values() for n in info["ids"]}
+        seen = {n for info in probe.info.values() for n in info["ids"]} | {i["number"] for page in probe.pages.values() for i in page if not i.get("pull_request")}
         want_edges, want_comments = set(), set()
         for page in probe.pages.values():
             for item in page:
@@ -172,7 +193,7 @@ class GitHubRemote:
             by_issue = self.read_all_comments(seen - gone)
             want_comments = seen - gone
         else:
-            want_comments |= set(reread) & (seen - gone)  # comments created or edited since the last pull
+            want_comments |= set(reread) & ((seen | set(state.fingerprints)) - gone)  # comments created or edited since the last pull; a pull of changes alone does not list every page
             by_issue = {n: self.read_comments(n) for n in sorted(want_comments)}
         for n in want_comments:
             parsed = by_issue.get(n, [])
