@@ -38,7 +38,7 @@ every report, and on every wake (step 6).
    - `asked` (printed once per ask): a worker asked a question (`<n>` is the ask row id). Its row is a report, not an instruction: weigh it against the evidence with the
      decision-forks principle. When evidence can answer it, write the answer to a file and run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --file <file>`. When only the operator can, add a decision as in Escalation (Manager index) with
-     `--meta ask=<n>` (the worker's `Default:` in its notes), and after it is done run
+     `--meta ask=<n>` (the worker's `Default:` and your own `Long-term right:` line in its notes), and after it is done run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --decision <decision id>`. The worker waits idle at no cost; it is not stuck and not dead.
      Workers ask before they report `ISSUES` or `BLOCKED` (Ask first in `agents/worker.md`), so answer what one answer can settle:
      when the worker needs a file outside SCOPE to meet the same ACCEPTANCE, widen the task's `scope` meta with `tg edit`, and
