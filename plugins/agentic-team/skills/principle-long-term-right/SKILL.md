@@ -16,6 +16,3 @@ Every decision put to the operator carries one line:
   would decide.
 - If the choice is clear and the operator does not have to make it, decide it
   yourself (decision-forks). This rule is about how to ask, not a reason to ask.
-
-Put it in the decision's `--notes` next to `Options:` and `Default:`. When a
-worker's ask becomes an operator decision, add your own line.
