@@ -43,6 +43,7 @@ and the Manager runs `record` when a session's message or the end of `wait` wake
 | [`add`](#runpy-add) | create a task with its dependencies settled: --depends/--blocks or --independent |
 | [`stop`](#runpy-stop) | stop a worker for a pause |
 | [`abandon`](#runpy-abandon) | abandon a task after attempt 3 failed |
+| [`cleanup`](#runpy-cleanup) | list, or with --apply remove, the scratch folders of finished verifiers |
 | [`depcheck`](#runpy-depcheck) | record the verdict of the dependency check before a launch as a `check` row |
 | [`triage`](#runpy-triage) | record where a Follow-ups line of a result went, as a `triage` row |
 | [`status`](#runpy-status) | print the status report |
@@ -251,6 +252,20 @@ Marks a task abandoned after attempt 3 failed, and stops the task's live worker 
 | `ID` |  |  | the task id |
 | `reason` |  |  | the reason code: died, tool-error, stuck, failed, scope-wrong, superseded, operator. One of `died`, `tool-error`, `stuck`, `failed`, `scope-wrong`, `superseded`, `operator`. |
 | `--why` | `WHY` |  | one line of free text: what happened and why the task is dropped (required) |
+
+#### `run.py cleanup`
+
+```text
+run.py cleanup [--scratch] [--older-than DAYS] [--apply]
+```
+
+`cleanup --scratch` lists the folders under `<run dir>/scratch/` (the scratch of a verifier that runs in the task worktree) whose task is done or abandoned, with their sizes, one `scratch` line each and a total; it deletes nothing. `--apply` deletes them after it copies the `.log`, `.xml`, `.json`, `.txt` and `.md` files under 1 MB (10 MB in all) to `<run dir>/archive/scratch/<session>/`. `--older-than DAYS` adds the folders with no change for that long (the newest file or folder time in the tree). A task with a running session, or in progress and not closed, is never touched. A task that waits for its merge, or that Taskgraph no longer has, is touched only with `--older-than`. It ignores `merge.remove_worktrees`. Only folders named `verify-<id>-<n>` that are real folders are touched.
+
+| Option | Argument | Default | Meaning |
+|---|---|---|---|
+| `--scratch` |  |  | the scratch folders under the run directory (required) |
+| `--older-than` | `DAYS` |  | also the folders with no change for this many days (newest file in the tree); never those of a task with a running session or in progress and not closed |
+| `--apply` |  |  | remove them; without it the command only lists |
 
 #### `run.py depcheck`
 
@@ -482,7 +497,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 129 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 130 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -581,7 +596,8 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `notify-digest` | The daily digest was skipped, or the reason it was not made. |
 | `notify` | One queued operator notice. |
 | `kept` | A branch or worktree folder stays after a merge, and the line says why. |
-| `removed` | A merged task's worktree folder was removed. |
+| `removed` | A merged task's worktree folder, or a finished task's scratch folder, was removed. |
+| `scratch` | One scratch folder of `cleanup --scratch`, with its size and what the command does or did with it, and a total. |
 | `merged` | The task's change is merged and the task is done. |
 | `unmerged` | A closed branch is ready to merge in local mode. |
 | `unpublished` | A task was closed and its branch is not pushed yet. |

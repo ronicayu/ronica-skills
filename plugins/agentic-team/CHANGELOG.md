@@ -2,6 +2,15 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.34.1
+
+Upgrading from 0.34.0. From issue #163: the scratch folder of an in-task verifier was never removed (about 1.2 GB per verify). To clear what has built up, run `run.py cleanup --scratch` to see the folders and their sizes, then `run.py cleanup --scratch --apply` to delete them.
+
+- **`run.py` removes the scratch folder of an in-task verifier.** `<run dir>/scratch/<session>` is removed when the task's worktree is removed (the merge cleanup and the sweep of a merged task) and at `abandon`. Before it deletes the folder, `run.py` moves the `.log`, `.xml`, `.json`, `.txt` and `.md` files under 1 MB (10 MB in all, the ones nearest the top first) to `<run dir>/archive/scratch/<session>/`. Only folders named `verify-<id>-<n>` of the task are touched. A failure is one `kept` line. With `merge.remove_worktrees = false` the folders stay.
+- **New command `run.py cleanup --scratch [--older-than DAYS] [--apply]`.** Without `--apply` it lists the folders of done or abandoned tasks (`--older-than` adds the old ones) with their sizes and deletes nothing; `--apply` deletes them and keeps the small files. A task with a running session, or in progress and not closed, is never touched. New event: `scratch`.
+- **The brief says what happens.** The verifier brief for the task worktree no longer says `run` removes the export "with the worktree": it names the folder `run` removes after the worktree and the archive folder that keeps the small files.
+- Docs: [operations.md](docs/operations.md) lists `scratch/` and `archive/scratch/` in the run directory and describes the cleanup.
+
 ## 0.34.0
 
 Upgrading from 0.33.5. Nothing to migrate. Requested by the operator: a question put to the operator always says which choice is right in the long term.

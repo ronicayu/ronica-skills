@@ -492,6 +492,12 @@ COMMAND_DOCS: dict[str, str] = {
      "`Follow-ups:` lines from 1. `dismissed` needs `--why`; `task <id>` must be a task of this project. A retro "
      "joins the row to the follow-up line. A later row for the same line replaces the earlier one in a retro. It "
      "changes no task state."),
+    "cleanup": ("`cleanup --scratch` lists the folders under `<run dir>/scratch/` (the scratch of a verifier that runs in the "
+     "task worktree) whose task is done or abandoned, with their sizes, one `scratch` line each and a total; it deletes "
+     "nothing. `--apply` deletes them after it copies the `.log`, `.xml`, `.json`, `.txt` and `.md` files under 1 MB (10 MB "
+     "in all) to `<run dir>/archive/scratch/<session>/`. `--older-than DAYS` adds the folders with no change for that long (the newest file or folder time in the tree). "
+     "A task with a running session, or in progress and not closed, is never touched. A task that waits for its merge, or that Taskgraph no longer has, is touched only with `--older-than`. It ignores `merge.remove_worktrees`. Only folders named "
+     "`verify-<id>-<n>` that are real folders are touched."),
     "inbox": "Shows the task's messages: asks, answers, steers and acks, with the delivery state of each. Read only.",
 }
 

@@ -108,7 +108,8 @@ EVENTS: dict[str, str] = {
     "notify": "One queued operator notice.",
     # worktree cleanup and merge in local mode
     "kept": "A branch or worktree folder stays after a merge, and the line says why.",
-    "removed": "A merged task's worktree folder was removed.",
+    "removed": "A merged task's worktree folder, or a finished task's scratch folder, was removed.",
+    "scratch": "One scratch folder of `cleanup --scratch`, with its size and what the command does or did with it, and a total.",
     "merged": "The task's change is merged and the task is done.",
     "unmerged": "A closed branch is ready to merge in local mode.",
     "unpublished": "A task was closed and its branch is not pushed yet.",
