@@ -38,6 +38,29 @@
       "category": "documentation"
     },
     {
+      "name": "feedback-writing",
+      "source": "feedback-writing",
+      "description": "Write short, evidence-backed feedback about a colleague for a performance review cycle: voice set by relationship, one or two high-impact situations woven in STARS shape, with one forward-looking suggestion. Company-neutral: a company skill supplies the evidence, any selection criteria such as a rubric, and the form.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Yu Rong",
+        "url": "https://github.com/ronicayu"
+      },
+      "homepage": "https://github.com/ronicayu/ronica-skills/tree/main/plugins/feedback-writing",
+      "repository": "https://github.com/ronicayu/ronica-skills",
+      "license": "MIT",
+      "keywords": [
+        "feedback",
+        "performance-review",
+        "360-feedback",
+        "stars",
+        "star-method",
+        "peer-review",
+        "writing"
+      ],
+      "category": "documentation"
+    },
+    {
       "name": "architecture-design",
       "source": "architecture-design",
       "description": "Draft and review architecture design documents and ADRs for a design review. Critiques the design itself (right problem first, then each goal traced to its mechanism, contradictions, structure, failure behaviour, decisions, and whether the team can run it), and checks completeness: problem and outcomes, ranked goals, trade-offs, options including doing nothing, decisions with rejected alternatives, migration and the review record. Ships a design document template, an ADR template and a reviewer checklist. Works best with writing-editor for the prose.",

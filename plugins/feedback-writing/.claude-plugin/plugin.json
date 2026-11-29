@@ -1,0 +1,21 @@
+{
+  "name": "feedback-writing",
+  "description": "Write short, evidence-backed feedback about a colleague for a performance review cycle: voice set by relationship, one or two high-impact situations woven in STARS shape, with one forward-looking suggestion. Company-neutral: a company skill supplies the evidence, any selection criteria such as a rubric, and the form.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Yu Rong",
+    "url": "https://github.com/ronicayu"
+  },
+  "homepage": "https://github.com/ronicayu/ronica-skills/tree/main/plugins/feedback-writing",
+  "repository": "https://github.com/ronicayu/ronica-skills",
+  "license": "MIT",
+  "keywords": [
+    "feedback",
+    "performance-review",
+    "360-feedback",
+    "stars",
+    "star-method",
+    "peer-review",
+    "writing"
+  ]
+}
