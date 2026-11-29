@@ -259,12 +259,12 @@ Marks a task abandoned after attempt 3 failed, and stops the task's live worker 
 run.py cleanup [--scratch] [--older-than DAYS] [--apply]
 ```
 
-`cleanup --scratch` lists the folders under `<run dir>/scratch/` (the scratch of a verifier that runs in the task worktree) whose task is done or abandoned, with their sizes, one `scratch` line each and a total; it deletes nothing. `--apply` deletes them after it copies the `.log`, `.xml`, `.json`, `.txt` and `.md` files under 1 MB (10 MB in all) to `<run dir>/archive/scratch/<session>/`. `--older-than DAYS` adds the folders not changed for that long. A task with a running session, or in progress and not closed, is never touched. A task that waits for its merge, or that Taskgraph no longer has, is touched only with `--older-than`. It ignores `merge.remove_worktrees`. Only folders named `verify-<id>-<n>` that are real folders are touched.
+`cleanup --scratch` lists the folders under `<run dir>/scratch/` (the scratch of a verifier that runs in the task worktree) whose task is done or abandoned, with their sizes, one `scratch` line each and a total; it deletes nothing. `--apply` deletes them after it copies the `.log`, `.xml`, `.json`, `.txt` and `.md` files under 1 MB (10 MB in all) to `<run dir>/archive/scratch/<session>/`. `--older-than DAYS` adds the folders with no change for that long (the newest file or folder time in the tree). A task with a running session, or in progress and not closed, is never touched. A task that waits for its merge, or that Taskgraph no longer has, is touched only with `--older-than`. It ignores `merge.remove_worktrees`. Only folders named `verify-<id>-<n>` that are real folders are touched.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
 | `--scratch` |  |  | the scratch folders under the run directory (required) |
-| `--older-than` | `DAYS` |  | also the folders not changed for this many days, unless a session of their task runs |
+| `--older-than` | `DAYS` |  | also the folders with no change for this many days (newest file in the tree); never those of a task with a running session or in progress and not closed |
 | `--apply` |  |  | remove them; without it the command only lists |
 
 #### `run.py depcheck`

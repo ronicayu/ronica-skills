@@ -18,6 +18,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import sqlite3
 import subprocess
 import sys
@@ -5463,6 +5464,14 @@ class RunTest(Base):
             fh.write("print(1)\n")
         return path
 
+    @staticmethod
+    def age(path, days):
+        old = (time.time() - days * 86400,) * 2
+        for dirpath, dirs, files in os.walk(path, topdown=False):
+            for f in files + dirs:
+                os.utime(os.path.join(dirpath, f), old)
+        os.utime(path, old)
+
     def archived(self, name="verify-1-1"):
         base = os.path.join(self.root, ".agentic-team", "archive", "scratch", name)
         return sorted(os.path.relpath(os.path.join(d, f), base) for d, _, files in os.walk(base) for f in files)
@@ -5544,7 +5553,7 @@ class RunTest(Base):
     def test_cleanup_scratch_older_than_takes_a_waiting_task_but_never_a_running_one(self):
         folders = self.scratch_tasks()
         for path in folders.values():
-            os.utime(path, (time.time() - 10 * 86400,) * 2)
+            self.age(path, 10)
         self.agents()
         self.events("cleanup", "--scratch", "--older-than", "7", "--apply")
         self.assertEqual([os.path.isdir(folders[n]) for n in (1, 2, 3, 4)], [False, False, True, False])
@@ -5555,6 +5564,88 @@ class RunTest(Base):
         self.agents(self.row("task-3", 1))
         self.events("cleanup", "--scratch", "--older-than", "0", "--apply")
         self.assertTrue(os.path.isdir(folders[3]))
+
+    def test_a_record_sweep_with_no_scratch_reads_the_sessions_as_often_as_without_the_check(self):
+        counts = []
+        for merged in (1, 4):
+            self.fresh()
+            for n in range(1, merged + 1):
+                self.add_task(attempt=1, verdict_ref=SHA_A, merged_at="x", merged_by="operator")
+                self.tg("done", str(n))
+            self.agents()
+            before = len(self.calls("agents"))
+            self.events("record")
+            counts.append(len(self.calls("agents")) - before)
+        self.assertEqual(counts[0], counts[1])
+
+    def test_sweep_of_a_merged_task_with_no_rows_or_folders_removes_the_scratch_quietly(self):
+        task = self.merged_task(sessions=False)
+        scratch = self.scratch_folder()
+        self.agents()
+        events = self.events("record")
+        self.assertFalse(os.path.exists(scratch))
+        self.assertEqual(self.archived(), ["head.log"])
+        self.assertEqual(len(self.named(events, "removed")), 1)
+
+    def test_a_sweep_says_nothing_about_a_scratch_folder_that_stays(self):
+        task = self.merged_task(self.entry(1, 1))
+        scratch = self.scratch_folder()
+        self.agents(self.row("task-1", 1))
+        for _ in range(2):
+            events = self.events("record")
+            self.assertEqual([e for e in self.named(events, "kept") if "scratch" in e["detail"]], [])
+        self.assertTrue(os.path.isdir(scratch))
+
+    def test_a_live_session_at_the_merge_keeps_the_scratch(self):
+        task = self.merged_task(self.entry(1, 1))
+        scratch = self.scratch_folder()
+        self.agents(self.row("task-1", 1))
+        events = self.events("merged", str(task))
+        self.assertTrue(os.path.isdir(scratch))
+        self.assertTrue(any("scratch verify-1-1: a session of the task still runs" in e["detail"]
+                            for e in self.named(events, "kept")))
+
+    def test_the_scratch_of_task_1_is_not_the_scratch_of_task_12(self):
+        task = self.merged_task(self.entry(1, 1))
+        self.worktree("task-1")
+        mine, other, wrong = (self.scratch_folder(n) for n in ("verify-1-12", "verify-12-1", "verify-2-1"))
+        self.agents(self.finished("task-1"))
+        self.events("merged", str(task))
+        self.assertEqual([os.path.isdir(p) for p in (mine, other, wrong)], [False, True, True])
+
+    def test_removing_scratch_never_changes_the_mode_of_a_file_behind_a_link(self):
+        task = self.merged_task(self.entry(1, 1))
+        self.worktree("task-1")
+        scratch = self.scratch_folder()
+        outside = os.path.join(self.dir, "outside.txt")
+        with open(outside, "w") as fh:
+            fh.write("x")
+        os.chmod(outside, 0o640)
+        sub = os.path.join(scratch, "ro")
+        os.makedirs(sub)
+        os.symlink(outside, os.path.join(sub, "link"))
+        os.chmod(sub, 0o500)
+        self.agents(self.finished("task-1"))
+        self.events("merged", str(task))
+        self.assertFalse(os.path.exists(scratch))
+        self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o640)
+
+    def test_cleanup_scratch_keeps_a_folder_when_tg_show_fails_and_one_of_an_unknown_task_goes_when_old(self):
+        folders = self.scratch_tasks()
+        orphan = self.scratch_folder("verify-9-1", big=1024)
+        for path in list(folders.values()) + [orphan]:
+            self.age(path, 10)
+        self.agents()
+        wrapper = os.path.join(self.dir, "tg-show-fails.py")
+        with open(wrapper, "w") as fh:
+            fh.write("import subprocess, sys\n"
+                     "if 'show' in sys.argv:\n    sys.stderr.write('database is locked\\n')\n    sys.exit(1)\n"
+                     f"sys.exit(subprocess.call([sys.executable, {TG!r}] + sys.argv[1:]))\n")
+        events = json.loads(self.ok("cleanup", "--scratch", "--older-than", "7", "--apply", pre=["--json"], tg=wrapper).stdout)
+        self.assertTrue(all(os.path.isdir(p) for p in folders.values()))
+        self.assertIn("kept, tg failed: tg show 1 failed: database is locked",
+                      [e for e in self.named(events, "scratch") if e["task"] == 1][0]["detail"])
+        self.assertFalse(os.path.exists(orphan))  # Taskgraph has no task 9: old, so it goes
 
     def test_cleanup_needs_scratch(self):
         self.assertEqual(self.run_cmd("cleanup").returncode, 2)

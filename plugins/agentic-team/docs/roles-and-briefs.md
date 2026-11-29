@@ -27,7 +27,8 @@ checks there. It leaves the export in place; `run.py` removes it with the
 worktree. A verifier in the task worktree (`[verify] seat = "task"`) is read
 only there and exports the base to `<run dir>/scratch/<session>/base`, outside
 the repository, so the task's test runner never collects it; `run.py` removes
-that folder after the task's worktree is removed and keeps its small log files in
+that folder after the task's worktree is removed (a merge, or an `abandon`; not
+with `merge.remove_worktrees = false`) and keeps its small log files in
 `<run dir>/archive/scratch/<session>/`; it runs git with
 `--no-optional-locks`. A worker brief, while revisions are on, has a
 `Revision.` paragraph in MAILBOX: after its report the worker stays idle; a

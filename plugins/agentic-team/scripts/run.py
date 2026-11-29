@@ -2662,7 +2662,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                           f'commands). Only then export the base read only: run `mkdir -p {scratch}/base` in one call, then '
                           f'`git archive {base_sha} | tar -x -C {scratch}/base` in the next (the pipe is fine), install what the run needs there (the '
                           "export holds tracked files only), and run only the base-side checks in that folder. Leave the "
-                          + (f"export in place: `run` removes `{scratch}` after the task's worktree is removed, and keeps its small "
+                          + (f"export in place: `run` removes `{scratch}` after the task's worktree is removed (not with `remove_worktrees = false`), and keeps its small "
                              "`.log`, `.xml`, `.json`, `.txt` and `.md` files (each under 1 MB, 10 MB in all, the ones nearest "
                              f"the top first) in `{os.path.join(run.run_dir, 'archive', 'scratch', session)}`. " if in_task else
                              "export in place: `run` removes it with the worktree. ")
@@ -6717,18 +6717,23 @@ def human_bytes(n):
         n /= 1024
 
 
-def tree_size(path):
+def tree_stats(path):
+    """(bytes, newest modification time) of a folder tree, links not followed. Raises OSError when the folder is gone."""
+    newest = os.lstat(path).st_mtime
     total = 0
-    for dirpath, _, files in os.walk(path):
-        for f in files:
+    for dirpath, dirs, files in os.walk(path):
+        for f in dirs + files:
             with contextlib.suppress(OSError):
-                total += os.lstat(os.path.join(dirpath, f)).st_size
-    return total
+                st = os.lstat(os.path.join(dirpath, f))
+                newest = max(newest, st.st_mtime)
+                total += st.st_size if f in files else 0
+    return total, newest
 
 
 def archive_scratch(run, name):
-    """Copy the small report files of a scratch folder to <run dir>/archive/scratch/<name>, shallowest first, within
-    SCRATCH_KEEP_FILE each and SCRATCH_KEEP_TOTAL in all. Returns the number of files copied."""
+    """Move the small report files of a scratch folder to <run dir>/archive/scratch/<name>, shallowest first, within
+    SCRATCH_KEEP_FILE each and SCRATCH_KEEP_TOTAL in all (a move, so a full disk does not stop it; a copy when the
+    archive is on another device). Returns the number of files kept."""
     src, dest = os.path.join(scratch_root(run), name), os.path.join(run.run_dir, "archive", "scratch", name)
     found = []
     for dirpath, _, files in os.walk(src):
@@ -6738,55 +6743,73 @@ def archive_scratch(run, name):
             if f.lower().endswith(SCRATCH_KEEP_SUFFIXES) and stat.S_ISREG(st.st_mode) and st.st_size < SCRATCH_KEEP_FILE:
                 rel = os.path.relpath(path, src)
                 found.append((rel.count(os.sep), rel, st.st_size))
-    total = copied = 0
+    total = kept = 0
     for _, rel, size in sorted(found):
         if total + size > SCRATCH_KEEP_TOTAL:
             continue
-        os.makedirs(os.path.dirname(os.path.join(dest, rel)), exist_ok=True)
-        shutil.copyfile(os.path.join(src, rel), os.path.join(dest, rel))
-        total, copied = total + size, copied + 1
-    return copied
+        target = os.path.join(dest, rel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        try:
+            os.replace(os.path.join(src, rel), target)
+        except OSError:
+            shutil.copyfile(os.path.join(src, rel), target)
+        total, kept = total + size, kept + 1
+    return kept
 
 
 def writable_again(func, path, _exc):
+    """rmtree's error handler: make the folder that holds `path` (and `path`, unless it is a link, which chmod would
+    follow) writable, then try again."""
     os.chmod(os.path.dirname(path), 0o700)
-    os.chmod(path, 0o700)
+    if not os.path.islink(path):
+        os.chmod(path, 0o700)
     func(path)
 
 
-def remove_scratch(run, tid, name):
+def rmtree_force(path):
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=writable_again)
+    else:
+        shutil.rmtree(path, onerror=writable_again)
+
+
+def remove_scratch(run, tid, name, quiet=False):
     """Keep the small files of one scratch folder (archive_scratch), then delete the folder: one `removed` line, or one
-    `kept` line with the reason (the folder stays whole when the copy fails). Never raises."""
+    `kept` line with the reason (none when `quiet`). Never raises. Returns the bytes freed."""
     path = os.path.join(scratch_root(run), name)
     try:
-        size = tree_size(path)
-        copied = archive_scratch(run, name)
-        shutil.rmtree(path, onerror=writable_again)
+        size = tree_stats(path)[0]
+        kept = archive_scratch(run, name)
+        rmtree_force(path)
     except OSError as exc:
-        run.emit("kept", tid, None, None, f"scratch {name}: {exc.strerror or exc}")
+        if not quiet:
+            run.emit("kept", tid, None, None, f"scratch {name}: {exc.strerror or exc}")
         return 0
-    run.emit("removed", tid, None, None, f"scratch {name} ({human_bytes(size)}; {copied} small files kept in "
+    run.emit("removed", tid, None, None, f"scratch {name} ({human_bytes(size)}; {kept} small files kept in "
              f"archive/scratch/{name})")
     return size
 
 
-def drop_scratch(run, task, folder_gone=True):
-    """Remove the scratch folders of a task's in-task verifiers (the verify_seat `task` folder: <run dir>/scratch/<session>),
+def drop_scratch(run, task, folder_gone=True, quiet=False):
+    """Remove the scratch folders of a task's in-task verifiers (the verify seat `task`: <run dir>/scratch/<session>),
     after the task's worktree is removed (`folder_gone`: it no longer exists), or at an abandon, where no session runs.
-    Not with merge.remove_worktrees = false, and never while a session of the task runs."""
+    Not with merge.remove_worktrees = false, and never while a session of the task runs. `quiet` (a `record` sweep) says
+    nothing about a folder that stays."""
     tid = task["id"]
     if not run.config["merge"]["remove_worktrees"]:
         return
     if folder_gone and os.path.isdir(os.path.join(run.wt_dir, f"task-{tid}")):
         return
     names = scratch_folders(run, tid)
+    if not names:
+        return
     run._sessions = None
-    if names and any(s.live and not s.ghost for s in own_sessions(run, tid)):
-        for name in names:
+    if any(s.live and not s.ghost for s in own_sessions(run, tid)):
+        for name in names if not quiet else ():
             run.emit("kept", tid, None, None, f"scratch {name}: a session of the task still runs")
         return
     for name in names:
-        remove_scratch(run, tid, name)
+        remove_scratch(run, tid, name, quiet)
 
 
 def no_such_session(out):
@@ -6819,7 +6842,7 @@ def cleanup(run, task, sweep=False):
     drop_mailbox(run, task)  # the mailbox state goes with the worktree and the sessions; the message rows stay
     rows = own_sessions(run, tid)
     if not rows and not folders and not legacy:
-        drop_scratch(run, task)
+        drop_scratch(run, task, quiet=sweep)
         return
     entries = recorded_sessions(task)
     order = [e["id"] for e in entries if e.get("id")]
@@ -6909,7 +6932,7 @@ def cleanup(run, task, sweep=False):
     if run.sweep_dirty:
         save_sweep_cache(run)
         run.sweep_dirty = False
-    drop_scratch(run, task)
+    drop_scratch(run, task, quiet=sweep)
 
 
 # ---------------------------------------------------- pull and merge requests
@@ -10788,50 +10811,62 @@ def cmd_abandon(run, args):
         run.emit("stage-orphaned", tid, None, None, *note)
 
 
-def scratch_state(run, tid):
-    """(state, why) of the task behind a scratch folder: `running` (a session runs, or the task is in progress and not
-    closed), `done`, `abandoned`, `waiting` (closed, waits for its merge) or `unknown` (Taskgraph has no such task)."""
+def scratch_state(run, tid, known):
+    """(state, why) of the task behind a scratch folder. `known` is the set of task ids of Taskgraph. The state is
+    `running` (a session runs, or the task is in progress and not closed), `done`, `abandoned`, `waiting` (closed, waits
+    for its merge), `unknown` (Taskgraph has no such task) or `failed` (the `tg show` of the task failed; `why` says how)."""
+    if tid not in known:
+        return "unknown", None
     try:
         task = run.show(tid)
-    except Refused:
-        return "unknown"
+    except Refused as exc:
+        return "failed", first_line(str(exc))
     meta = task.get("meta") or {}
     if any(s.live and not s.ghost for s in own_sessions(run, tid)):
-        return "running"
+        return "running", None
     if meta.get("abandoned"):
-        return "abandoned"
+        return "abandoned", None
     if task["status"] == "done" or task_phase(task) == "merged":
-        return "done"
-    return "waiting" if awaiting(task) else "running"
+        return "done", None
+    return ("waiting" if awaiting(task) else "running"), None
 
 
 def cmd_cleanup(run, args):
     """List, or with --apply remove, the scratch folders of in-task verifiers under <run dir>/scratch whose task is done
-    or abandoned, or that are older than --older-than days when no session of their task runs. Keeps the small files like
-    remove_scratch. Never touches a task that runs; ignores merge.remove_worktrees, because the operator asked."""
+    or abandoned, or that nothing changed in for --older-than days (the newest file or folder time in the tree) when no
+    session of their task runs and the task is not in progress. Keeps the small files like remove_scratch. Never touches
+    a task that runs; ignores merge.remove_worktrees, because the operator asked."""
     if not args.scratch:
         raise Refused("cleanup needs --scratch: the only thing it cleans")
     if args.older_than is not None and args.older_than < 0:
         raise Refused("--older-than takes a number of days, 0 or more")
     run._sessions = None
+    names = scratch_folders(run)
+    known = {t["id"] for t in run.tg("ls", "--status", "open", "in_progress", "done", "ready", "blocked") or []} if names else set()  # every status
     found = removed = 0
-    for name in scratch_folders(run):
+    for name in names:
         tid = int(VERIFY_WT.match(name).group(1))
         path = os.path.join(scratch_root(run), name)
-        state = scratch_state(run, tid)
-        old = args.older_than is not None and time.time() - os.stat(path).st_mtime >= args.older_than * 86400
-        size = tree_size(path)
-        if state == "running":
-            run.emit("scratch", tid, None, None, f"{name} ({human_bytes(size)}): kept, task running")
+        try:
+            size, newest = tree_stats(path)
+        except OSError:  # gone since the listing
+            continue
+        state, why = scratch_state(run, tid, known)
+        old = args.older_than is not None and time.time() - newest >= args.older_than * 86400
+        label = f"{name} ({human_bytes(size)})"
+        if state == "failed":
+            run.emit("scratch", tid, None, None, f"{label}: kept, tg failed: {why}")
+        elif state == "running":
+            run.emit("scratch", tid, None, None, f"{label}: kept, task running")
         elif state in ("done", "abandoned") or old:
             found += size
             if not args.apply:
                 because = state if state in ("done", "abandoned") else f"older than {args.older_than:g} days, task {state}"
-                run.emit("scratch", tid, None, None, f"{name} ({human_bytes(size)}): would remove ({because})")
+                run.emit("scratch", tid, None, None, f"{label}: would remove ({because})")
             else:
                 removed += remove_scratch(run, tid, name)
         else:
-            run.emit("scratch", tid, None, None, f"{name} ({human_bytes(size)}): kept, task {state}")
+            run.emit("scratch", tid, None, None, f"{label}: kept, task {state}")
     run.emit("scratch", None, None, None,
              f"{human_bytes(removed) + ' removed' if args.apply else human_bytes(found) + ' would be removed'}"
              + ("" if args.apply else "; rerun with --apply to remove them"))
@@ -11473,8 +11508,8 @@ def build_parser():
 
     p = sub.add_parser("cleanup", help="list, or with --apply remove, the scratch folders of finished verifiers")
     p.add_argument("--scratch", action="store_true", help="the scratch folders under the run directory (required)")
-    p.add_argument("--older-than", type=float, metavar="DAYS", help="also the folders not changed for this many days, "
-                   "unless a session of their task runs")
+    p.add_argument("--older-than", type=float, metavar="DAYS", help="also the folders with no change for this many days "
+                   "(newest file in the tree); never those of a task with a running session or in progress and not closed")
     p.add_argument("--apply", action="store_true", help="remove them; without it the command only lists")
 
     p = sub.add_parser("depcheck", help="record the verdict of the dependency check before a launch as a `check` row")
