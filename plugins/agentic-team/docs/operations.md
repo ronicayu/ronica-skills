@@ -212,6 +212,8 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 | `inbox/` | Per attempt: `<task>-<attempt>.ctx.json` (the context that `mailbox.py` reads), `<task>-<attempt>.addr` (written by the worker's `SessionStart` hook); `task-<id>-<attempt>.flag` (the pointer line that the `PostToolUse` hook shows while a message waits). Removed with the task's worktree. |
 | `hooks/task-<id>-<attempt>.json` | Per attempt, with `hooks.enabled`: the settings of the worker hooks (see [Worker hooks](#worker-hooks)): the commands and sizes, and the paths of the brief and the context file. Rewritten at each start of the attempt. |
 | `locks/task-<id>.lock` | The task's lock file (see [Messaging](messaging.md)). It is never removed. |
+| `scratch/<session>/` | The scratch folder of a verifier that runs in the task worktree (`verify-<id>-<n>`): the base export and its logs, outside the repository. `run.py` removes it once the task's worktree is removed (a merge, or a sweep of a merged task) and at an abandon, never with `merge.remove_worktrees = false`; `run.py cleanup --scratch` clears what built up (see [Scratch cleanup](#scratch-cleanup)). |
+| `archive/scratch/<session>/` | The small files of a removed scratch folder: `.log`, `.xml`, `.json`, `.txt` and `.md` files under 1 MB each, 10 MB in all, the ones nearest the top first, with their relative paths. A report that cites a file in `scratch/<session>/` finds it here. Never removed by `run.py`. |
 | `sweep-cache.json` | The last `git status` result of each folder `record`'s sweep checked, with the folder's modification times and when it was checked (see [Lifecycle](lifecycle.md#verdict-and-close)). Safe to delete: the next `record` checks every folder again. A damaged file reads as empty. |
 | `stopped-sessions` | The session ids that `run.py` stopped, one per line. `claude stop` keeps a row's state and removes its status and pid, so a stopped `working` row looks like a dead one; a row listed here counts as ended at once. |
 
@@ -235,6 +237,12 @@ not ignore it shows as uncommitted and keeps the worktree. The folder is on the
 disposable list too. No session deletes what it put there, because a deletion
 can stall an unattended session on a permission prompt; `run.py` removes the
 folder with the worktree after the merge.
+
+### Scratch cleanup
+
+A verifier in the task worktree (`[verify] seat = "task"`) keeps its scratch folder in `<run dir>/scratch/<session>`, outside the repository, so the worktree removal does not delete it. `run.py` removes the folder itself when it removes the task's worktrees (`record` and `merged` after a merge, `close` that merges) and at `abandon`, after it copies the small files a report may cite to `archive/scratch/<session>/`. It touches only folders named `verify-<id>-<n>` of that task. A folder that cannot be deleted gives one `kept` line and never fails the command. With `merge.remove_worktrees = false` the folders stay.
+
+`run.py cleanup --scratch` clears folders that built up before this (a base export is often over 1 GB). It lists the folders of tasks that are done or abandoned, with their sizes, and deletes nothing. `--apply` deletes them, keeping the small files as above. `--older-than DAYS` adds the folders not changed for that long, including those of a task that waits for its merge. The scratch of a task with a running session, or in progress and not closed, is never touched. The command ignores `merge.remove_worktrees`.
 
 ### Auto-mode allow rules for workers
 
