@@ -47,6 +47,7 @@ class ServeIntegrationTest(unittest.TestCase):
         os.chmod(os.path.join(self.bin, "claude"), 0o755)
         with open(os.path.join(self.home, ".taskgraph", "gate-proof"), "w") as fh:
             fh.write(PROOF + "\n")
+        os.chmod(os.path.join(self.home, ".taskgraph", "gate-proof"), 0o600)  # tg serve refuses a proof that others can read
         with open(os.path.join(self.home, ".taskgraph", "serve.toml"), "w") as fh:
             fh.write(textwrap.dedent(f"""\
                 [serve]
