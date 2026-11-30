@@ -7,6 +7,8 @@ import os
 import queue
 import re
 import sqlite3
+import stat
+import sys
 import tempfile
 import threading
 from concurrent.futures import Future
@@ -23,6 +25,9 @@ HISTORY_DAYS = 30
 KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
 FIELD_RE = re.compile(r"^(Choice|Label|Note|Via|At|Custom|Plan):[ \t]?(.*)$")
 CJK_RE = re.compile(r"[぀-ヿ㐀-鿿]")
+PYTHON_HINT = "Answering needs Python 3.11 or later (tomllib reads ~/.taskgraph/serve.toml); this tg serve runs on Python {version}. Run: run.py decide {id} --choice <key>"
+LEGACY_HINT = "This decision has a free-text default from before the card fields. Answer it in the Manager session, or run: run.py decide {id} --choice <key>"
+APPROVE = "approve"  # the one implicit option of an approval decision, as run.py has it
 GATE_HINT = "answer through page-gate, or run: run.py decide {id} --choice <key>"
 EXIT_STATES = {3: ("already_decided", 409), 4: ("closed", 410), 5: ("defaulted", 409)}
 LIVE_TYPES = ("task", "issue")
@@ -81,6 +86,25 @@ class StoreThread:
         return future.result()
 
 
+def python_version() -> tuple:
+    """The running Python, as (major, minor). TASKGRAPH_TEST_PYTHON ("3.10") stands in for it in tests only."""
+    fake = os.environ.get("TASKGRAPH_TEST_PYTHON", "")
+    if re.fullmatch(r"[0-9]+\.[0-9]+", fake):
+        return tuple(int(x) for x in fake.split("."))
+    return sys.version_info[:2]
+
+
+def python_ok() -> bool:
+    return python_version() >= (3, 11)
+
+
+def one_header(headers, name) -> tuple[str | None, bool]:
+    """(the value, whether the header was sent more than once). A request with two of an identity header has no identity."""
+    values = headers.get_all(name) if hasattr(headers, "get_all") else [headers.get(name)]
+    values = [v for v in values or [] if v is not None]
+    return (values[0] if len(values) == 1 else None), len(values) > 1
+
+
 class Gate:
     """The identity that page-gate proves, and the owner's settings in ~/.taskgraph (spec 8.1)."""
 
@@ -90,7 +114,24 @@ class Gate:
     def folder(self) -> Path:
         return (self.home or Path.home()) / ".taskgraph"
 
+    def proof_loose(self) -> bool:
+        """True when ~/.taskgraph/gate-proof can be read by a group or by others: the secret is no proof then."""
+        try:
+            return bool(stat.S_IMODE((self.folder() / "gate-proof").stat().st_mode) & 0o077)
+        except OSError:
+            return False
+
+    def fault(self, headers) -> tuple[str, str] | None:
+        """(code, message) when the identity cannot be trusted, whatever the headers say, else None."""
+        if any(one_header(headers, name)[1] for name in ("X-Page-Gate-Login", "X-Page-Gate-Proof")):
+            return "identity", "Send exactly one X-Page-Gate-Login and one X-Page-Gate-Proof header."
+        if self.proof_loose():
+            return "proof_mode", "~/.taskgraph/gate-proof can be read by other users. Run: chmod 600 ~/.taskgraph/gate-proof"
+        return None
+
     def secret(self) -> str | None:
+        if self.proof_loose():
+            return None
         try:
             return (self.folder() / "gate-proof").read_text(encoding="utf-8").strip() or None
         except OSError:
@@ -109,7 +150,7 @@ class Gate:
         return origin if isinstance(origin, str) and origin else None, table
 
     def login(self, headers) -> str | None:
-        secret, login, proof = self.secret(), headers.get("X-Page-Gate-Login"), headers.get("X-Page-Gate-Proof")
+        secret, login, proof = self.secret(), one_header(headers, "X-Page-Gate-Login")[0], one_header(headers, "X-Page-Gate-Proof")[0]
         if not (secret and login and proof) or not hmac.compare_digest(proof.encode(), secret.encode()):
             return None
         return login.strip() or None
@@ -127,6 +168,10 @@ def as_value(value):
     return value
 
 
+def is_approval(meta) -> bool:
+    return bool(meta.get("approval_state"))
+
+
 def options_of(meta) -> list[dict]:
     found, seen = [], set()
     raw = as_value(meta.get("options"))
@@ -135,7 +180,15 @@ def options_of(meta) -> list[dict]:
             continue
         seen.add(item["key"])
         found.append({"key": item["key"], "label": str(item.get("label") or item["key"]), "detail": str(item.get("detail") or "")})
+    if not found and is_approval(meta):  # run.py decision_options adds the same one
+        found = [{"key": APPROVE, "label": "Approve", "detail": ""}]
     return found
+
+
+def is_legacy(meta, options) -> bool:
+    """A decision made before the card fields: no options and no due_at, with a free-text default that only the Manager can read."""
+    default = as_value(meta.get("default"))
+    return not options and not meta.get("due_at") and isinstance(default, str) and default.strip() not in ("", "hold") and not is_approval(meta)
 
 
 def evidence_of(meta) -> list[dict]:
@@ -242,7 +295,11 @@ class Api:
 
         return self.db.call(read)
 
-    def access(self, login, handler: bool, decider) -> str | None:
+    def access(self, login, handler: bool, decider, legacy: bool = False) -> str | None:
+        if not python_ok():
+            return "python"
+        if legacy:
+            return "legacy"
         if not handler:
             return "no_handler"
         if not login:
@@ -287,7 +344,7 @@ class Api:
                 })
             elif t["status"] != "done" and t["meta"].get("approval_state") != "pending":
                 due = due_of(t)
-                reason = self.access(login, handler, t["meta"].get("decider"))
+                reason = self.access(login, handler, t["meta"].get("decider"), is_legacy(t["meta"], options))
                 asked = as_value(t["meta"].get("asked_by"))
                 if isinstance(asked, dict) and "at" not in asked:
                     asked = dict(asked, at=t["created_at"])
@@ -297,12 +354,14 @@ class Api:
                     "due_at": due.isoformat() if due else None, "urgency": urgency_of(due, now),
                     "blocks": blocks[:MAX_BLOCKS], "blocks_open": len(blocks), "asked_by": asked if isinstance(asked, dict) else None,
                     "context": t["meta"].get("context") if isinstance(t["meta"].get("context"), str) else None,
-                    "evidence": evidence_of(t["meta"]), "decider": t["meta"].get("decider"), "answerable": reason is None, "read_only": reason,
+                    "evidence": evidence_of(t["meta"]), "decider": t["meta"].get("decider"), "approval": is_approval(t["meta"]),
+                    "answerable": reason is None, "read_only": reason,
                 })
         opened.sort(key=sort_key)
         history.sort(key=lambda h: h["at"] or "", reverse=True)
-        ok = any(c["answerable"] for c in opened) if opened else bool(handler and login and self.gate.allowed(login, "operator"))
-        top = None if ok else "no_handler" if not handler else "no_identity" if not login else "not_allowed"
+        ok = any(c["answerable"] for c in opened) if opened else bool(python_ok() and handler and login and self.gate.allowed(login, "operator"))
+        top = (None if ok else "python" if not python_ok() else "legacy" if opened and all(c["read_only"] == "legacy" for c in opened)
+               else "no_handler" if not handler else "no_identity" if not login else "not_allowed")
         return {"project": project, "at": iso(now), "answerable": ok, "read_only": top, "manager": self.runner.manager_of(project),
                 "open": opened, "needs_replan": replan, "history": history}
 
@@ -333,6 +392,11 @@ class Api:
         def refuse(status, code, message):
             return status, {"http_status": status, "state": "refused", "code": code, "needs_replan": False, "delivery": None, "row": None, "winner": None, "message": message}
 
+        if not python_ok():
+            return refuse(403, "python", PYTHON_HINT.format(version=".".join(map(str, python_version())), id=decision_id))
+        fault = self.gate.fault(headers)
+        if fault:
+            return refuse(403, fault[0], fault[1])
         login = self.gate.login(headers)
         if login is None:
             return refuse(403, "no_identity", GATE_HINT.format(id=decision_id))
@@ -370,10 +434,14 @@ class Api:
             return refuse(403, "no_handler", f"No decision handler is registered for {task['project']}. Run: run.py decide {decision_id} --choice <key>")
 
         options = options_of(task["meta"])
+        if is_legacy(task["meta"], options):
+            return refuse(403, "legacy", LEGACY_HINT.format(id=decision_id))
         choice, note, custom = body.get("choice"), body.get("note"), body.get("custom")
         override = body.get("override") is True
         if not isinstance(choice, str):
             return refuse(400, "bad_input", "choice is required.")
+        if choice == "custom" and is_approval(task["meta"]):
+            return refuse(400, "bad_input", "An approval takes no custom answer: approve it, or answer in the Manager session.")
         if choice == "custom":
             if not isinstance(custom, str) or not 1 <= len(custom.strip()) <= MAX_CUSTOM:
                 return refuse(400, "bad_input", f"Your answer must have 1 to {MAX_CUSTOM:,} characters.")
@@ -396,18 +464,18 @@ class Api:
                 return path
 
             if choice == "custom":
-                argv += ["--custom-file", spill(str(custom).strip())]
+                argv += [f"--custom-file={spill(str(custom).strip())}"]
             else:
-                argv += ["--choice", choice]
+                argv += [f"--choice={choice}"]
                 if isinstance(note, str) and note.strip():
-                    argv += ["--note-file", spill(note.strip())]
-            argv += ["--by", login, "--via", "page", "--json"] + (["--override"] if override else [])
+                    argv += [f"--note-file={spill(note.strip())}"]
+            argv += [f"--by={login}", "--via=page", "--json"] + (["--override"] if override else [])
             before = {r["id"] for r in rows.get(decision_id, [])}
             asked = (choice, str(custom).strip() if choice == "custom" else None, override)
             try:
                 code, parsed, err = run_handler(reg, argv, self.db_path)
             except ProviderError as e:
-                return self.after_failure(decision_id, options, before, asked, f"Not recorded. Try again. ({e})")
+                return self.after_failure(decision_id, options, before, asked, f"Not recorded. Try again. ({e})", detail=str(e))
         finally:
             for path in temps:
                 try:
@@ -431,14 +499,18 @@ class Api:
                             "message": "Closed without an answer." if state == "closed" else "Already decided."}
         if code == 2:
             status = 403 if parsed.get("reason") == "identity" else 400
-            return refuse(status, "refused", parsed.get("message") or err or "The handler refused the answer.")
-        return self.after_failure(decision_id, options, before, asked, f"Not recorded. Try again.{' ' + err if err else ''}")
+            if err:
+                print(f"tg serve: decision #{decision_id}: the handler refused: {err}", file=sys.stderr)
+            return refuse(status, "refused", parsed.get("message") or "The handler refused the answer.")
+        return self.after_failure(decision_id, options, before, asked, "Not recorded. Try again.", detail=err)
 
-    def after_failure(self, decision_id, options, before, asked, message):
+    def after_failure(self, decision_id, options, before, asked, message, detail=""):
         """The handler failed (exit 1, another code or a timeout). It may have died after step 5, so read the decision again
         and show what is true: the owner's own row (recorded), another answer that won (the winner), or, with no row,
         "Not recorded"."""
         choice, custom, override = asked
+        if detail:  # local paths and system texts go to the log, not to the page
+            print(f"tg serve: decision #{decision_id}: the handler failed: {detail}", file=sys.stderr)
         try:
             _, rows, _ = self.snapshot()
         except Exception:  # the store cannot be read: say so, and do not claim either state

@@ -256,6 +256,20 @@ describe("sending", () => {
   });
 });
 
+describe("an approval", () => {
+  it("offers its approve option and no own answer", () => {
+    setup({ card: card({ approval: true, options: [{ key: "approve", label: "Approve", detail: "" }], recommended: null, default: "approve" }) });
+    expect(screen.getAllByRole("radio")).toHaveLength(1);
+    expect(screen.getByText("Approve")).toBeInTheDocument();
+    expect(screen.queryByText("Other answer…")).not.toBeInTheDocument();
+  });
+
+  it("keeps the own answer on a plain decision", () => {
+    setup();
+    expect(screen.getByText("Other answer…")).toBeInTheDocument();
+  });
+});
+
 describe("read-only", () => {
   it("shows the options without choose controls and says why", () => {
     setup({ card: card({ answerable: false, read_only: "no_identity" }) });
@@ -263,6 +277,12 @@ describe("read-only", () => {
     expect(screen.getByText("Read-only here")).toBeInTheDocument();
     expect(screen.getByText(/run: run\.py decide 57 --choice <key>/)).toBeInTheDocument();
     expect(screen.getByText("Migrate, then release")).toBeInTheDocument();
+  });
+
+  it("tells a legacy decision to be answered in the Manager session", () => {
+    setup({ card: card({ answerable: false, read_only: "legacy" }) });
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.getByText(/Answer it in the Manager session/)).toBeInTheDocument();
   });
 
   it("names a missing handler", () => {

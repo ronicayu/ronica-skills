@@ -7,7 +7,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import type { LiveTask, Session } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
 import { History } from "@/views/History";
-import { mergeSticky } from "@/views/Decisions";
+import { DecisionsView, mergeSticky } from "@/views/Decisions";
 import { needAttention, sortTasks } from "@/views/Live";
 import { card, history, NOW } from "./fixtures";
 
@@ -126,6 +126,23 @@ function NOW_ISO() {
   return new Date(NOW - 60_000).toISOString();
 }
 
+describe("Decisions on a server that cannot answer", () => {
+  const props = { error: null, project: "demo", manager: { online: null, last_drain: null }, workers: null, focusId: null, onAnswer: async () => { throw new Error("no"); }, onReload: () => {} };
+  const payload = (over = {}) => ({ project: "demo", at: "2026-12-02T09:20:00Z", answerable: false, read_only: "python" as const, manager: { online: null, last_drain: null }, open: [card({ answerable: false, read_only: "python" })], needs_replan: [], history: [], ...over });
+
+  it("shows an alert for a Python older than 3.11 and says so on the card", () => {
+    render(<DecisionsView {...props} data={payload()} />);
+    expect(screen.getByText("Answers are off on this server")).toBeInTheDocument();
+    expect(screen.getByRole("alert", { name: "" })).toBeInTheDocument();
+    expect(screen.getByText(/older than 3\.11, so answers are off/)).toBeInTheDocument();
+  });
+
+  it("shows no alert for any other reason", () => {
+    render(<DecisionsView {...props} data={payload({ read_only: "no_identity" })} />);
+    expect(screen.queryByText("Answers are off on this server")).not.toBeInTheDocument();
+  });
+});
+
 describe("helpers", () => {
   it("parses the hash route", () => {
     expect(parseRoute("#/live")).toEqual({ view: "live", id: null });
@@ -153,5 +170,11 @@ describe("helpers", () => {
     expect(container.querySelectorAll("a")).toHaveLength(1);
     expect(container.querySelector("img")).toBeNull();
     expect(container).toHaveTextContent("[bad](javascript:alert(1)) <img");
+  });
+
+  it("does not link a protocol-relative address", () => {
+    const { container } = render(<Markdown text={"[evil](//evil.example/x) [ok](/path) [rel](./a) [anchor](#top)"} />);
+    expect(Array.from(container.querySelectorAll("a")).map((a) => a.getAttribute("href"))).toEqual(["/path", "./a", "#top"]);
+    expect(container).toHaveTextContent("[evil](//evil.example/x)");
   });
 });

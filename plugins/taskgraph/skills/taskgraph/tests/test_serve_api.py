@@ -63,6 +63,7 @@ class World:
     def gate(self, deciders=(LOGIN,), origin=ORIGIN):
         folder = self.home / ".taskgraph"
         (folder / "gate-proof").write_text(PROOF + "\n")
+        (folder / "gate-proof").chmod(0o600)
         (folder / "serve.toml").write_text(f'[serve]\norigin = "{origin}"\n\n[deciders]\noperator = {json.dumps(list(deciders))}\n')
 
     def calls(self, name):
@@ -159,7 +160,7 @@ def test_assets_are_cached_and_names_are_strict(server):
 
 def test_graph_moved_and_data_stay(server, world):
     status, head, page = server.get("/graph")
-    assert status == 200 and '"live": true' in page and "content-security-policy" not in head
+    assert status == 200 and '"live": true' in page and "default-src 'none'" in head["content-security-policy"]
     assert {n["title"] for n in server.get("/data.json")[2]["nodes"]} == {"Seed"}
     assert server.get("/version")[2]["app"] == "taskgraph"
 
@@ -676,3 +677,162 @@ def test_handler_runs_in_the_project_folder_with_a_minimal_environment(server, w
     assert server.post(ready, {"choice": "A"})[0] == 200
     seen = json.loads(marker.read_text())
     assert seen["cwd"] == str(world.work.resolve()) and "TASKGRAPH_PROVIDERS" not in seen["env"] and "HOME" in seen["env"]
+
+
+# --- the review of PR 182: Python, approvals, legacy decisions, identity headers, and the server's habits
+
+def test_on_python_below_3_11_answers_are_refused_with_their_own_code_and_get_says_so(monkeypatch, server, world, ready):
+    status, reply = server.post(ready, {"choice": "A"})
+    assert status == 200  # the control: this interpreter answers
+    other = world.decision("Q2", recommended="A", default="B")
+    monkeypatch.setenv("TASKGRAPH_TEST_PYTHON", "3.10")
+    env = dict(os.environ, HOME=str(world.home), TASKGRAPH_PROVIDERS=str(world.providers))
+    proc = subprocess.Popen([sys.executable, str(SCRIPT), "--db", str(world.db), "--project", "demo", "serve", "--no-open", "--port", "0"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        old = Server(world, proc, int(re.search(r":(\d+)/", proc.stdout.readline())[1]))
+        status, reply = old.post(other, {"choice": "A"})
+        assert status == 403 and reply["code"] == "python" and "Python 3.11" in reply["message"] and reply["state"] == "refused"
+        data = old.get("/api/decisions?project=demo")[2]
+        assert data["read_only"] == "python" and data["answerable"] is False and data["open"][0]["read_only"] == "python"
+        assert world.calls("handler-calls.jsonl") == world.calls("handler-calls.jsonl")[:1]  # only the control call reached the handler
+    finally:
+        proc.terminate()
+        _, err = proc.communicate(timeout=5)
+    assert err.count("warning: tg serve runs on Python 3.10") == 1
+
+
+def test_an_approval_has_the_implicit_approve_option_and_no_custom_answer(server, world, ready):
+    approval = world.decision("Approve spec", options=None, approval_state="open", approval_level="human", decider="operator")
+    card = next(c for c in server.get("/api/decisions?project=demo", headers=IDENTITY)[2]["open"] if c["id"] == approval)
+    assert card["options"] == [{"key": "approve", "label": "Approve", "detail": ""}] and card["approval"] is True and card["answerable"] is True
+    assert next(c for c in server.get("/api/decisions?project=demo", headers=IDENTITY)[2]["open"] if c["id"] == ready)["approval"] is False
+    status, reply = server.post(approval, {"choice": "approve"})
+    assert status == 200 and reply["state"] == "recorded"
+    assert world.calls("handler-calls.jsonl")[-1]["raw"][:2] == [str(approval), "--choice=approve"]
+    status, reply = server.post(approval, {"choice": "custom", "custom": "my own"})
+    assert status == 400 and reply["code"] == "bad_input" and "approval" in reply["message"].lower()
+    assert server.post(approval, {"choice": "reject"})[0] == 400
+    assert len(world.calls("handler-calls.jsonl")) == 1
+
+
+def test_a_decision_with_a_free_text_default_and_no_card_fields_is_read_only_as_legacy(server, world, ready):
+    old = world.decision("Old style", options=None, default="keep the old API")
+    modern = world.decision("Modern", recommended="A", default="B", due_at=stamp(timedelta(hours=3)))
+    data = server.get("/api/decisions?project=demo", headers=IDENTITY)[2]
+    cards = {c["id"]: c for c in data["open"]}
+    assert (cards[old]["read_only"], cards[old]["answerable"]) == ("legacy", False)
+    assert (cards[modern]["read_only"], cards[modern]["answerable"]) == (None, True)
+    status, reply = server.post(old, {"choice": "custom", "custom": "mine"})
+    assert status == 403 and reply["code"] == "legacy" and "Manager session" in reply["message"]
+    assert world.calls("handler-calls.jsonl") == []
+    only = world.decision("Only legacy project", options=None, default="x")
+    world.tg("done", str(modern))
+    world.tg("done", str(ready))
+    world.tg("done", str(only))
+    assert server.get("/api/decisions?project=demo", headers=IDENTITY)[2]["read_only"] == "legacy"
+
+
+def test_a_decision_with_no_options_and_no_default_still_takes_a_custom_answer(server, world, ready):
+    free = world.decision("Free text?", options=None)
+    card = next(c for c in server.get("/api/decisions?project=demo", headers=IDENTITY)[2]["open"] if c["id"] == free)
+    assert card["read_only"] is None and card["options"] == []
+    assert server.post(free, {"choice": "custom", "custom": "mine"})[0] == 200
+
+
+@pytest.mark.parametrize("name", ["X-Page-Gate-Login", "X-Page-Gate-Proof"])
+def test_a_repeated_identity_header_gives_no_identity(server, world, ready, name):
+    conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=20)
+    try:
+        conn.putrequest("POST", f"/api/decisions/{ready}/answer")
+        body = json.dumps({"choice": "A"}).encode()
+        for key, value in {"Content-Type": "application/json", "Origin": ORIGIN, "X-Taskgraph-CSRF": server.csrf, "Content-Length": str(len(body)), **IDENTITY}.items():
+            conn.putheader(key, value)
+        conn.putheader(name, IDENTITY[name])  # the same header again
+        conn.endheaders(body)
+        res = conn.getresponse()
+        reply = json.loads(res.read())
+    finally:
+        conn.close()
+    assert res.status == 403 and reply["code"] == "identity" and "exactly one" in reply["message"]
+    assert world.calls("handler-calls.jsonl") == []
+    head = {name: IDENTITY[name]}
+    assert server.get("/api/decisions?project=demo", headers=IDENTITY)[2]["open"][0]["answerable"] is True and head
+
+
+def test_a_gate_proof_that_others_can_read_is_refused(server, world, ready):
+    path = world.home / ".taskgraph" / "gate-proof"
+    for mode in (0o640, 0o604, 0o644):
+        path.chmod(mode)
+        status, reply = server.post(ready, {"choice": "A"})
+        assert status == 403 and reply["code"] == "proof_mode" and "chmod 600" in reply["message"], oct(mode)
+        assert server.get("/api/decisions?project=demo", headers=IDENTITY)[2]["open"][0]["read_only"] == "no_identity"
+    path.chmod(0o600)
+    assert server.post(ready, {"choice": "A"})[0] == 200
+    assert len(world.calls("handler-calls.jsonl")) == 1
+
+
+def test_a_task_number_must_be_plain_ascii_digits(server, world):
+    for bad in ("%C2%B2", "1%C2%B2", "%D9%A3", "-1", "1.5"):  # ², 1², an Arabic-Indic three
+        assert server.get(f"/api/live?project=demo&task={bad}")[0] == 400, bad
+    assert server.get("/api/live?project=demo&task=0")[0] == 200
+
+
+def test_the_arguments_of_the_handler_are_joined_to_their_values(server, world, ready):
+    assert server.post(ready, {"choice": "B", "note": "soon"})[0] == 200
+    raw = world.calls("handler-calls.jsonl")[0]["raw"]
+    assert raw[0] == str(ready) and f"--choice=B" in raw and f"--by={LOGIN}" in raw and "--via=page" in raw
+    assert any(a.startswith("--note-file=") for a in raw)
+
+
+def test_a_handler_that_cannot_start_gives_the_page_no_path_and_no_system_text(server, world, ready):
+    broken = world.work / "handler"
+    broken.write_text("#!/nonexistent/interpreter\n")
+    broken.chmod(0o755)
+    world.register(decide=[str(broken)])
+    status, reply = server.post(ready, {"choice": "A"})
+    assert status == 502 and reply["state"] == "failed"
+    assert "/nonexistent" not in reply["message"] and str(world.work) not in reply["message"] and "No such file" not in reply["message"]
+    world.provider(mode="ok")
+
+
+def test_the_handler_stderr_stays_in_the_log(server, world, ready):
+    world.handler(exit=1, stderr="run.py: cannot open /home/owner/secret/path", reply={})
+    status, reply = server.post(ready, {"choice": "A"})
+    assert status == 502 and "/home/owner" not in reply["message"] and "Try again" in reply["message"]
+    world.handler(exit=2, stderr="run.py: bad file /home/owner/x", reply={"state": "refused"})
+    status, reply = server.post(ready, {"choice": "A"})
+    assert status == 400 and "/home/owner" not in reply["message"]
+
+
+def test_assets_carry_one_cache_control_and_the_graph_has_a_content_security_policy(server):
+    asset = re.search(r'/assets/([A-Za-z0-9._-]+\.js)', server.request("GET", "/")[2])[1]
+    conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=20)
+    try:
+        conn.request("GET", f"/assets/{asset}")
+        res = conn.getresponse()
+        res.read()
+        assert [v for k, v in res.getheaders() if k.lower() == "cache-control"] == ["public, max-age=31536000, immutable"]
+        conn.request("GET", "/graph")
+        res = conn.getresponse()
+        res.read()
+        csp = res.getheader("Content-Security-Policy")
+        assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp and "connect-src 'self'" in csp
+        assert res.getheader("Referrer-Policy") == "no-referrer"
+    finally:
+        conn.close()
+
+
+def test_the_runner_drops_cached_replies_that_can_no_longer_be_served(tmp_path):
+    from tgserve.providers import CACHE_SECONDS, ProviderRunner, Registration
+    import json as j
+    now = [100.0]
+    runner = ProviderRunner(clock=lambda: now[0])
+    script = Path(__file__).parent / "fake_provider.py"
+    state = tmp_path
+    (state / "provider.json").write_text(j.dumps({"mode": "ok"}))
+    reg = Registration("p", str(state), (sys.executable, str(script), str(state)), None)
+    for ids in ([1], [2], [3]):
+        runner.fetch(reg, ids, str(state / "x.db"))
+        now[0] += CACHE_SECONDS + 1
+    assert len(runner.cache) == 1

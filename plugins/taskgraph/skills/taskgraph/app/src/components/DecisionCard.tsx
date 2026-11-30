@@ -213,15 +213,17 @@ export function DecisionCard({ card, project, now, focused, onAnswer, onSettled,
                 <OptionBody option={o} card={card} lang={card.lang} />
               </label>
             ))}
-            <label className={cn(row, choosable, "border-dashed has-data-[state=checked]:border-solid")}>
-              <RadioGroupItem value="custom" className={radio} />
-              <span className="min-w-0">
-                <span className="flex flex-wrap items-baseline gap-2">
-                  <span className="text-base leading-[22px] font-medium">{s.card.other}</span>
+            {!card.approval && (
+              <label className={cn(row, choosable, "border-dashed has-data-[state=checked]:border-solid")}>
+                <RadioGroupItem value="custom" className={radio} />
+                <span className="min-w-0">
+                  <span className="flex flex-wrap items-baseline gap-2">
+                    <span className="text-base leading-[22px] font-medium">{s.card.other}</span>
+                  </span>
+                  <span className="mt-0.5 block text-sm leading-5 text-muted-foreground">{card.options.length ? s.card.otherHint : s.card.noOptions}</span>
                 </span>
-                <span className="mt-0.5 block text-sm leading-5 text-muted-foreground">{card.options.length ? s.card.otherHint : s.card.noOptions}</span>
-              </span>
-            </label>
+              </label>
+            )}
           </RadioGroup>
         )}
 

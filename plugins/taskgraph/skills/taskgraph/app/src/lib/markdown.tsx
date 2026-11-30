@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 // The Markdown subset of a decision's context (spec 6.1): paragraphs, lists, code, quotes and links.
 // It builds React elements and never sets HTML.
-const INLINE = /(`[^`\n]+`)|(\[[^\]\n]+\]\((?:https?:\/\/|\.\/|\/|#)[^)\s]*\))|(\*\*[^*\n]+\*\*)/g;
+const INLINE = /(`[^`\n]+`)|(\[[^\]\n]+\]\((?:https?:\/\/|\.\/|\/(?!\/)|#)[^)\s]*\))|(\*\*[^*\n]+\*\*)/g;
 
 function inline(text: string, keyBase: string): ReactNode[] {
   const out: ReactNode[] = [];

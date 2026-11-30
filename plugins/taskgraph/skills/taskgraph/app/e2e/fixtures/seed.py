@@ -127,6 +127,7 @@ if "--no-provider" not in flags:
     (home / "providers" / f"{PROJECT}.json").write_text(json.dumps(registration))
 if "--no-gate" not in flags:
     (home / "gate-proof").write_text("e2e-proof-0123456789\n")
+    (home / "gate-proof").chmod(0o600)  # tg serve refuses a proof that others can read
 (folder / "handler.json").write_text(json.dumps({"project": PROJECT, "race": {str(d63): {"choice": "A", "via": "manager"}}, "delivery": "socket"}))
 
 

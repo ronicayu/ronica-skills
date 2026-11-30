@@ -24,6 +24,7 @@ export interface SeedOptions {
   gate?: boolean;
   handler?: boolean;
   provider?: boolean;
+  python?: string; // stands in for the interpreter's version in tg serve (tests only): "3.10"
 }
 
 export class App {
@@ -100,7 +101,7 @@ export async function startApp(options: SeedOptions = {}): Promise<App> {
   }
   const home = join(dir, "home");
   const proc = spawn(py, [TG, "--db", join(dir, "tg.db"), "--project", "vmt", "serve", "--no-open", "--port", "0"], {
-    env: { ...process.env, HOME: home, TASKGRAPH_PROVIDERS: join(home, ".taskgraph", "providers"), TASKGRAPH_PROVIDER_TIMEOUT: "5", TASKGRAPH_CONFIG: "" },
+    env: { ...process.env, HOME: home, TASKGRAPH_PROVIDERS: join(home, ".taskgraph", "providers"), TASKGRAPH_PROVIDER_TIMEOUT: "5", TASKGRAPH_CONFIG: "", ...(options.python ? { TASKGRAPH_TEST_PYTHON: options.python } : {}) },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const url = await new Promise<string>((resolve, reject) => {

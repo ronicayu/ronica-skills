@@ -1,5 +1,5 @@
 export type Urgency = "overdue" | "soon" | "later" | "none";
-export type ReadOnlyReason = "no_handler" | "no_identity" | "not_allowed" | null;
+export type ReadOnlyReason = "no_handler" | "no_identity" | "not_allowed" | "python" | "legacy" | null;
 
 export interface Option {
   key: string;
@@ -36,6 +36,7 @@ export interface Card {
   context: string | null;
   evidence: { label: string; ref: string }[];
   decider: string | null;
+  approval?: boolean;
   answerable: boolean;
   read_only: ReadOnlyReason;
 }

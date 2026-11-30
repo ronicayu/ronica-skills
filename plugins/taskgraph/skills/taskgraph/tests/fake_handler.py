@@ -5,7 +5,8 @@ import time
 from pathlib import Path
 
 state = Path(sys.argv[1])
-argv = sys.argv[2:]
+raw = sys.argv[2:]
+argv = [part for item in raw for part in (item.split("=", 1) if item.startswith("--") and "=" in item else [item])]  # `--k=v` reads as `--k v`
 config = json.loads((state / "handler.json").read_text())
 files = {}
 for flag in ("--note-file", "--custom-file"):
@@ -13,7 +14,7 @@ for flag in ("--note-file", "--custom-file"):
         path = Path(argv[argv.index(flag) + 1])
         files[flag] = {"text": path.read_text(), "mode": oct(path.stat().st_mode & 0o777), "path": str(path)}
 with (state / "handler-calls.jsonl").open("a") as f:
-    f.write(json.dumps({"argv": argv, "files": files}) + "\n")
+    f.write(json.dumps({"argv": argv, "raw": raw, "files": files}) + "\n")
 time.sleep(config.get("sleep", 0))
 if config.get("stdout") is not None:
     print(config["stdout"])

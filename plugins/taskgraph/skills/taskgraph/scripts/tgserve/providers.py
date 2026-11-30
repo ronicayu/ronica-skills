@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -85,7 +86,8 @@ def run_json(argv, *, stdin: str, cwd: str, env: dict, timeout: float):
     except subprocess.TimeoutExpired:
         raise ProviderError(f"timed out after {timeout:g} s")
     except OSError as e:
-        raise ProviderError(str(e))
+        print(f"tg serve: could not start {argv[0]}: {e}", file=sys.stderr)  # the page gets no path and no system text
+        raise ProviderError("the command could not be started (see the log of tg serve)")
     return done
 
 
@@ -106,8 +108,11 @@ class ProviderRunner:
     def fetch(self, reg: Registration, task_ids, db: str, tail: int = 40, max_chars: int = 600) -> dict:
         key = (reg.project, tuple(task_ids))
         with self.lock_for(reg.project):
+            now = self.clock()
+            for old in [k for k, (at, _) in self.cache.items() if now - at >= CACHE_SECONDS]:
+                del self.cache[old]  # a reply older than the cache time can never be served again
             hit = self.cache.get(key)
-            if hit and self.clock() - hit[0] < CACHE_SECONDS:
+            if hit and now - hit[0] < CACHE_SECONDS:
                 return hit[1]
             body = json.dumps({"version": 1, "tasks": list(task_ids), "tail": tail, "max_chars": max_chars})
             try:
@@ -135,7 +140,7 @@ class ProviderRunner:
 
 
 def run_handler(reg: Registration, argv_tail, db: str):
-    """Run the decision handler. Returns (exit code, parsed stdout or None)."""
+    """Run the decision handler. Returns (exit code, the JSON object on stdout or None, the first line of stderr)."""
     argv = [*reg.decide, *argv_tail]  # type: ignore[misc]
     try:
         done = run_json(argv, stdin="", cwd=reg.cwd, env=minimal_env(db), timeout=HANDLER_TIMEOUT)

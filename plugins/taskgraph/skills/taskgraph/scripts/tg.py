@@ -2042,6 +2042,8 @@ def cmd_graph(store, conn, args):
 WEB = Path(__file__).parent / "web"
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; "
        "font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'")
+GRAPH_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
+             "connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'")  # the page is one file with inline script and style
 CSRF_META = re.compile(r'<meta name="tg-csrf" content="[^"]*"\s*/?>')
 ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json"}
 ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -2057,12 +2059,15 @@ def make_handler(store, db, args):
     api = Api(db, load, result_rows, args.project, store.path(), secrets.token_urlsafe(32))
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 15  # seconds a connection may sit idle: a client that stalls does not hold a thread for ever
+
         def send(self, body, content_type, status=200, extra=()):
             raw = body if isinstance(body, bytes) else body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
+            if not any(name.lower() == "cache-control" for name, _ in extra):  # one Cache-Control: an extra one replaces this
+                self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             for name, value in extra:
                 self.send_header(name, value)
@@ -2100,7 +2105,7 @@ def make_handler(store, db, args):
             elif path.startswith("/assets/"):
                 self.asset(path[len("/assets/"):])
             elif path == "/graph":
-                self.send(render_page(self.graph_payload()), "text/html; charset=utf-8")
+                self.send(render_page(self.graph_payload()), "text/html; charset=utf-8", extra=[("Content-Security-Policy", GRAPH_CSP), ("Referrer-Policy", "no-referrer")])
             elif path == "/version":
                 self.send_json(dict(identity, version=db.call(store.version)))
             elif path == "/data.json":
@@ -2109,7 +2114,7 @@ def make_handler(store, db, args):
                 self.send_json(api.decisions(self.project_of(query), self.headers))
             elif path == "/api/live":
                 task = (query.get("task") or [""])[0]
-                if task and not task.isdigit():
+                if task and not re.fullmatch(r"[0-9]+", task):  # str.isdigit() accepts "²" and int() then fails
                     self.send_json({"error": "task must be a number"}, 400)
                 else:
                     self.send_json(api.live(self.project_of(query), int(task) if task else None))
@@ -2131,8 +2136,9 @@ def make_handler(store, db, args):
         def index(self):
             try:
                 page = (WEB / "index.html").read_text(encoding="utf-8")
-            except OSError:
-                return self.send("The UI bundle is missing: scripts/web/index.html", "text/plain; charset=utf-8", 503)
+            except OSError as e:
+                print(f"tg serve: the UI bundle cannot be read: {e}", file=sys.stderr)
+                return self.send("The UI bundle is missing. Reinstall the taskgraph plugin.", "text/plain; charset=utf-8", 503)
             self.send(CSRF_META.sub(f'<meta name="tg-csrf" content="{api.csrf}">', page, count=1), "text/html; charset=utf-8", extra=[("Content-Security-Policy", CSP), ("Referrer-Policy", "no-referrer")])
 
         def asset(self, name):
@@ -2160,8 +2166,11 @@ def probe(url):
 
 
 def cmd_serve(store, conn, args):
-    from tgserve.api import StoreThread
+    from tgserve.api import StoreThread, python_ok, python_version
 
+    if not python_ok():
+        print("warning: tg serve runs on Python %d.%d: the Live and Plan views work, but answering decisions needs Python 3.11 or later, "
+              "so every card is read-only" % python_version(), file=sys.stderr)
     base = f"http://127.0.0.1:{args.port}/"
     try:
         server = ThreadedServer(("127.0.0.1", args.port), make_handler(store, StoreThread(store), args))
