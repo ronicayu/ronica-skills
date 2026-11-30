@@ -38,6 +38,7 @@ ASK, ANSWER, STEER, ACK = "ask", "answer", "steer", "ack"
 SENDERS = ("manager", "operator")  # the authors whose answer and steer rows a worker acts on
 LABELS = ("Question", "Options", "Default", "Blocking", "Why", "Re", "Answer", "Source", "Steer", "Kind", "Action")
 SOCKET_TIMEOUT = 5  # seconds for one post
+DECISION_DOORBELL = "agentic-team: decision #{id} has answer #{row}. Run: {record}"  # the line `run.py decide` posts to the Manager
 
 
 class Fail(Exception):

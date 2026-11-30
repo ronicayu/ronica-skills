@@ -62,6 +62,53 @@ jobs:
           python -m pip install --quiet pytest==9.2.0
           python -m pytest -q -p no:cacheprovider plugins/taskgraph/skills/taskgraph/tests --backend=${{ matrix.backend }}
 
+  taskgraph-ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugins/taskgraph/skills/taskgraph/app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: plugins/taskgraph/skills/taskgraph/app/.nvmrc
+
+      - name: Install, with the locked versions
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: The committed bundle is what the source builds
+        run: |
+          SOURCE_DATE_EPOCH=0 pnpm build --outDir "$RUNNER_TEMP/web"
+          diff -r "$RUNNER_TEMP/web" ../scripts/web || { echo "rebuild the UI: cd app && pnpm build"; exit 1; }
+
+      - name: Size budget
+        run: node scripts/check-size.mjs
+
+      - name: Vitest
+        run: pnpm test
+
+      - name: Playwright and axe, against a real tg serve
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm e2e
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: plugins/taskgraph/skills/taskgraph/app/playwright-report
+          if-no-files-found: ignore
+
   typecheck:
     runs-on: ubuntu-latest
     steps:

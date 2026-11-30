@@ -46,6 +46,9 @@ all of them in one brief.
 [rounds] sets the policy of `run.py round`: the rounds a task may have without
 --attempt, and whether a round's PASS always goes to a verifier.
 
+[view] is for the Taskgraph page: the address that a decision notice links to (`page_url`), and regular
+expressions (`redact`) that `run.py session` hides in the transcript tails it shows.
+
 [verify] sets, besides the default verify kind, the revisions of #127 (`run.py
 revise`): how many revisions one attempt may have (0 turns them off), how long
 the worker and the verifier stay idle for one, where the verifier runs ("task":
@@ -254,6 +257,10 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
         "cap": ("posint", 3),
         "verify": ("choice:always,by-risk", "always"),
     },
+    "view": {
+        "page_url": ("str", ""),
+        "redact": ("regexes", []),
+    },
 }
 
 TYPE_NAMES = {
@@ -262,6 +269,7 @@ TYPE_NAMES = {
     "refprefix": "a branch name prefix that ends with - or /",
     "list": "a list of strings",
     "patterns": "a list of path patterns",
+    "regexes": "a list of regular expressions",
     "commands": "a list of command prefixes or globs, none empty",
     "adjacent": "a list of adjacent-change kinds",
     "events": "a list of notification events: " + ", ".join(f'"{e}"' for e in NOTIFY_EVENTS + NOTIFY_OPTIONAL),
@@ -491,6 +499,13 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "head carries the same change as the verified head. `\"by-risk\"`: the rule of a plain attempt (a verifier for "
          "`risk=high`, CI verify, or a kind that is not `code`)."),
     },
+    "view": {
+        "page_url": ("The address of the Taskgraph page of this project, for example `\"https://host.ts.net/taskgraph/\"`. The "
+         "`decision` notice line links to the card: this address with `project=<the project>` added to its query (an existing "
+         "`project` is replaced) and `#/decisions/<id>` as its fragment. `\"\"`: no link."),
+        "redact": ("Regular expressions that `run.py session` replaces with `[redacted:config]` in the transcript tails it "
+         "shows, besides its built-in rules (tokens, keys, `.env` values). `[]` adds none."),
+    },
 }
 
 # A sentence or two under a section heading of the reference, for what applies to the whole section.
@@ -683,6 +698,8 @@ def type_ok(kind, value):
         return isinstance(value, list) and all(isinstance(v, str) for v in value)
     if kind == "adjacent":
         return isinstance(value, list) and all(isinstance(v, str) for v in value)
+    if kind == "regexes":
+        return isinstance(value, list) and all(isinstance(v, str) and v for v in value)
     if kind == "events":
         return isinstance(value, list) and all(isinstance(v, str) and v in NOTIFY_EVENTS + NOTIFY_OPTIONAL for v in value)
     if kind == "commands":
@@ -750,6 +767,12 @@ def problems(config):
                     found.append(f"{dotted}: {value!r} is not an IANA time zone, for example \"Asia/Singapore\"")
             if kind == "patterns":
                 found += pattern_problems(dotted, value)
+            if kind == "regexes":
+                for pattern in value:
+                    try:
+                        re.compile(pattern)
+                    except re.error as exc:
+                        found.append(f"{dotted}: {json.dumps(pattern)} is not a regular expression: {exc}")
             if kind in ("ranmap", "cmdmap", "floormap"):
                 found += [f"{dotted}: {json.dumps(k)} is not a verify kind; the kinds are {', '.join(VERIFY_KINDS)}"
                           f"{suggest(k, list(VERIFY_KINDS))}" for k in value if k not in VERIFY_KINDS]
@@ -985,16 +1008,40 @@ def taskgraph_warnings(config):
         for kind in ("revise",) if kind in store["results_local"]]
 
 
+def installed_tg():
+    """The path of the tg.py that run.py uses, or "" when there is none."""
+    env = os.environ.get("TASKGRAPH_TG")
+    if env and os.path.isfile(env):
+        return env
+    out = subprocess.run(["bash", os.path.join(PLUGIN_ROOT, "scripts", "tg-path.sh")], capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def taskgraph_app_problems():
+    """A problem when the installed Taskgraph is older than 1.25.0: it has no `tg start --if-open`, which `run.py decide`
+    needs to keep a decision that was closed meanwhile closed, and its `tg serve` has no Live and Decisions views."""
+    tg = installed_tg()
+    if not tg:
+        return []
+    found = []
+    try:
+        start = subprocess.run([sys.executable, tg, "start", "--help"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []  # taskgraph_version_problems says that tg cannot be run
+    if start.returncode == 0 and "--if-open" not in start.stdout:
+        found.append(f"taskgraph: {tg} is older than 1.25.0: `tg start` has no --if-open, which `run.py decide` needs for a custom "
+                     f"answer. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`")
+    if not os.path.isfile(os.path.join(os.path.dirname(tg), "tgserve", "api.py")):
+        found.append(f"taskgraph: {tg} is older than 1.25.0: `tg serve` has no Live and Decisions views, so the page cannot show "
+                     f"sessions or answer decisions. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`")
+    return found
+
+
 def taskgraph_version_problems():
     """A problem when the installed Taskgraph is older than 1.22.0: its `tg result add` has no --summary, so every
     worker and verifier report would fail with "unrecognized arguments"; or older than 1.23.0: it has no `tg settle`. Nothing when tg.py cannot be found: run.py
     names that itself."""
-    env = os.environ.get("TASKGRAPH_TG")
-    if env and os.path.isfile(env):
-        tg = env
-    else:
-        out = subprocess.run(["bash", os.path.join(PLUGIN_ROOT, "scripts", "tg-path.sh")], capture_output=True, text=True)
-        tg = out.stdout.strip() if out.returncode == 0 else ""
+    tg = installed_tg()
     if not tg:
         return []
     try:
@@ -1197,7 +1244,8 @@ def main(argv=None):
     config = load(args.root)
     try:
         if args.command == "check":
-            found = problems(config) + taskgraph_version_problems()
+            older = taskgraph_version_problems()  # an older Taskgraph says that, and nothing more
+            found = problems(config) + older + ([] if older else taskgraph_app_problems())
             warnings = messaging_warnings(config) + taskgraph_warnings(config)
             if config.get(PROFILES) and not getattr(config, "missing", False):
                 more, extra = plugin_problems(config)

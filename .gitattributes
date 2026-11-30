@@ -1,0 +1,2 @@
+# The built UI of tg serve. CI rebuilds it and fails on a difference, so a review reads the source in app/, not the bundle.
+plugins/taskgraph/skills/taskgraph/scripts/web/** linguist-generated=true -diff

@@ -138,6 +138,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
+import types
+import unicodedata
+import urllib.parse
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERIFY_SKILL = os.path.join(".claude", "skills", "verify", "SKILL.md")
@@ -146,6 +150,7 @@ import host as codehost  # noqa: E402
 import workflows as wfl  # noqa: E402
 import workflow_stats as wst  # noqa: E402
 import mailbox as mbx  # noqa: E402  (the plugin's own scripts/mailbox.py, found first on the path)
+import transcript_tail  # noqa: E402
 from events import EVENTS  # noqa: E402
 from config import (ADJACENT_KINDS, DEFAULT_PROFILE, DISPOSABLE_DEFAULT, SCHEMA, ConfigError, load, problems as config_problems,  # noqa: E402
                     manager_version, profile_path, resolve_model, taskgraph_store, tier_profiles, verifier_model)
@@ -414,6 +419,7 @@ class Run:
         self.marked_done = []  # the tasks this command marked done after their merge: `tg ready` changed
         self.locks = {}  # task id -> how deep this command holds the task's lock (task_lock)
         self.socket_failures, self.socket_off = 0, False  # failed socket posts of this command; two turn them off
+        self.exit_code = 0  # a command that ends with a code of its own (`decide`) sets it; main exits with it after the output
 
     def find_tg(self, given):
         if given:
@@ -3180,9 +3186,13 @@ def open_blocks(task, snap=None):
     return found
 
 
+DECISION_CARD = ('--option A="<label>" --option B="<label>" --recommend <key> --default <key|hold> '
+                 '--long-term "<key>, because <reason>" --due-at <time>')  # the fields that `add` asks of an operator decision
+
+
 def decision_text(text, task, snap=None, extra=""):
     blocks = open_blocks(task, snap) or [task["id"]]
-    return f'run.py add "{text}" --type decision --meta decider=operator{extra} --blocks {" ".join(map(str, blocks))}'
+    return f'run.py add "{text}" --type decision --meta decider=operator{extra} {DECISION_CARD} --blocks {" ".join(map(str, blocks))}'
 
 
 # ------------------------------------------------------------------ launch
@@ -4745,7 +4755,7 @@ def mailbox_events(run, task, attempt, th, deliver_ok=True):
                      f"#{ask['id']} by {ask.get('author')}: {question}"
                      + ("" if blocking else " (does not block; the worker goes on with its Default)"),
                      f"run.py answer {tid} --ask {ask['id']} --file <answer.md>; or, when only the operator can answer, "
-                     f'run.py add "<question>" --type decision --meta decider=operator --meta ask={ask["id"]} --blocks {tid}, '
+                     f'run.py add "<question>" --type decision --meta decider=operator --meta ask={ask["id"]} {DECISION_CARD} --blocks {tid}, '
                      f"then run.py answer {tid} --ask {ask['id']} --decision <id>")
         elif blocking:
             run.emit("asking", tid, attempt, None, f"#{ask['id']} waits for an answer: {question}")
@@ -4926,6 +4936,20 @@ def finding_steer(row, lines, number):
             + "".join(f"F{i}: {line}\n" for i, line in enumerate(lines, 1)))
 
 
+def decision_answer_text(run, node):
+    """The answer that `answer --decision` pastes, from the decision's rows: the chosen option with its label and note; for
+    a custom answer, the owner's text and then the Manager's plan. "" when the decision has no answer row (it was answered
+    in its notes, as before)."""
+    winner, _, replanned = decided_in_rows(decision_rows(run, node["id"]))
+    if winner is None:
+        return ""
+    f = parse_answer(winner.get("body"))
+    if f["choice"] == CUSTOM:
+        plan = parse_answer(replanned.get("body"))["plan"] if replanned else None
+        return f["custom"] + (f"\n\nPlan: {plan}" if plan else "")
+    return f"{f['choice']}" + (f": {f['label']}" if f["label"] else "") + (f"\n{f['note']}" if f["note"] else "")
+
+
 def cmd_answer(run, args):
     tid = args.id
     task = run.show(tid)
@@ -4954,12 +4978,18 @@ def cmd_answer(run, args):
         text, source = mbx.field_text(ask["body"], "Default"), "default"
     elif args.decision is not None:
         node = run.show(args.decision)
-        if node["type"] != "decision" or node["status"] != "done":
-            raise Refused(f"#{args.decision} is not a decision that is done; answer it first (tg edit {args.decision} "
-                          f'--notes "<answer>", then tg done {args.decision})')
+        if node["type"] != "decision":
+            raise Refused(f"#{args.decision} is not a decision")
+        # The winning row is the answer: meta and status lag it until step 6 of `decide` has run (or been repaired).
+        winner, _, replanned = decided_in_rows(decision_rows(run, node["id"]))
+        if winner is not None and parse_answer(winner.get("body"))["choice"] == CUSTOM and replanned is None:
+            raise Refused(f"decision #{args.decision} was answered in the owner's own words and waits for your re-plan: "
+                          f"run.py decide {args.decision} --replanned --note-file <plan>, then answer the worker")
+        if winner is None and node["status"] != "done":
+            raise Refused(f"#{args.decision} is not a decision that is done; answer it first (run.py decide {args.decision} --choice <key>)")
         if str((node.get("meta") or {}).get("ask")) != str(ask["id"]):
             raise Refused(f"decision #{args.decision} was not made for ask #{ask['id']}: it needs --meta ask={ask['id']}")
-        text, source = strip_comments(node.get("notes") or "").strip(), f"decision #{args.decision}"
+        text, source = decision_answer_text(run, node) or strip_comments(node.get("notes") or "").strip(), f"decision #{args.decision}"
         if not text:
             raise Refused(f"decision #{args.decision} has no notes; the answer goes in them")
     else:
@@ -5134,7 +5164,7 @@ def record_arrived(run, snap, task, attempt, result):
         nxt = retry_next(tid, attempt, lead="fix round: ", task=task)
     else:
         nxt = (retry_next(tid, attempt, before="answer it and ", task=task) + ', or run.py add "<question>" --type decision '
-               f"--meta decider=operator --blocks {tid}")
+               f"--meta decider=operator {DECISION_CARD} --blocks {tid}")
     run.emit("arrived", tid, attempt, None, detail, nxt)
     if is_worker_result(result):
         escalation_hint(run, task, attempt, result)
@@ -5867,12 +5897,16 @@ def cmd_record(run, args):
             fill_usage(run, task)
     settle_milestones(run)
     approve_due(run, snap)
+    answered = apply_decision_defaults(run, snap)
+    pickup_decisions(run, snap, answered)
     for task in snap.in_progress:
         if note := orphan_note(run, task):
             run.emit("stage-orphaned", task["id"], None, None, *note)
     if run.marked_done:  # a merge recorded here makes its dependents ready
         snap.ready = run.tg("ready") or []
     for d in sorted(shown_decisions(snap.decisions), key=lambda t: t["id"]):
+        if (d.get("meta") or {}).get("needs_replan"):  # pickup_decisions lists it, with its own line
+            continue
         blocks = [b for b in d.get("blocks") or [] if b not in snap.by_id or snap.by_id[b]["status"] != "done"]
         run.emit("decision", d["id"], None, None,
                  f'"{d["title"]}" decider {(d.get("meta") or {}).get("decider") or "none"} '
@@ -9196,17 +9230,21 @@ def cmd_add(run, args):
     is_decision = args.type == "decision"
     if is_decision and not args.blocks and not getattr(args, "approval_for", None):
         raise Refused('a decision needs --blocks <ids>, the tasks that wait for the answer: run.py add "<question>" '
-                      "--type decision --meta decider=operator --blocks <ids>")
+                      f"--type decision --meta decider=operator {DECISION_CARD} --blocks <ids>")
     if getattr(args, "settled", False):
         independent, found, link_of = args.independent, [], lambda task: None
     else:
         independent, found, link_of = link_gate(run, args, is_decision, getattr(args, "quiet", False))
+    structured = {}
+    if is_decision and meta_pairs(args.meta).get("decider") == "operator" and not getattr(args, "approval_for", None):
+        structured = decision_fields(run, args)
     cmd = ["add", args.title]
     for flag, value in (("--notes", args.notes), ("--type", args.type), ("--parent", args.parent), ("--start", args.start),
-                        ("--due", args.due), ("--promised", args.promised), ("--priority", args.priority)):
+                        ("--due", args.due or structured.get("decide_by")), ("--promised", args.promised), ("--priority", args.priority)):
         if value is not None:
             cmd += [flag, str(value)]
-    meta = list(args.meta) + ([meta_arg("independent", independent)] if independent is not None else [])
+    meta = [m for m in args.meta if m.partition("=")[0] not in structured]
+    meta += [meta_arg(k, v) for k, v in structured.items()] + ([meta_arg("independent", independent)] if independent is not None else [])
     if meta:
         cmd += ["--meta", *meta]
     for flag, ids in (("--depends", args.depends), ("--blocks", args.blocks)):
@@ -9218,9 +9256,10 @@ def cmd_add(run, args):
              f"independent: {independent}" if independent is not None else ""]
     run.emit("added", tid, None, None, f"{args.title} ({'; '.join(l for l in links if l) or 'no links'})")
     if is_decision and meta_pairs(args.meta).get("decider") == "operator":
-        queue_notice(run, "decision", tid, None, f"Decision #{tid} needs you: {args.title}",
+        have = {**meta_pairs(args.meta), **structured}
+        queue_notice(run, "decision", tid, None, decision_line(run, tid, args.title),
                      "answer it" + ("; " + ", ".join(f"#{b}" for b in args.blocks) + " wait for it" if args.blocks else ""),
-                     meta_pairs(args.meta).get("default"), args.due)
+                     default_text({"meta": have}), args.due or structured.get("due_at"))
     for _, task, reasons, weak in found:
         run.emit("candidate", task["id"], None, None, candidate_detail(task, reasons, weak, link_of(task)))
     return tid
@@ -9642,7 +9681,7 @@ def open_approval(run, stage, node=None):
              f"{nmeta.get('approval_stage')} of #{node.get('parent')} merged; the {level} approval is open, {when}",
              f"run.py stage {node.get('parent')} approve {nmeta.get('approval_stage')}")
     if level == "human":
-        queue_notice(run, "decision", node["id"], None, f"Decision #{node['id']} needs you: {node['title']}",
+        queue_notice(run, "decision", node["id"], None, decision_line(run, node["id"], node["title"]),
                      "answer it with run.py stage " + f"{node.get('parent')} approve {nmeta.get('approval_stage')} --by operator"
                      + ("; " + ", ".join(f"#{b}" for b in waits) + " wait for it" if waits else ""),
                      nmeta.get("default") or "approve", fields.get("due_at"))
@@ -9682,15 +9721,17 @@ def approve_due(run, snap):
         due = due_time(run, meta["due_at"], d["id"])
         if due is None or now < due:
             continue
-        with workflow_lock(run):
-            node = run.show(d["id"])  # read again inside the lock: `stage approve` may have answered it since the list was read
-            nmeta = node.get("meta") or {}
-            answered = node["status"] == "done" or nmeta.get("approval_state") != "open"
-            if not answered:
-                close_approval(run, node, f"Approved by default at {run.now()}: nobody answered by {nmeta['due_at']}.",
-                               outcome="defaulted", by="run.py")
+        # decide takes the locks and reads the node again: `stage approve` or the page may have answered it since the list was read
+        try:
+            code, payload = decide_core(run, d["id"], types.SimpleNamespace(
+                choice=None, custom=None, note=None, via="default", by="run.py", default=True, override=False, replanned=False))
+        except Refused as exc:  # a lock timeout or a failing tg: the approval waits for the next drain, the others go on
+            run.emit("warn", d["id"], None, None, f"approval #{d['id']}: the default could not be applied: {first_line(str(exc))}")
+            continue
+        answered = code != 0
         snap.decisions.remove(d)
         if not answered:
+            run.edit_meta(d["id"], decided_seen=payload["row"])  # the approval-due line below is this drain's report of it
             run.emit("approval-due", d["id"], None, None,
                      f"the {meta.get('approval_level')} approval of {meta.get('approval_stage')} passed its due time {meta['due_at']}; "
                      "applied the default: approve")
@@ -9884,7 +9925,7 @@ def raise_for_rule(run, rule, record, found, started=None):
             run.tg("edit", str(node["id"]), "--notes", approval_notes(entry["id"], asked, hold))
         run.write_meta(node, **fields)
         if state == "open" and asked == "human":
-            queue_notice(run, "decision", node["id"], None, f"Decision #{node['id']} needs you: {node['title']}",
+            queue_notice(run, "decision", node["id"], None, decision_line(run, node["id"], node["title"]),
                          f"answer it with run.py stage {node.get('parent')} approve {entry['id']} --by operator (rule {rule['name']} raised it to human)",
                          nmeta.get("default") or "approve", nmeta.get("due_at"))
         raised.append({"stage": entry["id"], "from": entry.get("approval"), "to": asked, "state": state})
@@ -11400,6 +11441,922 @@ def cmd_status(run, args):
 
 # -------------------------------------------------------------------- main
 
+# ------------------------------------------------------------------ session view and provider registration
+
+PROVIDER_VERSION = 1
+VIEW_QUIET_MINUTES = 30  # a live session that is not busy and wrote nothing for this long is `quiet` (lifecycle.md)
+VIEW_TAIL_MAX, VIEW_CHARS_MAX = 200, 5000
+SESSION_REQUEST_BYTES = 64 * 1024
+
+
+def providers_dir():
+    return os.path.abspath(os.path.expanduser(os.environ.get("TASKGRAPH_PROVIDERS") or "~/.taskgraph/providers"))
+
+
+def provider_path(run):
+    return os.path.join(providers_dir(), re.sub(r"[^A-Za-z0-9._-]", "_", run.project) + ".json")
+
+
+def provider_record(run):
+    """The paths that Taskgraph calls for this project: the `run` wrapper of this plugin copy, with absolute paths."""
+    script = os.path.join(PLUGIN_ROOT, "scripts", "run")
+    return {"version": PROVIDER_VERSION, "project": run.project, "cwd": run.root,
+            "sessions": [script, "session", "--json"], "decide": [script, "decide"]}
+
+
+def register_provider(run):
+    """Write ~/.taskgraph/providers/<project>.json when it is missing or names other paths than the running script, so
+    that a plugin upgrade never leaves a stale path. Nothing is written in a dry run or before the run directory exists;
+    a failed write is silent (the Live view then says there is no provider)."""
+    if run.dry_run or not os.path.isdir(run.run_dir):
+        return
+    want, path = provider_record(run), provider_path(run)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            have = json.load(fh)
+    except (OSError, ValueError):
+        have = None
+    if isinstance(have, dict) and all(have.get(k) == v for k, v in want.items()):
+        return
+    data = {**want, "written_by": f"agentic-team {manager_version()}", "written_at": utc_stamp()}
+    temp = f"{path}.{os.getpid()}.tmp"
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+        os.replace(temp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(temp)
+
+
+def manager_session_id(run):
+    try:
+        with open(os.path.join(run.run_dir, MANAGER_SESSION), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def iso_utc(epoch):
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if epoch else None
+
+
+def view_status(s, asked, last_write):
+    """The status of one session row for the Live view (spec 5.1): the first rule that matches. `s` is a Session, or None
+    for an entry that `claude agents` no longer lists; `asked` says the attempt has an open ask; `last_write` is the
+    transcript's modification time (epoch) or None. A ghost row is checked before the live rules: it is live, has no
+    status, and would read as idle or quiet otherwise."""
+    if s is None or s.finished:
+        return "ended"
+    if s.ghost:
+        return "ghost"
+    if s.waiting:
+        return "waiting_prompt"
+    if asked:
+        return "waiting_answer"
+    if s.state == "blocked" and not s.turn_over:
+        return "stuck"
+    if s.status == "busy":
+        return "busy"
+    started = s.row.get("startedAt")
+    times = [t for t in (last_write, started / 1000 if isinstance(started, (int, float)) else None) if t]
+    if times and time.time() - max(times) >= VIEW_QUIET_MINUTES * 60:
+        return "quiet"
+    return "idle"
+
+
+def blocked_reason(rows, attempt, sid):
+    """The reason in the BLOCKED row that `record` filed when it stopped the session, or None."""
+    for r in reversed(rows):
+        if (r["status"] == "BLOCKED" and r.get("author") == "manager" and r.get("attempt") == attempt
+                and tail_or_none(SESSION_LINE.search(r.get("body") or "")) == sid):
+            found = re.search(r"(?m)^Waiting for:\s*(.*)$", r.get("body") or "")
+            text = found.group(1).strip() if found else ""
+            with contextlib.suppress(ValueError):
+                text = json.loads(text) if text.startswith('"') else text
+            return text or None
+    return None
+
+
+def view_session(run, tid, node, rows, entry, s, open_ask, request, redactor, hidden):
+    """The view of one session of a task, or None for the Manager's own session."""
+    sid = entry["id"]
+    full = entry.get("sessionId") or (s.row.get("sessionId") if s else None)
+    if hidden and hidden in (sid, full):
+        return None
+    attempt = entry.get("attempt") or (s.attempt if s else None)
+    worktree = entry.get("worktree") or f"task-{tid}"
+    profile = (s.profile if s else entry.get("profile")) or DEFAULT_PROFILE
+    path, why = None, None
+    try:
+        path, why = find_transcript(run, os.path.join(run.wt_dir, worktree), sid, s.row if s else {"sessionId": full}, profile)
+    except Refused as exc:
+        why = str(exc)
+    items, skipped, last_write, model, state = [], {}, None, entry.get("model"), "none"
+    if path:
+        try:
+            items, skipped, last_write, seen = transcript_tail.read_tail(path, request["tail"], request["max_chars"], redactor)
+            model, state = seen or model, "local"
+        except OSError:
+            state = "unreadable"
+    asked = bool(open_ask) and entry.get("kind") != "verify" and attempt == wanted_attempt(node)
+    status = view_status(s, asked, last_write)
+    waiting = (s.waiting if s else None) or (blocked_reason(rows, attempt, sid) if status == "ended" else None)
+    started = (s.row.get("startedAt") if s else None)
+    out = {"id": sid, "role": "verifier" if entry.get("kind") == "verify" else "worker", "attempt": attempt,
+           "name": entry.get("name") or (s.name if s else None) or worktree, "status": status,
+           "waiting_for": redactor.text(str(waiting))[:request["max_chars"]] if waiting else None,
+           "model": model, "profile": profile,
+           "started_at": iso_utc(started / 1000) if isinstance(started, (int, float)) else None,
+           "last_write": iso_utc(last_write), "transcript": state, "tail": items}
+    out["skipped"] = {"sidechain": 0, "thinking": 0, **skipped}
+    if status == "waiting_answer":
+        out["ask"], out["decision"] = open_ask["id"], open_ask.get("decision")
+    return out
+
+
+def view_task(run, tid, request, redactor, hidden, decisions_by_ask):
+    node = run.show(tid)
+    rows = run.results_for(tid)
+    attempt = wanted_attempt(node)
+    asks = Thread(rows, node, attempt).unanswered() if attempt else []
+    open_ask = None
+    if asks:
+        open_ask = {"id": asks[-1]["id"], "decision": decisions_by_ask.get(str(asks[-1]["id"]))}
+    listed = {s.sid: s for s in own_sessions(run, tid)}
+    entries, known = [], set()
+    for e in recorded_sessions(node):
+        if e.get("id") and e["id"] not in known:
+            known.add(e["id"])
+            entries.append((e, listed.get(e["id"])))
+    for s in listed.values():
+        if s.sid not in known:
+            entries.append(({"id": s.sid, "kind": s.kind, "attempt": s.attempt or attempt, "name": s.label or s.name,
+                             "worktree": s.wtname, "profile": s.profile}, s))
+    sessions = [v for e, s in entries if (v := view_session(run, tid, node, rows, e, s, open_ask, request, redactor, hidden))]
+    return {"sessions": sessions}
+
+
+def session_request():
+    raw = sys.stdin.read(SESSION_REQUEST_BYTES + 1)
+    if len(raw) > SESSION_REQUEST_BYTES:
+        raise Refused("the request on stdin is longer than 64 KiB")
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError:
+        raise Refused('the request on stdin is not JSON; it looks like {"version": 1, "tasks": [412], "tail": 40, "max_chars": 600}')
+    if not isinstance(data, dict) or data.get("version", PROVIDER_VERSION) != PROVIDER_VERSION:
+        raise Refused(f"the request must be a JSON object of version {PROVIDER_VERSION}")
+    tasks = data.get("tasks") or []
+    if not isinstance(tasks, list) or not all(isinstance(t, int) and not isinstance(t, bool) for t in tasks):
+        raise Refused('"tasks" must be a list of task ids')
+
+    def number(key, default, low, high):
+        value = data.get(key, default)
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise Refused(f'"{key}" must be an integer')
+        return max(low, min(high, value))
+
+    return {"tasks": tasks, "tail": number("tail", 40, 0, VIEW_TAIL_MAX), "max_chars": number("max_chars", 600, 50, VIEW_CHARS_MAX)}
+
+
+def cmd_session(run, args):
+    """`session --json`: the provider that Taskgraph calls. One JSON request on stdin, one JSON reply on stdout; it writes
+    nothing. The Manager's own session is left out (its transcript is the owner's chat)."""
+    run.json = True
+    request = session_request()
+    tasks = request["tasks"] or [t["id"] for t in run.tg("ls", "--type", "task", "--status", "in_progress") or []]
+    redactor = transcript_tail.Redactor.for_project(run.root, run.config["view"]["redact"])
+    by_ask = {}
+    for d in run.tg("ls", "--type", "decision", "--status", "open", "in_progress", "done") or []:
+        if (d.get("meta") or {}).get("ask") is not None:
+            by_ask[str((d["meta"])["ask"])] = d["id"]
+    found = {}
+    for tid in tasks:
+        try:
+            found[str(tid)] = view_task(run, tid, request, redactor, manager_session_id(run), by_ask)
+        except Refused as exc:
+            if exc.code != 1 or "no such task" not in str(exc):
+                raise
+            found[str(tid)] = {"sessions": []}
+    sessions = [s for t in found.values() for s in t["sessions"]]
+    run.payload = {"version": PROVIDER_VERSION, "at": utc_stamp(), "tasks": found,
+                   "manager": {"online": manager_socket(run) is not None, "last_drain": None,
+                               "workers": sum(s["status"] != "ended" for s in sessions)}}
+
+
+# ------------------------------------------------------------------ decisions: fields, the answer, the pick-up
+
+DECISION_KIND = "decision"  # the kind of the result rows that record an answer
+DECIDED, DEFAULTED, OVERRIDE, REPLANNED = "DECIDED", "DEFAULTED", "OVERRIDE", "REPLANNED"
+WINNING = (DECIDED, DEFAULTED)  # the statuses that can win; the lowest row id of these does
+CUSTOM = "custom"  # the choice word of an answer in the owner's own words
+APPROVE = "approve"  # the one implicit option of an approval decision
+VIAS = ("page", "manager", "cli")
+TEXT_MAX = 4000  # characters of a custom answer, a note or a plan
+DECISION_LOCK_SECONDS = 30
+INDENT = "    "  # every line of a Note, Custom or Plan block: a line of the text can never start a field
+ANSWER_FIELD = re.compile(r"^(Choice|Label|Via|At):[ \t]*(.*)$")
+BLOCK_FIELD = re.compile(r"^(Note|Custom|Plan):[ \t]*$")
+OPTION_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,15}")
+OPTIONS_MIN, OPTIONS_MAX = 2, 6
+
+
+class Outcome(Refused):
+    """A `decide` call that ends early: the exit code and the JSON payload of section 4.3."""
+
+    def __init__(self, code, payload):
+        super().__init__(payload["message"], code)
+        self.payload = payload
+
+
+def answer_payload(state, message, **fields):
+    return {"state": state, "needs_replan": False, "delivery": None, "row": None, "winner": None, "message": message, **fields}
+
+
+def decision_options(node):
+    """The options of a decision: its `options` meta, or the one implicit option of an approval."""
+    raw = (node.get("meta") or {}).get("options")
+    found = [o for o in raw if isinstance(o, dict) and isinstance(o.get("key"), str) and o["key"]] if isinstance(raw, list) else []
+    if not found and is_approval(node):
+        found = [{"key": APPROVE, "label": "Approve"}]
+    return found
+
+
+def is_approval(node):
+    return bool((node.get("meta") or {}).get("approval_state"))
+
+
+def clean_text(text, what):
+    """A custom answer, a note or a plan: one text of at most TEXT_MAX characters. A NUL byte is refused; other control
+    characters except newline and tab are removed; line ends become \\n."""
+    if "\x00" in text:
+        raise Refused(f"{what} holds a NUL byte")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc").strip()
+    if len(text) > TEXT_MAX:
+        raise Refused(f"Too long: {len(text):,} of {TEXT_MAX:,} characters.")
+    return text
+
+
+def block(name, text):
+    return f"{name}:\n" + "\n".join(INDENT + line for line in text.split("\n")) + "\n"
+
+
+def answer_body(fields):
+    """The body of a decision row: Choice, Label, Via and At at column 0, then the text in a Note or Custom block."""
+    lines = [f"Choice: {fields['choice']}"]
+    if fields.get("label"):
+        lines.append(f"Label: {one_line_text(fields['label'])}")
+    lines += [f"Via: {fields['via']}", f"At: {fields['at']}"]
+    body = "\n".join(lines) + "\n"
+    for name in ("note", "custom", "plan"):
+        if fields.get(name):
+            body += block(name.capitalize(), fields[name])
+    return body
+
+
+def one_line_text(text):
+    return " ".join(str(text).split())
+
+
+def parse_answer(body):
+    """The fields of a decision row: choice, label, via, at, and the note, custom or plan text (None when absent). Only a
+    line at column 0 starts a field; the text of a block is indented."""
+    found, current = {"note": None, "custom": None, "plan": None}, None
+    for line in (body or "").splitlines():
+        if current and (line.startswith(INDENT) or not line.strip()):
+            found[current].append(line[len(INDENT):] if line.startswith(INDENT) else "")
+            continue
+        current = None
+        if m := BLOCK_FIELD.match(line):
+            current = m.group(1).lower()
+            found[current] = []
+        elif m := ANSWER_FIELD.match(line):
+            found.setdefault(m.group(1).lower(), m.group(2).strip())
+    for key in ("note", "custom", "plan"):
+        found[key] = "\n".join(found[key]).strip() if found[key] is not None else None
+    return {"choice": found.get("choice"), "label": found.get("label"), "via": found.get("via"), "at": found.get("at"),
+            "note": found["note"], "custom": found["custom"], "plan": found["plan"]}
+
+
+def decision_rows(run, did):
+    return sorted((r for r in run.results_for(did) if r["kind"] == DECISION_KIND), key=lambda r: r["id"])
+
+
+def winning_row(rows):
+    """The answer that counts: the lowest row id of status DECIDED or DEFAULTED."""
+    return next((r for r in rows if r["status"] in WINNING), None)
+
+
+def winner_view(row):
+    f = parse_answer(row.get("body"))
+    return {"choice": f["choice"], "label": f["label"], "custom": f["custom"], "via": f["via"], "at": f["at"], "row": row["id"]}
+
+
+def allowed_logins(decider):
+    """The logins that ~/.taskgraph/serve.toml lists under [deciders] for a decider."""
+    try:
+        with open(os.path.expanduser("~/.taskgraph/serve.toml"), "rb") as fh:
+            data = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    found = (data.get("deciders") or {}).get(decider)
+    return [x for x in found if isinstance(x, str)] if isinstance(found, list) else []
+
+
+def decision_link(run, did):
+    """The card's address: `[view] page_url` with `project=<this project>` in its query (the page may serve every project)
+    and `#/decisions/<id>` as its fragment. A query and a fragment that the URL has are kept or replaced."""
+    base = run.config["view"]["page_url"]
+    if not base:
+        return None
+    parts = urllib.parse.urlsplit(base)
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if k != "project"]
+    query.append(("project", run.project))
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query, quote_via=urllib.parse.quote), f"/decisions/{did}"))
+
+
+def decision_line(run, did, title):
+    """The notice line of a decision that waits for the operator: with the page link when `[view] page_url` is set."""
+    link = decision_link(run, did)
+    return f"Decision #{did} needs you: {title}" + (f" ({link})" if link else "")
+
+
+def option_label(node, key):
+    return next((o.get("label") for o in decision_options(node) if o["key"] == key), None)
+
+
+def default_text(node):
+    """The default of a decision for a notice: the label of its option when `default` is a key, else the text."""
+    value = (node.get("meta") or {}).get("default")
+    return option_label(node, value) or value
+
+
+# --- adding a decision
+
+def decision_fields(run, args):
+    """The meta of an operator decision from the flags of `add`, checked. A refusal names what is missing. Flags win over
+    the same keys of --meta."""
+    given = meta_pairs(args.meta)
+    options, details = [], {}
+    for item in args.detail or []:
+        key, sep, text = item.partition("=")
+        if not sep:
+            raise Refused(f"--detail takes KEY=TEXT, not {item!r}")
+        details[key] = text
+    for item in args.option or []:
+        key, sep, label = item.partition("=")
+        if not sep or not OPTION_KEY.fullmatch(key) or not label.strip() or key == CUSTOM:
+            raise Refused(f"--option takes KEY=LABEL with a key of letters, digits, - or _ (up to 16, not {CUSTOM!r}), not {item!r}")
+        options.append({"key": key, "label": label.strip(), **({"detail": details[key]} if key in details else {})})
+    if options == [] and isinstance(given.get("options"), list):
+        options = given["options"]
+    if unknown := sorted(set(details) - {o["key"] for o in options}):
+        raise Refused(f"--detail names no option: {', '.join(unknown)}")
+    keys = [o.get("key") for o in options if isinstance(o, dict)]
+    problems = []
+    if not OPTIONS_MIN <= len(options) <= OPTIONS_MAX or len(set(keys)) != len(keys):
+        problems.append(f"{OPTIONS_MIN} to {OPTIONS_MAX} options with different keys (--option A=\"<label>\" --option B=\"<label>\")")
+    recommend = args.recommend or given.get("recommended")
+    if recommend not in keys:
+        problems.append("--recommend <option key>")
+    default = args.default if args.default is not None else given.get("default")
+    if default != "hold" and default not in keys:
+        problems.append("--default <option key>, or hold")
+    long_term = (args.long_term if args.long_term is not None else given.get("long_term") or "").strip()
+    if not long_term:
+        problems.append('--long-term "<option>, because <reason>"')
+    due_at = due_at_value(run, args.due_at) if args.due_at else given.get("due_at")
+    day = args.due or given.get("decide_by")  # Taskgraph's own due date also names the deadline: the end of that day
+    if not (due_at or day) and default != "hold":
+        problems.append("--due-at <time> (a default that is not hold needs a deadline)")
+    if problems:
+        raise Refused("an operator decision needs " + "; ".join(problems) + ". Example: run.py add \"<question>\" --type decision "
+                      "--meta decider=operator --option A=\"<label>\" --option B=\"<label>\" --recommend A --default B "
+                      "--long-term \"A, because <reason>\" --due-at 2026-12-03T18:00 --blocks <ids>")
+    fields = {"options": options, "recommended": recommend, "default": default, "long_term": long_term}
+    ask = given.get("ask")
+    fields["asked_by"] = {"session": "manager", **({"ask": ask} if isinstance(ask, int) and not isinstance(ask, bool) else {})}
+    if due_at:
+        fields["due_at"] = due_at
+        fields["decide_by"] = due_day(run, due_at)
+    elif day:
+        fields["decide_by"] = str(day)
+    if args.context_file:
+        fields["context"] = read_text(args.context_file)
+    return fields
+
+
+def due_at_value(run, text):
+    """`--due-at` as an ISO time with its zone: a time with no zone is read in the project's time zone."""
+    try:
+        moment = datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise Refused(f"--due-at must be an ISO time such as 2026-12-03T18:00, not {text!r}")
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=ZoneInfo(run.config["sessions"]["timezone"]))
+    return moment.isoformat(timespec="seconds")
+
+
+def due_day(run, due_at):
+    moment = datetime.datetime.fromisoformat(due_at)
+    return moment.astimezone(ZoneInfo(run.config["sessions"]["timezone"])).date().isoformat()
+
+
+# --- the answer
+
+def decision_node(run, did, fresh=False):
+    """The decision node, read now. Exit 4 for a node that is gone; a refusal for a node that is not a decision."""
+    try:
+        node = run.show(did, fresh=fresh)
+    except Refused as exc:
+        if exc.code == 1 and "no such task" in str(exc):
+            raise Outcome(4, answer_payload("closed", f"Closed without an answer (#{did} is removed). Nothing was recorded."))
+        raise
+    if node["type"] != "decision":
+        raise Refused(f"#{did} is a {node['type']}, not a decision")
+    return node
+
+
+@contextlib.contextmanager
+def decision_lock(run, node):
+    """Step 1: the lock of the decision; an approval takes the workflow lock first (the order is workflow, then decision)."""
+    with contextlib.ExitStack() as stack:
+        if is_approval(node):
+            stack.enter_context(workflow_lock(run))
+        try:
+            stack.enter_context(mbx.locked(os.path.join(run.run_dir, "locks", f"decision-{node['id']}.lock"),
+                                           mbx.lock_seconds(DECISION_LOCK_SECONDS)))
+        except mbx.Fail as exc:
+            raise Refused(str(exc), 1)
+        yield
+
+
+def decision_due(run, node):
+    """When the decision is due, as an aware time: `due_at`, else the end of the `decide_by` day (or Taskgraph's own due date)
+    in the project's time zone. None without a deadline."""
+    meta = node.get("meta") or {}
+    if meta.get("due_at"):
+        return due_time(run, meta["due_at"], node["id"])
+    day = meta.get("decide_by") or node.get("due")
+    try:
+        end = datetime.date.fromisoformat(str(day)) + datetime.timedelta(days=1)
+    except ValueError:
+        return None
+    return datetime.datetime.combine(end, datetime.time(), tzinfo=ZoneInfo(run.config["sessions"]["timezone"]))
+
+
+def default_answer(run, node):
+    """(choice, label) that the deadline default would record, None when there is none to apply, and a string (why) when the
+    decision cannot take its default."""
+    meta = node.get("meta") or {}
+    if is_approval(node):
+        if meta.get("on_timeout") == "hold" and meta.get("approval_level") == "human":
+            return "the approval holds until the owner answers"
+        return APPROVE, "Approve"
+    default = meta.get("default")
+    if default in (None, "", "hold"):
+        return None
+    keys = [o["key"] for o in decision_options(node)]
+    if keys and default not in keys:
+        return f"its default {default!r} is not an option key"
+    return one_line_text(default), option_label(node, default) or one_line_text(default)
+
+
+def check_allowed(run, node, req):
+    """Step 3: refuse a call that may not answer this decision."""
+    meta = node.get("meta") or {}
+    if is_approval(node) and meta.get("approval_state") == "pending":
+        raise Refused(f"the approval #{node['id']} is not open yet: its stage has not merged")
+    if req.default:
+        if meta.get("decider") != "operator" and not is_approval(node):
+            raise Refused(f"#{node['id']} is not an operator decision, so it has no deadline default")
+        return
+    if meta.get("decider") != "operator":
+        hint = (f"; answer an approval with run.py stage {node.get('parent')} approve {meta.get('approval_stage')}"
+                if is_approval(node) else "")
+        raise Refused(f"#{node['id']} is not an operator decision (its decider is {meta.get('decider') or 'none'}){hint}")
+    if req.via == "page" and (not req.by or req.by not in allowed_logins("operator")):
+        raise Outcome(2, answer_payload("refused", "the identity is not allowed to answer this decision", reason="identity"))
+    if req.replanned:
+        return
+    if req.custom is not None:
+        if is_approval(node):
+            raise Refused(f"the approval #{node['id']} takes no custom answer: approve it (--choice {APPROVE}), or answer in the Manager session")
+        if not req.custom:
+            raise Refused("the custom answer is empty")
+    elif req.choice not in [o["key"] for o in decision_options(node)]:
+        keys = ", ".join(o["key"] for o in decision_options(node)) or "none: use --custom-file"
+        raise Refused(f"{req.choice!r} is not an option of #{node['id']} (options: {keys})")
+
+
+def answer_fields(run, node, req, replan_row=None):
+    """The fields of the row that this call records."""
+    now = run.now()
+    if req.default:
+        choice, label = default_answer(run, node)
+        due = (node.get("meta") or {}).get("due_at") or (node.get("meta") or {}).get("decide_by") or node.get("due")
+        return {"choice": choice, "label": label, "via": "default", "at": now, "note": f"Nobody answered by {due}."}
+    if req.custom is not None:
+        return {"choice": CUSTOM, "via": req.via, "at": now, "custom": req.custom}
+    return {"choice": req.choice, "label": option_label(node, req.choice), "via": req.via, "at": now, "note": req.note or None}
+
+
+def add_row(run, did, status, by, summary, fields):
+    """Step 5: the row that records the answer. Its id is the record: the lowest decision row wins."""
+    return run.tg("result", "add", str(did), "--kind", DECISION_KIND, "--status", status, "--by", by,
+                  f"--summary={summary}", "--body-file", "-", input=answer_body(fields))
+
+
+def row_summary(fields):
+    if fields["choice"] == CUSTOM:
+        return "custom: " + one_line_text(fields["custom"])[:120]
+    return f"{fields['choice']}" + (f": {one_line_text(fields['label'])}" if fields.get("label") else "")
+
+
+def answer_notes(node, row_id, fields):
+    """The notes after the answer, or None when they have it already (a repair runs this step again)."""
+    old = node.get("notes") or ""
+    if fields["choice"] == CUSTOM:
+        mark = f"Custom answer #{row_id}:"
+        return None if mark in old else (old.rstrip() + "\n\n---\n" if old.strip() else "") + f"{mark}\n{fields['custom']}"
+    mark = f"Decided #{row_id}:"
+    if old.startswith(mark):
+        return None
+    head = f"{mark} {fields['choice']}" + (f": {one_line_text(fields['label'])}" if fields.get("label") else "")
+    return head + (f"\n{fields['note']}" if fields.get("note") else "") + ("\n\n---\n" + old if old.strip() else "")
+
+
+def finish_answer(run, node, row_id, fields, by):
+    """Step 6: the meta, the notes, then `tg done` (a custom answer: `tg start`, and the decision stays open). It can run
+    again on the same row: a repair does. An approval closes through close_approval."""
+    did, custom = node["id"], fields["choice"] == CUSTOM
+    meta = {"decided_choice": fields["choice"], "decided_by": by, "decided_at": fields["at"], "decided_row": row_id}
+    if custom:
+        meta["needs_replan"] = True
+    run.tg("edit", str(did), "--meta", *[meta_arg(k, v) for k, v in meta.items()])
+    notes = answer_notes(node, row_id, fields)
+    if is_approval(node) and not custom:
+        text = (f"Approved by default at {run.now()}: nobody answered by {(node.get('meta') or {}).get('due_at')}."
+                if fields["via"] == "default" else f"Approved by operator via {fields['via']} at {fields['at']}.")
+        close_approval(run, node, text, outcome="defaulted" if fields["via"] == "default" else "operator", by=by)
+        return
+    if notes is not None:
+        run.tg("edit", str(did), "--notes", notes)
+    if custom:
+        if node["status"] == "open":
+            run.tg("start", "--if-open", str(did))  # a bare `tg done` takes no decision lock: a node closed meanwhile stays done
+        return
+    if node["status"] != "done":
+        run.tg("done", str(did))
+        run.marked_done.append(did)
+
+
+def finish_replan(run, node, row_id, plan):
+    """The write of `--replanned`: the plan in the notes, `needs_replan` removed, then `tg done`."""
+    did, mark = node["id"], f"Re-planned #{row_id}:"
+    run.tg("edit", str(did), "--meta", meta_arg("replanned_row", row_id), meta_arg("replanned_at", run.now()), "--unset-meta", "needs_replan")
+    old = node.get("notes") or ""
+    if mark not in old:
+        run.tg("edit", str(did), "--notes", old.rstrip() + f"\n\n---\n{mark}\n{plan}")
+    if node["status"] != "done":
+        run.tg("done", str(did))
+        run.marked_done.append(did)
+
+
+def ring_manager(run, did, row_id):
+    """Step 8: one doorbell line to the Manager's inbox socket. `queued`: no address is recorded, so the next `record` finds
+    the row. `failed`: an address is recorded and the post failed; the row stands and the next `record` finds it."""
+    path = recorded_socket(run)
+    if not path:
+        return "queued"
+    ok, _ = mbx.post_line(path, mbx.DECISION_DOORBELL.format(id=did, row=row_id, record=quote(os.path.join(PLUGIN_ROOT, "scripts", "run")) + " record"))
+    return "socket" if ok else "failed"
+
+
+def delivery_message(word, needs_replan):
+    lead = "Recorded"
+    if needs_replan:
+        lead += " · Tasks stay blocked until the Manager re-plans"
+    if word == "socket":
+        return lead + " · Delivered to the Manager"
+    return lead + " · Manager offline: picked up at the next drain"
+
+
+def decided_in_rows(rows):
+    """(winner row or None, the rows that are overrides, the replanned row or None)."""
+    return (winning_row(rows), [r for r in rows if r["status"] == OVERRIDE], next((r for r in rows if r["status"] == REPLANNED), None))
+
+
+def needs_replan(node, winner, replanned):
+    """True for a custom winner that no REPLANNED row follows."""
+    return bool(winner and replanned is None and parse_answer(winner.get("body"))["choice"] == CUSTOM)
+
+
+def answered_state(node, winner, replanned):
+    """True when step 6 of the newest row is written (the repair table of 7.2): an option or default winner has meta
+    `decided_row` and is done; a custom winner has it too and is in progress with `needs_replan`; a REPLANNED row is
+    followed by a done node with no `needs_replan`. A node that was closed outside counts as done."""
+    meta = node.get("meta") or {}
+    if replanned is not None:
+        return node["status"] == "done" and not meta.get("needs_replan")
+    if meta.get("decided_row") != winner["id"]:
+        return False
+    if needs_replan(node, winner, replanned):
+        return node["status"] == "done" or (node["status"] == "in_progress" and meta.get("needs_replan") is True)
+    return node["status"] == "done"
+
+
+def run_decide(run, did, req):
+    """The steps of section 7.2, in order, for one call: the lock, the fresh read, the guards, the rows, the new row, the
+    state, the release, the doorbell. Each step is one function or one block, so the order is easy to change."""
+    pre = decision_node(run, did)
+    with decision_lock(run, pre):                                          # step 1
+        node = decision_node(run, did, fresh=True)                         # step 2
+        check_allowed(run, node, req)                                      # step 3
+        rows = decision_rows(run, did)                                     # step 4
+        winner, overrides, replanned = decided_in_rows(rows)
+        if req.replanned:
+            return file_replan(run, node, winner, replanned, req)  # it repairs first, then checks T21's guard
+        if req.default:
+            answer = default_answer(run, node)
+            if answer is None or isinstance(answer, str):
+                raise Refused(f"#{did} has no default to apply" + (f": {answer}" if answer else ""))
+            if (due := decision_due(run, node)) is None or datetime.datetime.now(datetime.timezone.utc) < due:
+                raise Refused(f"the deadline of #{did} has not passed" if due else f"#{did} has no deadline")
+        if winner is not None:  # a call that finds a row without its state finishes step 6 of it (repair)
+            try:
+                if finish_winner(run, node, winner, replanned):
+                    run.emit("decision-repaired", did, None, None, f'"{node["title"]}": finished the state of answer #{winner["id"]}')
+            except Refused:
+                pass
+        if winner is not None and not req.override:
+            raise Outcome(5 if winner["status"] == DEFAULTED else 3, lost_payload(run, node, winner))
+        if winner is None and node["status"] == "done":
+            raise Outcome(4, answer_payload("closed", f"Closed without an answer (#{did} is done). Nothing was recorded."))
+        if winner is None and req.override:
+            raise Refused(f"#{did} has no answer to override; answer it")
+        fields = answer_fields(run, node, req)
+        if req.override:
+            row = add_row(run, did, OVERRIDE, "operator", row_summary(fields), fields)                      # step 5, nothing else changes
+        else:
+            row = add_row(run, did, DECIDED if not req.default else DEFAULTED, "run.py" if req.default else "operator",
+                          row_summary(fields), fields)                                                        # step 5
+            try:                                                                                             # step 6
+                finish_answer(run, node, row["id"], fields, "run.py" if req.default else "operator")
+                if req.via == "manager":
+                    run.edit_meta(did, decided_seen=row["id"])  # the Manager that files it needs no later `decided` line
+            except Refused:
+                pass  # the row stands; the next record or decide finishes it (repair)
+    waits = needs_replan(node, winner, replanned) if req.override else fields["choice"] == CUSTOM
+    word = "none" if req.via in ("manager", "default") and not req.override else ring_manager(run, did, row["id"])  # step 8
+    if not req.override:
+        with contextlib.suppress(Refused):
+            run.edit_meta(did, decided_delivery=word)  # the page's History shows it; the row stands without it
+    return 0, answer_payload("recorded", delivery_message(word, waits), needs_replan=waits, delivery=word, row=row["id"])
+
+
+def lost_payload(run, node, winner):
+    view = winner_view(winner)
+    who = "the default" if winner["status"] == DEFAULTED else {"manager": "the Manager", "page": "you", "cli": "the terminal"}.get(view["via"], "someone")
+    what = view["custom"] and "your own answer" or f"{view['choice']}" + (f": {view['label']}" if view["label"] else "")
+    word = "Default applied" if winner["status"] == DEFAULTED else f"Already decided by {who}"
+    return answer_payload("defaulted" if winner["status"] == DEFAULTED else "already_decided", f"{word} at {view['at']}: {what}", winner=view)
+
+
+def file_replan(run, node, winner, replanned, req):
+    """`--replanned`: the Manager's own session files the plan that follows a custom answer (T21). A row or a state that an
+    earlier call left unfinished is finished first (T7b, T7c), so a re-plan that was cut short is completed by this call."""
+    did = node["id"]
+    session = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
+    if not session or session != manager_session_id(run):
+        raise Refused("only the Manager's own session may file a re-plan: $CLAUDE_CODE_SESSION_ID must be the session in the "
+                      "run directory's manager-session file")
+    if not req.note:
+        raise Refused("--replanned needs --note-file with the plan")
+    try:
+        if finish_winner(run, node, winner, replanned):
+            run.emit("decision-repaired", did, None, None, f'"{node["title"]}": finished the state of the newest answer')
+            node = decision_node(run, did, fresh=True)
+    except Refused:
+        pass
+    if replanned is not None:
+        raise Refused(f"#{did} waits for no re-plan: it was re-planned already (row #{replanned['id']})")
+    if winner is None or parse_answer(winner.get("body"))["choice"] != CUSTOM:
+        raise Refused(f"#{did} waits for no re-plan: no custom answer won. After an override of an option or default winner, "
+                      "re-plan by editing the tasks; there is nothing to file")
+    if node["status"] == "done" or (node.get("meta") or {}).get("needs_replan") is not True:
+        raise Refused(f"#{did} waits for no re-plan: it is closed, or its custom answer is not recorded as waiting yet")
+    fields = {"choice": "replanned", "via": "manager", "at": run.now(), "plan": req.note}
+    row = add_row(run, did, REPLANNED, "manager", "re-planned: " + one_line_text(req.note)[:120], fields)
+    try:
+        finish_replan(run, node, row["id"], req.note)
+        run.edit_meta(did, decided_seen=row["id"])  # the Manager that filed it needs no later line
+        run.emit("decision-replanned", did, None, None, f'"{node["title"]}": the plan after the custom answer is filed; its tasks are released')
+    except Refused:
+        pass  # the row stands; record repairs the state and prints the line
+    return 0, answer_payload("recorded", "Recorded · Re-planned", delivery="none", row=row["id"])
+
+
+def decide_core(run, did, req):
+    """(exit code, payload) of one `decide` call; the single path that the page, the Manager and the deadline default use."""
+    try:
+        return run_decide(run, did, req)
+    except Outcome as out:
+        return out.code, out.payload
+    except Refused as exc:
+        if exc.code != 2:
+            raise
+        return 2, answer_payload("refused", str(exc))
+
+
+def decide_request(args):
+    """The request of a `decide` call from its arguments; the files are read here."""
+    if args.custom_file is not None and (args.note_file is not None or args.choice):
+        raise Refused("--custom-file is the whole answer: it excludes --note-file and --choice")
+    if sum([bool(args.choice), args.custom_file is not None, args.default, args.replanned]) != 1:
+        raise Refused("give exactly one of --choice, --custom-file, --default or --replanned")
+    if args.override and (args.default or args.replanned):
+        raise Refused("--override sends an answer: use --choice or --custom-file with it")
+    custom = note = None
+    if args.custom_file is not None:
+        custom = clean_text(read_text_file(args.custom_file), "the custom answer")
+        if not custom:
+            raise Refused("the custom answer is empty")
+    if args.note_file is not None:
+        note = clean_text(read_text_file(args.note_file), "the note") or None
+    return types.SimpleNamespace(choice=args.choice, custom=custom, note=note, via="default" if args.default else args.via,
+                                 by=args.by, default=args.default, override=args.override, replanned=args.replanned)
+
+
+def read_text_file(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refused(f"cannot read {path}: {getattr(exc, 'strerror', None) or exc}")
+
+
+def cmd_decide(run, args):
+    """`decide <id>`: record the answer to an operator decision. Exit 0 recorded, 2 refused, 3 already decided, 4 closed,
+    5 defaulted first; the JSON of section 4.3 with --json."""
+    try:
+        code, payload = decide_core(run, args.id, decide_request(args))
+    except Refused as exc:
+        if exc.code != 2:
+            raise
+        code, payload = 2, answer_payload("refused", str(exc))
+    run.exit_code = code
+    if run.json:
+        run.payload = payload
+        return
+    detail = payload["message"] + (f" (row #{payload['row']}, delivery {payload['delivery']})" if payload["row"] else "")
+    run.emit("decide", args.id, None, None, f"{payload['state']}: {detail}")
+    if code not in (0, 3, 5):
+        print(f"run.py: {payload['message']}", file=sys.stderr)
+
+
+# --- record: defaults, repairs and the pick-up
+
+def apply_decision_defaults(run, snap):
+    """The deadline default of each open operator decision that has its card (options or `due_at`; an approval has its own,
+    `approve_due`): through the same path as an answer. Returns the ids it answered. A decision from before the card
+    fields keeps its free-text default as a note: once its deadline has passed it gets one `warn` line and is left for
+    the Manager to answer."""
+    done = []
+    for d in list(snap.decisions):
+        meta = d.get("meta") or {}
+        if meta.get("approval_state") or meta.get("decider") != "operator" or d["status"] != "open":
+            continue
+        answer = default_answer(run, d)
+        if answer is None:
+            continue
+        due = decision_due(run, d)
+        past = due is not None and datetime.datetime.now(datetime.timezone.utc) >= due
+        if not (decision_options(d) or meta.get("due_at")):
+            if past and not meta.get("legacy_default_warned"):
+                run.emit("warn", d["id"], None, None,
+                         f'decision #{d["id"]} "{d["title"]}" has a free-text default ({one_line_text(meta.get("default"))[:80]!r}) from before the card fields '
+                         "and its deadline has passed. run.py does not apply it: answer it in this session (tg edit --notes, then tg done, as before)")
+                with contextlib.suppress(Refused):
+                    run.edit_meta(d["id"], legacy_default_warned=True)
+            continue
+        if isinstance(answer, str):
+            run.emit("warn", d["id"], None, None, f"decision #{d['id']}: {answer}; the default is not applied")
+            continue
+        if not past:
+            continue
+        try:
+            code, payload = decide_core(run, d["id"], types.SimpleNamespace(
+                choice=None, custom=None, note=None, via="default", by="run.py", default=True, override=False, replanned=False))
+        except Refused as exc:  # a lock timeout or a failing tg: this decision waits for the next drain, the others go on
+            run.emit("warn", d["id"], None, None, f"decision #{d['id']}: the default could not be applied: {first_line(str(exc))}")
+            continue
+        if code == 0:
+            run.edit_meta(d["id"], decided_seen=payload["row"])  # this drain prints it: the pick-up does not print it again
+            snap.decisions.remove(d)
+            label = answer[1] if answer[1] != answer[0] else ""
+            run.emit("decision-defaulted", d["id"], None, None,
+                     f'"{d["title"]}": nobody answered by {meta.get("due_at") or meta.get("decide_by") or d.get("due")}; '
+                     f'applied the default {answer[0]}' + (f' "{label}"' if label else ""))
+            done.append(d["id"])
+    return done
+
+
+def seen_of(node):
+    try:
+        return int((node.get("meta") or {}).get("decided_seen") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def repair_decision(run, did):
+    """T7: the winning row of an open decision has no state yet (step 6 failed after step 5). Take the lock, read again, and
+    finish step 6. True when it wrote something."""
+    node = decision_node(run, did)
+    with decision_lock(run, node):
+        node = decision_node(run, did, fresh=True)
+        winner, _, replanned = decided_in_rows(decision_rows(run, did))
+        return finish_winner(run, node, winner, replanned)
+
+
+def finish_winner(run, node, winner, replanned):
+    """T7: write step 6 of the winning row again when it is not written (a failed step 6 left the row). True when it wrote."""
+    if winner is None or answered_state(node, winner, replanned):
+        return False
+    if replanned is not None:
+        finish_replan(run, node, replanned["id"], parse_answer(replanned.get("body"))["plan"] or "")
+    else:
+        finish_answer(run, node, winner["id"], parse_answer(winner.get("body")), "run.py" if winner["status"] == DEFAULTED else "operator")
+    return True
+
+
+def pickup_decisions(run, snap, answered):
+    """The lines for answers that no drain printed yet (meta `decided_seen`), the repair of an answer whose state was not
+    written, the standing `needs re-plan` line, and the decisions closed with no answer."""
+    rows = [r for rs in snap.results.values() for r in rs if r["kind"] == DECISION_KIND]
+    if answered:  # a default written by this drain
+        rows = run.tg("result", "ls", "--kind", DECISION_KIND) or []
+    by_task = {}
+    for r in rows:
+        by_task.setdefault(r["task_id"], []).append(r)
+    structured_done = [t for t in snap.by_id.values() if t["type"] == "decision" and t["status"] == "done"
+                       and (t.get("meta") or {}).get("options") and "decided_seen" not in (t.get("meta") or {})
+                       and not (t.get("meta") or {}).get("approval_state") and t["id"] not in by_task]
+    if not by_task and not structured_done:
+        return
+    nodes = {d["id"]: d for d in run.tg("ls", "--type", "decision", "--status", "open", "in_progress", "done") or []}
+    for did in sorted(by_task):
+        node = nodes.get(did)
+        if node is None:
+            continue
+        winner, overrides, replanned = decided_in_rows(sorted(by_task[did], key=lambda r: r["id"]))
+        if winner is None:
+            continue
+        if not answered_state(node, winner, replanned):
+            with contextlib.suppress(Refused):
+                if repair_decision(run, did):
+                    node = decision_node(run, did)
+                    run.emit("decision-repaired", did, None, None, f'"{node["title"]}": finished the state of answer #{winner["id"]}')
+        seen, printed = seen_of(node), []
+        view = winner_view(winner)
+        replan_now = needs_replan(node, winner, replanned)
+        if winner["id"] > seen:
+            how = "default" if winner["status"] == DEFAULTED else f"operator via {view['via']}"
+            if view["choice"] == CUSTOM:
+                text = "".join(f"\n{INDENT}{line}" for line in (view["custom"] or "").splitlines())
+                run.emit("decided", did, None, None, f"custom ({how}) — needs re-plan{text}",
+                         f"re-plan, then run decide {did} --replanned --note-file <plan>")
+            else:
+                run.emit("decided", did, None, None, f'{view["choice"]}' + (f' "{view["label"]}"' if view["label"] and view["label"] != view["choice"] else "")
+                         + f" ({how})")
+            printed.append(winner["id"])
+        for r in overrides:
+            if r["id"] > seen:
+                o = winner_view(r)
+                says = f"custom: {one_line_text(o['custom'] or '')[:120]}" if o["choice"] == CUSTOM else o["choice"]
+                was = "default" if winner["status"] == DEFAULTED else f"operator via {view['via']}"
+                run.emit("decision-override", did, None, None, f"winner {view['choice']} ({was}), owner now says {says}",
+                         f"re-plan what the new answer changes; the first answer {view['choice']} still stands for the rules")
+                printed.append(r["id"])
+        if replanned is not None and replanned["id"] > seen:
+            run.emit("decision-replanned", did, None, None, f'"{node["title"]}": the plan after the custom answer is filed')
+            printed.append(replanned["id"])
+        if printed:
+            run.edit_meta(did, decided_seen=max(printed))
+        elif replan_now and node["status"] != "done":
+            run.emit("decision", did, None, None,
+                     f'needs re-plan since {run.zone_time((node.get("meta") or {}).get("decided_at")) or "an unknown time"}; '
+                     f'blocks {ids_text(open_blocks(node, snap))}',
+                     f"re-plan, then run decide {did} --replanned --note-file <plan>")
+    for node in structured_done:
+        run.edit_meta(node["id"], decided_seen=0)
+        run.emit("decision-closed-unanswered", node["id"], None, None, f'"{node["title"]}" was closed with no answer row')
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="run.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -11407,7 +12364,7 @@ def build_parser():
     parser.add_argument("--tg", help="path to tg.py (default: $TASKGRAPH_TG, else scripts/tg-path.sh)")
     parser.add_argument("--run-dir", help="default: <root>/.agentic-team")
     parser.add_argument("--json", action="store_true", help="print events as one JSON array")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,repoint,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,triage}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,repoint,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,triage,session,decide}")
 
     p = sub.add_parser("launch", help="start a worker for a task")
     p.add_argument("id", type=int, help="the task id")
@@ -11498,6 +12455,29 @@ def build_parser():
                    help="with --workflow: create this optional stage (it is left out otherwise)")
     p.add_argument("--skip", nargs="+", action="extend", default=[], metavar="STAGE",
                    help="with --workflow: leave this optional stage out, and say so in the record")
+    p.add_argument("--option", action="append", metavar="KEY=LABEL",
+                   help="an operator decision: one choice the owner can take (2 to 6; repeat the flag)")
+    p.add_argument("--detail", action="append", metavar="KEY=TEXT", help="an operator decision: a line of detail under the option KEY")
+    p.add_argument("--recommend", metavar="KEY", help="an operator decision: the recommended option")
+    p.add_argument("--default", metavar="KEY", help="an operator decision: the option that applies at the deadline, or hold")
+    p.add_argument("--long-term", metavar="TEXT", help='an operator decision: "<option>, because <reason>", the long-term-right line')
+    p.add_argument("--due-at", metavar="TIME", help="an operator decision: the deadline, an ISO time (no zone: the project's zone)")
+    p.add_argument("--context-file", metavar="FILE", help="an operator decision: the context shown under the card (a Markdown subset)")
+
+    p = sub.add_parser("session", help="the session provider that Taskgraph calls: a JSON request on stdin, a JSON reply on stdout")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="accepted; the reply is always JSON")
+
+    p = sub.add_parser("decide", help="record the answer to an operator decision; the one path of the page, the Manager and the default")
+    p.add_argument("id", type=int, help="the decision id")
+    p.add_argument("--choice", metavar="KEY", help="the option the owner took")
+    p.add_argument("--note-file", metavar="FILE", help="with --choice: a note; with --replanned: the plan")
+    p.add_argument("--custom-file", metavar="FILE", help="the owner's own answer; it excludes --choice and --note-file")
+    p.add_argument("--by", metavar="LOGIN", help="who answers; the page passes the login, checked against ~/.taskgraph/serve.toml; never stored")
+    p.add_argument("--via", choices=VIAS, default="cli", help="where the answer came from (default cli)")
+    p.add_argument("--default", action="store_true", help="apply the decision's default; its deadline must have passed (record does it)")
+    p.add_argument("--override", action="store_true", help="send an answer after another answer won: filed as an OVERRIDE row, nothing else changes")
+    p.add_argument("--replanned", action="store_true", help="the Manager's re-plan after a custom answer (--note-file: the plan); Manager session only")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print the JSON of the result")
 
     p = sub.add_parser("stop", help="stop a worker for a pause")
     p.add_argument("id", type=int, help="the task id")
@@ -11647,7 +12627,8 @@ def build_parser():
 COMMANDS = {"launch": cmd_launch, "adopt": cmd_adopt, "verify": cmd_verify, "record": cmd_record, "close": cmd_close,
             "round": cmd_round, "revise": cmd_revise,
             "merged": cmd_merged, "add": cmd_add, "repoint": cmd_repoint, "stop": cmd_stop, "abandon": cmd_abandon, "cleanup": cmd_cleanup, "status": cmd_status,
-            "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox}
+            "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox,
+            "session": cmd_session, "decide": cmd_decide}
 
 
 ADDR_COMMANDS = ("record", "launch", "round", "revise", "notify-to")  # the only commands that note the Manager's socket: the Manager runs them, and
@@ -11663,6 +12644,7 @@ def main(argv=None):
     run = None
     try:
         run = Run(args)
+        register_provider(run)
         if args.command in ADDR_COMMANDS and not getattr(args, "dry_run", False):  # a dry run writes nothing
             refresh_manager_addr(run)
         if args.command in ("record", "notify-to") and not getattr(args, "dry_run", False):
@@ -11681,6 +12663,8 @@ def main(argv=None):
         print(f"run.py: {exc}", file=sys.stderr)
         sys.exit(exc.code)
     run.flush()
+    if run.exit_code:
+        sys.exit(run.exit_code)
     if run.host_failed:
         sys.exit(1)
 

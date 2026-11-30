@@ -5,6 +5,7 @@ import html
 import json
 import os
 import re
+import secrets
 import sqlite3
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ import tempfile
 import urllib.request
 import webbrowser
 from datetime import date, datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 
@@ -768,6 +769,9 @@ def cmd_show(store, conn, args):
 def set_status(store, conn, args, status):
     tasks = load(conn)
     task = get(tasks, args.id)
+    if_open = getattr(args, "if_open", False)  # `start --if-open`: only an open task changes
+    if if_open and task["status"] != "open":
+        return left_as_is(args, task)
     if is_summary(task):
         raise Fail(f"status of #{task['id']} is derived from its children")
     if task["type"] == "milestone":
@@ -791,6 +795,8 @@ def set_status(store, conn, args, status):
     with store.write(conn):
         if strict and open_gates(get(load(conn), args.id)):  # a gate set while this write waited for the lock
             raise Fail(f"#{args.id} has open gates: {waiting(get(load(conn), args.id)).removeprefix('waiting: ')}")
+        if if_open and get(load(conn), args.id)["status"] != "open":  # closed while this write waited for the lock
+            return left_as_is(args, get(load(conn), args.id))
         if status == "in_progress":
             store.claim(conn, args.id)
         else:
@@ -808,6 +814,11 @@ def set_status(store, conn, args, status):
     if warnings:
         data = dict(data, warnings=warnings)
     emit(args, data, f"#{args.id} {status}" + (f" (claimed by {holder})" if holder else ""))
+
+
+def left_as_is(args, task):
+    """`start --if-open` on a task that is not open: nothing is written, and the status stays what it is."""
+    emit(args, dict(task, if_open="skipped"), f"#{task['id']} is {task['status']}; --if-open left it as it is")
 
 
 def feeds_nothing(tasks, scope):
@@ -2028,38 +2039,122 @@ def cmd_graph(store, conn, args):
     emit(args, {"path": str(out), "nodes": len(payload["nodes"]), "edges": len(payload["edges"])}, str(out))
 
 
-def make_handler(store, conn, args):
+WEB = Path(__file__).parent / "web"
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; "
+       "font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'")
+GRAPH_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
+             "connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'")  # the page is one file with inline script and style
+CSRF_META = re.compile(r'<meta name="tg-csrf" content="[^"]*"\s*/?>')
+ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json"}
+ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
+ANSWER_PATH = re.compile(r"/api/decisions/(\d+)/answer")
+LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+
+def make_handler(store, db, args):
+    from tgserve.api import Api
+
     identity = {"app": "taskgraph", "db": store.path()}
     everything = argparse.Namespace(**{**vars(args), "all_projects": True})
+    api = Api(db, load, result_rows, args.project, store.path(), secrets.token_urlsafe(32))
 
     class Handler(BaseHTTPRequestHandler):
-        def send(self, body, content_type):
-            raw = body.encode("utf-8")
-            self.send_response(200)
+        timeout = 15  # seconds a connection may sit idle: a client that stalls does not hold a thread for ever
+
+        def send(self, body, content_type, status=200, extra=()):
+            raw = body if isinstance(body, bytes) else body.encode("utf-8")
+            self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
+            if not any(name.lower() == "cache-control" for name, _ in extra):  # one Cache-Control: an extra one replaces this
+                self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for name, value in extra:
+                self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the browser left before the reply
 
-        def live_payload(self):
-            return dict(graph_payload(conn, everything), live=True, version=store.version(conn))
+        def send_json(self, payload, status=200):
+            self.send(json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8", status)
+
+        def allowed(self):
+            if self.client_address[0] not in LOOPBACK:
+                self.send_error(403)
+            elif self.headers.get("Host") not in (f"127.0.0.1:{self.server.server_address[1]}", f"localhost:{self.server.server_address[1]}"):
+                self.send_error(421)
+            else:
+                return True
+            return False
+
+        def graph_payload(self):
+            return db.call(lambda conn: dict(graph_payload(conn, everything), live=True, version=store.version(conn)))
+
+        def project_of(self, query):
+            return (query.get("project") or [args.project])[0]
 
         def do_GET(self):
-            path = urlsplit(self.path).path
+            if not self.allowed():
+                return
+            url = urlsplit(self.path)
+            path, query = url.path, parse_qs(url.query)
             if path == "/":
-                self.send(render_page(self.live_payload()), "text/html; charset=utf-8")
+                self.index()
+            elif path.startswith("/assets/"):
+                self.asset(path[len("/assets/"):])
+            elif path == "/graph":
+                self.send(render_page(self.graph_payload()), "text/html; charset=utf-8", extra=[("Content-Security-Policy", GRAPH_CSP), ("Referrer-Policy", "no-referrer")])
             elif path == "/version":
-                self.send(json.dumps(dict(identity, version=store.version(conn))), "application/json")
+                self.send_json(dict(identity, version=db.call(store.version)))
             elif path == "/data.json":
-                self.send(json.dumps(self.live_payload(), ensure_ascii=False), "application/json; charset=utf-8")
+                self.send_json(self.graph_payload())
+            elif path == "/api/decisions":
+                self.send_json(api.decisions(self.project_of(query), self.headers))
+            elif path == "/api/live":
+                task = (query.get("task") or [""])[0]
+                if task and not re.fullmatch(r"[0-9]+", task):  # str.isdigit() accepts "²" and int() then fails
+                    self.send_json({"error": "task must be a number"}, 400)
+                else:
+                    self.send_json(api.live(self.project_of(query), int(task) if task else None))
             else:
                 self.send_error(404)
+
+        def do_POST(self):
+            if not self.allowed():
+                return
+            m = ANSWER_PATH.fullmatch(urlsplit(self.path).path)
+            if not m:
+                self.send_error(404)
+            elif "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                self.send_json({"http_status": 411, "state": "refused", "message": "Chunked bodies are not accepted."}, 411)
+            else:
+                status, payload = api.answer(int(m[1]), self.headers, self.rfile.read)
+                self.send_json(payload, status)
+
+        def index(self):
+            try:
+                page = (WEB / "index.html").read_text(encoding="utf-8")
+            except OSError as e:
+                print(f"tg serve: the UI bundle cannot be read: {e}", file=sys.stderr)
+                return self.send("The UI bundle is missing. Reinstall the taskgraph plugin.", "text/plain; charset=utf-8", 503)
+            self.send(CSRF_META.sub(f'<meta name="tg-csrf" content="{api.csrf}">', page, count=1), "text/html; charset=utf-8", extra=[("Content-Security-Policy", CSP), ("Referrer-Policy", "no-referrer")])
+
+        def asset(self, name):
+            file = WEB / "assets" / name
+            if not ASSET_NAME.fullmatch(name) or name.startswith(".") or ".." in name or not file.is_file():
+                return self.send_error(404)
+            self.send(file.read_bytes(), ASSET_TYPES.get(file.suffix, "application/octet-stream"), extra=[("Cache-Control", "public, max-age=31536000, immutable")])
 
         def log_message(self, *a):
             pass
 
     return Handler
+
+
+class ThreadedServer(ThreadingHTTPServer):
+    daemon_threads = True
 
 
 def probe(url):
@@ -2071,12 +2166,17 @@ def probe(url):
 
 
 def cmd_serve(store, conn, args):
+    from tgserve.api import StoreThread, python_ok, python_version
+
+    if not python_ok():
+        print("warning: tg serve runs on Python %d.%d: the Live and Plan views work, but answering decisions needs Python 3.11 or later, "
+              "so every card is read-only" % python_version(), file=sys.stderr)
     base = f"http://127.0.0.1:{args.port}/"
-    url = base if args.all_projects else f"{base}?project={quote(args.project, safe='')}"
     try:
-        server = HTTPServer(("127.0.0.1", args.port), make_handler(store, conn, args))
+        server = ThreadedServer(("127.0.0.1", args.port), make_handler(store, StoreThread(store), args))
     except OSError:
         other = probe(base)
+        url = base if args.all_projects else f"{base}?project={quote(args.project, safe='')}"
         if other.get("app") != "taskgraph":
             raise Fail(f"port {args.port} in use")
         if other.get("db") != store.path():
@@ -2085,6 +2185,8 @@ def cmd_serve(store, conn, args):
             webbrowser.open(url)
         emit(args, {"url": url, "already_running": True}, f"already running at {url}")
         return
+    base = f"http://127.0.0.1:{server.server_address[1]}/"
+    url = base if args.all_projects else f"{base}?project={quote(args.project, safe='')}"
     emit(args, {"url": url}, url)
     sys.stdout.flush()
     if not args.no_open:
@@ -2260,6 +2362,8 @@ def build_parser():
         p.add_argument("id", type=int)
         if name == "rm":
             p.add_argument("--recursive", action="store_true")
+        if name == "start":
+            p.add_argument("--if-open", action="store_true", help="start the task only when its status is open (checked inside the write); a done or started task is left as it is")
         if name == "done":
             p.add_argument("--require-gates", action="store_true", help="refuse while the task has open gates (or set TASKGRAPH_GATES=refuse)")
 

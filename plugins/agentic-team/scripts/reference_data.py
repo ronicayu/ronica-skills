@@ -41,6 +41,22 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "`decider=manager` until the stage merges, then `operator`. `opened_at` is when it opened; the answer writes `approval_outcome` (`approved`, "
       "`defaulted` when `record` or `--default` applied it, or `held` when it had no deadline and the owner answered), `approved_by` and `answered_at`; "
       "`workflows --stats` reads them.")),
+    (("options", "recommended", "long_term", "context", "asked_by"), "`add --type decision`",
+     ("The card of an operator decision (`decider=operator`): `options` (2 to 6 of `{\"key\", \"label\", \"detail\"}`), `recommended` "
+      "(an option key), `long_term` (`<key>, because <reason>`), `context` (text for the card) and `asked_by` "
+      "(`{\"session\": \"manager\"}`, with `ask` when meta `ask` names a worker's ask). `run.py add` requires the first "
+      "three, `default` and a deadline (`due_at`, with `decide_by` its date) for an operator decision; `default` is an option key or "
+      "`hold`.")),
+    (("decided_choice", "decided_by", "decided_at", "decided_row", "decided_delivery", "decided_seen", "needs_replan", "replanned_row",
+      "replanned_at", "legacy_default_warned"),
+     "`decide`, `record`",
+     ("What the answer wrote: the option key (`custom` for the owner's own words), who gave it (`operator`, or `run.py` for the "
+      "default), when, and the id of the winning `decision` row. `decided_delivery` is how the doorbell went (`socket`, `queued`, "
+      "`failed`, `none`). `decided_seen` is the newest row id that a `record` printed; "
+      "`0` marks a decision closed with no answer that `record` reported. `needs_replan` is `true` while a custom answer waits "
+      "for the Manager's `decide --replanned`, which sets `replanned_row` and `replanned_at` and removes it. "
+      "`legacy_default_warned` marks a decision from before the card fields whose free-text default `record` warned about, once. "
+      "No login or address is ever written.")),
     (("verify_mode",), "plan",
      ("`session` (the default) or `ci:<name>`. `ci:<name>`: the CI run on the pushed head is the verifier. GitHub: "
       "`<name>` is a workflow file name or workflow name. GitLab: `pipeline` for the whole pipeline, or a job name.")),
@@ -213,6 +229,9 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
       "approval_for", "approval_stage", "approval_level", "approval_state", "on_timeout", "due_at", "decide_by", "default",
       "opened_at", "approval_outcome", "approved_by", "answered_at", "stage_state", "skipped_why", "replaced_from", "replaced_by"),
      "Another machine must see the workflow and where each stage and approval stands; none of them is local."),
+    (("options", "recommended", "long_term", "context", "asked_by", "decided_choice", "decided_by", "decided_at", "decided_row",
+      "decided_delivery", "decided_seen", "needs_replan", "replanned_row", "replanned_at", "legacy_default_warned"),
+     "The card and the answer of a decision: another machine, and the Taskgraph page, must see them."),
 ]
 
 # (kind, status, written by, meaning)
@@ -265,6 +284,11 @@ RESULT_KINDS: list[tuple[str, str, str, str]] = [
      ("The start of a revision: `Revision:`, `From: verify #<row>`, `Head:` (the head the verifier judged), "
       "`Verifier:`, `Worker:`. The rows of the attempt after it are the revision's: a revision adds a second task row "
       "and a second verify row to the attempt.")),
+    ("`decision`", "`DECIDED`, `DEFAULTED`, `OVERRIDE`, `REPLANNED`", "`run.py decide` (`--by operator`; `run.py` for the default; `manager` for the re-plan)",
+     ("The answer of an operator decision. `Choice:` (an option key, or `custom`), `Label:`, `Via:` (`page`, `manager`, `cli`, `default`) "
+      "and `At:`, then the text in an indented `Note:`, `Custom:` or `Plan:` block, so no line of the text can start a field. The lowest "
+      "row id of status `DECIDED` or `DEFAULTED` is the answer; `OVERRIDE` is a later answer that changes nothing else; `REPLANNED` is "
+      "the Manager's plan after a custom answer. No login is written.")),
     ("`ack`", "`SEEN`", "The worker",
      ("`Re: #<message id>`, `Action:` (one line); the ack of a `finding` steer adds one `F<n>: <action>` line per "
       "finding. The only proof that a message was delivered.")),
@@ -300,7 +324,20 @@ COMMAND_DOCS: dict[str, str] = {
      "session cap. Prints `revised`, and `verifier-leftovers` when it stashed the verifier's changes."),
     "record": ("Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, "
      "verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, "
-     "the CI runs, and merges."),
+     "the CI runs, and merges. For decisions it applies the deadline default of each open operator decision whose `default` "
+     "is not `hold`, finishes an answer whose state was not written, and prints each answer once (`decided`, `decision-override`, "
+     "`decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`."),
+    "session": ("The session provider that Taskgraph calls (see [Decisions and the session view](operations.md#decisions-and-the-session-view)): "
+     "reads a JSON request on stdin, `{\"version\": 1, \"tasks\": [<ids>], \"tail\": 40, \"max_chars\": 600}`, and prints one JSON reply "
+     "with each task's sessions: status, `waiting_for`, model, profile, times, and the redacted tail of the local transcript. "
+     "It leaves out the Manager's own session and writes nothing. Exit 2 for a request it refuses."),
+    "decide": ("Records the answer to an operator decision: the page, the Manager and the deadline default all use it. Takes "
+     "`locks/decision-<id>.lock`, reads the decision again, adds the `decision` row (the lowest id wins), writes the meta and "
+     "notes, runs `tg done`, and only then rings the Manager's socket. Exit 0 `recorded`, 2 `refused`, 3 `already_decided`, 4 `closed`, "
+     "5 `defaulted` (with `--json`, the object `{\"state\", \"needs_replan\", \"delivery\", \"row\", \"winner\", \"message\"}`). `--custom-file` is "
+     "the owner's own answer: the decision then waits as `needs re-plan` until the Manager's `--replanned`. `--override` files a "
+     "later answer as an `OVERRIDE` row and changes nothing else. See [Decisions and the session "
+     "view](operations.md#decisions-and-the-session-view)."),
     "close": ("Records the verdict and tokens, stops the task's live worker and verifier sessions, and merges, pushes and "
      "opens a request, or lists the branch as ready to merge. A passing verdict sets `phase=awaiting_merge`, and the "
      "task stays in progress until its change is merged; a verdict that does not pass sets `phase=verdict_failed`. "
@@ -337,7 +374,9 @@ COMMAND_DOCS: dict[str, str] = {
     "add": ("Creates a task and settles its dependencies in the same call. It passes `--notes`, `--meta`, `--type`, "
      "`--parent`, `--start`, `--due`, `--promised` and `--priority` to `tg add`, and needs exactly one way of "
      "settling dependencies: `--depends <ids>` and/or `--blocks <ids>`, or `--independent \"<reason>\"` (recorded as "
-     "meta `independent`). Without one it refuses (exit 2). It lists the open and in-progress tasks that may be "
+     "meta `independent`). Without one it refuses (exit 2). An operator decision (`--type decision --meta decider=operator`) also needs "
+     "its card: 2 to 6 `--option KEY=LABEL`, `--recommend`, `--default` (an option key or `hold`), `--long-term` and `--due-at` "
+     "(see [Decisions](operations.md#decisions-and-the-session-view)). It lists the open and in-progress tasks that may be "
      "related, at most 10, strongest first, as `candidate` lines: `SCOPE overlap` (the write paths of `--meta scope=` "
      "against each task's; a directory covers the paths under it; write the paths a task must not change after `;` or "
      "`；`, or after `不改`, `不要改`, `do not`, `never` or `not:`, and they are not compared; a shared file or a shared "

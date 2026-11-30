@@ -1,0 +1,31 @@
+import { fileURLToPath, URL } from "node:url";
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vitest/config";
+
+const api = "http://127.0.0.1:7777";
+
+export default defineConfig({
+  base: "./",
+  plugins: [react(), tailwindcss()],
+  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  build: {
+    outDir: "../scripts/web",
+    emptyOutDir: true,
+    sourcemap: false,
+    target: "es2022",
+    assetsInlineLimit: 0,
+    cssCodeSplit: false,
+    modulePreload: { polyfill: false },
+    reportCompressedSize: false,
+  },
+  // tg serve answers only a Host of 127.0.0.1:<port> or localhost:<port>, so the proxy sends the target's Host (changeOrigin).
+  // Dev: run `tg serve --port 7777`, then `pnpm dev`; the page's own index.html has no CSRF token, so answers stay off there.
+  server: { proxy: Object.fromEntries(["/api", "/graph", "/data.json", "/version"].map((path) => [path, { target: api, changeOrigin: true }])) },
+  test: {
+    environment: "jsdom",
+    setupFiles: ["./tests/setup.ts"],
+    include: ["tests/**/*.test.{ts,tsx}"],
+    css: false,
+  },
+});

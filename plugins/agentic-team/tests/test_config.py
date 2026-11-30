@@ -628,7 +628,21 @@ class ConfigTest(unittest.TestCase):
         with open(new, "w") as fh:
             fh.write("print('usage: tg result add [-h] [--summary SUMMARY]')\n")
         with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": new}):
-            self.assertEqual(self.run_cli("check")[:2], (0, "ok\n"))
+            code, out, err = self.run_cli("check")
+        self.assertEqual(code, 2)  # 1.23.0 to 1.24.x: no `tg start --if-open`, and no tgserve folder
+        self.assertIn("`tg start` has no --if-open", out)
+        self.assertIn("is older than 1.25.0: `tg serve` has no Live and Decisions views", out)
+        current = os.path.join(self.root, "tg-current.py")
+        with open(current, "w") as fh:
+            fh.write("print('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
+        with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": current}):
+            code, out, err = self.run_cli("check")
+            self.assertEqual(code, 2)
+            self.assertNotIn("--if-open", out)
+            self.assertIn("no Live and Decisions views", out)  # the folder is still missing
+            os.makedirs(os.path.join(self.root, "tgserve"))
+            open(os.path.join(self.root, "tgserve", "api.py"), "w").close()
+            self.assertEqual(self.run_cli("check"), (0, "ok\n", ""))
 
     def test_check_warns_when_revise_is_kept_local_and_says_it_must_stay_remote(self):
         self.write(MINIMAL)

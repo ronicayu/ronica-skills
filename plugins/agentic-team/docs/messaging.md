@@ -25,6 +25,13 @@ instructions. The brief and the worker agent say that this line means one thing,
 that the worker acts only on the rows that command prints. In a live check a session refused to run a script
 because a peer message asked it to, so the command comes from the brief, not from the message.
 
+**The decision doorbell** goes the other way, from `run.py decide` to the Manager, and is fixed in the same way:
+`agentic-team: decision #<id> has answer #<row>. Run: <run> record`. It is posted once, to the socket in `manager.addr`, after the answer row
+exists and the decision's lock is released. It carries no instruction beyond the fixed `Run:` command, and it is never retried: when no address is
+recorded or the post fails, the row stands and the next `run.py record` prints `decided #<id>` (and `wait` wakes on the decision's status change). A
+Manager in `bypassPermissions` holds it for approval, as it does a worker's. An answer that the Manager files itself (`--via manager`) and the
+deadline default ring nothing. See [Decisions](operations.md#decisions-and-the-session-view).
+
 **Ask first (#130).** Before a worker reports `ISSUES` or `BLOCKED` for a question that one Manager answer can
 settle, it asks: a file outside SCOPE is needed, the brief's premise is false, fix it in this task or not, may a
 failure be ignored, ACCEPTANCE has two readings, or the root cause is in another module (work around it now with a

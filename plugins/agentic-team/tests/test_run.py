@@ -355,6 +355,9 @@ def both_hosts(test):
     return wrapper
 
 
+CARD = ('--option A="<label>" --option B="<label>" --recommend <key> --default <key|hold> '
+        '--long-term "<key>, because <reason>" --due-at <time>')  # the fields that `add` asks of an operator decision, as a hint shows them
+OPERATOR_DECISION = ["--option", "A=Keep it", "--option", "B=Drop it", "--recommend", "A", "--long-term", "A, because it is simpler."]
 POLL_SCALE = 0.02  # the share of each pause between polls that the tests keep
 
 
@@ -5846,7 +5849,7 @@ class RunTest(Base):
                 if attempt == 2:
                     self.assertEqual(hint[issues], "fix round: run.py launch 1")
                     self.assertEqual(hint[blocked], 'answer it and run.py launch 2, or run.py add "<question>" --type decision '
-                                                    "--meta decider=operator --blocks 2")
+                                                    f"--meta decider=operator {CARD} --blocks 2")
                     self.assertEqual(hint[answered], f"decision #{gate} answered; run.py launch 3")
                     self.assertTrue(hint[filed].endswith(" Then run.py launch 4."), hint[filed])
                     self.assertEqual(hint[failed], "fix round: run.py launch 5")
@@ -5858,7 +5861,7 @@ class RunTest(Base):
                 self.assertEqual(hint[issues], f"run.py abandon 1 <died|tool-error|stuck|failed|scope-wrong|superseded|operator> --why \"<one line>\" {cap}run.py launch 1 --attempt 4 to override")
                 self.assertEqual(hint[blocked], f"run.py abandon 2 <died|tool-error|stuck|failed|scope-wrong|superseded|operator> --why \"<one line>\" {cap}answer it and run.py launch 2 --attempt 4 "
                                                 'to override, or run.py add "<question>" --type decision '
-                                                "--meta decider=operator --blocks 2")
+                                                f"--meta decider=operator {CARD} --blocks 2")
                 self.assertEqual(hint[answered], f"decision #{gate} answered; run.py abandon 3 <died|tool-error|stuck|failed|scope-wrong|superseded|operator> --why \"<one line>\" {cap}"
                                                  "run.py launch 3 --attempt 4 to override")
                 self.assertTrue(hint[filed].endswith(f" Then run.py abandon 4 stuck --why \"<one line>\" {cap}run.py launch 4 --attempt 4 "
@@ -15287,8 +15290,8 @@ class AddTest(Base):
         err = self.refused("add", "Which way?", "--type", "decision", "--meta", "decider=operator")
         self.assertIn("a decision needs --blocks", err)
         self.assertIn("a decision needs --blocks", self.refused("add", "Which way?", "--type", "decision", "--independent", "x"))
-        new, events = self.added("Which way?", "--type", "decision", "--meta", "decider=operator", "--blocks", str(waiting),
-                                 "--meta", "scope=src/x.py")
+        new, events = self.added("Which way?", "--type", "decision", "--meta", "decider=operator", *OPERATOR_DECISION,
+                                 "--default", "A", "--due", "2026-12-01", "--blocks", str(waiting), "--meta", "scope=src/x.py")
         self.assertEqual(self.named(events, "candidate"), [])
         self.assertEqual(self.tg("show", str(new))["type"], "decision")
         self.assertEqual(self.deps(waiting), [new])
@@ -15415,7 +15418,7 @@ class AddTest(Base):
         import run as runner
         task = {"id": 7, "blocks": []}
         self.assertEqual(runner.decision_text("Q", task),
-                         'run.py add "Q" --type decision --meta decider=operator --blocks 7')
+                         f'run.py add "Q" --type decision --meta decider=operator {CARD} --blocks 7')
         self.assertTrue(runner.decision_text("Q", {"id": 7, "blocks": [{"id": 8, "derived_status": "open"}]}).endswith("--blocks 8"))
 
 
@@ -15729,20 +15732,20 @@ class NotifyTest(Base):
 
     def decision(self, title="Keep the old API?", *extra):
         blocked = self.add_task("Waits for the answer")
-        return blocked, self.events("add", title, "--type", "decision", "--meta", "decider=operator", *extra,
-                                    "--blocks", str(blocked))
+        return blocked, self.events("add", title, "--type", "decision", "--meta", "decider=operator", *OPERATOR_DECISION,
+                                    *(extra or ("--default", "hold")), "--blocks", str(blocked))
 
     def test_a_decision_for_the_operator_queues_a_notice_with_its_default_and_deadline(self):
-        blocked, events = self.decision("Keep the old API?", "default=keep it", "--due", "2026-12-01")
+        blocked, events = self.decision("Keep the old API?", "--default", "A", "--due", "2026-12-01")
         did = self.one(events, "added")["task"]
         (item,) = self.queue()
         self.assertEqual((item["task"], item["detail"]), (did, f"[decision] Decision #{did} needs you: Keep the old API?"))
-        self.assertEqual(item["next"], f"answer it; #{blocked} wait for it; default if no answer: keep it; answer by: 2026-12-01")
+        self.assertEqual(item["next"], f"answer it; #{blocked} wait for it; default if no answer: Keep it; answer by: 2026-12-01")
 
-    def test_a_decision_without_default_or_due_says_so_and_other_deciders_queue_nothing(self):
+    def test_a_held_decision_with_no_deadline_says_so_and_other_deciders_queue_nothing(self):
         self.decision()
         (item,) = self.queue()
-        self.assertTrue(item["next"].endswith("default if no answer: none set; answer by: no deadline"), item["next"])
+        self.assertTrue(item["next"].endswith("default if no answer: hold; answer by: no deadline"), item["next"])
         self.events("notify-queue", "--clear")
         blocked = self.add_task("Other")
         self.ok("add", "A question", "--type", "decision", "--meta", "decider=manager", "--blocks", str(blocked))

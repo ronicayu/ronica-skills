@@ -1,8 +1,7 @@
 # Spec: live session view and decisions inbox
 
 Status: accepted by the owner, 2026-11-30, with every recommendation in section 13 (React UI and custom answers added after
-her first review). Target: taskgraph 1.25.0 and agentic-team 0.35.0 (phase 1), then taskgraph 1.26.0 and agentic-team
-0.36.0 (phase 2).
+her first review). Target: both phases ship together, in taskgraph 1.25.0 and agentic-team 0.35.0.
 Input: the owner's request of 2026-11-30. Mockup of the decisions page: shared separately with this spec (not in git).
 
 ## 1. Summary
@@ -183,6 +182,8 @@ The provider prints one JSON object and exits 0:
 | `transcript` | `local` (a tail is given), `none` (no file on this machine: cloud or another machine), `unreadable` |
 | `tail[].kind` | `text` (assistant text), `tool` (one tool call, one line), `result` (a tool result, cut), `user` (a prompt or doorbell), `system` (a compaction or an error notice) |
 | `tail[].cut` | Characters left out of the result |
+| `ask`, `decision` | Only for `waiting_answer`: the id of the open ask row, and the decision whose meta `ask` names it (or null). The badge links to the decision |
+| `manager` | Top level, next to `tasks`: `{"online": true, "last_drain": null, "workers": 3}`. `online` says whether the Manager's inbox socket accepts a connection; `workers` counts the listed sessions that have not ended; `last_drain` is null (nothing records a drain time yet). Taskgraph shows it in the top bar and keeps the last one for the Decisions view |
 
 Exit codes: 0 done; 2 refused (the message names why); any other code, a timeout (8 s) or invalid JSON shows
 `provider failed: <first line of stderr>` on the page. Taskgraph caches a reply for 3 s per project and task set,
@@ -199,11 +200,11 @@ so there is no separate note, and an empty file is refused. The rules for the te
 
 | Exit | JSON `state` | Meaning |
 |---|---|---|
-| 0 | `recorded` | The row is written. For an option, the decision is done. For a custom answer, `needs_replan` is true and the decision stays open. `delivery` is `socket`, `queued` (no live Manager) or `failed` (the row stands; the next `record` picks it up) |
-| 3 | `already_decided` | Another answer won. `winner` has `choice`, `by`, `via`, `at`, `row` |
+| 0 | `recorded` | The row is written. For an option, the decision is done. For a custom answer, `needs_replan` is true and the decision stays open. `delivery` is `socket`, `queued` (no live Manager) or `failed` (the row stands; the next `record` picks it up); `none` for an answer by the Manager (`--via manager`) or the default, which ring no doorbell |
+| 3 | `already_decided` | Another answer won. `winner` has `choice`, `label`, `custom`, `via`, `at`, `row` (no login: section 7.2) |
 | 4 | `closed` | The decision is done with no answer row, or it is gone |
 | 5 | `defaulted` | The deadline default was applied before this answer. `winner` as for 3 |
-| 2 | `refused` | Bad input: unknown choice, empty or too long custom text, not an operator decision, the identity is not allowed |
+| 2 | `refused` | Bad input: unknown choice, empty or too long custom text, not an operator decision, or the identity is not allowed (then `"reason": "identity"`, which Taskgraph answers with 403) |
 
 Taskgraph writes the note or the custom text to a 0600 temp file, passes it, and removes it. It never puts either
 in argv.
@@ -309,7 +310,8 @@ Taskgraph documents these optional meta keys of a `decision` node, as a generic 
 | `evidence` | list of `{"label": "…", "ref": "path or URL"}` | links in the context |
 | `decider` | today's key | which identity may answer |
 
-`blocks_open` is computed by Taskgraph: the open tasks that wait on the decision, directly or through their
+`run.py add` writes `asked_by` as `{"session": "manager"}`, with `ask` when the decision's meta `ask` names a
+worker's ask; Taskgraph adds `at` (the decision's creation time). `blocks_open` is computed by Taskgraph: the open tasks that wait on the decision, directly or through their
 dependents. A decision with no `options` shows its notes and only the "Other answer…" field; its handler gets
 `--custom-file`.
 
@@ -363,7 +365,7 @@ sequenceDiagram
       D->>S: edit 57 --notes, meta decided_*, then done 57
     else a custom answer
       D->>S: result add 57 --kind decision --status DECIDED (Choice custom)
-      D->>S: meta decided_* and needs_replan, then start 57 (stays open)
+      D->>S: meta decided_* and needs_replan, then start 57 --if-open (stays open)
     end
     D->>D: release lock
     alt Manager socket accepts
@@ -393,19 +395,28 @@ sequenceDiagram
    `workflow.lock` too, in the order workflow then decision.
 2. Read the decision again from the store, not from the cache (`--fresh` on GitHub).
 3. Refuse with exit 2 when the decision is not `decider=operator` (or the `decider` that `--by` maps to), when the
-   choice is not an option key, or when the custom text breaks the rules below.
-4. Read the decision's rows of kind `decision`. When one exists, the lowest row id wins: answer exit 3 (or 5 when
-   its status is `DEFAULTED`). When none exists and the decision is done, answer exit 4.
+   choice is not an option key, or when the custom text breaks the rules below. Refuse `--replanned` with exit 2
+   unless the caller is the Manager session, `needs_replan` holds, the winner is a custom row and no `REPLANNED`
+   row exists (the row conditions are checked once step 4 has read the rows).
+4. Read the decision's rows of kind `decision`. When one exists, the lowest row id wins: finish an unfinished step 6
+   first ("Repair" below), then answer exit 3 (or 5 when its status is `DEFAULTED`). When none exists and the
+   decision is done, answer exit 4.
 5. Add the row: `result add <id> --kind decision --status DECIDED --by operator --summary "<choice>: <label>"`,
    with a body of `Choice:`, `Label:`, `Note:`, `Via:` (`page`, `manager`, `cli`), `At:`. A custom answer has
    `Choice: custom`, no `Label:` and no `Note:`, and a `Custom:` block; its summary is `custom: <first 120 characters>`.
 6. Write meta `decided_choice`, `decided_by` (`operator` or `run.py`), `decided_at`, `decided_row`; write the
    notes (the chosen label, the note, the old notes below a rule); for an approval decision, use `close_approval`
    with outcome `operator`. Then `tg done <id>`. For a custom answer: write the same meta plus `needs_replan = true`,
-   append the text to the notes, and run `tg start <id>` in place of `tg done`. The decision stays open.
+   append the text to the notes, and run `tg start --if-open <id>` in place of `tg done`. The decision stays open.
+   `--if-open` (new in `tg.py`) moves the node to `in_progress` inside Taskgraph's write only when it is `open`, and
+   leaves a node that is done or removed as it is. A plain `tg start` sets `in_progress` on a done task too, so a
+   bare `tg done` that lands between step 4 and step 6 would be undone and tasks that became ready would be blocked
+   again. The decision lock cannot prevent this: a bare `tg done` takes no decision lock.
 7. Release the locks.
 8. Ring the Manager: `mailbox.post_line(manager_socket(run), doorbell)` when `manager_socket` returns a path.
-   The doorbell carries no instruction beyond the fixed `Run:` command, as for the worker doorbell. A Manager in
+   The doorbell carries no instruction beyond the fixed `Run:` command, as for the worker doorbell. Then write meta
+   `decided_delivery` (`socket`, `queued`, `failed`, or `none` for the Manager and the default), which the page's
+   History shows; a failed write changes nothing else. An override writes none. A Manager in
    `bypassPermissions` holds the doorbell for approval, as it does a worker's (`messaging.md`); `wait` still wakes
    on the status change.
 9. Print the JSON of section 4.3.
@@ -415,9 +426,12 @@ notes: on a GitHub project a row becomes an issue comment and meta reaches the i
 from the identity match, not from stored data.
 
 **Fields that exist today.** `meta.ask` stays the link from a decision to a worker's ask; `asked_by.ask` repeats it
-for the card only. `run.py answer --decision` reads `decided_choice` and its label first, then the note, and pastes
-that as the answer, not the whole notes. A `default` that is not an option key (free text on a decision made before
-this change) renders as text, and the notice line prints the option's label when it is a key.
+for the card only. `run.py answer --decision` reads the winning row (the lowest row of kind `decision`): its
+`Choice:`, `Label:` and `Note:`, or its `Custom:` block, and pastes that as the answer, not the whole notes. It does
+not read meta `decided_choice`: `record` prints the `decided` line as soon as the row exists, and the meta is
+written only in step 6, which can still run or can have been cut short by a crash. A `default` that is not an option
+key (free text on a decision made before this change) renders as text, and the notice line prints the option's label
+when it is a key.
 
 **Custom answers.** The rules for the text:
 
@@ -442,19 +456,32 @@ The Manager re-plans: it edits, adds or drops tasks (a new operator decision whe
 then runs `run.py decide <id> --replanned --note-file <plan> --via manager`. That adds a `REPLANNED` row by
 `manager`, removes `needs_replan`, writes the plan summary to the notes, and runs `tg done`. Only a call from the
 Manager's own session is accepted: `$CLAUDE_CODE_SESSION_ID` must equal the `manager-session` file. A worker cannot
-release the tasks. The default never applies to a decision with a custom row, because a decision row exists.
+release the tasks. The call is accepted only while `needs_replan` holds, the winner is a custom row and no
+`REPLANNED` row exists (step 3). After an override of an option or default winner, the Manager re-plans by editing
+tasks; `--replanned` would be refused there. The default never applies to a decision with a custom row, because a
+decision row exists.
 
 `run.py answer --decision` pastes the custom text, then the plan of the `REPLANNED` row, so a waiting worker gets
 both.
 
-**Repair.** When step 6 fails after step 5, the row stands. The next `decide` on the decision and every `record`
-find an open decision with a winning row and finish step 6 (`decision-repaired #57` line). The page shows
-"Recorded" because the row exists.
+**Repair.** When step 6 fails or the process dies after step 5, the row stands. The next `decide` on the decision
+and every `record` take the decision lock, read again, and finish the step of the newest row
+(`decision-repaired #57` line):
 
-**Override.** A late answer (exit 3 or 5) is not lost: the page offers "Send as override". That calls
-`decide --override`, which adds a row with status `OVERRIDE` and changes nothing else. `record` prints
-`decision-override #57: winner A (default), owner now says B`, and the Manager re-plans. The first row stays the
-winner for every rule in this spec.
+| Newest row | Unfinished when | Repair |
+|---|---|---|
+| winner, option or default | meta `decided_row` is not the winner, or the node is not done | meta, notes, `tg done` |
+| winner, custom | meta `decided_row` is not the winner, `needs_replan` is missing, or the status is `open` (before `tg start`) | meta with `needs_replan`, notes, `tg start --if-open`; never `tg done` |
+| `REPLANNED` | `needs_replan` still holds, or the node is not done | remove `needs_replan`, `tg done` |
+
+An "open decision with a winning row" is not enough: a custom winner is open by design until it is re-planned, and a
+repair that ran `tg done` on it would release its tasks before the re-plan. The page shows "Recorded" because the
+row exists.
+
+**Override.** A late answer (exit 3 or 5) is not lost: the page offers "Send as override". That calls `decide
+--override`, which adds a row with status `OVERRIDE` and changes nothing else. `record` prints `decision-override
+#57: winner A (default), owner now says B`, and the Manager re-plans by editing tasks (for a custom winner, as part
+of its `--replanned` re-plan). The first row stays the winner for every rule in this spec.
 
 ### 7.3 Pick-up by a Manager
 
@@ -480,13 +507,17 @@ stateDiagram-v2
   [*] --> Open: add
   Pending --> Open: stage merged
   Open --> Decided: decide, row DECIDED, done
-  Open --> Repairing: decide, row added, done failed
-  Repairing --> Decided: record or decide repairs
+  Open --> Repairing: decide, row added, step 6 cut short
+  Repairing --> Decided: record or decide repairs (option)
+  Repairing --> Defaulted: record or decide repairs (default)
+  Repairing --> NeedsReplan: record or decide repairs (custom), start --if-open
   Open --> Defaulted: decide --default from record
   Open --> ClosedNoAnswer: bare tg done or tg rm
   Open --> NeedsReplan: decide --custom-file
   NeedsReplan --> NeedsReplan: record prints decided, or override
   NeedsReplan --> Replanned: Manager decide --replanned
+  NeedsReplan --> ReplanRepairing: row REPLANNED, done cut short
+  ReplanRepairing --> Replanned: record or decide repairs
   Replanned --> [*]
   Decided --> Delivered: doorbell posted
   Decided --> Seen: record prints decided
@@ -500,18 +531,24 @@ stateDiagram-v2
   ClosedNoAnswer --> [*]
 ```
 
-The lock is a phase of the caller, not a state of the decision. T4 to T11 and T17 to T21 run while the caller holds
-`locks/decision-<id>.lock`, and each reads the decision again inside the lock.
+The lock is a phase of the caller, not a state of the decision. T4 to T11, T15, T17 to T21 and T22 run while the
+caller holds `locks/decision-<id>.lock`, and each reads the decision again inside the lock. This includes
+`--override` (T15, T20): `run.py` takes the lock for it too, so it also finishes an unfinished step 6 first. T12 (a
+bare `tg done`) takes no decision lock, so T17 guards its `tg start` with `--if-open`. The checked model lets
+`--override` run with no lock, which allows more interleavings than the code does, so every rule it proves holds
+for the code too. The model and its results are in `model/decision/NOTES.md`.
 
 | # | From | Event | Guard | To | Side effects |
 |---|---|---|---|---|---|
 | T1 | — | `run.py add --type decision` | fields valid | Open | node created; `decision` notice queued |
 | T2 | — | `add` of a workflow approval | stage not merged | Pending | node with `approval_state=pending` |
 | T3 | Pending | `record` sees the stage merged | — | Open | `open_approval`; notice queued |
-| T4 | any | `decide` | choice invalid, or identity not allowed | (unchanged) | exit 2 |
+| T4 | any | `decide` | choice invalid, or identity not allowed; for `--replanned`: not the Manager session, or not (`needs_replan`, custom winner, no `REPLANNED` row) | (unchanged) | exit 2 |
 | T5 | Open | `decide` | no decision row | Decided | row DECIDED; meta and notes; `tg done`; dependents unblock |
-| T6 | Open | `decide`, then `tg done` fails | row written | Repairing | exit 0 `recorded`; `record` warns |
-| T7 | Repairing | `record` or `decide` | winning row, node open | Decided | meta, notes, `tg done`; `decision-repaired` line |
+| T6 | Open | `decide`, then step 6 fails or the process dies | row written | Repairing | exit 0 `recorded` (exit 1 when the process died); `record` warns |
+| T7 | Repairing | `record` or `decide` | option or default winner; `decided_row` is not the winner or node not done | Decided or Defaulted | meta, notes, `tg done`; `decision-repaired` line |
+| T7b | Repairing | `record` or `decide` | custom winner; `decided_row` is not the winner, `needs_replan` missing, or status `open` (before `tg start`) | NeedsReplan | meta with `needs_replan`, notes, `tg start --if-open`; no `tg done`; `decision-repaired` line |
+| T7c | ReplanRepairing | `record` or `decide` | `REPLANNED` row; `needs_replan` holds or node not done | Replanned | `needs_replan` removed; `tg done`; `decision-repaired` line |
 | T8 | Decided, Delivered, Seen, Overridden, NeedsReplan, Replanned | `decide` (not `--override`) | a DECIDED row wins | (unchanged) | exit 3 with the winner |
 | T9 | Defaulted, Seen, Overridden | `decide` (not `--override`) | a DEFAULTED row wins | (unchanged) | exit 5 with the winner |
 | T10 | ClosedNoAnswer | `decide` | node done or gone, no row | (unchanged) | exit 4 |
@@ -521,11 +558,12 @@ The lock is a phase of the caller, not a state of the decision. T4 to T11 and T1
 | T14 | Decided, Delivered, Defaulted | `record` | winning row > `decided_seen` | Seen | `decided` line; `decided_seen` written |
 | T15 | Decided, Defaulted, Seen | `decide --override` | identity answerable | Overridden | row OVERRIDE; doorbell |
 | T16 | Overridden | `record` | override row > `decided_seen` | Seen | `decision-override` line |
-| T17 | Open | `decide --custom-file` | no decision row, text valid | NeedsReplan | row DECIDED with `Choice: custom`; meta `needs_replan`; `tg start`; dependents stay blocked; doorbell |
+| T17 | Open | `decide --custom-file` | no decision row, text valid | NeedsReplan | row DECIDED with `Choice: custom`; meta `needs_replan`; `tg start --if-open` (a node closed meanwhile stays done); dependents stay blocked; doorbell |
 | T18 | NeedsReplan | `record` | winning row > `decided_seen` | NeedsReplan | `decided #N: custom … — needs re-plan`; `decided_seen` written |
 | T19 | NeedsReplan | `record` | `decided_seen` covers the row | NeedsReplan | `decision #N needs re-plan since …` (each drain) |
 | T20 | NeedsReplan | `decide --override` | identity answerable | NeedsReplan | row OVERRIDE; doorbell; the Manager's re-plan reads it too |
-| T21 | NeedsReplan | `decide --replanned` | caller is the Manager session; plan text not empty | Replanned | row REPLANNED by `manager`; `needs_replan` removed; `tg done`; dependents unblock; `decision-replanned` line |
+| T21 | NeedsReplan | `decide --replanned` | caller is the Manager session; `needs_replan` holds; the winner is custom; no `REPLANNED` row; plan text not empty | Replanned | row REPLANNED by `manager`; `needs_replan` removed; `tg done`; dependents unblock; `decision-replanned` line |
+| T22 | NeedsReplan | `decide --replanned`, then a step fails or the process dies | REPLANNED row written | ReplanRepairing | `record` warns; T7c finishes |
 
 ### 7.5 The cases
 
@@ -537,7 +575,9 @@ The lock is a phase of the caller, not a state of the decision. T4 to T11 and T1
 | Decision closed meanwhile | Exit 4 | "Closed without an answer (#57 is done). Nothing was recorded." |
 | Decision removed | Exit 4 | Same, "removed" |
 | Handler fails after the row | Exit 0, `recorded`; repair at the next `record` | "Recorded. Manager offline: picked up at next drain" |
-| Handler fails before the row | Exit 1 or timeout | "Not recorded. Try again." The choice stays selected |
+| Handler dies after the row | Exit 1 or timeout. `tg serve` reads the decision again and finds the row; repair at the next `record` or `decide` | The result state of the fresh read: the winner and its time, not "Not recorded" |
+| Handler fails before the row | Exit 1 or timeout. `tg serve` reads the decision again and finds no row | "Not recorded. Try again." The choice stays selected |
+| Custom answer while the decision is closed by hand | The row is added; `tg start --if-open` leaves the node done | "Recorded"; the decision shows as closed |
 | Doorbell fails | Exit 0, delivery `failed` | "Recorded. Manager offline: picked up at next drain" |
 | Page is stale | The server checks nothing extra; `decide` decides on fresh data | Same as above rows |
 | Custom answer, Manager online | Exit 0, `needs_replan`; doorbell | "Recorded · Tasks stay blocked until the Manager re-plans" |
@@ -548,10 +588,12 @@ The lock is a phase of the caller, not a state of the decision. T4 to T11 and T1
 
 ### 7.6 Invariants for the TLA+ model
 
-`model/Decision.tla` models one decision with these actors: two answerers (page, Manager), each able to answer with
-an option or custom text, `record` (default, repair, pick-up), the Manager's re-plan, an outside `tg done`, crashes between steps 5 and 6 and between 6 and 8, and a Manager that comes
-and goes. The model is checked with the statechart skill before phase 2 implementation starts, and the chart in
-7.4 is replaced by the checked one.
+`model/decision/Decision.tla` models one decision with these actors: two answerers (page, Manager), each able to
+answer with an option or custom text, the owner's override, `record` (default, repair, pick-up), the Manager's
+re-plan, an outside `tg done`, a crash of any `decide` call between any two steps, and a Manager that comes and goes.
+It was checked with TLC on 2026-11-30 (`model/decision/NOTES.md`). The spec as first accepted broke five rules; the
+changes in 7.2 to 7.5 (the repair by row, the `--replanned` guard, `tg start --if-open`, `answer --decision` from the
+row, the fresh read after a failure) make every rule hold. The chart in 7.4 follows the checked model.
 
 | Name | Kind | Statement |
 |---|---|---|
@@ -566,6 +608,10 @@ and goes. The model is checked with the statechart skill before phase 2 implemen
 | `ReplannedOnlyAfterCustom` | safety | a `REPLANNED` row exists only after a custom winner, and is written only by the Manager session |
 | `EventuallyDone` | liveness | with fair `record` runs, a decision whose winner is an option or a default is eventually done (repair) |
 | `EventuallyReplanned` | liveness | with fair `record` runs and a Manager that eventually re-plans, a custom winner is eventually done |
+| `ClosedStaysClosed` | safety | a decision that is done stays done: no step of `decide` or `record` reopens it |
+| `MetaIsWinner` | safety | meta `decided_row`, once written, names the winner |
+| `AnswerIsWinner` | safety | what `run.py answer --decision` pastes to a worker is the winning answer |
+| `PageToldTruth` | safety | the card says "Not recorded" only when no row of the owner's answer exists |
 
 ## 8. Security
 
@@ -692,7 +738,9 @@ half, empty clock).
    - `recorded` + `queued` or `failed`: "Recorded · Manager offline: picked up at the next drain".
    - `already_decided` / `defaulted`: the winner, and "Send as override".
    - `closed`: "Closed without an answer".
-   - failure before the row: "Not recorded. Try again." The choice stays.
+   - failure (exit 1, another code or a timeout): `tg serve` reads the decision again. With a decision row, the
+     card shows that result state, as for `already_decided` or `defaulted`. With none: "Not recorded. Try again."
+     The choice stays.
 5. After 4 s a recorded card leaves the list with a short collapse (no motion with `prefers-reduced-motion`), and the
    History count goes up. The History view shows the delivery state, and "Picked up by the Manager" once
    `decided_seen` covers the row.
@@ -720,9 +768,9 @@ committed bundle and need no Node.
 | Toolchain, contributors only | Node 22.16.0 (LTS), pnpm 10.11.0 through Corepack (`"packageManager": "pnpm@10.11.0"`); `.nvmrc` holds the Node version |
 | Build | Vite 6.3.5, `@vitejs/plugin-react` 4.5.0, TypeScript 5.8.3 |
 | UI | React 19.1.0, React DOM 19.1.0; Tailwind CSS 4.1.8 with `@tailwindcss/vite` 4.1.8 |
-| Components | shadcn/ui components copied into `src/components/ui/` by the shadcn CLI 2.6.0 (run once per component; not a runtime dependency): `radio-group`, `tabs`, `collapsible`, `button`, `textarea`, `badge`, `card`, `sheet`, `sonner` |
-| Radix | `@radix-ui/react-radio-group` 1.3.7, `@radix-ui/react-tabs` 1.1.12, `@radix-ui/react-collapsible` 1.1.11, `@radix-ui/react-dialog` 1.1.14, `@radix-ui/react-slot` 1.2.3 |
-| Helpers | `class-variance-authority` 0.7.1, `clsx` 2.1.1, `tailwind-merge` 3.3.0, `lucide-react` 0.511.0, `sonner` 2.0.5 |
+| Components | shadcn/ui components generated into `src/components/ui/` by the shadcn CLI 4.23.0 (`pnpm dlx shadcn@4.23.0 add …`; run once per component, kept unmodified; not a runtime dependency): `alert`, `badge`, `button`, `card`, `collapsible`, `radio-group`, `separator`, `tabs`, `textarea`. Not used: `sonner` (it injects runtime styles that the CSP blocks; results show inline in the card) and `scroll-area` (Radix writes an inline `<style>` element, which `style-src 'self'` blocks; the transcript is a native scroll box) |
+| Radix | `radix-ui` 1.8.1 (the unified package that the registry imports from; the build tree-shakes it) |
+| Helpers | `class-variance-authority` 0.7.1, `cn` 0.5.2 (the registry's own `utils` item is `export { cn } from "cn"`; it replaces `clsx` and `tailwind-merge`), `lucide-react` 1.73.0 |
 | Tests | Vitest 3.2.0, `@testing-library/react` 16.3.0, `jsdom` 26.1.0, `@playwright/test` 1.63.0, `@axe-core/playwright` 4.10.2 |
 
 Every version is exact (no `^` or `~`) in `package.json`, and `pnpm install --frozen-lockfile` is the only install
@@ -882,7 +930,7 @@ Reply, always JSON, with the HTTP status of the outcome:
 | `already_decided`, `defaulted` | 409 | `{"choice": "A", "label": "…", "custom": null, "via": "manager", "at": "…", "row": 1199}` |
 | `closed` | 410 | null |
 | `refused` | 400 (bad input) or 403 (identity, CSRF, Origin) | null |
-| `failed` (handler error or timeout) | 502 | null |
+| `failed` (handler error or timeout, and a fresh read finds no decision row; with a row the reply is the state of that read) | 502 | null |
 
 ### 10.5 Migration
 
@@ -912,12 +960,15 @@ Reply, always JSON, with the HTTP status of the outcome:
   | `--border`, `--input` | `--line` |
   | `--foreground`, `--card-foreground` | `--text` |
   | `--muted-foreground` | `--muted` |
-  | `--primary`, `--ring` | `--accent` |
+  | `--primary`, `--ring` | the blue (`--accent` of the mockup) |
   | `--primary-foreground` | `--accent-ink` |
+  | `--accent` (shadcn: hover fill) | `--surface-3` |
+  | `--input` | `--line-strong` |
+  | `--radius` | 12 px (`rounded-xl` gives the 16 px card) |
   | `--destructive` | `--urgent` |
 
-  The status tokens (`--rec`, `--urgent`, `--soon`, `--later`, `--ok`, `--violet` and their `-soft` forms) are added
-  to Tailwind with `@theme inline`, so classes such as `bg-rec-soft text-rec` work.
+  The theme sets the variables directly with the mockup values, and `--primary-soft`, `--primary-line`, `--recommended*` (was `--rec*`), `--on-alert`, `--term` are extra tokens. The status tokens (`--recommended`, `--urgent`, `--soon`, `--later`, `--ok`, `--violet` and their `-soft` forms) are added
+  to Tailwind with `@theme inline`, so classes such as `bg-recommended-soft text-recommended` work.
 - Font stacks, system fonts only:
   - sans: `system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif`;
   - mono: `ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace`.
@@ -976,12 +1027,12 @@ true to the source.
 
 | File | Change |
 |---|---|
-| `plugins/agentic-team/model/Decision.tla`, `decision.cfg` (new) | the model of 7.6, checked first |
+| `plugins/agentic-team/model/decision/Decision.tla`, its cfgs, `NOTES.md` (new, checked 2026-11-30) | the model of 7.6 |
 | `plugins/agentic-team/scripts/run.py` | `decide` (with `--custom-file`, `--default`, `--override`, `--replanned`); `record`: `decided` (with `— needs re-plan`), `decision … needs re-plan since`, `decision-replanned`, `decision-defaulted`, `decision-repaired`, `decision-override`, `decision-closed-unanswered`; defaults for all operator decisions; `approve_due` onto `decide`; provider file gains `decide` |
 | `plugins/agentic-team/scripts/mailbox.py` | the decision doorbell text constant |
 | `plugins/agentic-team/agents/manager.md`, `playbooks/run.md` | the Manager answers with `run decide --via manager`; never bare `tg done` on a decision; a `needs re-plan` line: re-plan, then `run decide <id> --replanned` |
 | `plugins/agentic-team/docs/messaging.md`, `docs/operations.md` | the decision doorbell; `locks/decision-<id>.lock` |
-| `plugins/taskgraph/skills/taskgraph/scripts/tgserve/api.py`, `tg.py` | POST route, CSRF token in the page, Origin, proof, identity map from `~/.taskgraph/serve.toml` |
+| `plugins/taskgraph/skills/taskgraph/scripts/tgserve/api.py`, `tg.py` | POST route, CSRF token in the page, Origin, proof, identity map from `~/.taskgraph/serve.toml`; a fresh read after a failed `decide`; `tg start --if-open` (the status check inside the write) |
 | `plugins/taskgraph/skills/taskgraph/app/src/components/DecisionCard.tsx`, `ConfirmBar.tsx`, `CustomAnswer.tsx`, `ResultBanner.tsx`, `views/History.tsx`; `scripts/web/` rebuilt | choose, note, custom answer, confirm, result states, History |
 | `plugins/taskgraph/skills/taskgraph/app/e2e/answer.spec.ts` (new) | the answer flows against `tg serve` with a fake handler |
 | `~/projects/page-gate` (other repository, its own session) | section 8.2 |
@@ -1022,6 +1073,11 @@ Each action is a POST that calls a command from the provider file, under the sam
   `--replanned` from a non-Manager session is refused; no default applies after a custom row.
 - Race: two `decide` processes started together (a barrier); exactly one exit 0, one exit 3.
 - Crash after the row (a fake `tg` that fails `done`): exit 0; the next `record` repairs and prints once.
+- Repair by row: a custom row with no meta → `record` writes `needs_replan` and does not run `tg done`; a `REPLANNED`
+  row with `needs_replan` still set → `record` removes it and runs `tg done`.
+- `--replanned` after an option winner, or a second time, is refused with exit 2.
+- A bare `tg done` between step 4 and step 6 of a custom answer: the node stays done (`tg start --if-open`).
+- `run.py answer --decision` between step 5 and step 6 pastes the winning row's answer.
 - Doorbell: a test Unix socket server receives one line; no socket → `queued`; refused connect → `failed`.
 - Default: a past `due_at` → DEFAULTED row, then a page answer → exit 5.
 - The TLA+ model passes with the statechart skill; a test checks the transition table here against the model's
