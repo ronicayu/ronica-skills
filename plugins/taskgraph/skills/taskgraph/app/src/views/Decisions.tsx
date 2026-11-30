@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BigCheck, InfoCircle, TriangleWarn } from "@/components/Icons";
+import { Info, TriangleAlert } from "lucide-react";
 import { DecisionCard } from "@/components/DecisionCard";
+import { Banner, Dot, EmptyState, Rail, RailPanel, Stat, btnOutline, gridClass, headClass, titleClass } from "@/components/parts";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import type { AnswerBody, AnswerReply, Card, DecisionsPayload, ManagerState } from "@/lib/api";
@@ -9,6 +10,9 @@ import { ago, parse, when } from "@/lib/time";
 import { urgencyAt } from "@/components/DueChip";
 import { s } from "@/strings";
 import { History } from "./History";
+
+const seg =
+  "h-11 flex-none rounded-lg px-3.5 text-sm font-medium text-muted-foreground data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-[0_1px_2px_rgb(0_0_0/.12)] dark:text-muted-foreground dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-card dark:data-[state=active]:text-foreground";
 
 export interface DecisionsViewProps {
   data: DecisionsPayload | null;
@@ -72,57 +76,51 @@ export function DecisionsView({ data, error, project, manager, workers, focusId,
 
   return (
     <section aria-labelledby="decisions-title">
-      <div className="grid">
+      <div className={gridClass}>
         <div>
-          <Tabs value={tab} onValueChange={(v) => setTab(v as "open" | "hist")}>
-            <div className="head">
+          <Tabs value={tab} onValueChange={(v) => setTab(v as "open" | "hist")} className="gap-0">
+            <div className={headClass}>
               <div>
-                <h1 id="decisions-title" ref={title} tabIndex={-1}>
+                <h1 id="decisions-title" className={titleClass} ref={title} tabIndex={-1}>
                   {s.decisions.title}
                 </h1>
-                <p className="sub">{data ? s.decisions.sub(cards.length, overdue > 0) : s.common.loading}</p>
+                <p className="mt-0.5 text-sm text-muted-foreground">{data ? s.decisions.sub(cards.length, overdue > 0) : s.common.loading}</p>
               </div>
-              <TabsList className="seg" aria-label={s.decisions.lists}>
-                <TabsTrigger value="open">
+              <TabsList className="h-auto rounded-[10px] bg-accent group-data-[orientation=horizontal]/tabs:h-auto" aria-label={s.decisions.lists}>
+                <TabsTrigger value="open" className={seg}>
                   {s.decisions.needs} · {cards.length}
                 </TabsTrigger>
-                <TabsTrigger value="hist">
+                <TabsTrigger value="hist" className={seg}>
                   {s.decisions.history} · {history.length}
                 </TabsTrigger>
               </TabsList>
             </div>
 
             {error && (
-              <div className="banner bad" role="alert">
-                <TriangleWarn />
+              <Banner kind="bad" role="alert" icon={<TriangleAlert />}>
                 <span>{data ? s.error.server : s.error.decisions}</span>
-                <Button onClick={onReload}>{s.common.retry}</Button>
-              </div>
+                <Button variant="outline" className={`${btnOutline} ml-auto h-9`} onClick={onReload}>
+                  {s.common.retry}
+                </Button>
+              </Banner>
             )}
             {data && data.needs_replan.length > 0 && (
-              <div className="banner warn">
-                <InfoCircle />
+              <Banner kind="warn" role="status" icon={<Info />}>
                 <span>
                   {s.decisions.waitingReplan(data.needs_replan.length)} {data.needs_replan.map((d) => `#${d.id}`).join(", ")}
                 </span>
-              </div>
+              </Banner>
             )}
 
             <TabsContent value="open" forceMount hidden={tab !== "open"}>
               {data && cards.length === 0 ? (
-                <div className="empty">
-                  <div className="art">
-                    <BigCheck />
-                  </div>
-                  <h2>{s.decisions.emptyTitle}</h2>
-                  <p>
-                    {s.decisions.emptyBody}
-                    <br />
-                    {s.decisions.emptyNew}
-                  </p>
-                </div>
+                <EmptyState title={s.decisions.emptyTitle}>
+                  {s.decisions.emptyBody}
+                  <br />
+                  {s.decisions.emptyNew}
+                </EmptyState>
               ) : (
-                <div className="list">
+                <div className="flex flex-col gap-3.5">
                   {cards.map((card) => (
                     <DecisionCard
                       key={card.id}
@@ -145,37 +143,35 @@ export function DecisionsView({ data, error, project, manager, workers, focusId,
           </Tabs>
         </div>
 
-        <aside className="rail" aria-label="Summary">
-          <div className="panel">
-            <h2>{s.rail.needs}</h2>
-            <div className="big">{cards.length}</div>
-            <div className="small rail-gap">{s.rail.count(cards.length, waiting)}</div>
-            <div className="rail-gap-lg">
-              <div className="stat"><span><i className="sw-urgent" />{s.rail.overdue}</span><b>{by("overdue")}</b></div>
-              <div className="stat"><span><i className="sw-soon" />{s.rail.soon}</span><b>{by("soon")}</b></div>
-              <div className="stat"><span><i className="sw-later" />{s.rail.later}</span><b>{by("later")}</b></div>
-              <div className="stat"><span><i className="sw-none" />{s.rail.none}</span><b>{by("none")}</b></div>
+        <Rail label="Summary">
+          <RailPanel title={s.rail.needs}>
+            <div className="text-[28px] leading-none font-bold tracking-[-.02em]">{cards.length}</div>
+            <div className="mt-1 text-xs text-muted-foreground">{s.rail.count(cards.length, waiting)}</div>
+            <div className="mt-3.5">
+              <Stat swatch="bg-urgent" label={s.rail.overdue} value={by("overdue")} />
+              <Stat swatch="bg-soon" label={s.rail.soon} value={by("soon")} />
+              <Stat swatch="bg-later" label={s.rail.later} value={by("later")} />
+              <Stat swatch="bg-input" label={s.rail.none} value={by("none")} />
             </div>
             {upcoming !== undefined && (
-              <div className="small rail-gap-lg">
+              <div className="mt-3.5 text-xs text-muted-foreground">
                 {s.rail.next}: {when(new Date(upcoming).toISOString(), now)}
               </div>
             )}
-          </div>
-          <div className="panel">
-            <h2>{s.rail.manager}</h2>
-            <div className="rail-manager">
-              <span className={`dot${manager.online ? "" : " off"}`} aria-hidden="true" />
+          </RailPanel>
+          <RailPanel title={s.rail.manager}>
+            <div className="flex items-center gap-2 font-semibold">
+              <Dot on={Boolean(manager.online)} />
               {manager.online === null ? s.rail.unknown : manager.online ? s.rail.online : s.rail.offline}
             </div>
             {(manager.last_drain || workers !== null) && (
-              <div className="small rail-gap">
+              <div className="mt-1 text-xs text-muted-foreground">
                 {[manager.last_drain ? s.rail.lastDrain(ago(manager.last_drain, now)) : null, workers !== null ? s.rail.workers(workers) : null].filter(Boolean).join(" · ")}
               </div>
             )}
-            <div className="small rail-gap-lg">{s.rail.managerNote}</div>
-          </div>
-        </aside>
+            <div className="mt-3.5 text-xs text-muted-foreground">{s.rail.managerNote}</div>
+          </RailPanel>
+        </Rail>
       </div>
     </section>
   );

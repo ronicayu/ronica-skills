@@ -95,7 +95,7 @@ describe("Other answer", () => {
     expect(screen.getByText("3,601 / 4,000")).toBeInTheDocument();
     expect(send).toBeEnabled();
     await user.paste("x".repeat(400));
-    expect(screen.getByText("4,001 / 4,000")).toHaveClass("over");
+    expect(screen.getByText("4,001 / 4,000")).toHaveClass("text-urgent");
     expect(screen.getByText("Too long: 4,001 of 4,000 characters.")).toBeInTheDocument();
     expect(field).toBeInvalid();
     expect(send).toBeDisabled();
@@ -279,6 +279,6 @@ describe("deadline chips", () => {
     [{ due_at: null, default: "B" }, "No deadline"],
   ])("%j", (over, label) => {
     setup({ card: card(over) });
-    expect(screen.getByText(label, { selector: ".chip-due" })).toBeInTheDocument();
+    expect(screen.getByText(label, { selector: "[data-urgency]" })).toBeInTheDocument();
   });
 });

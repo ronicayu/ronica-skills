@@ -39,9 +39,9 @@ export function App() {
 
   return (
     <AnnounceProvider>
-      <Tabs value={view} onValueChange={(v) => (window.location.hash = `#/${v}`)}>
+      <Tabs value={view} onValueChange={(v) => (window.location.hash = `#/${v}`)} className="gap-0">
       <TopBar project={project} decisions={decisions.data?.open.length ?? 0} attention={needAttention(live.data)} manager={manager} />
-      <main className="wrap">
+      <main className="mx-auto max-w-[1104px] px-4 pt-4 pb-[120px] min-[960px]:pt-7 max-[380px]:px-3">
         <TabsContent value={view}>
         {view === "live" ? (
           <LiveView live={live.data} error={live.error} updatedAt={live.updatedAt} project={project} onRetry={live.reload} />

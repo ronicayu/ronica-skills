@@ -1,8 +1,11 @@
 import { useMemo } from "react";
-import { BigCheck, InfoCircle, LockIcon, TriangleWarn } from "@/components/Icons";
-import { SessionPanel } from "@/components/SessionPanel";
+import { Info, Lock, TriangleAlert } from "lucide-react";
+import { Banner, Dot, EmptyState, Rail, RailPanel, Stat, btnOutline, gridClass, headClass, titleClass } from "@/components/parts";
+import { SessionPanel, termEmpty } from "@/components/SessionPanel";
 import { StatusBadge } from "@/components/StatusBadge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import type { LivePayload, LiveTask, Session } from "@/lib/api";
 import { useNow } from "@/lib/hooks";
 import { ago, hhmm } from "@/lib/time";
@@ -31,19 +34,19 @@ function WaitBox({ session }: { session: Session }) {
   const at = text.indexOf(": ");
   const tool = at > 0 ? text.slice(0, at) : null;
   return (
-    <div className="wait-box">
-      <LockIcon />
-      <div>
+    <Alert role="note" className="mx-4 mb-3 w-auto border-transparent bg-soon-soft px-3 py-2.5 text-foreground [&>svg]:text-soon [&>svg]:size-4">
+      <Lock />
+      <AlertDescription className="block text-sm text-foreground">
         {tool ? (
           <>
-            <b>{tool}</b> {s.live.wantsTo} <code>{text.slice(at + 2)}</code>
+            <b>{tool}</b> {s.live.wantsTo} <code className="font-mono text-[13px] [overflow-wrap:anywhere]">{text.slice(at + 2)}</code>
           </>
         ) : (
-          <code>{text}</code>
+          <code className="font-mono text-[13px] [overflow-wrap:anywhere]">{text}</code>
         )}
-        <div className="small">{s.live.answerInTerminal}</div>
-      </div>
-    </div>
+        <div className="text-xs text-muted-foreground">{s.live.answerInTerminal}</div>
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -57,30 +60,34 @@ function LiveCard({ task, now }: { task: LiveTask; now: number }) {
   ].filter(Boolean);
   const id = `t${task.id}`;
   return (
-    <article className="live-card" aria-labelledby={id}>
-      <div className="lc-head">
-        <div className="lc-title" id={id}>
+    <Card className="gap-0 overflow-hidden py-0 shadow-(--shadow)" aria-labelledby={id} data-task={task.id}>
+      <CardHeader className="flex flex-wrap items-start justify-between gap-2.5 px-4 py-3.5">
+        <CardTitle className="min-w-0 text-base leading-[22px] [overflow-wrap:anywhere]" id={id}>
           #{task.id} {task.title}
-          {sub.length > 0 && <small lang="en">{sub.join(" · ")}</small>}
-        </div>
-        <div className="lc-badges">
+          {sub.length > 0 && (
+            <small className="block text-xs font-medium text-muted-foreground" lang="en">
+              {sub.join(" · ")}
+            </small>
+          )}
+        </CardTitle>
+        <div className="flex flex-wrap gap-1.5">
           {task.sessions.map((session) => (
             <StatusBadge key={session.id} session={session} now={now} />
           ))}
         </div>
-      </div>
+      </CardHeader>
       {task.sessions.filter((x) => x.status === "waiting_prompt" && x.waiting_for).map((x) => <WaitBox key={x.id} session={x} />)}
       {task.sessions.filter((x) => x.detail).map((x) => (
-        <p key={x.id} className="detail-line">
+        <p key={x.id} className="mx-4 mb-3 text-xs text-muted-foreground">
           {x.detail}
         </p>
       ))}
       {task.sessions.length === 0 ? (
-        <div className="term-empty">{s.live.noSessions}</div>
+        <div className={termEmpty}>{s.live.noSessions}</div>
       ) : (
         task.sessions.map((session) => <SessionPanel key={session.id} session={session} taskId={task.id} now={now} />)
       )}
-    </article>
+    </Card>
   );
 }
 
@@ -101,86 +108,60 @@ export function LiveView({ live, error, updatedAt, project, onRetry }: LiveViewP
 
   return (
     <section aria-labelledby="live-title">
-      <div className="grid">
+      <div className={gridClass}>
         <div>
-          <div className="head">
+          <div className={headClass}>
             <div>
-              <h1 id="live-title">{s.live.title}</h1>
-              <p className="sub">{live ? s.live.sub(tasks.length, updated) : s.common.loading}</p>
+              <h1 id="live-title" className={titleClass}>
+                {s.live.title}
+              </h1>
+              <p className="mt-0.5 text-sm text-muted-foreground">{live ? s.live.sub(tasks.length, updated) : s.common.loading}</p>
             </div>
-            <span className="live-legend">
-              <span className="dot" aria-hidden="true" />
+            <span className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Dot />
               {s.live.polling}
             </span>
           </div>
 
           {error && (
-            <div className="banner bad" role="alert">
-              <TriangleWarn />
+            <Banner kind="bad" role="alert" icon={<TriangleAlert />}>
               <span>{s.error.server}</span>
-              <Button onClick={onRetry}>{s.common.retry}</Button>
-            </div>
+              <Button variant="outline" className={`${btnOutline} ml-auto h-9`} onClick={onRetry}>
+                {s.common.retry}
+              </Button>
+            </Banner>
           )}
           {live?.provider === "none" && (
-            <div className="banner warn">
-              <InfoCircle />
+            <Banner kind="warn" role="status" icon={<Info />}>
               <span>
                 <b>{s.live.none(project)}</b> {s.live.noneBody}
               </span>
-            </div>
+            </Banner>
           )}
           {live?.provider === "failed" && (
-            <div className="banner bad" role="alert">
-              <TriangleWarn />
+            <Banner kind="bad" role="alert" icon={<TriangleAlert />}>
               <span>{live.error}</span>
-            </div>
+            </Banner>
           )}
 
           {live && tasks.length === 0 ? (
-            <div className="empty">
-              <div className="art">
-                <BigCheck />
-              </div>
-              <h2>{s.live.noTasks}</h2>
-              <p>{s.live.noTasksBody}</p>
-            </div>
+            <EmptyState title={s.live.noTasks}>{s.live.noTasksBody}</EmptyState>
           ) : (
-            tasks.map((task) => <LiveCard key={task.id} task={task} now={now} />)
+            <div className="flex flex-col gap-3.5">
+              {tasks.map((task) => (
+                <LiveCard key={task.id} task={task} now={now} />
+              ))}
+            </div>
           )}
         </div>
-        <aside className="rail" aria-label={s.rail.sessions}>
-          <div className="panel">
-            <h2>{s.rail.sessions}</h2>
-            <div className="stat">
-              <span>
-                <i className="sw-soon" />
-                {s.rail.waitingPrompt}
-              </span>
-              <b>{count("waiting_prompt")}</b>
-            </div>
-            <div className="stat">
-              <span>
-                <i className="sw-violet" />
-                {s.rail.waitingAnswer}
-              </span>
-              <b>{count("waiting_answer")}</b>
-            </div>
-            <div className="stat">
-              <span>
-                <i className="sw-ok" />
-                {s.rail.working}
-              </span>
-              <b>{count("busy")}</b>
-            </div>
-            <div className="stat">
-              <span>
-                <i className="sw-urgent" />
-                {s.rail.stuck}
-              </span>
-              <b>{count("stuck", "quiet")}</b>
-            </div>
-          </div>
-        </aside>
+        <Rail label={s.rail.sessions}>
+          <RailPanel title={s.rail.sessions}>
+            <Stat swatch="bg-soon" label={s.rail.waitingPrompt} value={count("waiting_prompt")} />
+            <Stat swatch="bg-violet" label={s.rail.waitingAnswer} value={count("waiting_answer")} />
+            <Stat swatch="bg-ok" label={s.rail.working} value={count("busy")} />
+            <Stat swatch="bg-urgent" label={s.rail.stuck} value={count("stuck", "quiet")} />
+          </RailPanel>
+        </Rail>
       </div>
     </section>
   );

@@ -1,7 +1,9 @@
 import type { Card, Urgency } from "@/lib/api";
 import { parse, span, when } from "@/lib/time";
 import { s } from "@/strings";
-import { CircleEmpty, ClockEmpty, ClockFilled, ClockHalf } from "./Icons";
+import { CalendarClock, CircleDashed, Clock, ClockAlert } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { tone } from "@/lib/tone";
 
 const HOUR = 3_600_000;
 
@@ -17,16 +19,16 @@ export function dueLabel(card: Pick<Card, "due_at" | "default">, now: number): s
   return t <= now ? s.due.overdue(span(now - t)) : s.due.in(span(t - now), when(card.due_at, now));
 }
 
-const STYLE: Record<Urgency, string> = { overdue: "due-urgent", soon: "due-soon", later: "due-later", none: "due-none" };
-const ICON = { overdue: ClockFilled, soon: ClockHalf, later: ClockEmpty, none: CircleEmpty };
+const STYLE: Record<Urgency, string> = { overdue: tone.urgent, soon: tone.soon, later: tone.later, none: tone.muted };
+const ICON = { overdue: ClockAlert, soon: Clock, later: CalendarClock, none: CircleDashed };
 
 export function DueChip({ card, now }: { card: Pick<Card, "due_at" | "default">; now: number }) {
   const urgency = urgencyAt(card.due_at, now);
   const Icon = ICON[urgency];
   return (
-    <span className={`chip-due ${STYLE[urgency]}`}>
+    <Badge variant="secondary" className={`min-h-[26px] gap-1.5 pr-2.5 pl-2 font-semibold ${STYLE[urgency]}`} data-urgency={urgency}>
       <Icon />
       {dueLabel(card, now)}
-    </span>
+    </Badge>
   );
 }

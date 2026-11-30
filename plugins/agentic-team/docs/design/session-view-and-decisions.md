@@ -725,9 +725,9 @@ committed bundle and need no Node.
 | Toolchain, contributors only | Node 22.16.0 (LTS), pnpm 10.11.0 through Corepack (`"packageManager": "pnpm@10.11.0"`); `.nvmrc` holds the Node version |
 | Build | Vite 6.3.5, `@vitejs/plugin-react` 4.5.0, TypeScript 5.8.3 |
 | UI | React 19.1.0, React DOM 19.1.0; Tailwind CSS 4.1.8 with `@tailwindcss/vite` 4.1.8 |
-| Components | shadcn/ui components copied into `src/components/ui/` by the shadcn CLI 2.6.0 (run once per component; not a runtime dependency): `radio-group`, `tabs`, `collapsible`, `button`, `textarea`, `badge`, `card`, `sheet`, `sonner` |
-| Radix | `@radix-ui/react-radio-group` 1.3.7, `@radix-ui/react-tabs` 1.1.12, `@radix-ui/react-collapsible` 1.1.11, `@radix-ui/react-dialog` 1.1.14, `@radix-ui/react-slot` 1.2.3 |
-| Helpers | `class-variance-authority` 0.7.1, `clsx` 2.1.1, `tailwind-merge` 3.3.0, `lucide-react` 0.511.0, `sonner` 2.0.5 |
+| Components | shadcn/ui components generated into `src/components/ui/` by the shadcn CLI 4.23.0 (`pnpm dlx shadcn@4.23.0 add …`; run once per component, kept unmodified; not a runtime dependency): `alert`, `badge`, `button`, `card`, `collapsible`, `radio-group`, `separator`, `tabs`, `textarea`. Not used: `sonner` (it injects runtime styles that the CSP blocks; results show inline in the card) and `scroll-area` (Radix writes an inline `<style>` element, which `style-src 'self'` blocks; the transcript is a native scroll box) |
+| Radix | `radix-ui` 1.8.1 (the unified package that the registry imports from; the build tree-shakes it) |
+| Helpers | `class-variance-authority` 0.7.1, `cn` 0.5.2 (the registry's own `utils` item is `export { cn } from "cn"`; it replaces `clsx` and `tailwind-merge`), `lucide-react` 1.73.0 |
 | Tests | Vitest 3.2.0, `@testing-library/react` 16.3.0, `jsdom` 26.1.0, `@playwright/test` 1.63.0, `@axe-core/playwright` 4.10.2 |
 
 Every version is exact (no `^` or `~`) in `package.json`, and `pnpm install --frozen-lockfile` is the only install
@@ -917,12 +917,15 @@ Reply, always JSON, with the HTTP status of the outcome:
   | `--border`, `--input` | `--line` |
   | `--foreground`, `--card-foreground` | `--text` |
   | `--muted-foreground` | `--muted` |
-  | `--primary`, `--ring` | `--accent` |
+  | `--primary`, `--ring` | the blue (`--accent` of the mockup) |
   | `--primary-foreground` | `--accent-ink` |
+  | `--accent` (shadcn: hover fill) | `--surface-3` |
+  | `--input` | `--line-strong` |
+  | `--radius` | 12 px (`rounded-xl` gives the 16 px card) |
   | `--destructive` | `--urgent` |
 
-  The status tokens (`--rec`, `--urgent`, `--soon`, `--later`, `--ok`, `--violet` and their `-soft` forms) are added
-  to Tailwind with `@theme inline`, so classes such as `bg-rec-soft text-rec` work.
+  The theme sets the variables directly with the mockup values, and `--primary-soft`, `--primary-line`, `--recommended*` (was `--rec*`), `--on-alert`, `--term` are extra tokens. The status tokens (`--recommended`, `--urgent`, `--soon`, `--later`, `--ok`, `--violet` and their `-soft` forms) are added
+  to Tailwind with `@theme inline`, so classes such as `bg-recommended-soft text-recommended` work.
 - Font stacks, system fonts only:
   - sans: `system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif`;
   - mono: `ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace`.

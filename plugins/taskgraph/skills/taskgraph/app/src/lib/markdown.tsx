@@ -12,7 +12,7 @@ function inline(text: string, keyBase: string): ReactNode[] {
     const at = m.index ?? 0;
     if (at > last) out.push(text.slice(last, at));
     const key = `${keyBase}-${n++}`;
-    if (m[1]) out.push(<code key={key}>{m[1].slice(1, -1)}</code>);
+    if (m[1]) out.push(<code key={key} className="rounded-sm bg-muted px-1 font-mono text-[13px] break-words [overflow-wrap:anywhere] [pre_&]:bg-transparent [pre_&]:p-0">{m[1].slice(1, -1)}</code>);
     else if (m[2]) {
       const [, label, href] = /^\[([^\]]+)\]\(([^)]*)\)$/.exec(m[2]) ?? [];
       const external = /^https?:/.test(href ?? "");
@@ -42,7 +42,7 @@ export function Markdown({ text }: { text: string }) {
       for (i++; i < lines.length && !lines[i].startsWith("```"); i++) code.push(lines[i]);
       i++;
       blocks.push(
-        <pre key={key()}>
+        <pre key={key()} className="mb-2.5 rounded-sm border bg-muted px-3 py-2 font-mono text-[13px] break-words whitespace-pre-wrap [overflow-wrap:anywhere]">
           <code>{code.join("\n")}</code>
         </pre>,
       );
@@ -51,7 +51,7 @@ export function Markdown({ text }: { text: string }) {
       for (; i < lines.length && /^\s*[-*] /.test(lines[i]); i++) items.push(lines[i].replace(/^\s*[-*] /, ""));
       const k = key();
       blocks.push(
-        <ul key={k} className="md">
+        <ul key={k} className="mb-2.5 list-disc pl-5">
           {items.map((item, n) => (
             <li key={n}>{inline(item, `${k}-${n}`)}</li>
           ))}
@@ -62,7 +62,7 @@ export function Markdown({ text }: { text: string }) {
       for (; i < lines.length && lines[i].startsWith(">"); i++) quote.push(lines[i].replace(/^>\s?/, ""));
       const k = key();
       blocks.push(
-        <blockquote key={k} className="quote">
+        <blockquote key={k} className="mb-3 rounded-r-sm border-l-[3px] border-violet bg-violet-soft px-3 py-2.5">
           {inline(quote.join(" "), k)}
         </blockquote>,
       );
@@ -70,7 +70,7 @@ export function Markdown({ text }: { text: string }) {
       const para: string[] = [];
       for (; i < lines.length && lines[i].trim() && !/^(```|>|\s*[-*] )/.test(lines[i]); i++) para.push(lines[i]);
       const k = key();
-      blocks.push(<p key={k}>{inline(para.join(" "), k)}</p>);
+      blocks.push(<p key={k} className="mb-2.5 [overflow-wrap:anywhere]">{inline(para.join(" "), k)}</p>);
     }
   }
   return <>{blocks}</>;

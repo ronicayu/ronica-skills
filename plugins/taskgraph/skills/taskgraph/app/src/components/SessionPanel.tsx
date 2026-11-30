@@ -1,17 +1,20 @@
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
 import type { Session, TailItem } from "@/lib/api";
 import { ago, hhmm } from "@/lib/time";
+import { cn } from "@/lib/utils";
 import { s } from "@/strings";
-import { Chevron } from "./Icons";
+import { ChevronRight } from "lucide-react";
+import { Button } from "./ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible";
 
+export const termEmpty = "border-t border-term-line bg-term px-4 py-3 text-sm text-muted-foreground";
 const MARK = /(\[redacted:[A-Za-z-]+\]|\[file content hidden\])/g;
 
 // The provider redacts; the page only shows its markers in a quiet chip. Text is never HTML.
 function marked(text: string): ReactNode {
   return text.split(MARK).map((part, n) =>
     n % 2 ? (
-      <i key={n} className="red">
+      <i key={n} className="red rounded-[4px] bg-accent px-1 text-muted-foreground not-italic">
         {part}
       </i>
     ) : (
@@ -20,47 +23,54 @@ function marked(text: string): ReactNode {
   );
 }
 
+const line = "ln grid grid-cols-[44px_minmax(0,1fr)] gap-2 py-[3px] pr-4 pl-2";
+const text = "min-w-0 [overflow-wrap:anywhere]";
+
 function Line({ item }: { item: TailItem }) {
-  const time = <time dateTime={item.at}>{hhmm(item.at)}</time>;
+  const time = (
+    <time dateTime={item.at} className="pt-px text-right font-mono text-[11px] text-faint">
+      {hhmm(item.at)}
+    </time>
+  );
   switch (item.kind) {
     case "tool":
       return (
-        <div className="ln tool">
+        <div className={`${line} tool`}>
           {time}
-          <div className="t">
-            <b>{item.tool}</b> {marked(item.text)}
+          <div className={`t ${text} font-mono text-[12.5px] text-muted-foreground`}>
+            <b className="font-semibold text-primary">{item.tool}</b> {marked(item.text)}
           </div>
         </div>
       );
     case "result":
       return (
-        <div className={`ln res${item.error ? " err" : ""}`}>
+        <div className={`${line} res${item.error ? " err" : ""}`}>
           {time}
-          <div className="t">
+          <div className={cn("t", text, "rounded-md px-2 py-1 font-mono text-xs whitespace-pre-wrap", item.error ? "bg-urgent-soft text-urgent" : "bg-muted text-muted-foreground")}>
             {marked(item.text)}
-            {item.cut ? <span className="cut"> … {item.cut.toLocaleString("en")} chars cut</span> : null}
+            {item.cut ? <span className="cut italic"> … {item.cut.toLocaleString("en")} chars cut</span> : null}
           </div>
         </div>
       );
     case "user":
       return (
-        <div className="ln usr">
+        <div className={`${line} usr`}>
           {time}
-          <div className="t">{marked(item.text)}</div>
+          <div className={`t ${text} text-violet`}>{marked(item.text)}</div>
         </div>
       );
     case "system":
       return (
-        <div className="ln sys">
+        <div className={`${line} sys`}>
           {time}
-          <div className="t">{marked(item.text)}</div>
+          <div className={`t ${text} text-xs text-faint italic`}>{marked(item.text)}</div>
         </div>
       );
     default:
       return (
-        <div className="ln txt">
+        <div className={`${line} txt`}>
           {time}
-          <div className="t">{marked(item.text)}</div>
+          <div className={`t ${text}`}>{marked(item.text)}</div>
         </div>
       );
   }
@@ -77,7 +87,7 @@ function Tail({ items, label }: { items: TailItem[]; label: string }) {
   return (
     <div
       ref={box}
-      className="term"
+      className="term max-h-[360px] overflow-auto border-t border-term-line bg-term pt-2.5 pb-3 text-[13px] leading-[19px]"
       role="log"
       aria-live="off"
       aria-label={label}
@@ -99,22 +109,27 @@ export function SessionPanel({ session, taskId, now, defaultOpen = true }: { ses
   const hidden = s.live.hidden(session.skipped?.sidechain ?? 0, session.skipped?.thinking ?? 0);
   const who = [session.role, session.name].filter(Boolean).join(" ");
   return (
-    <Collapsible className="sess" defaultOpen={defaultOpen}>
-      <CollapsibleTrigger className="sess-h">
-        <Chevron />
-        <b>{s.live.transcript}</b>
-        {who && <span>{who}</span>}
-        {tail.length > 0 && <span>{s.live.last(tail.length)}</span>}
-        {session.last_write && <span>{s.live.lastWrite(ago(session.last_write, now))}</span>}
-        {hidden && <span className="sp">{hidden}</span>}
+    <Collapsible className="border-t" defaultOpen={defaultOpen}>
+      <CollapsibleTrigger asChild>
+        <Button
+          variant="ghost"
+          className="group h-auto min-h-11 w-full flex-wrap justify-start gap-2 rounded-none px-4 py-1 text-left text-xs font-normal whitespace-normal text-muted-foreground focus-visible:ring-inset"
+        >
+          <ChevronRight className="transition-transform group-data-[state=open]:rotate-90" />
+          <b className="font-semibold text-foreground">{s.live.transcript}</b>
+          {who && <span>{who}</span>}
+          {tail.length > 0 && <span>{s.live.last(tail.length)}</span>}
+          {session.last_write && <span>{s.live.lastWrite(ago(session.last_write, now))}</span>}
+          {hidden && <span className="ml-auto">{hidden}</span>}
+        </Button>
       </CollapsibleTrigger>
       <CollapsibleContent>
         {session.transcript === "none" ? (
-          <div className="term-empty">{s.live.otherMachine}</div>
+          <div className={termEmpty}>{s.live.otherMachine}</div>
         ) : session.transcript === "unreadable" ? (
-          <div className="term-empty">{s.live.unreadable}</div>
+          <div className={termEmpty}>{s.live.unreadable}</div>
         ) : tail.length === 0 ? (
-          <div className="term-empty">{s.live.emptyTail}</div>
+          <div className={termEmpty}>{s.live.emptyTail}</div>
         ) : (
           <Tail items={tail} label={s.live.log(taskId)} />
         )}

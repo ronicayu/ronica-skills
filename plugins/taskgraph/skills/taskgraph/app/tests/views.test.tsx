@@ -26,11 +26,11 @@ describe("History", () => {
     expect(screen.getByText("Own answer")).toBeInTheDocument();
     expect(screen.getByText("Needs re-plan")).toBeInTheDocument();
     expect(screen.getByText(/Tasks #377, #380 wait for the Manager's re-plan/)).toBeInTheDocument();
-    const box = screen.getByText(/one/, { selector: ".custom-text" });
-    expect(box).toHaveClass("clamp");
+    const box = screen.getByText(/one/, { selector: "[data-custom]" });
+    expect(box).toHaveClass("line-clamp-4");
     expect(box).toHaveTextContent("five");
     await userEvent.click(screen.getByRole("button", { name: "Show all" }));
-    expect(box).not.toHaveClass("clamp");
+    expect(box).not.toHaveClass("line-clamp-4");
     expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
   });
 

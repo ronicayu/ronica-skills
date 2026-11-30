@@ -2,7 +2,7 @@ import { expect, noSidewaysScroll, test } from "./fixtures";
 
 test("the inbox lists the open decisions, most urgent first", async ({ page, app }) => {
   await page.goto(`${app.url}/?project=vmt#/decisions`);
-  const cards = page.locator("article.card");
+  const cards = page.locator('[data-slot="card"][data-id]');
   await expect(cards).toHaveCount(4);
   const d = app.ids.decisions;
   await expect(cards.nth(0)).toHaveAttribute("data-id", String(d.d57));
@@ -14,8 +14,8 @@ test("the inbox lists the open decisions, most urgent first", async ({ page, app
   await expect(cards.nth(1)).toContainText(/in [45] h/);
   await expect(cards.nth(2)).toContainText(/in 2 d/);
   await expect(cards.nth(3)).toContainText("No deadline · waits for you");
-  await expect(cards.nth(0).locator(".pill-rec")).toHaveText("Recommended");
-  await expect(cards.nth(0).locator(".pill-def")).toHaveText("Default");
+  await expect(cards.nth(0).locator('[data-pill="recommended"]')).toHaveText("Recommended");
+  await expect(cards.nth(0).locator('[data-pill="default"]')).toHaveText("Default");
   await expect(cards.nth(0).locator(".lt")).toContainText("Long-term right");
   await expect(cards.nth(0).locator(".tchip").first()).toContainText("字幕编辑器 v2");
   await expect(cards.nth(0).locator(".impact")).toContainText("Blocks 3 tasks");
@@ -24,10 +24,10 @@ test("the inbox lists the open decisions, most urgent first", async ({ page, app
 
 test("the context opens and shows the worker's question and evidence", async ({ page, app }) => {
   await page.goto(`${app.url}/?project=vmt#/decisions`);
-  const card = page.locator("article.card").first();
+  const card = page.locator('[data-slot="card"][data-id]').first();
   await expect(card.getByText("3,214")).toBeHidden();
   await card.getByRole("button", { name: /Context and evidence/ }).click();
-  await expect(card.locator("blockquote.quote")).toContainText("3,214");
+  await expect(card.locator("blockquote")).toContainText("3,214");
   await expect(card.getByRole("link", { name: /Report of attempt 2/ })).toHaveAttribute("rel", /noopener/);
   await expect(card.locator(".ev .ref")).toContainText("legacy_reader.ts:88");
 });
@@ -39,8 +39,8 @@ test("history lists the answered decisions and a custom answer that waits for a 
   await expect(rows).toHaveCount(2);
   await expect(page.locator(".hrow", { hasText: "字幕默认字体" })).toContainText("换，但只用于新项目");
   const custom = page.locator(".hrow", { hasText: "素材库的缩略图" });
-  await expect(custom.locator(".tag-custom")).toHaveText("Own answer");
-  await expect(custom.locator(".tag-replan")).toHaveText("Needs re-plan");
+  await expect(custom.locator('[data-tag="custom"]')).toHaveText("Own answer");
+  await expect(custom.locator('[data-tag="replan"]')).toHaveText("Needs re-plan");
   await expect(custom).toContainText("两个方案都先不做");
   await expect(custom).toContainText("wait for the Manager's re-plan");
   await noSidewaysScroll(page);
@@ -62,10 +62,10 @@ test("the page runs under its CSP without a console error", async ({ page, app }
   page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
   page.on("pageerror", (e) => problems.push(String(e)));
   await page.goto(`${app.url}/?project=vmt#/decisions`);
-  await expect(page.locator("article.card")).toHaveCount(4);
+  await expect(page.locator('[data-slot="card"][data-id]')).toHaveCount(4);
   await page.getByRole("radio", { name: /Other answer/ }).first().click();
   await page.goto(`${app.url}/?project=vmt#/live`);
-  await expect(page.locator(".live-card")).toHaveCount(3);
+  await expect(page.locator("[data-task]")).toHaveCount(3);
   expect(problems).toEqual([]);
   const csp = (await page.request.get(`${app.url}/`)).headers()["content-security-policy"];
   expect(csp).toContain("style-src-attr 'unsafe-inline'");
