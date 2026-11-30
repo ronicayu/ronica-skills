@@ -368,15 +368,26 @@ sequenceDiagram
    choice is not an option key (`other` is allowed only for a decision with no options).
 4. Read the decision's rows of kind `decision`. When one exists, the lowest row id wins: answer exit 3 (or 5 when
    its status is `DEFAULTED`). When none exists and the decision is done, answer exit 4.
-5. Add the row: `result add <id> --kind decision --status DECIDED --by <login> --summary "<choice>: <label>"`, with
-   a body of `Choice:`, `Label:`, `Note:`, `Via:` (`page`, `manager`, `cli`), `At:`.
-6. Write meta `decided_choice`, `decided_by`, `decided_at`, `decided_row`; write the notes (the chosen label, the
-   note, the old notes below a rule); for an approval decision, use `close_approval` with outcome `operator`.
-   Then `tg done <id>`.
+5. Add the row: `result add <id> --kind decision --status DECIDED --by operator --summary "<choice>: <label>"`,
+   with a body of `Choice:`, `Label:`, `Note:`, `Via:` (`page`, `manager`, `cli`), `At:`.
+6. Write meta `decided_choice`, `decided_by` (`operator` or `run.py`), `decided_at`, `decided_row`; write the
+   notes (the chosen label, the note, the old notes below a rule); for an approval decision, use `close_approval`
+   with outcome `operator`. Then `tg done <id>`.
 7. Release the locks.
 8. Ring the Manager: `mailbox.post_line(manager_socket(run), doorbell)` when `manager_socket` returns a path.
-   The doorbell carries no instruction beyond the fixed `Run:` command, as for the worker doorbell.
+   The doorbell carries no instruction beyond the fixed `Run:` command, as for the worker doorbell. A Manager in
+   `bypassPermissions` holds the doorbell for approval, as it does a worker's (`messaging.md`); `wait` still wakes
+   on the status change.
 9. Print the JSON of section 4.3.
+
+`--by <login>` serves the authorization check only. No login or e-mail address is written to a row, to meta or to
+notes: on a GitHub project a row becomes an issue comment and meta reaches the issue body. The page shows "by you"
+from the identity match, not from stored data.
+
+**Fields that exist today.** `meta.ask` stays the link from a decision to a worker's ask; `asked_by.ask` repeats it
+for the card only. `run.py answer --decision` reads `decided_choice` and its label first, then the note, and pastes
+that as the answer, not the whole notes. A `default` that is not an option key (free text on a decision made before
+this change) renders as text, and the notice line prints the option's label when it is a key.
 
 **Repair.** When step 6 fails after step 5, the row stands. The next `decide` on the decision and every `record`
 find an open decision with a winning row and finish step 6 (`decision-repaired #57` line). The page shows
@@ -405,12 +416,10 @@ stateDiagram-v2
   [*] --> Pending: add (approval waits for its stage)
   [*] --> Open: add
   Pending --> Open: stage merged
-  Open --> Recording: decide takes the lock
-  Recording --> Open: guard fails, lock released
-  Recording --> Decided: row DECIDED added, done
-  Recording --> Repairing: row added, done failed
+  Open --> Decided: decide, row DECIDED, done
+  Open --> Repairing: decide, row added, done failed
   Repairing --> Decided: record or decide repairs
-  Open --> Defaulted: record, deadline passed, default set
+  Open --> Defaulted: decide --default from record
   Open --> ClosedNoAnswer: bare tg done or tg rm
   Decided --> Delivered: doorbell posted
   Decided --> Seen: record prints decided
@@ -424,19 +433,22 @@ stateDiagram-v2
   ClosedNoAnswer --> [*]
 ```
 
+The lock is a phase of the caller, not a state of the decision. T5 to T11 run while the caller holds
+`locks/decision-<id>.lock`, and each reads the decision again inside the lock.
+
 | # | From | Event | Guard | To | Side effects |
 |---|---|---|---|---|---|
 | T1 | — | `run.py add --type decision` | fields valid | Open | node created; `decision` notice queued |
 | T2 | — | `add` of a workflow approval | stage not merged | Pending | node with `approval_state=pending` |
 | T3 | Pending | `record` sees the stage merged | — | Open | `open_approval`; notice queued |
-| T4 | Open | `decide` | lock taken | Recording | none yet |
-| T5 | Recording | — | choice invalid, or not answerable | Open | exit 2; lock released |
-| T6 | Recording | — | open, no decision row | Decided | row DECIDED; meta and notes; `tg done`; dependents unblock |
-| T7 | Recording | `tg done` fails | row written | Repairing | exit 0 `recorded`; `record` warns |
-| T8 | Repairing | `record` or `decide` | winning row, node open | Decided | meta, notes, `tg done`; `decision-repaired` line |
-| T9 | Recording | — | a decision row exists | (unchanged) | exit 3 or 5 with winner; lock released |
-| T10 | Recording | — | node done, no row | ClosedNoAnswer | exit 4 |
-| T11 | Open | `record` | deadline passed, default not `hold` | Defaulted | row DEFAULTED by `run.py`; `tg done`; `decision-defaulted` line |
+| T4 | any | `decide` | choice invalid, or identity not allowed | (unchanged) | exit 2 |
+| T5 | Open | `decide` | no decision row | Decided | row DECIDED; meta and notes; `tg done`; dependents unblock |
+| T6 | Open | `decide`, then `tg done` fails | row written | Repairing | exit 0 `recorded`; `record` warns |
+| T7 | Repairing | `record` or `decide` | winning row, node open | Decided | meta, notes, `tg done`; `decision-repaired` line |
+| T8 | Decided, Delivered, Seen, Overridden | `decide` (not `--override`) | a DECIDED row wins | (unchanged) | exit 3 with the winner |
+| T9 | Defaulted, Seen, Overridden | `decide` (not `--override`) | a DEFAULTED row wins | (unchanged) | exit 5 with the winner |
+| T10 | ClosedNoAnswer | `decide` | node done or gone, no row | (unchanged) | exit 4 |
+| T11 | Open | `decide --default` (from `record`) | deadline passed, default not `hold`, no decision row | Defaulted | row DEFAULTED; `tg done`; `decision-defaulted` line |
 | T12 | Open | `tg done` or `tg rm` outside `decide` | — | ClosedNoAnswer | `record` prints `decision-closed-unanswered #N` |
 | T13 | Decided | doorbell | `manager_socket` live | Delivered | one socket post; no retry |
 | T14 | Decided, Delivered, Defaulted | `record` | winning row > `decided_seen` | Seen | `decided` line; `decided_seen` written |
@@ -487,7 +499,8 @@ and goes. The model is checked with the statechart skill before phase 2 implemen
   never blocks the graph poll.
 - **Writes (phase 2).** Only `POST`, only `Content-Type: application/json`, body at most 16 KiB, `Origin` equal to the
   configured `serve.origin`, header `X-Taskgraph-CSRF` equal to the token that the server put in the page (random
-  per server start). Nothing answers `OPTIONS`, so no cross-origin preflight passes.
+  per server start). Nothing answers `OPTIONS`, so no cross-origin preflight passes. A 403 for a stale token
+  (after a launchd restart) makes the page fetch a new token and ask the owner to send again; the choice stays.
 - **Identity.** The login comes only from `X-Page-Gate-Login`, and only when `X-Page-Gate-Proof` equals the secret in
   `~/.taskgraph/gate-proof` (0600, shared with page-gate). Without both, the request has no identity.
 - **Identity map.** `~/.taskgraph/serve.toml`:
