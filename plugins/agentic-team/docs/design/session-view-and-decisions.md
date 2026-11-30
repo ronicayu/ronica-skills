@@ -1,7 +1,8 @@
 # Spec: live session view and decisions inbox
 
-Status: draft for owner review, 2026-11-30; revised the same day after owner feedback (React UI, custom answers). Target: taskgraph 1.24.0 and agentic-team 0.35.0 (phase 1), then
-taskgraph 1.25.0 and agentic-team 0.36.0 (phase 2).
+Status: accepted by the owner, 2026-11-30, with every recommendation in section 13 (React UI and custom answers added after
+her first review). Target: taskgraph 1.25.0 and agentic-team 0.35.0 (phase 1), then taskgraph 1.26.0 and agentic-team
+0.36.0 (phase 2).
 Input: the owner's request of 2026-11-30. Mockup of the decisions page: shared separately with this spec (not in git).
 
 ## 1. Summary
@@ -41,7 +42,7 @@ next `run.py record` prints `decided #N: <choice> (operator)`, and the Manager a
    header without adding one. Phase 2 needs a per-route POST opt-in and an identity header with a shared proof. That
    change belongs to the page-gate repository and its own session (section 8.2).
 8. **UI chrome is English; decision content is shown as the Manager wrote it** (Chinese for this owner). This is open
-   question Q1.
+   decision Q1.
 9. **The UI is a React + shadcn/ui app.** Vite, React, TypeScript, Tailwind and shadcn/ui (Radix) live in
    `plugins/taskgraph/skills/taskgraph/app/`. The built bundle is committed under `scripts/web/`, so users need no
    Node. `tg serve` stays Python and serves the bundle and the JSON API. CI rebuilds the bundle and fails when it
@@ -1037,9 +1038,9 @@ Each action is a POST that calls a command from the provider file, under the sam
 **Manual check, both phases.** Through page-gate from the iPhone: Live view on a running task; one answer with the
 Manager online and one with it offline; then `run.py record` prints `decided`.
 
-## 13. Open questions for the owner
+## 13. Owner decisions
 
-| # | Question | Recommendation | Default if no answer by 2026-12-04 |
+| # | Question | Recommendation | Decision (owner, 2026-11-30: as recommended) |
 |---|---|---|---|
 | Q1 | UI chrome language: English (as code rules say) or Chinese? | English chrome, decision content as written. One string table makes a later switch cheap | English |
 | Q2 | Without agentic-team, should Taskgraph answer decisions with its own command? | No. Read-only keeps Taskgraph small and every write behind one tested path | Read-only |
