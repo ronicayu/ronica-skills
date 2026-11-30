@@ -51,7 +51,7 @@ every report, and on every wake (step 6).
    - `decided` (printed once for each answer you did not file): the operator answered a decision, on the Taskgraph page or at a
      terminal, or the default applied. Its tasks are ready in the next `ready` line; act on the choice and tell the worker that waits on it
      (`answer <id> --ask <n> --decision <decision id>`). A custom answer prints `custom ... — needs re-plan`: re-plan, then
-     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" decide <id> --replanned --note-file <plan> --via manager`. Until you do, every drain lists
+     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" decide <id> --replanned --note-file <plan> --via manager` (refused unless a custom answer waits for it; after an override of an option answer you re-plan by editing tasks only). Until you do, every drain lists
      `decision #<id>: needs re-plan since ...`, and the tasks it blocks stay blocked.
    - `decision-override`: an answer came after another one had won (after the default, say). The first answer still stands. Re-plan what the
      new answer changes, with a new decision if it needs the operator. `decision-defaulted`: `record` applied the default at the deadline.

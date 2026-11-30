@@ -769,6 +769,9 @@ def cmd_show(store, conn, args):
 def set_status(store, conn, args, status):
     tasks = load(conn)
     task = get(tasks, args.id)
+    if_open = getattr(args, "if_open", False)  # `start --if-open`: only an open task changes
+    if if_open and task["status"] != "open":
+        return left_as_is(args, task)
     if is_summary(task):
         raise Fail(f"status of #{task['id']} is derived from its children")
     if task["type"] == "milestone":
@@ -792,6 +795,8 @@ def set_status(store, conn, args, status):
     with store.write(conn):
         if strict and open_gates(get(load(conn), args.id)):  # a gate set while this write waited for the lock
             raise Fail(f"#{args.id} has open gates: {waiting(get(load(conn), args.id)).removeprefix('waiting: ')}")
+        if if_open and get(load(conn), args.id)["status"] != "open":  # closed while this write waited for the lock
+            return left_as_is(args, get(load(conn), args.id))
         if status == "in_progress":
             store.claim(conn, args.id)
         else:
@@ -809,6 +814,11 @@ def set_status(store, conn, args, status):
     if warnings:
         data = dict(data, warnings=warnings)
     emit(args, data, f"#{args.id} {status}" + (f" (claimed by {holder})" if holder else ""))
+
+
+def left_as_is(args, task):
+    """`start --if-open` on a task that is not open: nothing is written, and the status stays what it is."""
+    emit(args, dict(task, if_open="skipped"), f"#{task['id']} is {task['status']}; --if-open left it as it is")
 
 
 def feeds_nothing(tasks, scope):
@@ -2343,6 +2353,8 @@ def build_parser():
         p.add_argument("id", type=int)
         if name == "rm":
             p.add_argument("--recursive", action="store_true")
+        if name == "start":
+            p.add_argument("--if-open", action="store_true", help="start the task only when its status is open (checked inside the write); a done or started task is left as it is")
         if name == "done":
             p.add_argument("--require-gates", action="store_true", help="refuse while the task has open gates (or set TASKGRAPH_GATES=refuse)")
 

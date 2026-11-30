@@ -4977,9 +4977,15 @@ def cmd_answer(run, args):
         text, source = mbx.field_text(ask["body"], "Default"), "default"
     elif args.decision is not None:
         node = run.show(args.decision)
-        if node["type"] != "decision" or node["status"] != "done":
-            raise Refused(f"#{args.decision} is not a decision that is done; answer it first (tg edit {args.decision} "
-                          f'--notes "<answer>", then tg done {args.decision})')
+        if node["type"] != "decision":
+            raise Refused(f"#{args.decision} is not a decision")
+        # The winning row is the answer: meta and status lag it until step 6 of `decide` has run (or been repaired).
+        winner, _, replanned = decided_in_rows(decision_rows(run, node["id"]))
+        if winner is not None and parse_answer(winner.get("body"))["choice"] == CUSTOM and replanned is None:
+            raise Refused(f"decision #{args.decision} was answered in the owner's own words and waits for your re-plan: "
+                          f"run.py decide {args.decision} --replanned --note-file <plan>, then answer the worker")
+        if winner is None and node["status"] != "done":
+            raise Refused(f"#{args.decision} is not a decision that is done; answer it first (run.py decide {args.decision} --choice <key>)")
         if str((node.get("meta") or {}).get("ask")) != str(ask["id"]):
             raise Refused(f"decision #{args.decision} was not made for ask #{ask['id']}: it needs --meta ask={ask['id']}")
         text, source = decision_answer_text(run, node) or strip_comments(node.get("notes") or "").strip(), f"decision #{args.decision}"
@@ -11987,8 +11993,8 @@ def finish_answer(run, node, row_id, fields, by):
     if notes is not None:
         run.tg("edit", str(did), "--notes", notes)
     if custom:
-        if node["status"] != "in_progress":
-            run.tg("start", str(did))
+        if node["status"] == "open":
+            run.tg("start", "--if-open", str(did))  # a bare `tg done` takes no decision lock: a node closed meanwhile stays done
         return
     if node["status"] != "done":
         run.tg("done", str(did))
@@ -12037,10 +12043,16 @@ def needs_replan(node, winner, replanned):
 
 
 def answered_state(node, winner, replanned):
-    """True when step 6 of the winning row is written: an option or default is done; a custom answer is in progress with
-    `needs_replan`, or done after its REPLANNED row."""
+    """True when step 6 of the newest row is written (the repair table of 7.2): an option or default winner has meta
+    `decided_row` and is done; a custom winner has it too and is in progress with `needs_replan`; a REPLANNED row is
+    followed by a done node with no `needs_replan`. A node that was closed outside counts as done."""
+    meta = node.get("meta") or {}
+    if replanned is not None:
+        return node["status"] == "done" and not meta.get("needs_replan")
+    if meta.get("decided_row") != winner["id"]:
+        return False
     if needs_replan(node, winner, replanned):
-        return node["status"] == "in_progress" and (node.get("meta") or {}).get("needs_replan") is True
+        return node["status"] == "done" or (node["status"] == "in_progress" and meta.get("needs_replan") is True)
     return node["status"] == "done"
 
 
@@ -12054,7 +12066,7 @@ def run_decide(run, did, req):
         rows = decision_rows(run, did)                                     # step 4
         winner, overrides, replanned = decided_in_rows(rows)
         if req.replanned:
-            return file_replan(run, node, winner, replanned, req)
+            return file_replan(run, node, winner, replanned, req)  # it repairs first, then checks T21's guard
         if req.default:
             answer = default_answer(run, node)
             if answer is None or isinstance(answer, str):
@@ -12102,7 +12114,8 @@ def lost_payload(run, node, winner):
 
 
 def file_replan(run, node, winner, replanned, req):
-    """`--replanned`: the Manager's own session files the plan that follows a custom answer (T21)."""
+    """`--replanned`: the Manager's own session files the plan that follows a custom answer (T21). A row or a state that an
+    earlier call left unfinished is finished first (T7b, T7c), so a re-plan that was cut short is completed by this call."""
     did = node["id"]
     session = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
     if not session or session != manager_session_id(run):
@@ -12110,8 +12123,19 @@ def file_replan(run, node, winner, replanned, req):
                       "run directory's manager-session file")
     if not req.note:
         raise Refused("--replanned needs --note-file with the plan")
-    if not needs_replan(node, winner, replanned):
-        raise Refused(f"#{did} waits for no re-plan" + (": it was re-planned already" if replanned else ": no custom answer won"))
+    try:
+        if finish_winner(run, node, winner, replanned):
+            run.emit("decision-repaired", did, None, None, f'"{node["title"]}": finished the state of the newest answer')
+            node = decision_node(run, did, fresh=True)
+    except Refused:
+        pass
+    if replanned is not None:
+        raise Refused(f"#{did} waits for no re-plan: it was re-planned already (row #{replanned['id']})")
+    if winner is None or parse_answer(winner.get("body"))["choice"] != CUSTOM:
+        raise Refused(f"#{did} waits for no re-plan: no custom answer won. After an override of an option or default winner, "
+                      "re-plan by editing the tasks; there is nothing to file")
+    if node["status"] == "done" or (node.get("meta") or {}).get("needs_replan") is not True:
+        raise Refused(f"#{did} waits for no re-plan: it is closed, or its custom answer is not recorded as waiting yet")
     fields = {"choice": "replanned", "via": "manager", "at": run.now(), "plan": req.note}
     row = add_row(run, did, REPLANNED, "manager", "re-planned: " + one_line_text(req.note)[:120], fields)
     try:

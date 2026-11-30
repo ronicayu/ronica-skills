@@ -591,6 +591,46 @@ def test_handler_exit_maps_to_http_status(server, world, ready, exit_code, reply
     assert got == status == body["http_status"] and body["state"] == state
 
 
+def row_during_the_call(world, ready, status, body, after=0.4):
+    """A row that appears while the handler runs, as one that the handler wrote before it died."""
+    import threading
+    timer = threading.Timer(after, lambda: world.row(ready, status, body))
+    timer.start()
+    return timer
+
+
+@pytest.mark.parametrize("failure", [{"sleep": 3}, {"exit": 1, "sleep": 0.8, "stderr": "died"}])
+def test_a_failed_handler_that_left_the_owners_row_is_reported_as_recorded(server, world, ready, failure):
+    world.handler(**failure)
+    timer = row_during_the_call(world, ready, "DECIDED", f"Choice: B\nLabel: x\nVia: page\nAt: {stamp(timedelta())}")
+    status, body = server.post(ready, {"choice": "B"})
+    timer.join()
+    assert (status, body["state"], body["needs_replan"], body["winner"]) == (200, "recorded", False, None)
+    assert isinstance(body["row"], int) and "Not recorded" not in body["message"]
+
+
+def test_a_failed_handler_that_left_a_custom_row_reports_the_replan(server, world, ready):
+    world.handler(exit=1, sleep=0.8)
+    timer = row_during_the_call(world, ready, "DECIDED", f"Choice: custom\nVia: page\nAt: {stamp(timedelta())}\nCustom:\n    my own")
+    status, body = server.post(ready, {"choice": "custom", "custom": "my own"})
+    timer.join()
+    assert (status, body["state"], body["needs_replan"]) == (200, "recorded", True)
+
+
+def test_a_failed_handler_while_another_answer_won_reports_the_winner(server, world, ready):
+    world.handler(exit=1, sleep=0.8)
+    timer = row_during_the_call(world, ready, "DECIDED", f"Choice: A\nVia: manager\nAt: {stamp(timedelta())}")
+    status, body = server.post(ready, {"choice": "B"})
+    timer.join()
+    assert (status, body["state"], body["winner"]["choice"], body["winner"]["via"]) == (409, "already_decided", "A", "manager")
+
+
+def test_a_failed_handler_with_no_row_says_not_recorded(server, world, ready):
+    world.handler(exit=1, sleep=0.2)
+    status, body = server.post(ready, {"choice": "B"})
+    assert (status, body["state"]) == (502, "failed") and "Not recorded" in body["message"]
+
+
 def test_winner_comes_from_the_store(server, world, ready):
     world.row(ready, "DECIDED", f"Choice: A\nVia: manager\nAt: {stamp(timedelta(minutes=-2))}")
     world.handler(exit=3, reply={"state": "already_decided", "winner": {"choice": "Z", "via": "cli", "row": 1}})

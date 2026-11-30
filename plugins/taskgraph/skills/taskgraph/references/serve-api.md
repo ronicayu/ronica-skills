@@ -96,7 +96,7 @@ Called as `<decide...> <id> (--choice KEY [--note-file PATH] | --custom-file PAT
 | 5 | `defaulted` | The deadline default won | 409 |
 | 4 | `closed` | The decision is done with no answer, or gone | 410 |
 | 2 | `refused` | Bad input, or `"reason": "identity"` when the login is not allowed | 400, or 403 for `identity` |
-| other, timeout (45 s), or no JSON | `failed` | Nothing is known to be recorded | 502 |
+| other, timeout (45 s), or no JSON | `failed` | The handler may have died after it wrote the row, so `tg serve` reads the decision again. The owner's own new row: `recorded` (200, `delivery` null, `needs_replan` for a custom answer). Another answer that won: `already_decided` or `defaulted` (409, with the winner). No row: `failed`, nothing is recorded | 502 |
 
 ## HTTP API
 

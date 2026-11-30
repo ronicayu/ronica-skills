@@ -155,6 +155,20 @@ def test_start_and_in_progress_not_ready(tg):
     assert ids(tg("ls", "--status", "in_progress")) == [a]
 
 
+def test_start_if_open_starts_an_open_task_and_leaves_a_done_or_started_one(tg):
+    a, b, c = (tg("add", t)["id"] for t in "ABC")
+    assert tg("start", "--if-open", str(a))["derived_status"] == "in_progress"
+    tg("done", str(b))
+    left = tg("start", "--if-open", str(b))
+    assert (left["status"], left["if_open"]) == ("done", "skipped")
+    assert tg("show", str(b))["status"] == "done"
+    again = tg("start", "--if-open", str(a))  # started already: nothing changes
+    assert (again["status"], again["if_open"]) == ("in_progress", "skipped")
+    assert tg("show", str(c))["status"] == "open"
+    tg("start", str(b))  # a plain start still sets in_progress on a done task
+    assert tg("show", str(b))["status"] == "in_progress"
+
+
 def test_done_on_blocked_warns(tg, raw):
     a = tg("add", "A")["id"]
     b = tg("add", "B", "--depends", str(a))["id"]

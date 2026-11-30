@@ -402,10 +402,12 @@ class Api:
                 if isinstance(note, str) and note.strip():
                     argv += ["--note-file", spill(note.strip())]
             argv += ["--by", login, "--via", "page", "--json"] + (["--override"] if override else [])
+            before = {r["id"] for r in rows.get(decision_id, [])}
+            asked = (choice, str(custom).strip() if choice == "custom" else None, override)
             try:
                 code, parsed, err = run_handler(reg, argv, self.db_path)
             except ProviderError as e:
-                return 502, self.failure(f"Not recorded. Try again. ({e})")
+                return self.after_failure(decision_id, options, before, asked, f"Not recorded. Try again. ({e})")
         finally:
             for path in temps:
                 try:
@@ -413,11 +415,11 @@ class Api:
                 except OSError:
                     pass
         if code == 0 and parsed is None:
-            return 502, self.failure("The handler gave no JSON reply. Reload to see whether the answer was recorded.")
+            return self.after_failure(decision_id, options, before, asked, "The handler gave no JSON reply. Reload to see whether the answer was recorded.")
         parsed = parsed or {}
         if code == 0:
             if parsed.get("state") not in (None, "recorded"):
-                return 502, self.failure("Not recorded. Try again.")
+                return self.after_failure(decision_id, options, before, asked, "Not recorded. Try again.")
             return 200, {"http_status": 200, "state": "recorded", "needs_replan": bool(parsed.get("needs_replan")), "delivery": parsed.get("delivery"),
                          "row": parsed.get("row"), "winner": None, "override": override, "message": "Recorded"}
         if code in EXIT_STATES:
@@ -430,7 +432,33 @@ class Api:
         if code == 2:
             status = 403 if parsed.get("reason") == "identity" else 400
             return refuse(status, "refused", parsed.get("message") or err or "The handler refused the answer.")
-        return 502, self.failure(f"Not recorded. Try again.{' ' + err if err else ''}")
+        return self.after_failure(decision_id, options, before, asked, f"Not recorded. Try again.{' ' + err if err else ''}")
+
+    def after_failure(self, decision_id, options, before, asked, message):
+        """The handler failed (exit 1, another code or a timeout). It may have died after step 5, so read the decision again
+        and show what is true: the owner's own row (recorded), another answer that won (the winner), or, with no row,
+        "Not recorded"."""
+        choice, custom, override = asked
+        try:
+            _, rows, _ = self.snapshot()
+        except Exception:  # the store cannot be read: say so, and do not claim either state
+            return 502, self.failure(message)
+        mine = [r for r in rows.get(decision_id, []) if r["id"] not in before
+                and row_info(r, options)["via"] == "page" and row_info(r, options)["choice"] == choice
+                and (choice != "custom" or (row_info(r, options)["custom"] or "").strip() == custom)
+                and (r["status"] == "OVERRIDE") == override]
+        if mine:
+            row = mine[0]
+            waits = choice == "custom" and not override
+            return 200, {"http_status": 200, "state": "recorded", "needs_replan": waits, "delivery": None, "row": row["id"],
+                         "winner": None, "override": override,
+                         "message": "Recorded. The handler stopped part-way: the Manager picks it up at the next drain."}
+        won = winner_row(rows.get(decision_id, []))
+        if won is not None and not override:
+            state, status = ("defaulted", 409) if won["status"] == "DEFAULTED" else ("already_decided", 409)
+            return status, {"http_status": status, "state": state, "needs_replan": False, "delivery": None, "row": None,
+                            "winner": self.winner_of(decision_id, options), "message": "Already decided."}
+        return 502, self.failure(message)
 
     @staticmethod
     def failure(message):

@@ -186,6 +186,35 @@ class Base(unittest.TestCase):
         return path, path + ".fail"
 
 
+    def tg_that_closes_before(self, command):
+        """A tg.py that runs a bare `tg done` on the task just before `command` runs on it, once: another command that closes
+        the decision between step 4 and step 6 of `decide` (it takes no decision lock)."""
+        path = os.path.join(self.dir, "tg-closes.py")
+        with open(path, "w") as fh:
+            fh.write("import os, subprocess, sys\n"
+                     "argv = sys.argv[1:]\n"
+                     "cmd = argv[argv.index('--json') + 1:]\n"
+                     f"if cmd[:1] == [{command!r}] and not os.path.exists({path + '.done'!r}):\n"
+                     f"    open({path + '.done'!r}, 'w').close()\n"
+                     f"    subprocess.run([sys.executable, {TG!r}, *argv[:argv.index('--json') + 1], 'done', cmd[-1]], check=True, capture_output=True)\n"
+                     f"sys.exit(subprocess.run([sys.executable, {TG!r}, *argv]).returncode)\n")
+        return path
+
+    def worker_with_ask(self):
+        """A task in progress with a live worker and one open ask; returns (task id, ask row id)."""
+        task = self.tg("add", "Work", "--meta", "scope=src/", "verify=make test", "estimate=1", "attempt=1")["id"]
+        self.tg("start", str(task))
+        self.tg("edit", str(task), "--meta", "sessions=" + json.dumps([{"id": "sess-task-1-1", "kind": "task", "attempt": 1,
+                                                                        "name": "task-1-1", "worktree": f"task-{task}"}]))
+        with open(self.agents_file, "w") as fh:
+            json.dump([{"id": "sess-task-1-1", "name": "task-1-1", "cwd": os.path.join(self.root, ".claude", "worktrees", f"task-{task}"),
+                        "status": "busy", "state": "working"}], fh)
+        ask = subprocess.run([sys.executable, TG, "--project", "demo", "--json", "result", "add", str(task), "--kind", "ask", "--attempt", "1",
+                              "--by", "task-1-1", "--status", "OPEN", "--body-file", "-"], input="Question: which?\nDefault: A\n",
+                             capture_output=True, text=True, env=self.env, check=True)
+        return task, json.loads(ask.stdout)["id"]
+
+
 class DecideTest(Base):
     def test_an_option_is_recorded_then_the_decision_is_done_and_its_tasks_are_ready(self):
         did, (task,) = self.decision()
@@ -582,6 +611,167 @@ class DecideTest(Base):
         rows = self.tg("result", "ls", str(did))
         run = type("Run", (), {"results_for": lambda self, i: rows})()
         self.assertEqual(runner.decision_answer_text(run, self.tg("show", str(did))), "A: Migrate first\nBy Wednesday.")
+
+
+class ModelFixesTest(Base):
+    """One test for each break that the TLC model of the decision lifecycle found (model/decision/NOTES.md): the path of its
+    counterexample, run against run.py."""
+
+    def test_answer_decision_pastes_the_winning_row_when_the_meta_has_not_been_written_yet(self):
+        # AnswerIsWinner: the row exists and record printed `decided`, but step 6 never ran (the meta write failed)
+        task, ask = self.worker_with_ask()
+        did = self.tg("add", "Which endpoint?", "--type", "decision", "--meta", "decider=operator", f"ask={ask}", "options=" + json.dumps(OPTIONS),
+                      "recommended=\"A\"", "default=\"B\"", "long_term=\"A, because\"", "--blocks", str(task))["id"]
+        self.tg("edit", str(did), "--notes", "Old background notes.")
+        tg, fail = self.tg_that_fails("edit")
+        open(fail, "w").close()
+        self.decide(did, "--choice", "A", "--note-file", self.file("n.txt", "By Wednesday."), tg=tg)
+        os.remove(fail)
+        self.assertNotIn("decided_choice", self.meta(did))
+        self.assertEqual(self.status(did), "open")
+        out = self.run_cmd("--json", "answer", str(task), "--ask", str(ask), "--decision", str(did))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        (answer,) = [r for r in self.tg("result", "ls", str(task)) if r["kind"] == "answer"]
+        self.assertIn("Answer: A: Migrate first\nBy Wednesday.\n", answer["body"])
+        self.assertNotIn("Old background", answer["body"])
+
+    def test_answer_decision_waits_for_the_replan_of_a_custom_answer_and_then_pastes_both(self):
+        task, ask = self.worker_with_ask()
+        did = self.tg("add", "Which endpoint?", "--type", "decision", "--meta", "decider=operator", f"ask={ask}", "options=" + json.dumps(OPTIONS),
+                      "recommended=\"A\"", "default=\"B\"", "long_term=\"A, because\"", "--blocks", str(task))["id"]
+        self.decide(did, "--custom-file", self.file("c.txt", "Neither."))
+        out = self.run_cmd("answer", str(task), "--ask", str(ask), "--decision", str(did))
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("waits for your re-plan", out.stderr)
+        self.decide(did, "--replanned", "--note-file", self.file("p.md", "Export first."), env=self.manager_session())
+        self.ok_answer(task, ask, did)
+        (answer,) = [r for r in self.tg("result", "ls", str(task)) if r["kind"] == "answer"]
+        self.assertIn("Answer: Neither.\n\nPlan: Export first.", answer["body"])
+
+    def ok_answer(self, task, ask, did):
+        out = self.run_cmd("--json", "answer", str(task), "--ask", str(ask), "--decision", str(did))
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_a_bare_done_between_the_row_and_the_start_of_a_custom_answer_stays_done(self):
+        # ClosedStaysClosed: a plain `tg start` would set in_progress on the decision again and block its task
+        did, (task,) = self.decision()
+        tg = self.tg_that_closes_before("start")
+        out = self.decide(did, "--custom-file", self.file("c.txt", "Neither."), tg=tg)
+        self.assertEqual(out["state"], "recorded")
+        self.assertEqual(self.status(did), "done")
+        self.assertIn(task, self.ready())
+        self.assertEqual(len(self.rows(did)), 1)
+        self.assertEqual(self.named(self.events("record"), "decision-repaired"), [])
+        self.assertEqual(self.status(did), "done")
+
+    def test_a_custom_answer_whose_meta_failed_is_repaired_by_another_caller_without_tg_done(self):
+        # CustomKeepsBlocked: the page's call dies after the row; the Manager's call finds a winner with the node open
+        did, (task,) = self.decision()
+        tg, fail = self.tg_that_fails("edit")
+        open(fail, "w").close()
+        self.decide(did, "--custom-file", self.file("c.txt", "Neither."), tg=tg)
+        os.remove(fail)
+        self.assertEqual((self.status(did), "needs_replan" in self.meta(did)), ("open", False))
+        late = self.decide(did, "--choice", "A", "--via", "manager", expect=3)
+        self.assertEqual(late["winner"]["choice"], "custom")
+        self.assertEqual((self.status(did), self.meta(did)["needs_replan"]), ("in_progress", True))
+        self.assertNotIn(task, self.ready())
+        self.assertEqual(self.meta(did)["decided_row"], late["winner"]["row"])
+
+    def test_record_repairs_a_custom_row_by_its_kind_and_never_closes_it(self):
+        did, (task,) = self.decision()
+        tg, fail = self.tg_that_fails("edit")
+        open(fail, "w").close()
+        self.decide(did, "--custom-file", self.file("c.txt", "Neither."), tg=tg)
+        os.remove(fail)
+        for _ in range(2):
+            self.events("record")
+            self.assertEqual((self.status(did), self.meta(did).get("needs_replan")), ("in_progress", True))
+            self.assertNotIn(task, self.ready())
+
+    def test_a_replan_cut_short_before_its_meta_is_finished_by_record_and_by_a_second_call(self):
+        # ReplanRepairing (T22, T7c)
+        did, (task,) = self.decision()
+        self.decide(did, "--custom-file", self.file("c.txt", "Neither."))
+        env = self.manager_session("mgr-1")
+        tg, fail = self.tg_that_fails("edit")
+        open(fail, "w").close()
+        self.decide(did, "--replanned", "--note-file", self.file("p.md", "plan"), "--via", "manager", env=env, tg=tg)
+        os.remove(fail)
+        self.assertEqual([r["status"] for r in self.rows(did)], ["DECIDED", "REPLANNED"])
+        self.assertEqual((self.status(did), self.meta(did).get("needs_replan")), ("in_progress", True))
+        self.assertNotIn(task, self.ready())
+        events = self.events("record")
+        self.assertEqual([e["task"] for e in self.named(events, "decision-repaired")], [did])
+        self.assertEqual((self.status(did), "needs_replan" in self.meta(did)), ("done", False))
+        self.assertIn(task, self.ready())
+
+    def test_a_second_replanned_call_completes_a_cut_short_replan_and_says_it_was_filed_already(self):
+        did, (task,) = self.decision()
+        self.decide(did, "--custom-file", self.file("c.txt", "Neither."))
+        env = self.manager_session("mgr-1")
+        tg, fail = self.tg_that_fails("done")
+        open(fail, "w").close()
+        self.decide(did, "--replanned", "--note-file", self.file("p.md", "plan"), "--via", "manager", env=env, tg=tg)
+        os.remove(fail)
+        self.assertEqual(self.status(did), "in_progress")
+        out = self.decide(did, "--replanned", "--note-file", self.file("p2.md", "plan again"), "--via", "manager", env=env, expect=2)
+        self.assertIn("re-planned already", out["message"])
+        self.assertEqual((self.status(did), len(self.rows(did))), ("done", 2))
+        self.assertIn(task, self.ready())
+
+    def test_replanned_is_refused_after_an_override_of_an_option_winner_and_a_second_time(self):
+        # ReplannedOnlyAfterCustom
+        did, (task,) = self.decision()
+        self.decide(did, "--choice", "A", "--via", "manager")
+        self.decide(did, "--choice", "B", "--override")
+        env = self.manager_session("mgr-1")
+        plan = self.file("p.md", "plan")
+        out = self.decide(did, "--replanned", "--note-file", plan, "--via", "manager", env=env, expect=2)
+        self.assertIn("no custom answer won", out["message"])
+        self.assertIn("editing the tasks", out["message"])
+        self.assertEqual([r["status"] for r in self.rows(did)], ["DECIDED", "OVERRIDE"])
+        other, _ = self.decision("Second?")
+        self.decide(other, "--custom-file", self.file("c.txt", "Neither."))
+        self.assertEqual(self.decide(other, "--replanned", "--note-file", plan, "--via", "manager", env=env)["state"], "recorded")
+        again = self.decide(other, "--replanned", "--note-file", plan, "--via", "manager", env=env, expect=2)
+        self.assertIn("re-planned already", again["message"])
+        self.assertEqual([r["status"] for r in self.rows(other)], ["DECIDED", "REPLANNED"])
+
+    def test_replanned_needs_the_custom_answer_to_be_recorded_as_waiting(self):
+        did, _ = self.decision()
+        self.decide(did, "--custom-file", self.file("c.txt", "Neither."))
+        self.tg("edit", str(did), "--unset-meta", "needs_replan")
+        self.tg("done", str(did))  # closed by hand
+        out = self.decide(did, "--replanned", "--note-file", self.file("p.md", "plan"), "--via", "manager", env=self.manager_session(), expect=2)
+        self.assertIn("waits for no re-plan", out["message"])
+        self.assertEqual([r["status"] for r in self.rows(did)], ["DECIDED"])
+
+
+class ModelTableTest(unittest.TestCase):
+    """The transition table of the spec (7.4), the model's notes and the model's action names agree. No TLC is run here."""
+
+    def read(self, *parts):
+        with open(os.path.join(PLUGIN, *parts), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_the_spec_table_has_the_rows_of_the_model_and_the_model_has_the_actions_of_its_notes(self):
+        import re
+        spec = self.read("docs", "design", "session-view-and-decisions.md")
+        rows = re.findall(r"(?m)^\| (T\d+[a-z]?) \|", spec)
+        wanted = [f"T{n}" for n in range(1, 22)] + ["T7b", "T7c", "T22"]
+        self.assertEqual(sorted(rows), sorted(wanted))
+        notes, model = self.read("model", "decision", "NOTES.md"), self.read("model", "decision", "Decision.tla")
+        cited = set(re.findall(r"\bT\d+[a-z]?\b", notes))
+        self.assertLessEqual(cited, set(wanted))
+        self.assertTrue({"T7b", "T7c"} <= cited)
+        actions = re.findall(r"(?m)^\| `([A-Za-z]+)(?:\([^`]*\))?`", notes.split("## Actions")[1].split("## Rules")[0])
+        self.assertGreaterEqual(len(actions), 15)
+        for name in actions:
+            self.assertRegex(model, rf"(?m)^{name}(?:\(.*?\))? ==", name)
+        for rule in re.findall(r"(?m)^\| `([A-Za-z]+)` \| (?:safety|action|liveness)", notes):
+            self.assertRegex(model, rf"(?m)^{rule} ==", rule)
+            self.assertIn(f"`{rule}`", spec, rule)  # section 7.6 names every rule of the model
 
 
 if __name__ == "__main__":
