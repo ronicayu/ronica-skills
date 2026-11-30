@@ -336,8 +336,68 @@ class RedactionTest(Base):
         for source in misses:
             self.assertEqual(r.text(source), source, source)
 
+    def test_the_gaps_that_the_review_found_each_have_a_positive_and_a_near_miss(self):
+        r = tt.Redactor()
+        positives = {
+            "git clone https://bob:hunter22@example.com/r.git": "git clone https://bob:[redacted:userinfo]@example.com/r.git",
+            "Authorization: Basic dXNlcjpwYXNz": "Authorization: [redacted:auth]",
+            '"Authorization": "token abc123def456"': '"Authorization": "[redacted:auth]"',
+            "machine h login bob password s3cret": "machine h login bob password [redacted:value]",
+            "password hunter2": "password [redacted:value]",
+            "key sk_live_" + "a1B2c3D4e5F6": "key [redacted:stripe-key]", "rk_test_" + "a1B2c3D4e5F6": "[redacted:stripe-key]",
+            "AIza" + "A" * 35: "[redacted:google-key]",
+            "npm_" + "a" * 36: "[redacted:npm-token]", "glpat-" + "a" * 20: "[redacted:gitlab-token]",
+            "xapp-1-A0123456789-abcdef": "[redacted:slack-token]",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOY\n-----END PGP PRIVATE KEY BLOCK-----": "[redacted:private-key]",
+            "mysql -u root -pS3cretPw shop": "mysql -u root -p[redacted:value] shop",
+            'curl -d \'{"password": "abc123secretXYZ': 'curl -d \'{"password": [redacted:value]',
+        }
+        for source, expected in positives.items():
+            self.assertEqual(r.text(source), expected, source)
+        for source in ["https://example.com:8080/path", "ssh://git@github.com/r.git", "Authorization: required", "Basic usage of the tool",
+                       "the token a user types", "password reset flow", "login bob", "sk_live", "AIza short", "npm_short", "glpat-short",
+                       "-----BEGIN CERTIFICATE-----", "mysql -p", "mysql -u root shop", "xapp-1"]:
+            self.assertEqual(r.text(source), source, source)
+
+    def test_a_tool_input_is_redacted_before_it_is_cut_to_the_line(self):
+        data = {"password": "abc123secretXYZ", "pad": "x" * 200}
+        text, cap = tt.tool_line("WebFetch", data)
+        shown = tt.Redactor().text(text)[:cap]
+        self.assertNotIn("abc123", shown)
+        self.assertNotIn("secretXYZ", shown)
+        half = json.dumps({"password": "abc123secretXYZ"})[:25]  # cut inside the value: the old order let it through
+        self.assertNotIn("abc123", tt.Redactor().text(half))
+
+    def test_the_result_of_a_bash_command_that_names_a_hidden_file_is_hidden(self):
+        path = os.path.join(self.dir, "t.jsonl")
+        records = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"b{n}", "name": "Bash", "input": {"command": c}}]}}
+                   for n, c in enumerate(["cat .env", "grep x ~/.netrc | head", "cat './id_rsa.pub'", "ls src", "echo $(cat ../.envrc)"])]
+        records += [{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"b{n}", "content": "SECRET stuff"}]}} for n in range(5)]
+        with open(path, "w") as fh:
+            fh.write("".join(json.dumps(x) + "\n" for x in records))
+        items = tt.read_tail(path, 20, 600, tt.Redactor())[0]
+        self.assertEqual([i["text"] for i in items if i["kind"] == "result"],
+                         ["[file content hidden]"] * 3 + ["SECRET stuff", "[file content hidden]"])
+
+    def test_env_values_come_from_subfolders_and_task_worktrees_but_not_from_dependency_folders(self):
+        def env(*parts, value):
+            folder = os.path.join(self.root, *parts[:-1])
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, parts[-1]), "w") as fh:
+                fh.write(f"K={value}\n")
+        env(".env", value="rootvalue-1")
+        env("apps", "api", ".env.local", value="subvalue-22")
+        env(".claude", "worktrees", "task-3", ".env", value="treevalue-333")
+        env(".claude", "worktrees", "task-3", "web", ".env", value="treesub-4444")
+        env("node_modules", "pkg", ".env", value="nodemod-55555")
+        env("a", "b", "c", "d", "e", ".env", value="toodeep-666666")
+        found = tt.env_file_values(self.root)
+        self.assertEqual(sorted(found), sorted(["rootvalue-1", "subvalue-22", "treevalue-333", "treesub-4444"]))
+        self.assertEqual(tt.Redactor.for_project(self.root).text("a subvalue-22 b"), "a [redacted:env] b")
+
     def test_a_read_of_an_env_pem_or_key_file_is_hidden_and_other_files_are_not(self):
-        for path, hidden in ((".env", True), ("a/.env.production", True), ("k.pem", True), ("id.key", True), ("env.md", False),
+        for path, hidden in ((".env", True), ("a/.env.production", True), ("k.pem", True), ("id.key", True), (".envrc", True), ("~/.netrc", True),
+                             ("id_rsa", True), ("id_rsa.pub", True), ("env.md", False),
                              ("a/keys.txt", False), ("src/.envrc.py", False)):
             self.assertEqual(tt.hidden_path(path), hidden, path)
 
@@ -575,7 +635,7 @@ class AddDecisionTest(Base):
         self.assertTrue(meta["long_term"].startswith("A, because"))
         self.assertEqual(meta["asked_by"], {"session": "manager"})
         (note,) = [e for e in json.loads(self.ok("--json", "notify-queue").stdout) if e["event"] == "notify"]
-        self.assertIn(f"Decision #{did} needs you: Migrate before the release? (https://host.ts.net/taskgraph/#/decisions/{did})", note["detail"])
+        self.assertIn(f"Decision #{did} needs you: Migrate before the release? (https://host.ts.net/taskgraph/?project=demo#/decisions/{did})", note["detail"])
         self.assertIn("default if no answer: Ship first", note["next"])
         self.assertIn("answer by: 2026-12-03T18:00:00+00:00", note["next"])
 
@@ -608,6 +668,30 @@ class AddDecisionTest(Base):
         self.assertEqual(out.returncode, 0, out.stderr)
         plain = self.run_cmd("--json", "add", "For the Manager", "--type", "decision", "--blocks", str(self.waiting), "--meta", "decider=manager")
         self.assertEqual(plain.returncode, 0, plain.stderr)
+
+
+class DecisionLinkTest(Base):
+    def link(self, page_url, did=57):
+        import run as runner
+        import types
+        run = types.SimpleNamespace(project="demo", config={"view": {"page_url": page_url}})
+        return runner.decision_link(run, did)
+
+    def test_the_link_names_the_project_and_the_card(self):
+        self.assertEqual(self.link("https://h.ts.net/taskgraph/"), "https://h.ts.net/taskgraph/?project=demo#/decisions/57")
+        self.assertEqual(self.link("https://h.ts.net/taskgraph"), "https://h.ts.net/taskgraph?project=demo#/decisions/57")
+
+    def test_a_query_is_kept_a_project_is_replaced_and_a_fragment_is_dropped(self):
+        self.assertEqual(self.link("https://h/t/?a=1&b=2"), "https://h/t/?a=1&b=2&project=demo#/decisions/57")
+        self.assertEqual(self.link("https://h/t/?project=other&a=1"), "https://h/t/?a=1&project=demo#/decisions/57")
+        self.assertEqual(self.link("https://h/t/#/plan"), "https://h/t/?project=demo#/decisions/57")
+
+    def test_a_project_name_is_quoted_and_no_page_url_means_no_link(self):
+        import run as runner
+        import types
+        run = types.SimpleNamespace(project="a b&c", config={"view": {"page_url": "https://h/t/"}})
+        self.assertEqual(runner.decision_link(run, 1), "https://h/t/?project=a%20b%26c#/decisions/1")
+        self.assertIsNone(self.link(""))
 
 
 class ConfigViewTest(Base):

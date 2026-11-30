@@ -18,24 +18,35 @@ TEXT_CAP = 4000  # characters of an assistant or user text; a result is cut to t
 TOOL_CAP = 120  # characters of a tool line that has no better one-line form
 KINDS = ("assistant", "user", "system")  # the record types that are read; every other type is ignored
 HIDDEN_TEXT = "[file content hidden]"
-HIDDEN_FILES = (".env", ".env.*", "*.pem", "*.key")  # a Read result of such a file is never shown
+HIDDEN_FILES = (".env", ".env.*", ".envrc", ".netrc", "*.pem", "*.key", "id_rsa*")  # the result of a Read of such a file is never shown
 MIN_ENV_VALUE = 8  # characters; a shorter value of a .env file is not hidden: it would match ordinary words
+ENV_SKIP = frozenset({"node_modules", ".git", "venv", ".venv", "env", "__pycache__", "dist", "build", ".tox", ".mypy_cache", ".cache"})
+ENV_DEPTH, ENV_FOLDERS, ENV_VALUES, ENV_FILE_BYTES = 4, 400, 2000, 64 * 1024  # bounds of the walk for .env files
+PRE_CUT = 4000  # characters of a tool input that are redacted; the shown line is shorter, so what is cut off never shows
 
 TOKEN_RULES = (
     ("anthropic-key", re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}")),
     ("api-key", re.compile(r"sk-[A-Za-z0-9_-]{32,}")),
     ("github-token", re.compile(r"(?:gh[pos]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
-    ("slack-token", re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}")),
+    ("slack-token", re.compile(r"(?:xox[abprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,})")),
+    ("stripe-key", re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}")),
+    ("google-key", re.compile(r"AIza[0-9A-Za-z_-]{35}")),
+    ("npm-token", re.compile(r"\bnpm_[A-Za-z0-9]{36}")),
+    ("gitlab-token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}")),
     ("aws-key", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("jwt", re.compile(r"eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}")),
     ("bearer", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}")),
 )
-PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
+PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)", re.S)
+USERINFO = re.compile(r"(\b\w+://[^:/\s@]+:)[^@\s]+@")  # a password in the user part of a URL
+AUTH_HEADER = re.compile(r"(?i)(\bAuthorization[\"']?\s*[:=]\s*[\"']?)(?:basic|token|digest)\s+[^\s\"',;]+")
+NETRC = re.compile(r"(?im)(\blogin\s+\S+\s+password\s+)\S+|^(\s*password\s+)\S+[ \t]*$")
+MYSQL_PASSWORD = re.compile(r"(\bmysql(?:dump|admin)?\b[^\n]*?\s-p)(?=\S)\S+")
 SECRET_PAIR = re.compile(
     r"""(?ix)
     (?P<key>[\w.-]*(?:api[_-]?key|token|secret|passw(?:or)?d|credential)[\w.-]*["']?)
     (?P<sep>\s*[=:]\s*)
-    (?P<value>"[^"\n]*"|'[^'\n]*'|[^\s,;"'})\]]+)""")
+    (?P<value>"[^"\n]*"?|'[^'\n]*'?|[^\s,;"'})\]]+)""")
 PLAIN_VALUE = re.compile(r"(?i)\d+(?:\.\d+)?|true|false|null|none")  # a count or a flag is not a secret
 
 
@@ -57,12 +68,16 @@ class Redactor:
 
     def text(self, text):
         text = PRIVATE_KEY.sub("[redacted:private-key]", text)
+        text = USERINFO.sub(r"\1[redacted:userinfo]@", text)
+        text = AUTH_HEADER.sub(r"\1[redacted:auth]", text)
         for kind, pattern in TOKEN_RULES:
             text = pattern.sub(f"[redacted:{kind}]", text)
         for value in self.env:
             text = text.replace(value, "[redacted:env]")
         for pattern in self.patterns:
             text = pattern.sub("[redacted:config]", text)
+        text = NETRC.sub(lambda m: f"{m[1] or m[2]}[redacted:value]", text)
+        text = MYSQL_PASSWORD.sub(r"\1[redacted:value]", text)
         return SECRET_PAIR.sub(self.pair, text)
 
     @staticmethod
@@ -74,29 +89,57 @@ class Redactor:
         return f"{match['key']}{match['sep']}[redacted:value]"
 
 
+def env_folders(root):
+    """The folders to look in for .env files: the project root and the task worktrees under it, and each folder below them
+    down to ENV_DEPTH levels, leaving out ENV_SKIP and the `.claude` folder (the worktrees are listed on their own). The
+    walk stops at ENV_FOLDERS folders."""
+    starts = [root] + sorted(glob.glob(os.path.join(glob.escape(root), ".claude", "worktrees", "*")))
+    found = []
+    for start in starts:
+        for folder, names, _ in os.walk(start):
+            depth = os.path.relpath(folder, start).count(os.sep) + (0 if folder == start else 1)
+            names[:] = sorted(n for n in names if n not in ENV_SKIP and n != ".claude") if depth < ENV_DEPTH else []
+            found.append(folder)
+            if len(found) >= ENV_FOLDERS:
+                return found
+    return found
+
+
 def env_file_values(root):
-    """The values of the `.env*` files at the root of the project, read once per provider call."""
+    """The values of the `.env*` files of the project, its subfolders and its task worktrees, read once per provider call.
+    A bounded walk: at most ENV_FOLDERS folders, files of at most ENV_FILE_BYTES, ENV_VALUES values."""
     values = []
-    for path in sorted(glob.glob(os.path.join(glob.escape(root), ".env*"))):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                lines = fh.read().splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
+    for folder in env_folders(root):
+        for path in sorted(glob.glob(os.path.join(glob.escape(folder), ".env*"))):
+            try:
+                if not os.path.isfile(path) or os.path.getsize(path) > ENV_FILE_BYTES:
+                    continue
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    lines = fh.read().splitlines()
+            except OSError:
                 continue
-            value = line.partition("=")[2].strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1]
-            values.append(value)
+            for line in lines:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                value = line.partition("=")[2].strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                    value = value[1:-1]
+                values.append(value)
+                if len(values) >= ENV_VALUES:
+                    return values
     return values
 
 
 def hidden_path(path):
     name = os.path.basename(str(path or ""))
     return any(fnmatch.fnmatch(name, pattern) for pattern in HIDDEN_FILES)
+
+
+def hidden_command(command):
+    """True when a shell command names a hidden file (`cat .env`, `grep x ~/.netrc`): its output may hold the file."""
+    words = re.split(r"[\s<>|;&()]+", str(command or ""))
+    return any(hidden_path(w.strip("\"'`")) for w in words if w)
 
 
 class BackwardLines:
@@ -166,17 +209,18 @@ def cut(text, cap):
 
 
 def tool_line(name, data):
+    """(the one line of a tool call, the characters of it to keep). The line is redacted whole before it is cut."""
     data = data if isinstance(data, dict) else {}
     if name == "Bash":
         lines = str(data.get("command") or "").splitlines()
-        return lines[0] if lines else ""
+        return (lines[0] if lines else ""), TEXT_CAP
     if name in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit"):
-        return str(data.get("file_path") or data.get("notebook_path") or "")
+        return str(data.get("file_path") or data.get("notebook_path") or ""), TEXT_CAP
     if name in ("Grep", "Glob"):
-        return str(data.get("pattern") or "")
+        return str(data.get("pattern") or ""), TEXT_CAP
     if name in ("Agent", "Task"):
-        return str(data.get("description") or "")
-    return json.dumps(data, ensure_ascii=False)[:TOOL_CAP]
+        return str(data.get("description") or ""), TEXT_CAP
+    return json.dumps(data, ensure_ascii=False)[:PRE_CUT], TOOL_CAP
 
 
 def block_text(content):
@@ -227,11 +271,13 @@ def record_items(record, paths, max_chars, redactor, skipped):
             add({"at": at, "kind": "text" if kind == "assistant" else "user"}, str(block["text"]), TEXT_CAP)
         elif what == "tool_use":
             name = str(block.get("name") or "")
-            paths[block.get("id")] = (name, (block.get("input") or {}).get("file_path") if isinstance(block.get("input"), dict) else None)
-            add({"at": at, "kind": "tool", "tool": name}, tool_line(name, block.get("input")), TEXT_CAP)
+            data = block.get("input") if isinstance(block.get("input"), dict) else {}
+            paths[block.get("id")] = (name, data.get("file_path"), data.get("command"))
+            line, cap = tool_line(name, data)
+            add({"at": at, "kind": "tool", "tool": name}, line, cap)
         elif what == "tool_result":
-            name, path = paths.get(block.get("tool_use_id"), (None, None))
-            hide = name == "Read" and hidden_path(path)
+            name, path, command = paths.get(block.get("tool_use_id"), (None, None, None))
+            hide = (name == "Read" and hidden_path(path)) or (name == "Bash" and hidden_command(command))
             text = HIDDEN_TEXT if hide else block_text(block.get("content"))
             add({"at": at, "kind": "result", "error": bool(block.get("is_error"))}, text, max(max_chars, len(text)) if hide else max_chars)
     return out
