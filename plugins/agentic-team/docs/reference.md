@@ -41,6 +41,8 @@ and the Manager runs `record` when a session's message or the end of `wait` wake
 | [`merged`](#runpy-merged) | record that a task branch is merged |
 | [`repoint`](#runpy-repoint) | pr mode: let a task that waits for its merge follow another request that carries its change |
 | [`add`](#runpy-add) | create a task with its dependencies settled: --depends/--blocks or --independent |
+| [`session`](#runpy-session) | the session provider that Taskgraph calls: a JSON request on stdin, a JSON reply on stdout |
+| [`decide`](#runpy-decide) | record the answer to an operator decision; the one path of the page, the Manager and the default |
 | [`stop`](#runpy-stop) | stop a worker for a pause |
 | [`abandon`](#runpy-abandon) | abandon a task after attempt 3 failed |
 | [`cleanup`](#runpy-cleanup) | list, or with --apply remove, the scratch folders of finished verifiers |
@@ -121,7 +123,7 @@ Starts a verifier for a `PASS` result, pinned to its `Head`, in the task worktre
 run.py record
 ```
 
-Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, the CI runs, and merges.
+Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, the CI runs, and merges. For decisions it applies the deadline default of each open operator decision whose `default` is not `hold`, finishes an answer whose state was not written, and prints each answer once (`decided`, `decision-override`, `decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`.
 
 #### `run.py revise`
 
@@ -202,10 +204,10 @@ run.py repoint ID --pr PR [--keep-old]
 #### `run.py add`
 
 ```text
-run.py add TITLE [--depends ID [ID ...]] [--blocks ID [ID ...]] [--independent REASON] [--notes NOTES] [--meta KEY=VALUE [KEY=VALUE ...]] [--type TYPE] [--parent PARENT] [--start START] [--due DUE] [--promised PROMISED] [--priority PRIORITY] [--workflow NAME] [--pick A,B] [--seed SEED] [--with STAGE [STAGE ...]] [--skip STAGE [STAGE ...]]
+run.py add TITLE [--depends ID [ID ...]] [--blocks ID [ID ...]] [--independent REASON] [--notes NOTES] [--meta KEY=VALUE [KEY=VALUE ...]] [--type TYPE] [--parent PARENT] [--start START] [--due DUE] [--promised PROMISED] [--priority PRIORITY] [--workflow NAME] [--pick A,B] [--seed SEED] [--with STAGE [STAGE ...]] [--skip STAGE [STAGE ...]] [--option KEY=LABEL] [--detail KEY=TEXT] [--recommend KEY] [--default KEY] [--long-term TEXT] [--due-at TIME] [--context-file FILE]
 ```
 
-Creates a task and settles its dependencies in the same call. It passes `--notes`, `--meta`, `--type`, `--parent`, `--start`, `--due`, `--promised` and `--priority` to `tg add`, and needs exactly one way of settling dependencies: `--depends <ids>` and/or `--blocks <ids>`, or `--independent "<reason>"` (recorded as meta `independent`). Without one it refuses (exit 2). It lists the open and in-progress tasks that may be related, at most 10, strongest first, as `candidate` lines: `SCOPE overlap` (the write paths of `--meta scope=` against each task's; a directory covers the paths under it; write the paths a task must not change after `;` or `；`, or after `不改`, `不要改`, `do not`, `never` or `not:`, and they are not compared; a shared file or a shared directory of four or more segments is strong, a shallower shared directory is marked `shared directory only` and `weak` when it is the only reason), `same #<n> reference` (`#<n>` or `gh issue view <n>` in both notes; an external, decision or milestone shows only for this reason, with its type), and `title words` (two shared words of four letters or more, or three shared Chinese character pairs; the weakest). Order: strong SCOPE overlap, same reference, shallow SCOPE overlap, title. A candidate reachable through the given `--depends`/`--blocks` at any depth reads `linked (via #<id>)`. It prints them when it refuses and when it adds; with `--depends`/`--blocks` each reads `linked` or `not linked`. An `added` line gives the new id and its links. A `--type decision` task needs `--blocks` and prints no candidates. With `--workflow <name>` (needs `[workflow_policy] enabled = true`) it creates a workflow instance in one locked run: the gate runs once for the whole piece of work; the instance task (meta `workflow`, `workflow_record`; `--blocks` ids wait for it) is the parent of one task for each required stage and each `--with <stage>`, created with real `--depends` (a root stage takes the external `--depends`; a later stage depends on each upstream stage and on that stage's approval decision). An optional stage that is not named in `--with` is left out, as is one in `--skip`; the stages after it depend on its upstream stages instead. `--meta scope=` and `verify=` are the instance's: the stages that write code use them, a design stage gets a document path under `[workflow_policy] design_dir`. The notes need a why sentence and `- [ ]` acceptance lines. A stage whose approval is `manager` or `human` also gets a decision under the instance, due once the stage merges (see `stage`). One `workflow-added` line lists the stages, the stages left out and the approvals. `--with` and `--skip` name optional stages only. `--pick "<a>,<b>" --seed <n>` replaces `--workflow`: the two typed answers (a workflow name or `unsure`; the Manager's, then the subagent's from the prompt of seed n+1) resolve to one workflow: the same name wins; two names take the one with fewer required stages; a name beside `unsure` takes the name; two `unsure` take `figure-it-out`; `[workflow_policy] when_unsure` changes the unsure rows. The answers, seeds and rule go into the record, with a `workflow-picked` line. A matching `[[workflow_rule]]` that has `require_stage` forces that stage on (`--with`), or moves the work to the lightest workflow that has it, and refuses `--skip` of it; each match is a `workflow-rule` line and a row of the record. An unsure pick or a rule change queues a `workflow-pick` notice when `notifications.events` lists it, and shows in `status` and the daily digest. See [Workflows](roles-and-briefs.md#workflows).
+Creates a task and settles its dependencies in the same call. It passes `--notes`, `--meta`, `--type`, `--parent`, `--start`, `--due`, `--promised` and `--priority` to `tg add`, and needs exactly one way of settling dependencies: `--depends <ids>` and/or `--blocks <ids>`, or `--independent "<reason>"` (recorded as meta `independent`). Without one it refuses (exit 2). An operator decision (`--type decision --meta decider=operator`) also needs its card: 2 to 6 `--option KEY=LABEL`, `--recommend`, `--default` (an option key or `hold`), `--long-term` and `--due-at` (see [Decisions](operations.md#decisions-and-the-session-view)). It lists the open and in-progress tasks that may be related, at most 10, strongest first, as `candidate` lines: `SCOPE overlap` (the write paths of `--meta scope=` against each task's; a directory covers the paths under it; write the paths a task must not change after `;` or `；`, or after `不改`, `不要改`, `do not`, `never` or `not:`, and they are not compared; a shared file or a shared directory of four or more segments is strong, a shallower shared directory is marked `shared directory only` and `weak` when it is the only reason), `same #<n> reference` (`#<n>` or `gh issue view <n>` in both notes; an external, decision or milestone shows only for this reason, with its type), and `title words` (two shared words of four letters or more, or three shared Chinese character pairs; the weakest). Order: strong SCOPE overlap, same reference, shallow SCOPE overlap, title. A candidate reachable through the given `--depends`/`--blocks` at any depth reads `linked (via #<id>)`. It prints them when it refuses and when it adds; with `--depends`/`--blocks` each reads `linked` or `not linked`. An `added` line gives the new id and its links. A `--type decision` task needs `--blocks` and prints no candidates. With `--workflow <name>` (needs `[workflow_policy] enabled = true`) it creates a workflow instance in one locked run: the gate runs once for the whole piece of work; the instance task (meta `workflow`, `workflow_record`; `--blocks` ids wait for it) is the parent of one task for each required stage and each `--with <stage>`, created with real `--depends` (a root stage takes the external `--depends`; a later stage depends on each upstream stage and on that stage's approval decision). An optional stage that is not named in `--with` is left out, as is one in `--skip`; the stages after it depend on its upstream stages instead. `--meta scope=` and `verify=` are the instance's: the stages that write code use them, a design stage gets a document path under `[workflow_policy] design_dir`. The notes need a why sentence and `- [ ]` acceptance lines. A stage whose approval is `manager` or `human` also gets a decision under the instance, due once the stage merges (see `stage`). One `workflow-added` line lists the stages, the stages left out and the approvals. `--with` and `--skip` name optional stages only. `--pick "<a>,<b>" --seed <n>` replaces `--workflow`: the two typed answers (a workflow name or `unsure`; the Manager's, then the subagent's from the prompt of seed n+1) resolve to one workflow: the same name wins; two names take the one with fewer required stages; a name beside `unsure` takes the name; two `unsure` take `figure-it-out`; `[workflow_policy] when_unsure` changes the unsure rows. The answers, seeds and rule go into the record, with a `workflow-picked` line. A matching `[[workflow_rule]]` that has `require_stage` forces that stage on (`--with`), or moves the work to the lightest workflow that has it, and refuses `--skip` of it; each match is a `workflow-rule` line and a row of the record. An unsure pick or a rule change queues a `workflow-pick` notice when `notifications.events` lists it, and shows in `status` and the daily digest. See [Workflows](roles-and-briefs.md#workflows).
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -226,6 +228,46 @@ Creates a task and settles its dependencies in the same call. It passes `--notes
 | `--seed` | `SEED` |  | with --pick: the seed of the Manager's own prompt; the subagent's prompt used seed+1 |
 | `--with` | `STAGE [STAGE ...]` |  | with --workflow: create this optional stage (it is left out otherwise) |
 | `--skip` | `STAGE [STAGE ...]` |  | with --workflow: leave this optional stage out, and say so in the record |
+| `--option` | `KEY=LABEL` |  | an operator decision: one choice the owner can take (2 to 6; repeat the flag) |
+| `--detail` | `KEY=TEXT` |  | an operator decision: a line of detail under the option KEY |
+| `--recommend` | `KEY` |  | an operator decision: the recommended option |
+| `--default` | `KEY` |  | an operator decision: the option that applies at the deadline, or hold |
+| `--long-term` | `TEXT` |  | an operator decision: "\<option\>, because \<reason\>", the long-term-right line |
+| `--due-at` | `TIME` |  | an operator decision: the deadline, an ISO time (no zone: the project's zone) |
+| `--context-file` | `FILE` |  | an operator decision: the context shown under the card (a Markdown subset) |
+
+#### `run.py session`
+
+```text
+run.py session [--json]
+```
+
+The session provider that Taskgraph calls (see [Decisions and the session view](operations.md#decisions-and-the-session-view)): reads a JSON request on stdin, `{"version": 1, "tasks": [<ids>], "tail": 40, "max_chars": 600}`, and prints one JSON reply with each task's sessions: status, `waiting_for`, model, profile, times, and the redacted tail of the local transcript. It leaves out the Manager's own session and writes nothing. Exit 2 for a request it refuses.
+
+| Option | Argument | Default | Meaning |
+|---|---|---|---|
+| `--json` |  |  | accepted; the reply is always JSON |
+
+#### `run.py decide`
+
+```text
+run.py decide ID [--choice KEY] [--note-file FILE] [--custom-file FILE] [--by LOGIN] [--via VIA] [--default] [--override] [--replanned] [--json]
+```
+
+Records the answer to an operator decision: the page, the Manager and the deadline default all use it. Takes `locks/decision-<id>.lock`, reads the decision again, adds the `decision` row (the lowest id wins), writes the meta and notes, runs `tg done`, and only then rings the Manager's socket. Exit 0 `recorded`, 2 `refused`, 3 `already_decided`, 4 `closed`, 5 `defaulted` (with `--json`, the object `{"state", "needs_replan", "delivery", "row", "winner", "message"}`). `--custom-file` is the owner's own answer: the decision then waits as `needs re-plan` until the Manager's `--replanned`. `--override` files a later answer as an `OVERRIDE` row and changes nothing else. See [Decisions and the session view](operations.md#decisions-and-the-session-view).
+
+| Option | Argument | Default | Meaning |
+|---|---|---|---|
+| `ID` |  |  | the decision id |
+| `--choice` | `KEY` |  | the option the owner took |
+| `--note-file` | `FILE` |  | with --choice: a note; with --replanned: the plan |
+| `--custom-file` | `FILE` |  | the owner's own answer; it excludes --choice and --note-file |
+| `--by` | `LOGIN` |  | who answers; the page passes the login, checked against ~/.taskgraph/serve.toml; never stored |
+| `--via` | `VIA` | `cli` | where the answer came from (default cli). One of `page`, `manager`, `cli`. |
+| `--default` |  |  | apply the decision's default; its deadline must have passed (record does it) |
+| `--override` |  |  | send an answer after another answer won: filed as an OVERRIDE row, nothing else changes |
+| `--replanned` |  |  | the Manager's re-plan after a custom answer (--note-file: the plan); Manager session only |
+| `--json` |  |  | print the JSON of the result |
 
 #### `run.py stop`
 
@@ -497,7 +539,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 130 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 137 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -568,7 +610,14 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `milestone-reopened` | `record` ran `tg settle`: a milestone or summary that settle had stored as done has open work again and was reopened. One that a person closed is never reopened. |
 | `tokens` | The tokens of the attempt's sessions, summed from the transcripts, or why none were found. |
 | `unmanaged` | Tasks in progress that run.py did not start. |
-| `decision` | An open decision task: its title, decider, due date and what it blocks. |
+| `decision` | An open decision task: its title, decider, due date and what it blocks; or an answered one that waits for a re-plan (`needs re-plan since ...`), listed again at every drain. |
+| `decide` | `decide` ended: the state (recorded, already_decided, defaulted, closed or refused), the row and how the Manager was told. |
+| `decided` | An answer that no drain printed yet: the choice and who gave it; a custom answer says `needs re-plan`, with its text indented below. Printed once. |
+| `decision-defaulted` | `record` applied the deadline default of an operator decision nobody had answered. |
+| `decision-repaired` | An answer was recorded but its state was not written (a failed `tg done`); `record` wrote it. |
+| `decision-override` | An answer came after another answer won: the first answer still stands, and the Manager re-plans what the new one changes. Printed once. |
+| `decision-replanned` | The Manager filed the re-plan that follows a custom answer; the decision is done and its tasks are released. |
+| `decision-closed-unanswered` | A decision with options was closed with no answer row (a bare `tg done`). Printed once. |
 | `slots` | Live sessions against `sessions.max_parallel`. |
 | `waits` | A ready task waits for a dependency that is not merged. |
 | `ready` | The tasks that are ready to launch. |
@@ -664,7 +713,7 @@ and optionally `require_stage`, `approval` (a table of stage = level, for exampl
 owner with no deadline). See [Workflows](roles-and-briefs.md#workflows). How agents read the config, and what `check`
 reports, is in [Configuration](configuration.md).
 
-The config has 16 sections and 65 keys.
+The config has 17 sections and 67 keys.
 
 ### `[taskgraph]`
 
@@ -817,9 +866,16 @@ Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `en
 | `cap` | a positive integer | `3` | The rounds (`run.py round`) a task may have without `--attempt`. A round does not count toward the attempt cap. At the cap a `conflict` line names the decision and the override. |
 | `verify` | one of "always", "by-risk" | `"always"` | `"always"`: a round's PASS goes to a verifier session, whatever the task's risk and verify kind, unless its head carries the same change as the verified head. `"by-risk"`: the rule of a plain attempt (a verifier for `risk=high`, CI verify, or a kind that is not `code`). |
 
+### `[view]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `page_url` | a string | `""` | The address of the Taskgraph page of this project, for example `"https://host.ts.net/taskgraph/"`. The `decision` notice line adds `#/decisions/<id>` to it. `""`: no link. |
+| `redact` | a list of regular expressions | `[]` | Regular expressions that `run.py session` replaces with `[redacted:config]` in the transcript tails it shows, besides its built-in rules (tokens, keys, `.env` values). `[]` adds none. |
+
 ## Task metadata
 
-Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 70 keys.
+Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 82 keys.
 
 | Key | Set by | Meaning |
 |---|---|---|
@@ -831,6 +887,8 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `stage_state`, `skipped_why`, `replaced_from`, `replaced_by` | `stage downgrade`, `stage cancel`, `stage replace` | On a stage task: `stage_state=skipped` (with `skipped_why`) marks a stage that was left out after it was created: the task is done with no attempt, and run.py never derives a merge for it. `replaced_from` is on the task that `stage replace` made, and `replaced_by` on the abandoned task it took the place of, which leaves the instance. |
 | `approval_id` | `add --workflow` | On a stage task that has an approval: the id of its decision. |
 | `approval_for`, `approval_stage`, `approval_level`, `approval_state`, `on_timeout`, `due_at`, `decide_by`, `default`, `opened_at`, `approval_outcome`, `approved_by`, `answered_at` | `add --workflow`, the merge record, `record`, `stage approve` | On an approval decision: the stage task and stage id it answers, its level (`manager` or `human`), its state (`pending` until the stage merges, `open`, `done`; `skipped` or `cancelled` for a decision that ended with its stage), what happens at the due time (`on_timeout`: `approve` or `hold`), the due time (`due_at`, UTC; `decide_by` is its date for Taskgraph) and the `default` that `record` applies. A `human` decision has `decider=manager` until the stage merges, then `operator`. `opened_at` is when it opened; the answer writes `approval_outcome` (`approved`, `defaulted` when `record` or `--default` applied it, or `held` when it had no deadline and the owner answered), `approved_by` and `answered_at`; `workflows --stats` reads them. |
+| `options`, `recommended`, `long_term`, `context` | `add --type decision` | The card of an operator decision (`decider=operator`): `options` (2 to 6 of `{"key", "label", "detail"}`), `recommended` (an option key), `long_term` (`<key>, because <reason>`) and `context` (text for the card). `run.py add` requires the first three, `default` and a deadline (`due_at`, with `decide_by` its date) for an operator decision; `default` is an option key or `hold`. |
+| `decided_choice`, `decided_by`, `decided_at`, `decided_row`, `decided_seen`, `needs_replan`, `replanned_row`, `replanned_at` | `decide`, `record` | What the answer wrote: the option key (`custom` for the owner's own words), who gave it (`operator`, or `run.py` for the default), when, and the id of the winning `decision` row. `decided_seen` is the newest row id that a `record` printed; `0` marks a decision closed with no answer that `record` reported. `needs_replan` is `true` while a custom answer waits for the Manager's `decide --replanned`, which sets `replanned_row` and `replanned_at` and removes it. No login or address is ever written. |
 | `verify_mode` | plan | `session` (the default) or `ci:<name>`. `ci:<name>`: the CI run on the pushed head is the verifier. GitHub: `<name>` is a workflow file name or workflow name. GitLab: `pipeline` for the whole pipeline, or a job name. |
 | `verify_kind` | plan | `code` (default), `schema` or `design-doc`. Selects the verifier's method text and the pass level: `code` closes on `artifact-verified` or `test-verified`; the other two only on `artifact-verified`. Unset means the config's `verify.kind`. |
 | `started_at`, `session`, `model`, `attempt` | `launch`, `adopt` | The current attempt, and when it started (UTC, ISO 8601; a task from 0.27.2 or older has a local string). `adopt` writes `session=adopted` and no `model`. |
@@ -896,6 +954,7 @@ writes, and its class. The block to add to `.taskgraph.toml`, and what happens w
 | `ci_refs` | on the issue | The scratch branches on the remote that a passing `close` or `abandon` must delete, from any machine. |
 | `gates` | on the issue | Written by `tg gate`, not `--meta`; the issue shows the open merge gate. |
 | `workflow`, `workflow_record`, `stage`, `stage_part`, `stage_origin`, `split_declined`, `workflow_notes`, `approval_id`, `approval_for`, `approval_stage`, `approval_level`, `approval_state`, `on_timeout`, `due_at`, `decide_by`, `default`, `opened_at`, `approval_outcome`, `approved_by`, `answered_at`, `stage_state`, `skipped_why`, `replaced_from`, `replaced_by` | on the issue | Another machine must see the workflow and where each stage and approval stands; none of them is local. |
+| `options`, `recommended`, `long_term`, `context`, `decided_choice`, `decided_by`, `decided_at`, `decided_row`, `decided_seen`, `needs_replan`, `replanned_row`, `replanned_at` | on the issue | The card and the answer of a decision: another machine, and the Taskgraph page, must see them. |
 
 The plan keys (`scope`, `verify`, `verify_kind`, `verify_mode`, `tier`, `role`, `risk`, `estimate`) and a decision's
 `decider` and `ask` are written by the Manager or you with `tg`, not by `run.py`; they stay on the issue.
@@ -932,6 +991,7 @@ a `status`, an `attempt`, and an author (`--by`).
 | `check` | `OK`, `MISSING`, `NOT-CHECKED` | `run.py depcheck` (`--by manager`) | The dependency check before a launch: `Check: dependency`, `Verdict:`, and the subagent's answer. Its `attempt` is the attempt that the check is for. |
 | `triage` | `TASK`, `ISSUE`, `DISMISSED` | `run.py triage` (`--by manager`) | Where one `Follow-ups:` line of a result went: `Row: <result id>#<line>`, `Line:`, `To: task <id>\|issue <n>\|dismissed`, `Why:`. |
 | `revise` | `OPEN` | `run.py revise` (`--by manager`) | The start of a revision: `Revision:`, `From: verify #<row>`, `Head:` (the head the verifier judged), `Verifier:`, `Worker:`. The rows of the attempt after it are the revision's: a revision adds a second task row and a second verify row to the attempt. |
+| `decision` | `DECIDED`, `DEFAULTED`, `OVERRIDE`, `REPLANNED` | `run.py decide` (`--by operator`; `run.py` for the default; `manager` for the re-plan) | The answer of an operator decision. `Choice:` (an option key, or `custom`), `Label:`, `Via:` (`page`, `manager`, `cli`, `default`) and `At:`, then the text in an indented `Note:`, `Custom:` or `Plan:` block, so no line of the text can start a field. The lowest row id of status `DECIDED` or `DEFAULTED` is the answer; `OVERRIDE` is a later answer that changes nothing else; `REPLANNED` is the Manager's plan after a custom answer. No login is written. |
 | `ack` | `SEEN` | The worker | `Re: #<message id>`, `Action:` (one line); the ack of a `finding` steer adds one `F<n>: <action>` line per finding. The only proof that a message was delivered. |
 | `verify` | `PASS`, `ISSUES`, `BLOCKED` | `ci` | The CI run on the pushed head, in `verify_mode = ci:<name>`: `Verdict:`, `Workflow:`, `Run:`, `Head:`, `Branch:`, `Conclusion:`. |
 

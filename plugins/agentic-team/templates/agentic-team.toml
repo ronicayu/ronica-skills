@@ -118,3 +118,7 @@ always_pause = []           # decisions that always need the operator
 [rounds]
 # cap = 3                   # rounds (run.py round) a task may have without --attempt; a round does not count toward the attempt cap
 # verify = "always"         # "always": a round's PASS goes to a verifier, whatever risk and kind; "by-risk": the rule of a plain attempt
+
+[view]
+# page_url = ""             # the Taskgraph page of this project; the decision notice line links to its #/decisions/<id>
+# redact = []               # regular expressions that `run.py session` hides in the transcript tails it shows

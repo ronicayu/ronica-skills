@@ -46,6 +46,9 @@ all of them in one brief.
 [rounds] sets the policy of `run.py round`: the rounds a task may have without
 --attempt, and whether a round's PASS always goes to a verifier.
 
+[view] is for the Taskgraph page: the address that a decision notice links to (`page_url`), and regular
+expressions (`redact`) that `run.py session` hides in the transcript tails it shows.
+
 [verify] sets, besides the default verify kind, the revisions of #127 (`run.py
 revise`): how many revisions one attempt may have (0 turns them off), how long
 the worker and the verifier stay idle for one, where the verifier runs ("task":
@@ -254,6 +257,10 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
         "cap": ("posint", 3),
         "verify": ("choice:always,by-risk", "always"),
     },
+    "view": {
+        "page_url": ("str", ""),
+        "redact": ("regexes", []),
+    },
 }
 
 TYPE_NAMES = {
@@ -262,6 +269,7 @@ TYPE_NAMES = {
     "refprefix": "a branch name prefix that ends with - or /",
     "list": "a list of strings",
     "patterns": "a list of path patterns",
+    "regexes": "a list of regular expressions",
     "commands": "a list of command prefixes or globs, none empty",
     "adjacent": "a list of adjacent-change kinds",
     "events": "a list of notification events: " + ", ".join(f'"{e}"' for e in NOTIFY_EVENTS + NOTIFY_OPTIONAL),
@@ -491,6 +499,12 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "head carries the same change as the verified head. `\"by-risk\"`: the rule of a plain attempt (a verifier for "
          "`risk=high`, CI verify, or a kind that is not `code`)."),
     },
+    "view": {
+        "page_url": ("The address of the Taskgraph page of this project, for example `\"https://host.ts.net/taskgraph/\"`. The "
+         "`decision` notice line adds `#/decisions/<id>` to it. `\"\"`: no link."),
+        "redact": ("Regular expressions that `run.py session` replaces with `[redacted:config]` in the transcript tails it "
+         "shows, besides its built-in rules (tokens, keys, `.env` values). `[]` adds none."),
+    },
 }
 
 # A sentence or two under a section heading of the reference, for what applies to the whole section.
@@ -683,6 +697,8 @@ def type_ok(kind, value):
         return isinstance(value, list) and all(isinstance(v, str) for v in value)
     if kind == "adjacent":
         return isinstance(value, list) and all(isinstance(v, str) for v in value)
+    if kind == "regexes":
+        return isinstance(value, list) and all(isinstance(v, str) and v for v in value)
     if kind == "events":
         return isinstance(value, list) and all(isinstance(v, str) and v in NOTIFY_EVENTS + NOTIFY_OPTIONAL for v in value)
     if kind == "commands":
@@ -750,6 +766,12 @@ def problems(config):
                     found.append(f"{dotted}: {value!r} is not an IANA time zone, for example \"Asia/Singapore\"")
             if kind == "patterns":
                 found += pattern_problems(dotted, value)
+            if kind == "regexes":
+                for pattern in value:
+                    try:
+                        re.compile(pattern)
+                    except re.error as exc:
+                        found.append(f"{dotted}: {json.dumps(pattern)} is not a regular expression: {exc}")
             if kind in ("ranmap", "cmdmap", "floormap"):
                 found += [f"{dotted}: {json.dumps(k)} is not a verify kind; the kinds are {', '.join(VERIFY_KINDS)}"
                           f"{suggest(k, list(VERIFY_KINDS))}" for k in value if k not in VERIFY_KINDS]

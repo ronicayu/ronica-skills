@@ -128,7 +128,7 @@ The operator hears from the Manager on events, not on a schedule. `run.py` never
 
 | Event | Queued when |
 |-------|-------------|
-| `decision` | `run.py add --type decision --meta decider=operator` creates a decision. Pass `--due <date>` and `--meta default="<text>"`: the notice carries the default and the deadline. |
+| `decision` | `run.py add --type decision --meta decider=operator` creates a decision (its fields are required, see [Decisions](#decisions-and-the-session-view)). The notice carries the label of the default option and the deadline, and the link to the card when `[view] page_url` is set. |
 | `abandon` | `run.py abandon` drops a task (the `abandoned` line). |
 | `push-failed` | A push of a task branch did not reach the remote (the `push-failed` line). |
 | `pr-closed` | A request was closed without a merge (the `pr-closed` line, from `record`, `repoint` or a round). |
@@ -142,6 +142,47 @@ A notice always carries the operator-facing text of its event as its `next:` (wh
 `[notifications] events` lists the events that notify; a notice for an event that is not listed is never queued. Each notice has a key (event, task, attempt and text): one that is queued or was cleared as sent is not queued again, so a `pr-closed` line that every `record` repeats notifies once, and a new failure (a new head, a new reason) notifies again. `all-done` and `blocked` dedup only against the queue, since the same words can be true again later.
 
 With `digest = "daily"`, `run.py notify-queue --digest` prints one digest a day (the first call of each day in the project time zone): what merged or finished since the last digest that was sent (the last day on the first run), what is in flight, the decisions waiting, and, when there are any, the workflow picks that were unsure or changed by a rule. The Manager adds it to the same message, then runs `notify-queue --digest --sent`; the digest counts as made only then, so a digest that was printed and never sent is printed again. With events and the daily digest on, a periodic brief is not needed; a project's own cron is the project's choice.
+
+## Decisions and the session view
+
+The Taskgraph page of a project (`tg serve`) can show what each session does (Live) and the decisions that wait for the owner (Decisions), and let the owner answer them. Taskgraph knows nothing about Claude: it calls two commands that agentic-team registers.
+
+**Registration.** On every command whose run directory exists (not in a dry run), `run.py` writes `~/.taskgraph/providers/<project>.json` (`$TASKGRAPH_PROVIDERS` names another folder; mode 0600, written to a temporary file and renamed) when the file is missing or its paths differ from the running script. It holds `version`, `project`, `cwd`, `sessions` (`[<scripts/run>, "session", "--json"]`), `decide` (`[<scripts/run>, "decide"]`), `written_by` and `written_at`. A plugin upgrade rewrites the paths at the next call, so a stale path never stays. A failed write is silent.
+
+**`run.py session --json`** reads one JSON request on stdin, `{"version": 1, "tasks": [412], "tail": 40, "max_chars": 600}`, and prints one JSON reply: for each task its sessions (workers and verifiers, every attempt, from the `sessions` meta and the rows tied by folder), each with `status`, `waiting_for`, `model`, `profile`, `started_at`, `last_write`, `transcript` (`local`, `none` when no file is on this machine, `unreadable`) and `tail`. It writes nothing, calls `claude agents` once for each profile, and leaves out the Manager's own session (its transcript is the owner's chat). The status is the first rule that matches:
+
+| Status | Rule |
+|---|---|
+| `ended` | the row finished, or `claude agents` no longer lists the entry; a session that `record` stopped as stuck shows the BLOCKED row's reason in `waiting_for` |
+| `ghost` | a live row with no status and no process (checked before the live rules) |
+| `waiting_prompt` | live, `waitingFor` set (`waiting_for` is that text) |
+| `waiting_answer` | live, and the attempt has an ask row with no answer (`ask` names it and the decision made for it) |
+| `stuck` | live, state `blocked`, no `waitingFor`, and the turn is not over |
+| `busy` | live and `busy` |
+| `quiet` | live, not busy, no transcript write and no start for 30 minutes |
+| `idle` | live, otherwise |
+
+The tail is read from the end of `~/.claude/projects/<folder>/<session>.jsonl` (the profile's own folder for a session of another profile) in 64 KiB blocks, at most 2 MiB, never the whole file. It keeps `assistant`, `user` and `system` records, skips sidechain records and `thinking` blocks (counted in `skipped`), shows each tool call as one line (`Bash` its first command line, `Read`, `Edit` and `Write` the path, `Grep` and `Glob` the pattern, `Agent` the description), and cuts a tool result to `max_chars` (`cut` counts the rest). A record longer than the 2 MiB budget shows as `(a record of at least N MB left out)`. Everything is redacted before it leaves: tokens (`sk-ant-`, `sk-`, `ghp_`, `gho_`, `ghs_`, `github_pat_`, `xox?-`, `AKIA`, JWT, `Bearer`), private keys, the value of `key = value` where the key holds `api key`, `token`, `secret`, `password` or `credential`, the content of a `Read` of `.env`, `.env.*`, `*.pem` and `*.key`, each value of 8 or more characters in the `.env*` files at the project root, and each regular expression of `[view] redact`. The reader keeps no cache between calls: Taskgraph caches a reply for 3 seconds.
+
+**`run.py decide <id>`** is the one path for an answer, whoever gives it: the page (through the registered `decide` command), the Manager on the owner's word (`--via manager`), a person at a terminal (`--via cli`), and the deadline default (`record`). The steps run in this order, and the row comes first, so a delivered answer is always recorded:
+
+1. take `locks/decision-<id>.lock` (an approval decision takes `locks/workflow.lock` first), waiting at most 30 seconds;
+2. read the decision again, not from the cache;
+3. refuse (exit 2) when it is not an operator decision, the choice is not an option key, the custom text breaks a rule, or, with `--via page`, `--by` is not a login that `~/.taskgraph/serve.toml` lists under `[deciders] operator`;
+4. read the rows of kind `decision`: the lowest row id of status `DECIDED` or `DEFAULTED` wins (exit 3, or 5 when the winner is the default); with no row and the decision done, exit 4;
+5. add the row (`--kind decision --status DECIDED --by operator`, a body of `Choice:`, `Label:`, `Via:`, `At:` and the text in an indented `Note:` or `Custom:` block);
+6. write meta `decided_choice`, `decided_by`, `decided_at`, `decided_row`, the notes, then `tg done` (an approval closes through its own path);
+7. release the locks;
+8. ring the Manager: one line to `manager.addr`, `agentic-team: decision #<id> has answer #<row>. Run: <run> record`. `delivery` is `socket`, `queued` (no address is recorded), `failed` (the post failed; the row stands), or `none` (`--via manager` and the default ring nothing);
+9. print the result: with `--json` the object `{"state", "needs_replan", "delivery", "row", "winner", "message"}`; exit 0 `recorded`, 2 `refused`, 3 `already_decided`, 4 `closed`, 5 `defaulted`.
+
+`--by` serves the authorization check only: no login is written to a row, to meta or to notes. A step 6 that fails after step 5 leaves the row and exits 0; the next `record` (or `decide`) finishes it (`decision-repaired`).
+
+Options of `decide`: `--choice <key> [--note-file F]` for an option; `--custom-file F` for the owner's own answer (1 to 4,000 characters; a NUL byte is refused, other control characters are removed; every line is indented in the row, so no line can start a field); `--override` after another answer won (an `OVERRIDE` row; nothing else changes); `--replanned --note-file <plan>`, accepted only when `$CLAUDE_CODE_SESSION_ID` is the session in the run directory's `manager-session` file; `--default`, which `record` uses. A custom answer does not close the decision: it moves to `needs re-plan` (`tg start`, meta `needs_replan`), its tasks stay blocked, and only the Manager's `--replanned` row (status `REPLANNED`) writes the plan into the notes and runs `tg done`.
+
+**`run.py add --type decision --meta decider=operator`** requires the fields of the card: 2 to 6 `--option KEY=LABEL` (optional `--detail KEY=TEXT`), `--recommend <key>`, `--default <key or hold>`, `--long-term "<key>, because <reason>"` and `--due-at <ISO time>` (a time with no zone is read in `[sessions] timezone`; `hold` needs no deadline), and takes `--context-file`. They are stored as meta `options`, `recommended`, `default`, `long_term`, `due_at`, `decide_by` (its date) and `context`. A workflow approval decision is not an operator decision of this kind and is not checked.
+
+**What `record` prints.** Once for each answer that it did not print before (meta `decided_seen`): `decided #<id>: <choice> "<label>" (operator via page)`, or `(default)`; a custom answer prints `decided #<id>: custom (operator via page) — needs re-plan` with its text indented below. While a decision waits for its re-plan, every drain prints `decision #<id>: needs re-plan since <time>; blocks #<ids>`. Also `decision-override`, `decision-replanned`, `decision-repaired`, `decision-defaulted` and `decision-closed-unanswered` (a decision with options that was closed with a bare `tg done`; decisions made before 0.35.0 have none and are not reported). `record` applies the deadline default of every open operator decision whose `default` is not `hold` (the `due_at`, else the end of the `decide_by` day or Taskgraph's own due date, in `[sessions] timezone`), through the same `decide` path; workflow approvals keep their own due time and `approval-due` line. `[view] page_url` adds the card's link to the notice.
 
 ## Cost in status
 
@@ -212,6 +253,7 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 | `inbox/` | Per attempt: `<task>-<attempt>.ctx.json` (the context that `mailbox.py` reads), `<task>-<attempt>.addr` (written by the worker's `SessionStart` hook); `task-<id>-<attempt>.flag` (the pointer line that the `PostToolUse` hook shows while a message waits). Removed with the task's worktree. |
 | `hooks/task-<id>-<attempt>.json` | Per attempt, with `hooks.enabled`: the settings of the worker hooks (see [Worker hooks](#worker-hooks)): the commands and sizes, and the paths of the brief and the context file. Rewritten at each start of the attempt. |
 | `locks/task-<id>.lock` | The task's lock file (see [Messaging](messaging.md)). It is never removed. |
+| `locks/decision-<id>.lock` | The lock of one decision, held by `run.py decide` and by the repair that `record` makes (see [Decisions](#decisions-and-the-session-view)). It is never removed. |
 | `scratch/<session>/` | The scratch folder of a verifier that runs in the task worktree (`verify-<id>-<n>`): the base export and its logs, outside the repository. `run.py` removes it once the task's worktree is removed (a merge, or a sweep of a merged task) and at an abandon, never with `merge.remove_worktrees = false`; `run.py cleanup --scratch` clears what built up (see [Scratch cleanup](#scratch-cleanup)). |
 | `archive/scratch/<session>/` | The small files of a removed scratch folder: `.log`, `.xml`, `.json`, `.txt` and `.md` files under 1 MB each, 10 MB in all, the ones nearest the top first, with their relative paths. A report that cites a file in `scratch/<session>/` finds it here. Never removed by `run.py`. |
 | `sweep-cache.json` | The last `git status` result of each folder `record`'s sweep checked, with the folder's modification times and when it was checked (see [Lifecycle](lifecycle.md#verdict-and-close)). Safe to delete: the next `record` checks every folder again. A damaged file reads as empty. |
