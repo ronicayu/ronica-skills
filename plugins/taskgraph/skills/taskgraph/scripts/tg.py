@@ -2032,7 +2032,7 @@ def cmd_graph(store, conn, args):
 WEB = Path(__file__).parent / "web"
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; "
        "font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'")
-CSRF_META = '<meta name="tg-csrf" content="">'
+CSRF_META = re.compile(r'<meta name="tg-csrf" content="[^"]*"\s*/?>')
 ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json"}
 ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
 ANSWER_PATH = re.compile(r"/api/decisions/(\d+)/answer")
@@ -2057,7 +2057,10 @@ def make_handler(store, db, args):
             for name, value in extra:
                 self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the browser left before the reply
 
         def send_json(self, payload, status=200):
             self.send(json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8", status)
@@ -2120,7 +2123,7 @@ def make_handler(store, db, args):
                 page = (WEB / "index.html").read_text(encoding="utf-8")
             except OSError:
                 return self.send("The UI bundle is missing: scripts/web/index.html", "text/plain; charset=utf-8", 503)
-            self.send(page.replace(CSRF_META, f'<meta name="tg-csrf" content="{api.csrf}">'), "text/html; charset=utf-8", extra=[("Content-Security-Policy", CSP), ("Referrer-Policy", "no-referrer")])
+            self.send(CSRF_META.sub(f'<meta name="tg-csrf" content="{api.csrf}">', page, count=1), "text/html; charset=utf-8", extra=[("Content-Security-Policy", CSP), ("Referrer-Policy", "no-referrer")])
 
         def asset(self, name):
             file = WEB / "assets" / name

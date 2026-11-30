@@ -30,7 +30,7 @@ When parsing output, pass `--json` or `--brief`. See [planning and task semantic
 | `why ID` | Show the chains from a task to its goals, through dependencies and parents (`via`: `blocks` or `parent`). |
 | `tree [ID]` / `tree --children [ID]` | Show the dependency tree from goals or the parent hierarchy. |
 | `graph [--out PATH] [--all-projects] [--no-open]` | Create and open the interactive graph. |
-| `serve [--port N] [--all-projects] [--no-open]` | Serve all projects live. The page refreshes when the database changes. |
+| `serve [--port N] [--all-projects] [--no-open]` | Serve all projects live on `127.0.0.1` (port 0 picks a free one; the first output line is the URL). `./` is the app (Plan, Live, Decisions), `./graph` the graph page, which refreshes when the database changes. **New in 1.25.0:** `./` was the graph page before, and the server answers each request on its own thread. See [the serve API](./serve-api.md). |
 | `changes [--since 7d\|2w\|DATE] [--all-projects]` | Show changes since a date. |
 | `baseline set [--label L] [--replace]` / `baseline ls` / `baseline diff [--label L]` / `baseline rm LABEL` | Create, list, compare, or remove date snapshots. |
 | `deps [--cross lane\|team\|owner\|project] [--open] [--all-projects]` | List dependency links with people, lanes, statuses, and slack. Use `--cross` to show only cross-group links and `--open` to hide completed work. |

@@ -12,6 +12,7 @@ import threading
 from concurrent.futures import Future
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 from tgserve.providers import ProviderError, ProviderRunner, load_registrations, run_handler
 
@@ -308,7 +309,7 @@ class Api:
     def live(self, project: str, task_id: int | None) -> dict:
         tasks, _, _ = self.snapshot()
         mine = [t for t in tasks.values() if t["project"] == project and (t["id"] == task_id if task_id is not None else t["status"] == "in_progress" and t["type"] in LIVE_TYPES)]
-        out = {"project": project, "at": iso(utc_now()), "provider": "ok", "error": None, "tasks": [{"id": t["id"], "title": t["title"], "attempt": None, "sessions": []} for t in mine]}
+        out: dict[str, Any] = {"project": project, "at": iso(utc_now()), "provider": "ok", "error": None, "tasks": [{"id": t["id"], "title": t["title"], "attempt": None, "sessions": []} for t in mine]}
         reg = load_registrations().get(project)
         if reg is None:
             return dict(out, provider="none", error=f"no session provider for {project}")
@@ -395,7 +396,7 @@ class Api:
                 return path
 
             if choice == "custom":
-                argv += ["--custom-file", spill(custom.strip())]
+                argv += ["--custom-file", spill(str(custom).strip())]
             else:
                 argv += ["--choice", choice]
                 if isinstance(note, str) and note.strip():

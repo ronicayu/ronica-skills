@@ -59,7 +59,7 @@ def load_registrations(folder: Path | None = None) -> dict[str, Registration]:
         sessions, decide = argv_of(data.get("sessions")), argv_of(data.get("decide"))
         if sessions is None or not command_exists(sessions):
             continue
-        cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and os.path.isdir(data["cwd"]) else os.getcwd()
+        cwd = str(data["cwd"]) if isinstance(data.get("cwd"), str) and os.path.isdir(data["cwd"]) else os.getcwd()
         found[data["project"]] = Registration(
             data["project"], cwd, sessions, decide if decide and command_exists(decide) else None, str(data.get("written_by") or "")
         )
