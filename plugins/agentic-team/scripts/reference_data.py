@@ -48,14 +48,15 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "three, `default` and a deadline (`due_at`, with `decide_by` its date) for an operator decision; `default` is an option key or "
       "`hold`.")),
     (("decided_choice", "decided_by", "decided_at", "decided_row", "decided_delivery", "decided_seen", "needs_replan", "replanned_row",
-      "replanned_at"),
+      "replanned_at", "legacy_default_warned"),
      "`decide`, `record`",
      ("What the answer wrote: the option key (`custom` for the owner's own words), who gave it (`operator`, or `run.py` for the "
       "default), when, and the id of the winning `decision` row. `decided_delivery` is how the doorbell went (`socket`, `queued`, "
       "`failed`, `none`). `decided_seen` is the newest row id that a `record` printed; "
       "`0` marks a decision closed with no answer that `record` reported. `needs_replan` is `true` while a custom answer waits "
-      "for the Manager's `decide --replanned`, which sets `replanned_row` and `replanned_at` and removes it. No login or "
-      "address is ever written.")),
+      "for the Manager's `decide --replanned`, which sets `replanned_row` and `replanned_at` and removes it. "
+      "`legacy_default_warned` marks a decision from before the card fields whose free-text default `record` warned about, once. "
+      "No login or address is ever written.")),
     (("verify_mode",), "plan",
      ("`session` (the default) or `ci:<name>`. `ci:<name>`: the CI run on the pushed head is the verifier. GitHub: "
       "`<name>` is a workflow file name or workflow name. GitLab: `pipeline` for the whole pipeline, or a job name.")),
@@ -229,7 +230,7 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
       "opened_at", "approval_outcome", "approved_by", "answered_at", "stage_state", "skipped_why", "replaced_from", "replaced_by"),
      "Another machine must see the workflow and where each stage and approval stands; none of them is local."),
     (("options", "recommended", "long_term", "context", "asked_by", "decided_choice", "decided_by", "decided_at", "decided_row",
-      "decided_delivery", "decided_seen", "needs_replan", "replanned_row", "replanned_at"),
+      "decided_delivery", "decided_seen", "needs_replan", "replanned_row", "replanned_at", "legacy_default_warned"),
      "The card and the answer of a decision: another machine, and the Taskgraph page, must see them."),
 ]
 

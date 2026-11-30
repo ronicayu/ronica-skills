@@ -141,6 +141,7 @@ import time
 import tomllib
 import types
 import unicodedata
+import urllib.parse
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERIFY_SKILL = os.path.join(".claude", "skills", "verify", "SKILL.md")
@@ -9721,8 +9722,12 @@ def approve_due(run, snap):
         if due is None or now < due:
             continue
         # decide takes the locks and reads the node again: `stage approve` or the page may have answered it since the list was read
-        code, payload = decide_core(run, d["id"], types.SimpleNamespace(
-            choice=None, custom=None, note=None, via="default", by="run.py", default=True, override=False, replanned=False))
+        try:
+            code, payload = decide_core(run, d["id"], types.SimpleNamespace(
+                choice=None, custom=None, note=None, via="default", by="run.py", default=True, override=False, replanned=False))
+        except Refused as exc:  # a lock timeout or a failing tg: the approval waits for the next drain, the others go on
+            run.emit("warn", d["id"], None, None, f"approval #{d['id']}: the default could not be applied: {first_line(str(exc))}")
+            continue
         answered = code != 0
         snap.decisions.remove(d)
         if not answered:
@@ -11763,8 +11768,15 @@ def allowed_logins(decider):
 
 
 def decision_link(run, did):
+    """The card's address: `[view] page_url` with `project=<this project>` in its query (the page may serve every project)
+    and `#/decisions/<id>` as its fragment. A query and a fragment that the URL has are kept or replaced."""
     base = run.config["view"]["page_url"]
-    return f"{base.rstrip('/')}/#/decisions/{did}" if base else None
+    if not base:
+        return None
+    parts = urllib.parse.urlsplit(base)
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if k != "project"]
+    query.append(("project", run.project))
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query, quote_via=urllib.parse.quote), f"/decisions/{did}"))
 
 
 def decision_line(run, did, title):
@@ -11932,6 +11944,8 @@ def check_allowed(run, node, req):
     if req.replanned:
         return
     if req.custom is not None:
+        if is_approval(node):
+            raise Refused(f"the approval #{node['id']} takes no custom answer: approve it (--choice {APPROVE}), or answer in the Manager session")
         if not req.custom:
             raise Refused("the custom answer is empty")
     elif req.choice not in [o["key"] for o in decision_options(node)]:
@@ -12208,8 +12222,10 @@ def cmd_decide(run, args):
 # --- record: defaults, repairs and the pick-up
 
 def apply_decision_defaults(run, snap):
-    """The deadline default of each open operator decision (an approval has its own, `approve_due`): through the same
-    path as an answer. Returns the ids it answered."""
+    """The deadline default of each open operator decision that has its card (options or `due_at`; an approval has its own,
+    `approve_due`): through the same path as an answer. Returns the ids it answered. A decision from before the card
+    fields keeps its free-text default as a note: once its deadline has passed it gets one `warn` line and is left for
+    the Manager to answer."""
     done = []
     for d in list(snap.decisions):
         meta = d.get("meta") or {}
@@ -12218,14 +12234,27 @@ def apply_decision_defaults(run, snap):
         answer = default_answer(run, d)
         if answer is None:
             continue
+        due = decision_due(run, d)
+        past = due is not None and datetime.datetime.now(datetime.timezone.utc) >= due
+        if not (decision_options(d) or meta.get("due_at")):
+            if past and not meta.get("legacy_default_warned"):
+                run.emit("warn", d["id"], None, None,
+                         f'decision #{d["id"]} "{d["title"]}" has a free-text default ({one_line_text(meta.get("default"))[:80]!r}) from before the card fields '
+                         "and its deadline has passed. run.py does not apply it: answer it in this session (tg edit --notes, then tg done, as before)")
+                with contextlib.suppress(Refused):
+                    run.edit_meta(d["id"], legacy_default_warned=True)
+            continue
         if isinstance(answer, str):
             run.emit("warn", d["id"], None, None, f"decision #{d['id']}: {answer}; the default is not applied")
             continue
-        due = decision_due(run, d)
-        if due is None or datetime.datetime.now(datetime.timezone.utc) < due:
+        if not past:
             continue
-        code, payload = decide_core(run, d["id"], types.SimpleNamespace(
-            choice=None, custom=None, note=None, via="default", by="run.py", default=True, override=False, replanned=False))
+        try:
+            code, payload = decide_core(run, d["id"], types.SimpleNamespace(
+                choice=None, custom=None, note=None, via="default", by="run.py", default=True, override=False, replanned=False))
+        except Refused as exc:  # a lock timeout or a failing tg: this decision waits for the next drain, the others go on
+            run.emit("warn", d["id"], None, None, f"decision #{d['id']}: the default could not be applied: {first_line(str(exc))}")
+            continue
         if code == 0:
             run.edit_meta(d["id"], decided_seen=payload["row"])  # this drain prints it: the pick-up does not print it again
             snap.decisions.remove(d)

@@ -748,6 +748,101 @@ class ModelFixesTest(Base):
         self.assertEqual([r["status"] for r in self.rows(did)], ["DECIDED"])
 
 
+class ReviewFixesTest(Base):
+    """The findings of the review of PR 182 that change run.py."""
+
+    def legacy(self, title="Keep the old API?", default="keep it", due="2020-01-02", **meta):
+        """A decision as 0.34 wrote it: no options, no due_at, a free-text default, and a date from `--due`."""
+        task = self.tg("add", f"Waits for {title}", "--meta", "scope=src/", "verify=make test", "estimate=1")["id"]
+        did = self.tg("add", title, "--type", "decision", "--due", due, "--meta", "decider=operator", f"default={json.dumps(default)}",
+                      *[f"{k}={json.dumps(v)}" for k, v in meta.items()], "--blocks", str(task))["id"]
+        return did, task
+
+    def test_an_old_decision_with_a_free_text_default_is_not_defaulted_and_warned_about_once(self):
+        did, task = self.legacy()
+        first = self.events("record")
+        self.assertEqual(self.named(first, "decision-defaulted"), [])
+        (warn,) = [e for e in self.named(first, "warn") if e["task"] == did]
+        self.assertIn("free-text default", warn["detail"])
+        self.assertIn("tg edit --notes", warn["detail"])
+        self.assertEqual((self.rows(did), self.status(did), self.meta(did)["legacy_default_warned"]), ([], "open", True))
+        self.assertNotIn(task, self.ready())
+        again = self.events("record")
+        self.assertEqual([e for e in self.named(again, "warn") if e["task"] == did], [])
+        self.assertEqual(self.status(did), "open")
+
+    def test_an_old_decision_before_its_deadline_is_not_warned_and_one_closed_the_old_way_still_closes(self):
+        early, _ = self.legacy("Not due yet", due="2999-01-01")
+        closed, task = self.legacy("Closed by hand", default="x")
+        self.tg("edit", str(closed), "--notes", "Keep it.")
+        self.tg("done", str(closed))
+        events = self.events("record")
+        self.assertEqual([e for e in self.named(events, "warn") if e["task"] in (early, closed)], [])
+        self.assertNotIn("legacy_default_warned", self.meta(early))
+        self.assertIn(task, self.ready())
+        self.assertEqual(self.named(events, "decision-closed-unanswered"), [])
+
+    def test_a_decision_with_options_or_a_due_at_still_takes_its_default(self):
+        did, task = self.legacy("With a due_at", default="keep it", due_at=self.past())
+        self.assertEqual([e["task"] for e in self.named(self.events("record"), "decision-defaulted")], [did])
+        self.assertEqual(self.meta(did)["decided_choice"], "keep it")
+        self.assertNotIn("legacy_default_warned", self.meta(did))
+
+    def test_an_approval_takes_no_custom_answer_through_decide(self):
+        stage = self.tg("add", "Stage", "--meta", "scope=src/", "verify=make test", "estimate=1")["id"]
+        self.tg("start", str(stage))
+        self.tg("done", str(stage))
+        did = self.tg("add", "Approve spec", "--type", "decision", "--depends", str(stage), "--meta", "decider=operator",
+                      f"approval_for={stage}", 'approval_stage="spec"', 'approval_level="human"', 'approval_state="open"',
+                      'on_timeout="hold"', 'default="hold"')["id"]
+        out = self.decide(did, "--custom-file", self.file("c.txt", "mine"), expect=2)
+        self.assertIn("takes no custom answer", out["message"])
+        self.assertEqual((self.rows(did), self.status(did)), ([], "open"))
+        self.assertEqual(self.decide(did, "--choice", "approve")["state"], "recorded")
+
+    def test_a_lock_timeout_in_the_default_warns_and_the_drain_goes_on(self):
+        stuck, _ = self.decision("Held by someone", due=self.past())
+        free, (free_task,) = self.decision("Free", due=self.past())
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys,time\n"
+                                   "p=sys.argv[1]; os.makedirs(os.path.dirname(p), exist_ok=True)\n"
+                                   "fh=open(p,'a+'); fcntl.flock(fh, fcntl.LOCK_EX); print('locked', flush=True); time.sleep(8)",
+                                   os.path.join(self.root, ".agentic-team", "locks", f"decision-{stuck}.lock")], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            events = self.events("record", env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="0.5"))
+        finally:
+            holder.kill()
+            holder.wait()
+            holder.stdout.close()
+        self.assertEqual([e["task"] for e in self.named(events, "decision-defaulted")], [free])
+        (warn,) = [e for e in self.named(events, "warn") if e["task"] == stuck]
+        self.assertIn("the default could not be applied", warn["detail"])
+        self.assertEqual((self.rows(stuck), self.status(stuck)), ([], "open"))
+        self.assertIn(free_task, self.ready())
+
+    def test_a_lock_timeout_in_an_approval_default_warns_and_the_drain_goes_on(self):
+        stage = self.tg("add", "Stage", "--meta", "scope=src/", "verify=make test", "estimate=1")["id"]
+        self.tg("start", str(stage))
+        self.tg("done", str(stage))
+        did = self.tg("add", "Approve spec", "--type", "decision", "--depends", str(stage), "--meta", "decider=manager",
+                      f"approval_for={stage}", 'approval_stage="spec"', 'approval_level="manager"', 'approval_state="open"',
+                      'on_timeout="approve"', 'default="approve"', f"due_at={json.dumps(self.past())}")["id"]
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys,time\n"
+                                   "p=sys.argv[1]; os.makedirs(os.path.dirname(p), exist_ok=True)\n"
+                                   "fh=open(p,'a+'); fcntl.flock(fh, fcntl.LOCK_EX); print('locked', flush=True); time.sleep(8)",
+                                   os.path.join(self.root, ".agentic-team", "locks", f"decision-{did}.lock")], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            events = self.events("record", env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="0.5"))
+        finally:
+            holder.kill()
+            holder.wait()
+            holder.stdout.close()
+        self.assertIn("could not be applied", [e for e in self.named(events, "warn") if e["task"] == did][0]["detail"])
+        self.assertEqual(self.named(events, "approval-due"), [])
+        self.assertEqual(self.status(did), "open")
+
+
 class ModelTableTest(unittest.TestCase):
     """The transition table of the spec (7.4), the model's notes and the model's action names agree. No TLC is run here."""
 
