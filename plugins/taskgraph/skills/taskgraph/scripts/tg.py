@@ -773,6 +773,9 @@ def set_status(store, conn, args, status):
     if task["type"] == "milestone":
         raise Fail(f"status of #{task['id']} is derived from its dependencies")
     unfinished = [d for d in effective_deps(tasks, task) if tasks[d]["derived_status"] != "done"]
+    added = [d for d in getattr(store, "new_blockers", {}).get(task["id"], []) if d in tasks and tasks[d]["derived_status"] != "done"]
+    if status == "in_progress" and added:
+        raise Fail(f"#{task['id']} is blocked by {', '.join(f'#{d}' for d in added)}, added since the last refresh; finish or remove the dependency first")
     warnings = []
     if status == "done" and unfinished:
         warnings.append(f"#{task['id']} has unfinished dependencies: {', '.join(f'#{d}' for d in unfinished)}")
@@ -2382,6 +2385,8 @@ def main(argv=None):
         conn = store.connect(fresh=args.fresh, mode=mode)
         if hasattr(store, "ensure"):
             store.ensure(conn, named_ids(args))
+        if hasattr(store, "fresh_edges") and (key in ("start", "done", "dep add") or args.fresh):
+            store.fresh_edges(conn, named_ids(args))  # an edge alone moves no updated_at on the remote, so a refresh may not have seen it
         COMMANDS[key](store, conn, args)
         if key in AUTO_SETTLE and mode == "write" and os.environ.get("TASKGRAPH_SETTLE") != "manual":
             auto_settle(store, conn, args)

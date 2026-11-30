@@ -2,6 +2,12 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.34.2
+
+Upgrading from 0.34.1. Best with Taskgraph 1.24.0.
+
+- **`launch` reads its task fresh** (`tg show --fresh`). On the GitHub backend with Taskgraph 1.24.0 this re-reads the task's dependencies, which the faster refresh no longer sees within `cache_ttl` when they were added on another machine or in the GitHub UI; a task that gained an unfinished blocker is refused before any session starts. With an older Taskgraph, `--fresh` makes a full refresh at each launch, which is correct but slower on large projects.
+
 ## 0.34.1
 
 Upgrading from 0.34.0. From issue #163: the scratch folder of an in-task verifier was never removed (about 1.2 GB per verify). To clear what has built up, run `run.py cleanup --scratch` to see the folders and their sizes, then `run.py cleanup --scratch --apply` to delete them.

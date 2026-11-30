@@ -81,17 +81,20 @@ def test_first_use_pulls_then_a_fresh_read_makes_no_call(env, fake):
     assert fake.calls() == []
 
 
-def test_an_expired_ttl_makes_one_conditional_get_per_page_and_costs_nothing_when_nothing_changed(env, fake):
+def test_an_expired_ttl_makes_two_conditional_gets_however_many_tasks_and_costs_nothing_when_nothing_changed(env, fake):
     with fake.locked() as s:
         for i in range(120):
             fake.new_issue(s, f"t{i}", labels=["taskgraph"])
+    fake.fault(clock_offset=60)  # the newest issue has settled: a 304 of the probe is trusted
     env.ok("ls")
     env.age(31)
     fake.clear_log()
     env.ok("ls")
     calls = fake.calls()
-    assert len(calls) == math.ceil(120 / 100) + 1 == 3  # one per page, and one for the newest comment of the repository
-    assert [(c["status"], c["counted"]) for c in calls] == [(304, False)] * 3
+    assert [c["path"].split("/", 3)[-1] for c in calls] == [
+        "issues?labels=taskgraph&state=all&sort=updated&direction=desc&per_page=1", "issues/comments?sort=updated&direction=desc&per_page=1",
+    ]  # the newest issue and the newest comment of the repository, not the 2 pages
+    assert [(c["status"], c["counted"]) for c in calls] == [(304, False)] * 2
     fake.clear_log()
     env.ok("ls")  # the refresh above reset the clock
     assert fake.calls() == []
@@ -108,12 +111,20 @@ def test_a_persons_edit_shows_after_the_ttl_and_at_once_with_fresh(env, fake):
     assert titles(env.ok("ls")) == ["newer"]
 
 
-def test_a_dependency_added_without_updated_at_shows_after_the_next_probe(env, fake):
-    a, b = fake.add_issue("a")["number"], fake.add_issue("b")["number"]
-    assert {t["id"]: t["derived_status"] for t in env.ok("ls")} == {a: "ready", b: "ready"}
-    fake.add_blocker(b, a)
+def test_a_write_sees_a_dependency_added_without_updated_at(env, fake):
+    a, b, c = (fake.add_issue(t)["number"] for t in "abc")
+    assert {t["id"]: t["derived_status"] for t in env.ok("ls")} == {a: "ready", b: "ready", c: "ready"}
+    fake.fault(clock_offset=60)
+    env.ok("--fresh", "ls")
+    fake.add_blocker(b, a)  # no updated_at moves: the newest-issue probe does not see it
+    fake.add_blocker(c, a)
     env.age(31)
-    assert {t["id"]: t["derived_status"] for t in env.ok("ls")} == {a: "ready", b: "blocked"}
+    assert {t["id"]: t["derived_status"] for t in env.ok("ls")}[b] == "ready"  # a read may show it late
+    assert "blocked by #1" in env.fail("start", str(b))  # a start reads the task's edges first, and refuses
+    assert fake.issue(b)["labels"] == ["taskgraph"]
+    code, out, err = tg_text(env, "done", str(c))  # done reads them too, and warns as it always does for an unfinished dependency
+    assert code == 0 and f"#{c} has unfinished dependencies: #{a}" in err
+    assert {t["id"]: t["derived_status"] for t in env.ok("ls")}[b] == "blocked"
 
 
 def test_a_person_closing_and_labelling_changes_status(env, fake):
@@ -571,6 +582,7 @@ def test_dep_rm_and_date(env, fake):
 
 def test_two_tg_processes_share_one_refresh(env, fake):
     fake.add_issue("a")
+    fake.fault(clock_offset=60)
     env.ok("ls")
     env.age(31)
     fake.clear_log()
@@ -587,7 +599,7 @@ def test_a_write_refreshes_before_it_validates(env, fake):
     a = env.ok("add", "A")["id"]
     b = fake.add_issue("B by a person")["number"]
     fake.add_blocker(a, b)
-    err = env.fail("dep", "add", str(b), str(a))  # the cache did not know the edge a -> b; the refresh did
+    err = env.fail("dep", "add", str(b), str(a))  # the cache did not know the edge a -> b; the write read it
     assert "cycle" in err
 
 
@@ -595,6 +607,7 @@ def test_sync_command_flushes_and_refreshes_and_full_reads_everything(env, fake)
     a = env.ok("add", "A")["id"]
     env.ok("edit", str(a), "--meta", 'tokens="3"')
     fake.add_issue("from a person")
+    fake.fault(clock_offset=60)
     done = env.ok("sync")
     assert done == {"changed": 2, "flushed": 1, "full": False}  # A has no known content since its own write, so it is re-read
     assert '"tokens":"3"' in fake.issue(a)["body"]
@@ -603,10 +616,12 @@ def test_sync_command_flushes_and_refreshes_and_full_reads_everything(env, fake)
     code, out, _ = tg_text(env, "sync")
     assert out.strip() == "synced: 0 changed, 0 deferred sent"
     env.ok("sync", "--full")
+    fake.fault(clock_offset=120)
+    env.ok("sync", "--full")  # the newest issue has settled and the probe stores its etag
     fake.clear_log()
     assert env.ok("sync", "--full")["full"] is True
     paths = [(c["status"], c["counted"]) for c in fake.calls() if "issues?labels" in c["path"]]
-    assert paths == [(304, False)]  # the page probe of a full pull is still conditional
+    assert paths == [(304, False)] * 2  # the newest-issue probe and the page walk of a full pull are still conditional
     assert any(c["path"] == "graphql" for c in fake.calls())  # but every task's edges are read again
     assert any("issues/comments" in c["path"] for c in fake.calls())  # and every comment
 

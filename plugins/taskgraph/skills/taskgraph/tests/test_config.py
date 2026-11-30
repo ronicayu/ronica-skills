@@ -29,6 +29,7 @@ repo = "acme/other"
 label = "tasks"
 cache_ttl = 5
 full_every = 60
+lock_wait = 90
 cache = "~/c/other.db"
 claimant = "me"
 """
@@ -49,6 +50,7 @@ def test_load_config_reads_every_key(tmp_path):
     config = load_config(write(tmp_path))
     demo, other = project_entry(config, "demo"), project_entry(config, "other")
     assert (demo.backend, demo.repo, demo.label, demo.cache_ttl, demo.full_every) == ("github", "acme/plan", "taskgraph", 30, 600)
+    assert (demo.lock_wait, other.lock_wait) == (30, 90)
     assert demo.local == ("sessions", "session") and demo.deferred == ("tokens",)
     assert demo.local_results == ("ack", "steer", "anything-new") and other.local_results == ()
     assert (other.label, other.cache_ttl, other.full_every, other.cache, other.claimant) == ("tasks", 5, 60, "~/c/other.db", "me")
@@ -139,6 +141,7 @@ CASES = {
     "repo must be owner/name": GOOD.replace('repo = "acme/plan"', 'repo = "acme"'),
     "cache_ttl must be at least 0": GOOD.replace("cache_ttl = 5", "cache_ttl = -1"),
     "full_every must be at least 60": GOOD.replace("full_every = 60", "full_every = 59"),
+    "lock_wait must be at least 1": GOOD.replace("lock_wait = 90", "lock_wait = 0"),
     "tokens is in both local and deferred": GOOD.replace('local = ["sessions", "session"]', 'local = ["sessions", "tokens"]'),
     "version must be 1": GOOD.replace("version = 1", "version = 2"),
     "unknown key colour": GOOD.replace('label = "tasks"', 'colour = "red"'),

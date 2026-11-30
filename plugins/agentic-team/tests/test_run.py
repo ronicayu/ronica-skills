@@ -9513,7 +9513,7 @@ class PrTest(Base):
         for _ in range(50):
             try:
                 os.killpg(pid, 0)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):  # EPERM: the id was reused by a group that is not ours
                 return
             time.sleep(0.1)
         self.fail("a child of the check still runs")

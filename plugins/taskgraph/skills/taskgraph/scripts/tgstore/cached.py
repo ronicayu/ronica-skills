@@ -14,7 +14,7 @@ from tgstore import config as cfg
 from tgstore.base import Capabilities, StoreError, now
 from tgstore.changes import PRIORITIES, ChangeSet, changeset, event_rows
 from tgstore.github import body as bodies
-from tgstore.remote import KEEP, Create, Edit, Plan, SyncState, canon
+from tgstore.remote import KEEP, Create, Edit, Plan, Probe, SyncState, canon
 from tgstore.sqlite import DB_TIMEOUT, SCHEMA, migrate
 
 EXTRA = """
@@ -95,6 +95,7 @@ class CachedRemoteStore:
         self.claimed = {}  # task id -> ClaimOutcome of this command
         self.restated = set()  # task ids whose status this write sends although the cache already has it
         self.warnings = []
+        self.new_blockers = {}  # task id -> blockers that fresh_edges found and the cache lacked
 
     # -- opening and refreshing -------------------------------------------------------------------------------------
 
@@ -111,7 +112,7 @@ class CachedRemoteStore:
     @contextmanager
     def locked(self, wait):
         handle = open(f"{self.cache}.lock", "a+")
-        deadline = time.monotonic() + DB_TIMEOUT
+        deadline = time.monotonic() + self.entry.lock_wait
         try:
             while True:
                 try:
@@ -122,7 +123,7 @@ class CachedRemoteStore:
                         yield False
                         return
                     if time.monotonic() > deadline:
-                        raise StoreError("another tg is refreshing the cache and did not finish in 30 s")
+                        raise StoreError(f"another tg is refreshing the cache and did not finish in {self.entry.lock_wait:g} s")
                     time.sleep(0.05)
             yield True
         finally:
@@ -145,20 +146,45 @@ class CachedRemoteStore:
                 with self.locked(True):
                     self.apply(conn, self.remote.single(task), self.sync_state(conn), first=False)
 
+    def fresh_edges(self, conn, ids):
+        """Read the dependencies of the named tasks from GitHub and merge them into the cache. Adding or removing a dependency does not move
+        updated_at, so a refresh that stops at the probe cannot see one added elsewhere; a write that validates against edges reads them itself.
+        `new_blockers` holds, per task, the blockers the cache did not have."""
+        ids = sorted(i for i in set(ids) if i > 0 and conn.execute("SELECT 1 FROM tasks WHERE id=?", (i,)).fetchone())
+        if not ids:
+            return
+        edges = self.remote.read_edges(ids)
+        with self.locked(True), conn:
+            conn.execute("BEGIN IMMEDIATE")
+            known = {r[0] for r in conn.execute("SELECT id FROM tasks")}
+            removed = set(get_state(conn, "removed", []))
+            for number, blockers in edges.items():
+                if number not in known:
+                    continue
+                had = {r[0] for r in conn.execute("SELECT depends_on FROM deps WHERE task_id=?", (number,))}
+                self.set_edges(conn, number, blockers, known, removed)
+                if set(blockers) - had:
+                    self.new_blockers[number] = sorted(set(blockers) - had)
+            self.recompute_conflicts(conn)
+
     def sync_state(self, conn):
-        state = SyncState(pages={int(k): v for k, v in get_state(conn, "pages", {}).items()}, removed=set(get_state(conn, "removed", [])), comments_etag=get_state(conn, "comments_etag"))
+        state = SyncState(pages={int(k): v for k, v in get_state(conn, "pages", {}).items()}, removed=set(get_state(conn, "removed", [])), comments_etag=get_state(conn, "comments_etag"),
+                          latest_etag=get_state(conn, "latest_etag"), pulled_to=get_state(conn, "pulled_to"))
         for task_id, fp in conn.execute("SELECT task_id, fingerprint FROM remote_tasks WHERE fingerprint IS NOT NULL"):
             state.fingerprints[task_id] = json.loads(fp)
         return state
 
     def refresh(self, conn, *, wait, full=False, comments=False, recheck=False):
         """Bring the cache up to date. Returns the number of tasks that changed, or None when another tg holds the lock."""
+        asked = time.time()
         with self.locked(wait) as got:
             if not got:
                 return None
             last = get_state(conn, "last_pull_at")
             if recheck and last is not None and time.time() - last < self.entry.cache_ttl:
                 return 0  # another tg refreshed while this one waited for the lock
+            if (get_state(conn, "pull_started_at") or 0) >= asked and (not (full or comments) or (get_state(conn, "full_started_at") or 0) >= asked):
+                return 0  # a refresh that began after this one was asked for has finished: as fresh as a refresh of its own
             if not wait:
                 conn.execute("PRAGMA busy_timeout=0")
             try:
@@ -171,12 +197,19 @@ class CachedRemoteStore:
                 conn.execute(f"PRAGMA busy_timeout={DB_TIMEOUT * 1000}")
 
     def pull_into(self, conn, full, comments):
+        started = time.time()
         state = self.sync_state(conn)
         last_pull = get_state(conn, "last_pull_at")
         last_full = get_state(conn, "last_full_at")
         full = full or last_full is None or time.time() - last_full >= self.entry.full_every
-        probe = self.remote.probe(state)
+        top = self.remote.latest(state)
         edited, etag = self.remote.comment_changes(state, None if last_pull is None else last_pull - 60)
+        if full or state.pulled_to is None:
+            probe, how = self.remote.probe(state), "walked every page"
+        elif top.changed:
+            probe, how = self.remote.probe_since(state, state.pulled_to), "pulled the issues updated since the last pull"
+        else:
+            probe, how = Probe({}, state.pages), "stopped at the probe"
         changed = 0
         if full or probe.changed or edited:
             delta = self.remote.pull(state, probe, full=full, comments=comments, reread=edited)
@@ -185,6 +218,14 @@ class CachedRemoteStore:
         else:
             with conn:
                 put_state(conn, "last_pull_at", time.time())
+        if os.environ.get("TASKGRAPH_DEBUG") == "1":
+            print(f"tg: refresh {how}; {changed} changed", file=sys.stderr)
+        with conn:
+            put_state(conn, "latest_etag", top.etag)
+            put_state(conn, "pulled_to", top.since)
+            put_state(conn, "pull_started_at", started)
+            if full:
+                put_state(conn, "full_started_at", started)
         if etag != state.comments_etag:
             with conn:
                 put_state(conn, "comments_etag", etag)
