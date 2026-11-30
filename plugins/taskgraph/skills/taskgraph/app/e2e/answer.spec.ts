@@ -12,7 +12,7 @@ test("answer with a listed option and a note", async ({ page, app }) => {
   await expect(card.locator(".result.ok")).toContainText("Recorded: B");
   await expect(card.locator(".result")).toContainText("Delivered to the Manager.");
   const call = app.handlerCalls[0];
-  expect(call.argv).toEqual(expect.arrayContaining(["--choice", "B", "--via", "page", "--by", LOGIN, "--json"]));
+  expect(call.argv).toEqual(expect.arrayContaining(["--choice=B", "--via=page", `--by=${LOGIN}`, "--json"]));
   expect(call.files.note).toBe("下周三之前做完");
   expect(call.argv.join(" ")).not.toContain("下周三");
   await expect(page.locator('[data-slot="card"][data-id]')).toHaveCount(3, { timeout: 10_000 });
@@ -57,8 +57,8 @@ test("Other answer: focus moves into the field, send needs 1 to 4,000 characters
   await expect(card.locator(".result.warn")).toContainText("Recorded: your own answer");
   await expect(card.locator(".result")).toContainText("Tasks stay blocked until the Manager re-plans.");
   const call = app.handlerCalls[0];
-  expect(call.argv).toContain("--custom-file");
-  expect(call.argv).not.toContain("--choice");
+  expect(call.argv.some((a: string) => a.startsWith("--custom-file="))).toBe(true);
+  expect(call.argv.some((a: string) => a.startsWith("--choice"))).toBe(false);
   expect(call.files.custom).toBe("先保持 2，4K 任务单独排队。");
   await expect(page.locator('[data-slot="card"][data-id]')).toHaveCount(3, { timeout: 10_000 });
   await page.getByRole("tab", { name: /^History/ }).click();
@@ -80,7 +80,7 @@ test("a lost race shows the winner and can be sent as an override", async ({ pag
   await result.getByRole("button", { name: "Send B as override" }).click();
   await expect(card.locator(".result.warn")).toContainText("Override sent: B");
   expect(app.handlerCalls.at(-1).argv).toContain("--override");
-  expect(app.handlerCalls.at(-1).argv).toEqual(expect.arrayContaining(["--choice", "B"]));
+  expect(app.handlerCalls.at(-1).argv).toEqual(expect.arrayContaining(["--choice=B"]));
 });
 
 test("a failure before the row keeps the choice, and a retry works", async ({ page, app }) => {
