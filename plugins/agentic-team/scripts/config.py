@@ -501,7 +501,8 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
     },
     "view": {
         "page_url": ("The address of the Taskgraph page of this project, for example `\"https://host.ts.net/taskgraph/\"`. The "
-         "`decision` notice line adds `#/decisions/<id>` to it. `\"\"`: no link."),
+         "`decision` notice line links to the card: this address with `project=<the project>` added to its query (an existing "
+         "`project` is replaced) and `#/decisions/<id>` as its fragment. `\"\"`: no link."),
         "redact": ("Regular expressions that `run.py session` replaces with `[redacted:config]` in the transcript tails it "
          "shows, besides its built-in rules (tokens, keys, `.env` values). `[]` adds none."),
     },
@@ -1016,14 +1017,24 @@ def installed_tg():
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
-def taskgraph_app_warnings():
-    """A warning when the installed Taskgraph is older than 1.25.0: its `tg serve` has no Live and Decisions views, so the
-    provider file that run.py writes is never read. Every command works without them."""
+def taskgraph_app_problems():
+    """A problem when the installed Taskgraph is older than 1.25.0: it has no `tg start --if-open`, which `run.py decide`
+    needs to keep a decision that was closed meanwhile closed, and its `tg serve` has no Live and Decisions views."""
     tg = installed_tg()
-    if not tg or os.path.isfile(os.path.join(os.path.dirname(tg), "tgserve", "api.py")):
+    if not tg:
         return []
-    return [f"taskgraph: {tg} is older than 1.25.0: `tg serve` has no Live and Decisions views, so the page cannot show "
-            f"sessions or answer decisions. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`"]
+    found = []
+    try:
+        start = subprocess.run([sys.executable, tg, "start", "--help"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []  # taskgraph_version_problems says that tg cannot be run
+    if start.returncode == 0 and "--if-open" not in start.stdout:
+        found.append(f"taskgraph: {tg} is older than 1.25.0: `tg start` has no --if-open, which `run.py decide` needs for a custom "
+                     f"answer. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`")
+    if not os.path.isfile(os.path.join(os.path.dirname(tg), "tgserve", "api.py")):
+        found.append(f"taskgraph: {tg} is older than 1.25.0: `tg serve` has no Live and Decisions views, so the page cannot show "
+                     f"sessions or answer decisions. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`")
+    return found
 
 
 def taskgraph_version_problems():
@@ -1233,8 +1244,9 @@ def main(argv=None):
     config = load(args.root)
     try:
         if args.command == "check":
-            found = problems(config) + taskgraph_version_problems()
-            warnings = messaging_warnings(config) + taskgraph_warnings(config) + taskgraph_app_warnings()
+            older = taskgraph_version_problems()  # an older Taskgraph says that, and nothing more
+            found = problems(config) + older + ([] if older else taskgraph_app_problems())
+            warnings = messaging_warnings(config) + taskgraph_warnings(config)
             if config.get(PROFILES) and not getattr(config, "missing", False):
                 more, extra = plugin_problems(config)
                 found += more

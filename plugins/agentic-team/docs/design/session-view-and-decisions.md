@@ -1,8 +1,7 @@
 # Spec: live session view and decisions inbox
 
 Status: accepted by the owner, 2026-11-30, with every recommendation in section 13 (React UI and custom answers added after
-her first review). Target: taskgraph 1.25.0 and agentic-team 0.35.0 (phase 1), then taskgraph 1.26.0 and agentic-team
-0.36.0 (phase 2).
+her first review). Target: both phases ship together, in taskgraph 1.25.0 and agentic-team 0.35.0.
 Input: the owner's request of 2026-11-30. Mockup of the decisions page: shared separately with this spec (not in git).
 
 ## 1. Summary
@@ -532,10 +531,12 @@ stateDiagram-v2
   ClosedNoAnswer --> [*]
 ```
 
-The lock is a phase of the caller, not a state of the decision. T4 to T11 and T17 to T21 run while the caller holds
-`locks/decision-<id>.lock`, and each reads the decision again inside the lock. T12 (a bare `tg done`) takes no
-decision lock, so T17 guards its `tg start` with `--if-open`. T15 and T20 (`--override`) take no lock either: they
-only add a row that never wins. The checked model and its results are in `model/decision/NOTES.md`.
+The lock is a phase of the caller, not a state of the decision. T4 to T11, T15, T17 to T21 and T22 run while the
+caller holds `locks/decision-<id>.lock`, and each reads the decision again inside the lock. This includes
+`--override` (T15, T20): `run.py` takes the lock for it too, so it also finishes an unfinished step 6 first. T12 (a
+bare `tg done`) takes no decision lock, so T17 guards its `tg start` with `--if-open`. The checked model lets
+`--override` run with no lock, which allows more interleavings than the code does, so every rule it proves holds
+for the code too. The model and its results are in `model/decision/NOTES.md`.
 
 | # | From | Event | Guard | To | Side effects |
 |---|---|---|---|---|---|
