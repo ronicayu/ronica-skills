@@ -53,9 +53,6 @@ class Env:
         with closing(sqlite3.connect(self.cache)) as db, db:
             db.execute("UPDATE sync_state SET value=? WHERE key='last_pull_at'", (json.dumps(time.time() - seconds),))
 
-    def sync_full(self):
-        self.ok("sync", "--full")
-
     def writes(self):
         return [c for c in self.fake.calls() if c["method"] != "GET" and c["path"] != "graphql"]
 
@@ -114,12 +111,20 @@ def test_a_persons_edit_shows_after_the_ttl_and_at_once_with_fresh(env, fake):
     assert titles(env.ok("ls")) == ["newer"]
 
 
-def test_a_dependency_added_without_updated_at_shows_after_the_next_full_pull(env, fake):
-    a, b = fake.add_issue("a")["number"], fake.add_issue("b")["number"]
-    assert {t["id"]: t["derived_status"] for t in env.ok("ls")} == {a: "ready", b: "ready"}
-    fake.add_blocker(b, a)  # no updated_at moves, so the newest-issue probe does not see it
-    env.sync_full()
-    assert {t["id"]: t["derived_status"] for t in env.ok("ls")} == {a: "ready", b: "blocked"}
+def test_a_write_sees_a_dependency_added_without_updated_at(env, fake):
+    a, b, c = (fake.add_issue(t)["number"] for t in "abc")
+    assert {t["id"]: t["derived_status"] for t in env.ok("ls")} == {a: "ready", b: "ready", c: "ready"}
+    fake.fault(clock_offset=60)
+    env.ok("--fresh", "ls")
+    fake.add_blocker(b, a)  # no updated_at moves: the newest-issue probe does not see it
+    fake.add_blocker(c, a)
+    env.age(31)
+    assert {t["id"]: t["derived_status"] for t in env.ok("ls")}[b] == "ready"  # a read may show it late
+    assert "blocked by #1" in env.fail("start", str(b))  # a start reads the task's edges first, and refuses
+    assert fake.issue(b)["labels"] == ["taskgraph"]
+    code, out, err = tg_text(env, "done", str(c))  # done reads them too, and warns as it always does for an unfinished dependency
+    assert code == 0 and f"#{c} has unfinished dependencies: #{a}" in err
+    assert {t["id"]: t["derived_status"] for t in env.ok("ls")}[b] == "blocked"
 
 
 def test_a_person_closing_and_labelling_changes_status(env, fake):
@@ -594,8 +599,7 @@ def test_a_write_refreshes_before_it_validates(env, fake):
     a = env.ok("add", "A")["id"]
     b = fake.add_issue("B by a person")["number"]
     fake.add_blocker(a, b)
-    env.sync_full()  # an edge alone moves no updated_at: only a full pull sees it
-    err = env.fail("dep", "add", str(b), str(a))  # the cache did not know the edge a -> b; the pull did
+    err = env.fail("dep", "add", str(b), str(a))  # the cache did not know the edge a -> b; the write read it
     assert "cycle" in err
 
 

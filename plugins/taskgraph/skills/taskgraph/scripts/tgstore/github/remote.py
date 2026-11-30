@@ -102,8 +102,17 @@ class GitHubRemote:
         return Latest(True, etag, at - SINCE_MARGIN if at else None)
 
     def probe_since(self, state, since):
-        items = self.gh.get_all(self.listing(f"since={iso(since)}&sort=updated&direction=asc"))
-        return Probe({1: items} if items else {}, state.pages, bool(items))
+        """The issues updated since `since`, newest first. A page walk over a list that changes under it can repeat an item but, in this order,
+        never skips one: an updated issue moves to the front, so the items behind it shift towards the back."""
+        found, page = {}, 1
+        while True:
+            items = self.gh.get(self.listing(f"since={iso(since)}&sort=updated&direction=desc&per_page={PAGE}&page={page}")).body or []
+            for item in items:
+                found.setdefault(item["number"], item)
+            if len(items) < PAGE:
+                break
+            page += 1
+        return Probe({1: list(found.values())} if found else {}, state.pages, bool(found))
 
     def probe(self, state):
         pages, info, page = {}, {}, 1

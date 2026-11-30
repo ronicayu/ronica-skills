@@ -534,8 +534,9 @@ class Run:
 
     # --- data
 
-    def show(self, tid):
-        return self.tg("show", str(tid))
+    def show(self, tid, fresh=False):
+        # fresh: the store re-reads what a cache may miss (on GitHub, the task's dependencies)
+        return self.tg("show", *(["--fresh"] if fresh else []), str(tid))
 
     def results_for(self, tid):
         return self.tg("result", "ls", str(tid)) or []
@@ -3259,7 +3260,7 @@ def cmd_launch(run, args):
         ignore_scratch(run)
     if args.keyword and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", args.keyword):
         raise Refused(f"keyword {args.keyword!r} may hold letters, digits, and hyphens only")
-    task = run.show(tid)
+    task = run.show(tid, fresh=True)  # a dependency added elsewhere refuses the launch before a session starts
     meta = task.get("meta") or {}
     if task["type"] != "task":
         raise Refused(f'#{tid} is a {task["type"]}, not a task; a decision is answered with '
