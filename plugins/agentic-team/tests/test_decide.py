@@ -304,6 +304,7 @@ class DecideTest(Base):
         self.assertEqual(self.decide(did, "--choice", "A", "--via", "manager")["delivery"], "none")
         time.sleep(0.2)
         self.assertEqual(bell.lines, [])
+        self.assertEqual(self.named(self.events("record"), "decided"), [])  # the Manager that filed it saw it
 
     # --- a crash between the row and the state
 

@@ -11560,8 +11560,7 @@ def view_session(run, tid, node, rows, entry, s, open_ask, request, redactor, hi
            "model": model, "profile": profile,
            "started_at": iso_utc(started / 1000) if isinstance(started, (int, float)) else None,
            "last_write": iso_utc(last_write), "transcript": state, "tail": items}
-    if skipped:
-        out["skipped"] = skipped
+    out["skipped"] = {"sidechain": 0, "thinking": 0, **skipped}
     if status == "waiting_answer":
         out["ask"] = {"id": open_ask["id"], "decision": open_ask.get("decision")}
     return out
@@ -12077,6 +12076,8 @@ def run_decide(run, did, req):
                           row_summary(fields), fields)                                                        # step 5
             try:                                                                                             # step 6
                 finish_answer(run, node, row["id"], fields, "run.py" if req.default else "operator")
+                if req.via == "manager":
+                    run.edit_meta(did, decided_seen=row["id"])  # the Manager that files it needs no later `decided` line
             except Refused:
                 pass  # the row stands; the next record or decide finishes it (repair)
     waits = needs_replan(node, winner, replanned) if req.override else fields["choice"] == CUSTOM
