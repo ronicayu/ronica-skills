@@ -11562,7 +11562,7 @@ def view_session(run, tid, node, rows, entry, s, open_ask, request, redactor, hi
            "last_write": iso_utc(last_write), "transcript": state, "tail": items}
     out["skipped"] = {"sidechain": 0, "thinking": 0, **skipped}
     if status == "waiting_answer":
-        out["ask"] = {"id": open_ask["id"], "decision": open_ask.get("decision")}
+        out["ask"], out["decision"] = open_ask["id"], open_ask.get("decision")
     return out
 
 
@@ -11630,7 +11630,10 @@ def cmd_session(run, args):
             if exc.code != 1 or "no such task" not in str(exc):
                 raise
             found[str(tid)] = {"sessions": []}
-    run.payload = {"version": PROVIDER_VERSION, "at": utc_stamp(), "tasks": found}
+    sessions = [s for t in found.values() for s in t["sessions"]]
+    run.payload = {"version": PROVIDER_VERSION, "at": utc_stamp(), "tasks": found,
+                   "manager": {"online": manager_socket(run) is not None, "last_drain": None,
+                               "workers": sum(s["status"] != "ended" for s in sessions)}}
 
 
 # ------------------------------------------------------------------ decisions: fields, the answer, the pick-up
@@ -11817,6 +11820,8 @@ def decision_fields(run, args):
                       "--meta decider=operator --option A=\"<label>\" --option B=\"<label>\" --recommend A --default B "
                       "--long-term \"A, because <reason>\" --due-at 2026-12-03T18:00 --blocks <ids>")
     fields = {"options": options, "recommended": recommend, "default": default, "long_term": long_term}
+    ask = given.get("ask")
+    fields["asked_by"] = {"session": "manager", **({"ask": ask} if isinstance(ask, int) and not isinstance(ask, bool) else {})}
     if due_at:
         fields["due_at"] = due_at
         fields["decide_by"] = due_day(run, due_at)
@@ -11917,7 +11922,7 @@ def check_allowed(run, node, req):
                 if is_approval(node) else "")
         raise Refused(f"#{node['id']} is not an operator decision (its decider is {meta.get('decider') or 'none'}){hint}")
     if req.via == "page" and (not req.by or req.by not in allowed_logins("operator")):
-        raise Refused("the identity is not allowed to answer this decision")
+        raise Outcome(2, answer_payload("refused", "the identity is not allowed to answer this decision", reason="identity"))
     if req.replanned:
         return
     if req.custom is not None:
@@ -12082,6 +12087,9 @@ def run_decide(run, did, req):
                 pass  # the row stands; the next record or decide finishes it (repair)
     waits = needs_replan(node, winner, replanned) if req.override else fields["choice"] == CUSTOM
     word = "none" if req.via in ("manager", "default") and not req.override else ring_manager(run, did, row["id"])  # step 8
+    if not req.override:
+        with contextlib.suppress(Refused):
+            run.edit_meta(did, decided_delivery=word)  # the page's History shows it; the row stands without it
     return 0, answer_payload("recorded", delivery_message(word, waits), needs_replan=waits, delivery=word, row=row["id"])
 
 

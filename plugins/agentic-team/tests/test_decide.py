@@ -264,7 +264,8 @@ class DecideTest(Base):
 
     def test_the_page_identity_is_checked_against_serve_toml_and_never_stored(self):
         did, _ = self.decision()
-        self.assertIn("identity", self.decide(did, "--choice", "A", "--via", "page", "--by", "me@example.com", expect=2)["message"])
+        refused = self.decide(did, "--choice", "A", "--via", "page", "--by", "me@example.com", expect=2)
+        self.assertEqual((refused["reason"], "identity" in refused["message"]), ("identity", True))
         self.assertIn("identity", self.decide(did, "--choice", "A", "--via", "page", expect=2)["message"])
         os.makedirs(os.path.join(self.home, ".taskgraph"), exist_ok=True)
         with open(os.path.join(self.home, ".taskgraph", "serve.toml"), "w") as fh:
@@ -285,6 +286,7 @@ class DecideTest(Base):
         self.assertEqual((out["state"], out["delivery"]), ("recorded", "socket"))
         (line,) = bell.wait_for(1)
         self.assertRegex(line, rf"^agentic-team: decision #{did} has answer #{out['row']}\. Run: .*scripts/run\"? record$")
+        self.assertEqual(self.tg("show", str(did))["meta"]["decided_delivery"], "socket")
         time.sleep(0.2)
         self.assertEqual(len(bell.lines), 1)
 

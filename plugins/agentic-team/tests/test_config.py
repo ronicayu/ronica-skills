@@ -628,7 +628,13 @@ class ConfigTest(unittest.TestCase):
         with open(new, "w") as fh:
             fh.write("print('usage: tg result add [-h] [--summary SUMMARY]')\n")
         with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": new}):
-            self.assertEqual(self.run_cli("check")[:2], (0, "ok\n"))
+            code, out, err = self.run_cli("check")
+        self.assertEqual((code, out), (0, "ok\n"))
+        self.assertIn("is older than 1.25.0: `tg serve` has no Live and Decisions views", err)
+        os.makedirs(os.path.join(self.root, "tgserve"))
+        open(os.path.join(self.root, "tgserve", "api.py"), "w").close()
+        with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": new}):
+            self.assertEqual(self.run_cli("check"), (0, "ok\n", ""))
 
     def test_check_warns_when_revise_is_kept_local_and_says_it_must_stay_remote(self):
         self.write(MINIMAL)

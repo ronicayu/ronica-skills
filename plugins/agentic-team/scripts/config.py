@@ -1007,16 +1007,30 @@ def taskgraph_warnings(config):
         for kind in ("revise",) if kind in store["results_local"]]
 
 
+def installed_tg():
+    """The path of the tg.py that run.py uses, or "" when there is none."""
+    env = os.environ.get("TASKGRAPH_TG")
+    if env and os.path.isfile(env):
+        return env
+    out = subprocess.run(["bash", os.path.join(PLUGIN_ROOT, "scripts", "tg-path.sh")], capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def taskgraph_app_warnings():
+    """A warning when the installed Taskgraph is older than 1.25.0: its `tg serve` has no Live and Decisions views, so the
+    provider file that run.py writes is never read. Every command works without them."""
+    tg = installed_tg()
+    if not tg or os.path.isfile(os.path.join(os.path.dirname(tg), "tgserve", "api.py")):
+        return []
+    return [f"taskgraph: {tg} is older than 1.25.0: `tg serve` has no Live and Decisions views, so the page cannot show "
+            f"sessions or answer decisions. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`"]
+
+
 def taskgraph_version_problems():
     """A problem when the installed Taskgraph is older than 1.22.0: its `tg result add` has no --summary, so every
     worker and verifier report would fail with "unrecognized arguments"; or older than 1.23.0: it has no `tg settle`. Nothing when tg.py cannot be found: run.py
     names that itself."""
-    env = os.environ.get("TASKGRAPH_TG")
-    if env and os.path.isfile(env):
-        tg = env
-    else:
-        out = subprocess.run(["bash", os.path.join(PLUGIN_ROOT, "scripts", "tg-path.sh")], capture_output=True, text=True)
-        tg = out.stdout.strip() if out.returncode == 0 else ""
+    tg = installed_tg()
     if not tg:
         return []
     try:
@@ -1220,7 +1234,7 @@ def main(argv=None):
     try:
         if args.command == "check":
             found = problems(config) + taskgraph_version_problems()
-            warnings = messaging_warnings(config) + taskgraph_warnings(config)
+            warnings = messaging_warnings(config) + taskgraph_warnings(config) + taskgraph_app_warnings()
             if config.get(PROFILES) and not getattr(config, "missing", False):
                 more, extra = plugin_problems(config)
                 found += more

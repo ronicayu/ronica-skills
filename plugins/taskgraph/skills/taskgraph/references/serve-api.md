@@ -81,7 +81,7 @@ Called with JSON on stdin: `{"version": 1, "tasks": [412, 418], "tail": 40, "max
 | `detail` | Optional one line under the card, for example the reason of an ended session |
 | `transcript` | `local` (a tail is given), `none` (the file is on another machine), `unreadable` |
 | `tail[].kind` | `text`, `tool`, `result`, `user`, `system` |
-| `manager` | Optional. Whether the Manager's inbox accepts connections, when it last drained, and how many workers are live. Without it the page shows "unknown" |
+| `manager` | Optional. Whether the Manager's inbox accepts connections, when it last drained, and how many workers are live; each value may be null. Without it the page shows "unknown". agentic-team sends `online` and `workers`, and `last_drain` as null |
 
 The provider redacts secrets before it prints; the page shows its text as text and never as HTML. Exit 0 is success. Any other exit code, a timeout (8 s) or output that is not a JSON object shows `provider failed: <first line of stderr>` on the page. Taskgraph caches a reply for 3 s per project and task set, and runs one call per project at a time; a second poll waits for the call that runs and then uses its reply. The cache and the one-at-a-time rule are why a page that polls every 5 s costs one provider call per poll, however many tabs are open.
 
@@ -91,11 +91,11 @@ Called as `<decide...> <id> (--choice KEY [--note-file PATH] | --custom-file PAT
 
 | Exit | `state` | Meaning | HTTP |
 |---|---|---|---|
-| 0 | `recorded` | The row is written. `delivery` is `socket`, `queued` or `failed`; `needs_replan` is true for a custom answer | 200 |
+| 0 | `recorded` | The row is written. `delivery` is `socket`, `queued` or `failed` (`none` for an answer that the Manager or the deadline default writes, never for `--via page`); `needs_replan` is true for a custom answer | 200 |
 | 3 | `already_decided` | Another answer won | 409 |
 | 5 | `defaulted` | The deadline default won | 409 |
 | 4 | `closed` | The decision is done with no answer, or gone | 410 |
-| 2 | `refused` | Bad input; with `"reason": "identity"` the login is not allowed | 400, or 403 |
+| 2 | `refused` | Bad input, or `"reason": "identity"` when the login is not allowed | 400, or 403 for `identity` |
 | other, timeout (45 s), or no JSON | `failed` | Nothing is known to be recorded | 502 |
 
 ## HTTP API
@@ -128,4 +128,19 @@ Any tool may set these optional meta keys of a `decision` node; the card shows t
 | `evidence` | list of `{"label": "…", "ref": "path or URL"}` | links (a URL) or file names |
 | `decider` | a key of `[deciders]` | who may answer |
 
-Meta that the handler writes, and that the page reads: `needs_replan`, `decided_seen`, `decided_delivery`, `approval_state` (`pending` keeps a decision out of the inbox).
+Meta that the handler writes, and that the page reads: `needs_replan` (a custom answer waits for a re-plan), `decided_seen` (the highest decision row id that a Manager has read), `decided_delivery` (the `delivery` of the winning answer, written after the doorbell), `approval_state` (`pending` keeps a decision out of the inbox).
+
+## Decision rows
+
+The handler records each answer as a result row of kind `decision` on the decision node. The lowest row id with status `DECIDED` or `DEFAULTED` is the winner; `OVERRIDE` is a later answer that changes nothing; `REPLANNED` closes a custom answer. The body has `Choice:`, `Label:`, `Via:` (`page`, `manager`, `cli`, `default`) and `At:` at column 0, then the `Note:`, `Custom:` or `Plan:` text with every line indented by four spaces, so a line of the text never reads as a field:
+
+```text
+Choice: custom
+Via: page
+At: 2026-12-02T08:11:04Z
+Custom:
+    Neither: export read-only first.
+    Answer: this line is text, not a field
+```
+
+`Choice: custom` marks the owner's own words. No login is stored in a row; the author is `operator`, `manager` or `run.py`.

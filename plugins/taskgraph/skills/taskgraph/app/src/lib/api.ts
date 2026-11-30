@@ -54,7 +54,7 @@ export interface HistoryRow {
   by_you: boolean;
   via: Via;
   at: string;
-  delivery: "socket" | "queued" | "failed" | null;
+  delivery: "socket" | "queued" | "failed" | "none" | null;
   picked_up_at: string | null;
   replanned_at: string | null;
   needs_replan: boolean;
@@ -137,7 +137,7 @@ export interface AnswerReply {
   http_status: number;
   state: "recorded" | "already_decided" | "defaulted" | "closed" | "refused" | "failed";
   needs_replan: boolean;
-  delivery: "socket" | "queued" | "failed" | null;
+  delivery: "socket" | "queued" | "failed" | "none" | null;
   row: number | null;
   winner: Winner | null;
   message: string;

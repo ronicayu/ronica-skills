@@ -41,15 +41,18 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "`decider=manager` until the stage merges, then `operator`. `opened_at` is when it opened; the answer writes `approval_outcome` (`approved`, "
       "`defaulted` when `record` or `--default` applied it, or `held` when it had no deadline and the owner answered), `approved_by` and `answered_at`; "
       "`workflows --stats` reads them.")),
-    (("options", "recommended", "long_term", "context"), "`add --type decision`",
+    (("options", "recommended", "long_term", "context", "asked_by"), "`add --type decision`",
      ("The card of an operator decision (`decider=operator`): `options` (2 to 6 of `{\"key\", \"label\", \"detail\"}`), `recommended` "
-      "(an option key), `long_term` (`<key>, because <reason>`) and `context` (text for the card). `run.py add` requires the first "
+      "(an option key), `long_term` (`<key>, because <reason>`), `context` (text for the card) and `asked_by` "
+      "(`{\"session\": \"manager\"}`, with `ask` when meta `ask` names a worker's ask). `run.py add` requires the first "
       "three, `default` and a deadline (`due_at`, with `decide_by` its date) for an operator decision; `default` is an option key or "
       "`hold`.")),
-    (("decided_choice", "decided_by", "decided_at", "decided_row", "decided_seen", "needs_replan", "replanned_row", "replanned_at"),
+    (("decided_choice", "decided_by", "decided_at", "decided_row", "decided_delivery", "decided_seen", "needs_replan", "replanned_row",
+      "replanned_at"),
      "`decide`, `record`",
      ("What the answer wrote: the option key (`custom` for the owner's own words), who gave it (`operator`, or `run.py` for the "
-      "default), when, and the id of the winning `decision` row. `decided_seen` is the newest row id that a `record` printed; "
+      "default), when, and the id of the winning `decision` row. `decided_delivery` is how the doorbell went (`socket`, `queued`, "
+      "`failed`, `none`). `decided_seen` is the newest row id that a `record` printed; "
       "`0` marks a decision closed with no answer that `record` reported. `needs_replan` is `true` while a custom answer waits "
       "for the Manager's `decide --replanned`, which sets `replanned_row` and `replanned_at` and removes it. No login or "
       "address is ever written.")),
@@ -225,8 +228,8 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
       "approval_for", "approval_stage", "approval_level", "approval_state", "on_timeout", "due_at", "decide_by", "default",
       "opened_at", "approval_outcome", "approved_by", "answered_at", "stage_state", "skipped_why", "replaced_from", "replaced_by"),
      "Another machine must see the workflow and where each stage and approval stands; none of them is local."),
-    (("options", "recommended", "long_term", "context", "decided_choice", "decided_by", "decided_at", "decided_row", "decided_seen",
-      "needs_replan", "replanned_row", "replanned_at"),
+    (("options", "recommended", "long_term", "context", "asked_by", "decided_choice", "decided_by", "decided_at", "decided_row",
+      "decided_delivery", "decided_seen", "needs_replan", "replanned_row", "replanned_at"),
      "The card and the answer of a decision: another machine, and the Taskgraph page, must see them."),
 ]
 

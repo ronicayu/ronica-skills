@@ -183,6 +183,8 @@ The provider prints one JSON object and exits 0:
 | `transcript` | `local` (a tail is given), `none` (no file on this machine: cloud or another machine), `unreadable` |
 | `tail[].kind` | `text` (assistant text), `tool` (one tool call, one line), `result` (a tool result, cut), `user` (a prompt or doorbell), `system` (a compaction or an error notice) |
 | `tail[].cut` | Characters left out of the result |
+| `ask`, `decision` | Only for `waiting_answer`: the id of the open ask row, and the decision whose meta `ask` names it (or null). The badge links to the decision |
+| `manager` | Top level, next to `tasks`: `{"online": true, "last_drain": null, "workers": 3}`. `online` says whether the Manager's inbox socket accepts a connection; `workers` counts the listed sessions that have not ended; `last_drain` is null (nothing records a drain time yet). Taskgraph shows it in the top bar and keeps the last one for the Decisions view |
 
 Exit codes: 0 done; 2 refused (the message names why); any other code, a timeout (8 s) or invalid JSON shows
 `provider failed: <first line of stderr>` on the page. Taskgraph caches a reply for 3 s per project and task set,
@@ -199,11 +201,11 @@ so there is no separate note, and an empty file is refused. The rules for the te
 
 | Exit | JSON `state` | Meaning |
 |---|---|---|
-| 0 | `recorded` | The row is written. For an option, the decision is done. For a custom answer, `needs_replan` is true and the decision stays open. `delivery` is `socket`, `queued` (no live Manager) or `failed` (the row stands; the next `record` picks it up) |
-| 3 | `already_decided` | Another answer won. `winner` has `choice`, `by`, `via`, `at`, `row` |
+| 0 | `recorded` | The row is written. For an option, the decision is done. For a custom answer, `needs_replan` is true and the decision stays open. `delivery` is `socket`, `queued` (no live Manager) or `failed` (the row stands; the next `record` picks it up); `none` for an answer by the Manager (`--via manager`) or the default, which ring no doorbell |
+| 3 | `already_decided` | Another answer won. `winner` has `choice`, `label`, `custom`, `via`, `at`, `row` (no login: section 7.2) |
 | 4 | `closed` | The decision is done with no answer row, or it is gone |
 | 5 | `defaulted` | The deadline default was applied before this answer. `winner` as for 3 |
-| 2 | `refused` | Bad input: unknown choice, empty or too long custom text, not an operator decision, the identity is not allowed |
+| 2 | `refused` | Bad input: unknown choice, empty or too long custom text, not an operator decision, or the identity is not allowed (then `"reason": "identity"`, which Taskgraph answers with 403) |
 
 Taskgraph writes the note or the custom text to a 0600 temp file, passes it, and removes it. It never puts either
 in argv.
@@ -309,7 +311,8 @@ Taskgraph documents these optional meta keys of a `decision` node, as a generic 
 | `evidence` | list of `{"label": "…", "ref": "path or URL"}` | links in the context |
 | `decider` | today's key | which identity may answer |
 
-`blocks_open` is computed by Taskgraph: the open tasks that wait on the decision, directly or through their
+`run.py add` writes `asked_by` as `{"session": "manager"}`, with `ask` when the decision's meta `ask` names a
+worker's ask; Taskgraph adds `at` (the decision's creation time). `blocks_open` is computed by Taskgraph: the open tasks that wait on the decision, directly or through their
 dependents. A decision with no `options` shows its notes and only the "Other answer…" field; its handler gets
 `--custom-file`.
 
@@ -405,7 +408,9 @@ sequenceDiagram
    append the text to the notes, and run `tg start <id>` in place of `tg done`. The decision stays open.
 7. Release the locks.
 8. Ring the Manager: `mailbox.post_line(manager_socket(run), doorbell)` when `manager_socket` returns a path.
-   The doorbell carries no instruction beyond the fixed `Run:` command, as for the worker doorbell. A Manager in
+   The doorbell carries no instruction beyond the fixed `Run:` command, as for the worker doorbell. Then write meta
+   `decided_delivery` (`socket`, `queued`, `failed`, or `none` for the Manager and the default), which the page's
+   History shows; a failed write changes nothing else. An override writes none. A Manager in
    `bypassPermissions` holds the doorbell for approval, as it does a worker's (`messaging.md`); `wait` still wakes
    on the status change.
 9. Print the JSON of section 4.3.

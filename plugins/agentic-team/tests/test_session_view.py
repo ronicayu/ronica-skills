@@ -166,10 +166,10 @@ class StatusTest(Base):
         ask = self.tg("result", "add", str(tid), "--kind", "ask", "--attempt", "1", "--by", "worker", "--status", "ASKED", "--body-file", "-",
                       stdin="Question: which API?\n")
         (s,) = self.sessions_of(tid)
-        self.assertEqual((s["status"], s["ask"]), ("waiting_answer", {"id": ask["id"], "decision": None}))
+        self.assertEqual((s["status"], s["ask"], s["decision"]), ("waiting_answer", ask["id"], None))
         decision = self.tg("add", "Which API?", "--type", "decision", "--meta", "decider=operator", f"ask={ask['id']}", "--blocks", str(tid))["id"]
         (s,) = self.sessions_of(tid)
-        self.assertEqual(s["ask"], {"id": ask["id"], "decision": decision})
+        self.assertEqual((s["ask"], s["decision"]), (ask["id"], decision))
 
     def test_stuck_for_a_blocked_row_with_no_prompt_and_a_working_process(self):
         tid = self.started()
@@ -282,6 +282,8 @@ class SessionTest(Base):
         self.agents(self.row())
         reply = self.session([999])
         self.assertEqual(reply["tasks"], {"999": {"sessions": []}})
+        self.assertEqual(reply["manager"], {"online": False, "last_drain": None, "workers": 0})
+        self.assertEqual(self.session([tid])["manager"]["workers"], 1)
         self.assertEqual(list(self.session([])["tasks"]), [str(tid)])
 
     def test_the_view_writes_nothing_to_taskgraph(self):
@@ -571,6 +573,7 @@ class AddDecisionTest(Base):
         self.assertEqual((meta["recommended"], meta["default"], meta["due_at"], meta["decide_by"]), ("A", "B", "2026-12-03T18:00:00+00:00", "2026-12-03"))
         self.assertEqual((meta["context"], node["due"]), ("The worker asked.\n- a list", "2026-12-03"))
         self.assertTrue(meta["long_term"].startswith("A, because"))
+        self.assertEqual(meta["asked_by"], {"session": "manager"})
         (note,) = [e for e in json.loads(self.ok("--json", "notify-queue").stdout) if e["event"] == "notify"]
         self.assertIn(f"Decision #{did} needs you: Migrate before the release? (https://host.ts.net/taskgraph/#/decisions/{did})", note["detail"])
         self.assertIn("default if no answer: Ship first", note["next"])
@@ -583,6 +586,12 @@ class AddDecisionTest(Base):
         did = next(e for e in json.loads(out.stdout) if e["event"] == "added")["task"]
         meta = self.tg("show", str(did))["meta"]
         self.assertEqual((meta["due_at"], meta["decide_by"]), ("2026-12-03T18:00:00+08:00", "2026-12-03"))
+
+    def test_the_card_says_the_manager_asked_and_names_the_worker_ask(self):
+        out = self.add(*self.FULL, "--meta", "ask=41")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        did = next(e for e in json.loads(out.stdout) if e["event"] == "added")["task"]
+        self.assertEqual(self.tg("show", str(did))["meta"]["asked_by"], {"session": "manager", "ask": 41})
 
     def test_hold_needs_no_deadline(self):
         out = self.add(*self.FULL[:6], "--recommend", "A", "--default", "hold", "--long-term", "either, until the owner knows the date")
