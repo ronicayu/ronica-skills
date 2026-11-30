@@ -324,7 +324,7 @@ def test_serve_live_updates(serve, tg):
     port = free_port()
     p = serve(port)
     assert p.stdout.readline().strip() == f"http://127.0.0.1:{port}/?project=demo"
-    page = fetch(port, "/")
+    page = fetch(port, "/graph")
     assert "Write the spec" in page and '"live": true' in page and "__DATA__" not in page
     v1 = json.loads(fetch(port, "/version"))
     assert v1["app"] == "taskgraph"
