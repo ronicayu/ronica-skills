@@ -1,6 +1,6 @@
 # Taskgraph graph guide
 
-Run `graph` to write and open the interactive plan. Run `serve` to serve all projects live; the page refreshes when the database changes. Add `?project=NAME` to the URL to select a project. Taskgraph reuses one server per database.
+Run `graph` to write and open the interactive plan. Run `serve` to serve all projects live; the page refreshes when the database changes. Add `?project=NAME` to the URL to select a project. Taskgraph reuses one server per database. **New in 1.25.0:** the served graph page is at `./graph`; `./` is the app with the Plan, Live and Decisions views ([the serve API](./serve-api.md)). On the served page a link row leads to Live and Decisions, and the panel of an in-progress task has a Live section with its sessions. A page that `graph --out` writes has neither.
 
 ## Views and navigation
 

@@ -69,6 +69,13 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
 #toolbar input::placeholder { color: var(--muted); opacity: 1; }
 #toolbar button:hover { background: var(--hover); }
 #toolbar [hidden] { display: none; }
+#appLinks { gap: 4px 14px; min-height: 28px; }
+#appLinks a { color: var(--muted); text-decoration: none; font-weight: 600; padding: 4px 2px; border-bottom: 2px solid transparent; }
+#appLinks a[aria-current] { color: var(--text); border-bottom-color: var(--text); }
+#appLinks a:hover { color: var(--text); }
+.liveSection .liveRow { margin: 6px 0; font-size: 13px; }
+.liveSection .liveRow b { font-weight: 650; }
+.liveSection .liveTail { margin: 2px 0 0; padding-left: 14px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 #toolbar .seg { display: flex; }
 #toolbar .seg button { padding: 5px 6px; }
 #toolbar .seg button { border-radius: 0; }
@@ -425,6 +432,9 @@ table.load td.extra { color: var(--muted); text-align: right; padding: 0 8px; }
 <a class="skip" href="#main" id="skip">Skip to the plan</a>
 <header id="toolbar" aria-label="Plan controls">
   <h1 class="sr-only" id="pageTitle">taskgraph</h1>
+  <nav class="row" id="appLinks" aria-label="Taskgraph views" hidden>
+    <a id="linkPlan" aria-current="page">Plan</a><a id="linkLive">Live</a><a id="linkDecisions">Decisions</a>
+  </nav>
   <div class="row" id="row1">
     <span class="menuWrap" id="projectWrap"><button id="projectBtn" class="phoneOnly" aria-expanded="false" aria-controls="projectMenu" aria-label="Project" title="Project"><span id="projectLive"></span><span id="projectLabel">All projects</span><span aria-hidden="true"> ▾</span></button><select id="project" title="Project" aria-label="Project"></select><div class="menu" id="projectMenu" role="listbox" aria-label="Projects"></div></span>
     <span class="combo menuWrap" id="goalWrap">
@@ -2606,6 +2616,30 @@ async function copyLink(btn) {
   setTimeout(() => { btn.textContent = was; }, 1500);
 }
 
+// Live: the sessions of an in-progress task, from the same endpoint as the Live view. Only the served page has it.
+const LIVE_LABELS = { ended: 'Ended', waiting_prompt: 'Waiting: permission', waiting_answer: 'Asked', stuck: 'Stuck', busy: 'Working', quiet: 'Quiet', idle: 'Idle', ghost: 'No process' };
+let liveCall = 0;
+function liveSection(n) {
+  if (!DATA.live || n.status !== 'in_progress' || n.type !== 'task') return null;
+  const box = el('div', { className: 'liveSection', ariaLive: 'polite' }, el('h3', { textContent: 'Live' }), el('p', { className: 'sub', textContent: 'Loading…' }));
+  const mine = ++liveCall;
+  const q = new URLSearchParams({ project: n.project, task: String(n.id) });
+  fetch('api/live?' + q, { cache: 'no-store' }).then(r => r.json()).then(d => {
+    if (mine !== liveCall || !box.isConnected) return;
+    const sessions = (d.tasks[0] || { sessions: [] }).sessions;
+    const lines = d.provider !== 'ok' ? [el('p', { className: 'sub', textContent: d.error || 'No session provider' })]
+      : !sessions.length ? [el('p', { className: 'sub', textContent: 'No session is running for this task.' })]
+      : sessions.map(x => el('div', { className: 'liveRow' },
+        el('b', { textContent: LIVE_LABELS[x.status] || x.status }), ' ' + [x.role, x.name].filter(Boolean).join(' '),
+        x.waiting_for ? el('div', { className: 'liveTail', textContent: x.waiting_for }) : null,
+        ...(x.tail || []).slice(-3).map(t => el('div', { className: 'liveTail', textContent: (t.tool ? t.tool + ' ' : '') + t.text }))));
+    const p = query.get('project');
+    box.replaceChildren(el('h3', { textContent: 'Live' }), ...lines,
+      el('a', { href: './' + (p ? '?project=' + encodeURIComponent(p) : '') + '#/live', textContent: 'Open the Live view' }));
+  }).catch(() => { if (mine === liveCall && box.isConnected) box.replaceChildren(el('h3', { textContent: 'Live' }), el('p', { className: 'sub', textContent: 'Live data did not load.' })); });
+  return box;
+}
+
 // Focus follows the panel: opened from the keyboard it takes focus (and gives it back on close);
 // redrawn while focus is inside, focus returns to the same row, or the title.
 let panelReturn = null;
@@ -2648,6 +2682,7 @@ function openPanel(n) {
       n.children.length ? el('button', { textContent: expandedIds().has(n.id) ? 'Collapse' : 'Expand', onclick: () => toggleExpand(n.id) }) : null,
       focus ? el('button', { id: 'focusGoal', textContent: focusText, title: 'Show only what this needs', onclick: () => setGoal(goal === n.id ? null : n.id) }) : null,
       el('button', { id: 'copyLink', textContent: 'Copy link', title: 'Copy a link that opens this item', onclick: e => copyLink(e.currentTarget) })),
+    liveSection(n),
     ...why(n),
     el('h3', { id: 'blocksHead', textContent: 'Blocks' }),
     refList(n.blocks),
@@ -3845,6 +3880,12 @@ fitBar();
 new ResizeObserver(fitBar).observe(toolbar);
 
 if (DATA.live) {
+  const project = query.get('project');
+  const suffix = project ? '?project=' + encodeURIComponent(project) : '';
+  $('linkPlan').href = './graph' + suffix;
+  $('linkLive').href = './' + suffix + '#/live';
+  $('linkDecisions').href = './' + suffix + '#/decisions';
+  $('appLinks').hidden = false;
   let lastVersion = DATA.version;
   let connected = true;
   let busy = false;
