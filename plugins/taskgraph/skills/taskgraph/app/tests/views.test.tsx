@@ -1,0 +1,157 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { parseRoute } from "@/App";
+import { SessionPanel } from "@/components/SessionPanel";
+import { StatusBadge } from "@/components/StatusBadge";
+import type { LiveTask, Session } from "@/lib/api";
+import { Markdown } from "@/lib/markdown";
+import { History } from "@/views/History";
+import { mergeSticky } from "@/views/Decisions";
+import { needAttention, sortTasks } from "@/views/Live";
+import { card, history, NOW } from "./fixtures";
+
+describe("History", () => {
+  it("shows a listed answer with its label and pick-up", () => {
+    render(<History rows={[history()]} now={NOW} />);
+    const row = screen.getByText("Switch the default font?").closest(".hrow") as HTMLElement;
+    expect(within(row).getByText("Yes, new projects only")).toBeInTheDocument();
+    expect(row).toHaveTextContent("Answered by you · on this page");
+    expect(row).toHaveTextContent(/Picked up by the Manager \d\d:\d\d/);
+  });
+
+  it("shows a custom answer with a re-plan tag, a clamp and Show all", async () => {
+    const text = ["one", "two", "three", "four", "five"].join("\n");
+    render(<History rows={[history({ choice: "custom", label: null, outcome: "custom", custom: text, needs_replan: true, picked_up_at: null, blocks: [{ id: 377, title: "a" }, { id: 380, title: "b" }] })]} now={NOW} />);
+    expect(screen.getByText("Own answer")).toBeInTheDocument();
+    expect(screen.getByText("Needs re-plan")).toBeInTheDocument();
+    expect(screen.getByText(/Tasks #377, #380 wait for the Manager's re-plan/)).toBeInTheDocument();
+    const box = screen.getByText(/one/, { selector: ".custom-text" });
+    expect(box).toHaveClass("clamp");
+    expect(box).toHaveTextContent("five");
+    await userEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(box).not.toHaveClass("clamp");
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("short custom text has no Show all", () => {
+    render(<History rows={[history({ choice: "custom", label: null, custom: "short" })]} now={NOW} />);
+    expect(screen.queryByRole("button", { name: "Show all" })).not.toBeInTheDocument();
+  });
+
+  it("tags a defaulted, an overridden and a re-planned answer", () => {
+    render(
+      <History
+        rows={[
+          history({ id: 1, outcome: "defaulted", via: "default", by_you: false }),
+          history({ id: 2, outcome: "overridden", override: { choice: "A", label: "x", custom: null, at: "t" } }),
+          history({ id: 3, choice: "custom", label: null, custom: "c", replanned_at: "2026-12-02T08:00:00Z" }),
+        ]}
+        now={NOW}
+      />,
+    );
+    expect(screen.getByText("Default applied")).toBeInTheDocument();
+    expect(screen.getByText("Answered by the deadline default · ", { exact: false })).toBeInTheDocument();
+    expect(screen.getByText("Overridden")).toBeInTheDocument();
+    expect(screen.getByText("Re-planned")).toBeInTheDocument();
+  });
+
+  it("says when there is no history", () => {
+    render(<History rows={[]} now={NOW} />);
+    expect(screen.getByText(/No decision was answered/)).toBeInTheDocument();
+  });
+});
+
+describe("Live", () => {
+  const session = (status: Session["status"], extra: Partial<Session> = {}): Session => ({ id: status, status, ...extra });
+  const task = (id: number, ...sessions: Session[]): LiveTask => ({ id, title: `t${id}`, attempt: 1, sessions });
+
+  it("sorts the sessions that need the owner first, then busy, then the rest", () => {
+    const sorted = sortTasks([task(1, session("idle")), task(2, session("busy")), task(3, session("quiet")), task(4), task(5, session("waiting_prompt")), task(6, session("ended"), session("stuck"))]);
+    expect(sorted.map((t) => t.id)).toEqual([3, 5, 6, 2, 1, 4]);
+  });
+
+  it("counts the sessions that need attention", () => {
+    expect(needAttention({ project: "p", at: "", provider: "ok", error: null, tasks: [task(1, session("stuck"), session("busy")), task(2, session("quiet"))] })).toBe(2);
+    expect(needAttention(null)).toBe(0);
+  });
+
+  it.each([
+    ["ended", "Ended"],
+    ["waiting_prompt", "Waiting: permission"],
+    ["stuck", "Stuck"],
+    ["busy", "Working"],
+    ["idle", "Idle"],
+    ["ghost", "No process"],
+  ] as const)("badge for %s", (status, text) => {
+    render(<StatusBadge session={session(status)} now={NOW} />);
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
+  it("badge for a session asked: a link when a decision exists, and the quiet minutes", () => {
+    render(<StatusBadge session={session("waiting_answer", { ask: 41, decision: 57 })} now={NOW} />);
+    expect(screen.getByRole("link", { name: "Asked #41" })).toHaveAttribute("href", "#/decisions/57");
+    render(<StatusBadge session={session("quiet", { last_write: new Date(NOW - 34 * 60_000).toISOString() })} now={NOW} />);
+    expect(screen.getByText("Quiet 34 min")).toBeInTheDocument();
+  });
+
+  it("renders tool lines, cut results, redaction markers and the hidden counts as text", () => {
+    const s = session("busy", {
+      skipped: { sidechain: 2, thinking: 3 },
+      tail: [
+        { at: NOW_ISO(), kind: "tool", tool: "Bash", text: "curl -H Bearer [redacted:token] <b>x</b>" },
+        { at: NOW_ISO(), kind: "result", text: "boom", error: true, cut: 2184 },
+        { at: NOW_ISO(), kind: "result", text: "[file content hidden]" },
+      ],
+    });
+    render(<SessionPanel session={s} taskId={9} now={NOW} />);
+    const log = screen.getByRole("log", { name: "Transcript tail of task 9" });
+    expect(within(log).getByText("Bash")).toBeInTheDocument();
+    expect(log).toHaveTextContent("<b>x</b>");
+    expect(log.querySelector("b + b, .t b b")).toBeNull();
+    expect(within(log).getByText("[redacted:token]")).toHaveClass("red");
+    expect(within(log).getByText("[file content hidden]")).toHaveClass("red");
+    expect(within(log).getByText(/2,184 chars cut/)).toBeInTheDocument();
+    expect(log.querySelector(".err")).not.toBeNull();
+    expect(screen.getByText("2 subagent and 3 thinking records hidden")).toBeInTheDocument();
+  });
+
+  it("explains a transcript on another machine", () => {
+    render(<SessionPanel session={session("idle", { transcript: "none" })} taskId={1} now={NOW} />);
+    expect(screen.getByText("Transcript is on another machine")).toBeInTheDocument();
+  });
+});
+
+function NOW_ISO() {
+  return new Date(NOW - 60_000).toISOString();
+}
+
+describe("helpers", () => {
+  it("parses the hash route", () => {
+    expect(parseRoute("#/live")).toEqual({ view: "live", id: null });
+    expect(parseRoute("#/decisions/57")).toEqual({ view: "decisions", id: 57 });
+    expect(parseRoute("#/plan")).toEqual({ view: "plan", id: null });
+    expect(parseRoute("")).toEqual({ view: "decisions", id: null });
+    expect(parseRoute("#/nonsense")).toEqual({ view: "decisions", id: null });
+  });
+
+  it("keeps a settled card at its place when a poll drops it", () => {
+    const a = card({ id: 1 }), b = card({ id: 2 }), c = card({ id: 3 });
+    const sticky = new Map([[2, b]]);
+    expect(mergeSticky([1, 2, 3], [a, c], sticky).map((x) => x.id)).toEqual([1, 2, 3]);
+    expect(mergeSticky([1, 2, 3], [a, b, c], new Map()).map((x) => x.id)).toEqual([1, 2, 3]);
+    expect(mergeSticky([1, 2], [a], new Map()).map((x) => x.id)).toEqual([1]);
+  });
+
+  it("renders the Markdown subset without HTML", () => {
+    const { container } = render(<Markdown text={"First **bold** and `code`.\n\n- one\n- two\n\n```\nlet x = <i>1</i>\n```\n\n> quoted\n\n[site](https://example.com) [bad](javascript:alert(1)) <img src=x onerror=alert(1)>"} />);
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+    expect(container.querySelector("strong")).toHaveTextContent("bold");
+    expect(container.querySelector("pre code")).toHaveTextContent("let x = <i>1</i>");
+    expect(container.querySelector("blockquote")).toHaveTextContent("quoted");
+    expect(container.querySelector("a")).toHaveAttribute("rel", "noopener noreferrer");
+    expect(container.querySelectorAll("a")).toHaveLength(1);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container).toHaveTextContent("[bad](javascript:alert(1)) <img");
+  });
+});
