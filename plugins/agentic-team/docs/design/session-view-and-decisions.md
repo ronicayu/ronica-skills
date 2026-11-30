@@ -1,6 +1,6 @@
 # Spec: live session view and decisions inbox
 
-Status: draft for owner review, 2026-11-30. Target: taskgraph 1.24.0 and agentic-team 0.35.0 (phase 1), then
+Status: draft for owner review, 2026-11-30; revised the same day after owner feedback (React UI, custom answers). Target: taskgraph 1.24.0 and agentic-team 0.35.0 (phase 1), then
 taskgraph 1.25.0 and agentic-team 0.36.0 (phase 2).
 Input: the owner's request of 2026-11-30. Mockup of the decisions page: shared separately with this spec (not in git).
 
@@ -42,6 +42,14 @@ next `run.py record` prints `decided #N: <choice> (operator)`, and the Manager a
    change belongs to the page-gate repository and its own session (section 8.2).
 8. **UI chrome is English; decision content is shown as the Manager wrote it** (Chinese for this owner). This is open
    question Q1.
+9. **The UI is a React + shadcn/ui app.** Vite, React, TypeScript, Tailwind and shadcn/ui (Radix) live in
+   `plugins/taskgraph/skills/taskgraph/app/`. The built bundle is committed under `scripts/web/`, so users need no
+   Node. `tg serve` stays Python and serves the bundle and the JSON API. CI rebuilds the bundle and fails when it
+   differs from the committed one (section 10).
+10. **The owner can give her own answer.** Every card ends with "Other answer…". A custom answer is recorded at
+    once, but the decision does not close: it moves to **needs re-plan**, and the tasks it blocks stay blocked until
+    the Manager files its new plan with `run.py decide <id> --replanned`. A custom answer can change scope, and only
+    the Manager can turn it into tasks (section 7.2).
 
 ## 2. Problem and goals
 
@@ -182,18 +190,22 @@ and runs at most one provider call per project at a time. A second poll waits fo
 ### 4.3 Decision handler protocol
 
 ```bash
-<decide...> <id> --choice <key> [--note-file <path>] --by <login> --via page --json
+<decide...> <id> (--choice <key> [--note-file <path>] | --custom-file <path>) --by <login> --via page --json
 ```
+
+`--custom-file` carries the owner's own answer. It excludes `--choice` and `--note-file`: the text is the answer,
+so there is no separate note, and an empty file is refused. The rules for the text are in section 7.2.
 
 | Exit | JSON `state` | Meaning |
 |---|---|---|
-| 0 | `recorded` | The row is written and the decision is done. `delivery` is `socket`, `queued` (no live Manager) or `failed` (the row stands; the next `record` picks it up) |
+| 0 | `recorded` | The row is written. For an option, the decision is done. For a custom answer, `needs_replan` is true and the decision stays open. `delivery` is `socket`, `queued` (no live Manager) or `failed` (the row stands; the next `record` picks it up) |
 | 3 | `already_decided` | Another answer won. `winner` has `choice`, `by`, `via`, `at`, `row` |
 | 4 | `closed` | The decision is done with no answer row, or it is gone |
 | 5 | `defaulted` | The deadline default was applied before this answer. `winner` as for 3 |
-| 2 | `refused` | Bad input: unknown choice, not an operator decision, the identity is not allowed |
+| 2 | `refused` | Bad input: unknown choice, empty or too long custom text, not an operator decision, the identity is not allowed |
 
-Taskgraph writes the note to a 0600 temp file, passes it, and removes it. It never puts the note in argv.
+Taskgraph writes the note or the custom text to a 0600 temp file, passes it, and removes it. It never puts either
+in argv.
 
 ### 4.4 Taskgraph HTTP API
 
@@ -201,12 +213,14 @@ All URLs are relative to the page, because page-gate mounts the server at `/task
 
 | Method and path | Phase | Returns |
 |---|---|---|
-| `GET ./` , `GET ./data.json`, `GET ./version` | today | The graph page and its data, unchanged |
-| `GET ./live?project=P` | 1 | The Live view page |
-| `GET ./decisions?project=P` | 1 | The Decisions view page |
+| `GET ./` | 1 | The React app (`scripts/web/index.html`); views by hash: `#/plan`, `#/live`, `#/decisions` |
+| `GET ./graph`, `GET ./data.json`, `GET ./version` | today | The graph page (moved from `./` to `./graph`) and its data, unchanged |
+| `GET ./assets/<file>` | 1 | The app's hashed JS and CSS |
 | `GET ./api/decisions?project=P` | 1 | Open decisions with their card fields, `blocks_open` count, `answerable` flag per decision; history of the last 30 days |
-| `GET ./api/sessions?project=P[&task=N]` | 1 | The provider reply for the in-progress tasks of P (or task N) |
-| `POST ./api/decisions/<id>/answer` | 2 | Body `{"choice": "B", "note": "...", "seen_version": 1234}`; reply is the handler JSON plus `http_status` |
+| `GET ./api/live?project=P[&task=N]` | 1 | The provider reply for the in-progress tasks of P (or task N) |
+| `POST ./api/decisions/<id>/answer` | 2 | Body `{"choice": "B", "note": "..."}` or `{"choice": "custom", "custom": "..."}`; reply is the handler JSON plus `http_status` |
+
+Section 10.4 gives the JSON shapes.
 
 `answerable` is true when a handler is registered for the project, the request carries a valid identity, and the
 identity maps to the decision's `decider`.
@@ -264,7 +278,7 @@ The provider redacts before the JSON leaves it. Taskgraph adds nothing to the te
 | Each pattern in `.agentic-team.toml` `[view] redact = ["…"]` | `[redacted:config]` |
 
 The rules apply to tool inputs, tool results, assistant text and `waiting_for`. A redaction test corpus lives in
-the tests (section 11).
+the tests (section 12).
 
 ### 5.4 The Live view
 
@@ -272,7 +286,7 @@ the tests (section 11).
   then `busy`, then the rest.
 - The card head shows the task id and title, the attempt, and the badge of each session. A tap opens the panel: the
   session's tail, newest at the bottom, with tool lines collapsed to one line and results in a muted box.
-- The page polls `api/sessions` every 5 s while it is visible, and stops when the tab is hidden
+- The page polls `api/live` every 5 s while it is visible, and stops when the tab is hidden
   (`visibilitychange`). It keeps the scroll position unless the owner is at the bottom.
 - The graph page's node panel gets a "Live" section for an in-progress task, from the same endpoint.
 
@@ -295,8 +309,8 @@ Taskgraph documents these optional meta keys of a `decision` node, as a generic 
 | `decider` | today's key | which identity may answer |
 
 `blocks_open` is computed by Taskgraph: the open tasks that wait on the decision, directly or through their
-dependents. A decision with no `options` shows its notes and a free-text answer box; its handler gets
-`--choice other`.
+dependents. A decision with no `options` shows its notes and only the "Other answer…" field; its handler gets
+`--custom-file`.
 
 ### 6.2 Writing a decision in agentic-team
 
@@ -332,16 +346,24 @@ sequenceDiagram
   participant D as run.py decide
   participant S as Taskgraph store
   participant M as Manager (if online)
-  O->>G: POST api/decisions/57/answer {choice B, note}
+  O->>G: POST api/decisions/57/answer {choice B, note} or {choice custom, custom}
   G->>G: Tailscale login, passkey cookie, Origin, JSON, size
   G->>T: forward + X-Page-Gate-Login + X-Page-Gate-Proof
   T->>T: Host, proof, CSRF token, identity maps to decider
-  T->>D: decide 57 --choice B --note-file f --by login --via page --json
+  T->>D: decide 57 (--choice B --note-file f | --custom-file f) --by login --via page --json
   D->>D: take locks/decision-57.lock
   D->>S: read decision 57 and its decision rows
-  alt open and no decision row
-    D->>S: result add 57 --kind decision --status DECIDED
-    D->>S: edit 57 --notes, meta decided_*, then done 57
+  alt a decision row exists
+    D->>D: release lock
+    D-->>T: 3 already_decided or 5 defaulted, with the winner
+  else open, no decision row
+    alt an option chosen
+      D->>S: result add 57 --kind decision --status DECIDED
+      D->>S: edit 57 --notes, meta decided_*, then done 57
+    else a custom answer
+      D->>S: result add 57 --kind decision --status DECIDED (Choice custom)
+      D->>S: meta decided_* and needs_replan, then start 57 (stays open)
+    end
     D->>D: release lock
     alt Manager socket accepts
       D->>M: doorbell "agentic-team: decision #57 has answer #R. Run: run record"
@@ -349,14 +371,19 @@ sequenceDiagram
     else no live socket
       D-->>T: 0 recorded, delivery queued
     end
-  else a decision row exists
-    D->>D: release lock
-    D-->>T: 3 already_decided or 5 defaulted, with the winner
   end
   T-->>O: card shows the result state
   Note over M: Later, any Manager drain
   M->>D: run.py record
-  D-->>M: decided #57: B (operator via page)
+  alt an option or the default won
+    D-->>M: decided #57: B (operator via page)
+  else a custom answer won
+    D-->>M: decided #57: custom (operator via page) - needs re-plan
+    M->>S: re-plan: edit, add or drop tasks
+    M->>D: decide 57 --replanned --note-file plan.md --via manager
+    D->>S: result add 57 --status REPLANNED, then done 57
+    D-->>M: decision-replanned #57
+  end
 ```
 
 ### 7.2 What `decide` does, in order
@@ -364,15 +391,17 @@ sequenceDiagram
 1. Take `.agentic-team/locks/decision-<id>.lock` (flock, wait at most 30 s). For a workflow approval decision, take
    `workflow.lock` too, in the order workflow then decision.
 2. Read the decision again from the store, not from the cache (`--fresh` on GitHub).
-3. Refuse with exit 2 when the decision is not `decider=operator` (or the `decider` that `--by` maps to), or the
-   choice is not an option key (`other` is allowed only for a decision with no options).
+3. Refuse with exit 2 when the decision is not `decider=operator` (or the `decider` that `--by` maps to), when the
+   choice is not an option key, or when the custom text breaks the rules below.
 4. Read the decision's rows of kind `decision`. When one exists, the lowest row id wins: answer exit 3 (or 5 when
    its status is `DEFAULTED`). When none exists and the decision is done, answer exit 4.
 5. Add the row: `result add <id> --kind decision --status DECIDED --by operator --summary "<choice>: <label>"`,
-   with a body of `Choice:`, `Label:`, `Note:`, `Via:` (`page`, `manager`, `cli`), `At:`.
+   with a body of `Choice:`, `Label:`, `Note:`, `Via:` (`page`, `manager`, `cli`), `At:`. A custom answer has
+   `Choice: custom`, no `Label:` and no `Note:`, and a `Custom:` block; its summary is `custom: <first 120 characters>`.
 6. Write meta `decided_choice`, `decided_by` (`operator` or `run.py`), `decided_at`, `decided_row`; write the
    notes (the chosen label, the note, the old notes below a rule); for an approval decision, use `close_approval`
-   with outcome `operator`. Then `tg done <id>`.
+   with outcome `operator`. Then `tg done <id>`. For a custom answer: write the same meta plus `needs_replan = true`,
+   append the text to the notes, and run `tg start <id>` in place of `tg done`. The decision stays open.
 7. Release the locks.
 8. Ring the Manager: `mailbox.post_line(manager_socket(run), doorbell)` when `manager_socket` returns a path.
    The doorbell carries no instruction beyond the fixed `Run:` command, as for the worker doorbell. A Manager in
@@ -389,6 +418,34 @@ for the card only. `run.py answer --decision` reads `decided_choice` and its lab
 that as the answer, not the whole notes. A `default` that is not an option key (free text on a decision made before
 this change) renders as text, and the notice line prints the option's label when it is a key.
 
+**Custom answers.** The rules for the text:
+
+- 1 to 4,000 characters after trimming; more is refused with exit 2 and the page keeps the text. 4,000 CJK
+  characters are 12 KB in UTF-8, inside the 16 KiB POST limit.
+- A NUL byte is refused. Other control characters except newline and tab are removed. Line ends become `\n`.
+- In the row body, every line of the text is indented by four spaces under `Custom:`. A line of the text can then
+  never start a field such as `Answer:` that `mailbox.field_text` would read. On GitHub, Taskgraph already escapes
+  the summary and fences the body.
+- The page and the Live view render it with `textContent` only.
+
+A custom answer does not close the decision, and its tasks stay blocked, for three reasons:
+
+1. A custom answer can change scope. A task that starts before the Manager re-plans can do work that the new plan
+   drops.
+2. Only the Manager can turn free text into tasks, dependencies and briefs. Closing at once would release tasks
+   that wait on a plan nobody has written yet.
+3. The cost of waiting is low. The doorbell wakes an online Manager at once, and an offline one acts at its first
+   drain. The page shows the state, so the owner knows why the tasks wait.
+
+The Manager re-plans: it edits, adds or drops tasks (a new operator decision when the plan itself needs the owner),
+then runs `run.py decide <id> --replanned --note-file <plan> --via manager`. That adds a `REPLANNED` row by
+`manager`, removes `needs_replan`, writes the plan summary to the notes, and runs `tg done`. Only a call from the
+Manager's own session is accepted: `$CLAUDE_CODE_SESSION_ID` must equal the `manager-session` file. A worker cannot
+release the tasks. The default never applies to a decision with a custom row, because a decision row exists.
+
+`run.py answer --decision` pastes the custom text, then the plan of the `REPLANNED` row, so a waiting worker gets
+both.
+
 **Repair.** When step 6 fails after step 5, the row stands. The next `decide` on the decision and every `record`
 find an open decision with a winning row and finish step 6 (`decision-repaired #57` line). The page shows
 "Recorded" because the row exists.
@@ -402,6 +459,11 @@ winner for every rule in this spec.
 
 - `record` prints `decided #57: B "先发布，迁移下周做" (operator via page)` once for each decision whose winning row is
   newer than meta `decided_seen`, then writes `decided_seen = <row id>`.
+- For a custom winner the line is `decided #57: custom (operator via page) — needs re-plan`, with the text indented
+  under it, and its `next:` hint names `run decide 57 --replanned --note-file <plan>`. While `needs_replan` holds,
+  every drain lists the decision again as `decision #57 needs re-plan since <time>; blocks #412 #418`, so a new
+  Manager session finds it.
+- `record` prints `decision-replanned #57` after the `REPLANNED` row.
 - `record` applies the deadline default of each open operator decision whose `due_at` (or `decide_by` day) has
   passed and whose `default` is not `hold`, through `decide --default --by run.py`. That row has status
   `DEFAULTED`. This replaces "apply the default at the date" by hand in `agents/manager.md`. `approve_due` moves onto
@@ -421,6 +483,10 @@ stateDiagram-v2
   Repairing --> Decided: record or decide repairs
   Open --> Defaulted: decide --default from record
   Open --> ClosedNoAnswer: bare tg done or tg rm
+  Open --> NeedsReplan: decide --custom-file
+  NeedsReplan --> NeedsReplan: record prints decided, or override
+  NeedsReplan --> Replanned: Manager decide --replanned
+  Replanned --> [*]
   Decided --> Delivered: doorbell posted
   Decided --> Seen: record prints decided
   Delivered --> Seen: record prints decided
@@ -433,7 +499,7 @@ stateDiagram-v2
   ClosedNoAnswer --> [*]
 ```
 
-The lock is a phase of the caller, not a state of the decision. T5 to T11 run while the caller holds
+The lock is a phase of the caller, not a state of the decision. T4 to T11 and T17 to T21 run while the caller holds
 `locks/decision-<id>.lock`, and each reads the decision again inside the lock.
 
 | # | From | Event | Guard | To | Side effects |
@@ -445,7 +511,7 @@ The lock is a phase of the caller, not a state of the decision. T5 to T11 run wh
 | T5 | Open | `decide` | no decision row | Decided | row DECIDED; meta and notes; `tg done`; dependents unblock |
 | T6 | Open | `decide`, then `tg done` fails | row written | Repairing | exit 0 `recorded`; `record` warns |
 | T7 | Repairing | `record` or `decide` | winning row, node open | Decided | meta, notes, `tg done`; `decision-repaired` line |
-| T8 | Decided, Delivered, Seen, Overridden | `decide` (not `--override`) | a DECIDED row wins | (unchanged) | exit 3 with the winner |
+| T8 | Decided, Delivered, Seen, Overridden, NeedsReplan, Replanned | `decide` (not `--override`) | a DECIDED row wins | (unchanged) | exit 3 with the winner |
 | T9 | Defaulted, Seen, Overridden | `decide` (not `--override`) | a DEFAULTED row wins | (unchanged) | exit 5 with the winner |
 | T10 | ClosedNoAnswer | `decide` | node done or gone, no row | (unchanged) | exit 4 |
 | T11 | Open | `decide --default` (from `record`) | deadline passed, default not `hold`, no decision row | Defaulted | row DEFAULTED; `tg done`; `decision-defaulted` line |
@@ -454,6 +520,11 @@ The lock is a phase of the caller, not a state of the decision. T5 to T11 run wh
 | T14 | Decided, Delivered, Defaulted | `record` | winning row > `decided_seen` | Seen | `decided` line; `decided_seen` written |
 | T15 | Decided, Defaulted, Seen | `decide --override` | identity answerable | Overridden | row OVERRIDE; doorbell |
 | T16 | Overridden | `record` | override row > `decided_seen` | Seen | `decision-override` line |
+| T17 | Open | `decide --custom-file` | no decision row, text valid | NeedsReplan | row DECIDED with `Choice: custom`; meta `needs_replan`; `tg start`; dependents stay blocked; doorbell |
+| T18 | NeedsReplan | `record` | winning row > `decided_seen` | NeedsReplan | `decided #N: custom … — needs re-plan`; `decided_seen` written |
+| T19 | NeedsReplan | `record` | `decided_seen` covers the row | NeedsReplan | `decision #N needs re-plan since …` (each drain) |
+| T20 | NeedsReplan | `decide --override` | identity answerable | NeedsReplan | row OVERRIDE; doorbell; the Manager's re-plan reads it too |
+| T21 | NeedsReplan | `decide --replanned` | caller is the Manager session; plan text not empty | Replanned | row REPLANNED by `manager`; `needs_replan` removed; `tg done`; dependents unblock; `decision-replanned` line |
 
 ### 7.5 The cases
 
@@ -467,12 +538,17 @@ The lock is a phase of the caller, not a state of the decision. T5 to T11 run wh
 | Handler fails after the row | Exit 0, `recorded`; repair at the next `record` | "Recorded. Manager offline: picked up at next drain" |
 | Handler fails before the row | Exit 1 or timeout | "Not recorded. Try again." The choice stays selected |
 | Doorbell fails | Exit 0, delivery `failed` | "Recorded. Manager offline: picked up at next drain" |
-| Page is stale (`seen_version` older) | The server checks nothing extra; `decide` decides on fresh data | Same as above rows |
+| Page is stale | The server checks nothing extra; `decide` decides on fresh data | Same as above rows |
+| Custom answer, Manager online | Exit 0, `needs_replan`; doorbell | "Recorded · Tasks stay blocked until the Manager re-plans" |
+| Custom answer, Manager offline | Exit 0, `needs_replan`, delivery `queued` | Same, with "Manager offline: picked up at the next drain" |
+| Custom answer after another answer won | Exit 3 or 5 | The winner, and "Send your answer as override" |
+| A worker runs `decide --replanned` | Exit 2: not the Manager session | — |
+| Custom text over 4,000 characters | Exit 2 before any row | "Too long: 4,312 of 4,000 characters." The text stays |
 
 ### 7.6 Invariants for the TLA+ model
 
-`model/Decision.tla` models one decision with these actors: two answerers (page, Manager), `record` (default,
-repair, pick-up), an outside `tg done`, crashes between steps 5 and 6 and between 6 and 8, and a Manager that comes
+`model/Decision.tla` models one decision with these actors: two answerers (page, Manager), each able to answer with
+an option or custom text, `record` (default, repair, pick-up), the Manager's re-plan, an outside `tg done`, crashes between steps 5 and 6 and between 6 and 8, and a Manager that comes
 and goes. The model is checked with the statechart skill before phase 2 implementation starts, and the chart in
 7.4 is replaced by the checked one.
 
@@ -485,7 +561,10 @@ and goes. The model is checked with the statechart skill before phase 2 implemen
 | `LoserTold` | safety | every `decide` call ends with `recorded`, `already_decided`, `defaulted`, `closed` or `refused`; none ends silently |
 | `NoUnblockBeforeRecord` | safety | a task blocked by the decision becomes ready only after a winning row exists, unless the node was closed outside |
 | `EventuallySeen` | liveness | with fair `record` runs, every winning row and every override row is eventually printed to a Manager |
-| `EventuallyDone` | liveness | with fair `record` runs, a decision with a winning row is eventually done (repair) |
+| `CustomKeepsBlocked` | safety | while the winner is a custom row and no `REPLANNED` row exists, the node is not done and no task it blocks becomes ready (unless the node was closed outside) |
+| `ReplannedOnlyAfterCustom` | safety | a `REPLANNED` row exists only after a custom winner, and is written only by the Manager session |
+| `EventuallyDone` | liveness | with fair `record` runs, a decision whose winner is an option or a default is eventually done (repair) |
+| `EventuallyReplanned` | liveness | with fair `record` runs and a Manager that eventually re-plans, a custom winner is eventually done |
 
 ## 8. Security
 
@@ -588,68 +667,325 @@ half, empty clock).
 |---|---|---|
 | Card | urgency chip and deadline; question; options; Long-term line; blocks chips; asked-by line; context toggle; footer | default, selected, confirming, sending, recorded, conflict, read-only |
 | Option | radio circle, key letter, label, detail; "Recommended" pill; "Default" note | rest, hover, focus, selected, disabled |
+| Other answer | the last radio of every card, "Other answer…", with the hint "Your own answer. Tasks stay blocked until the Manager re-plans." | rest, selected (opens the custom field) |
+| Custom field | required, multi-line, grows; a counter from 3,600 characters ("3,812 / 4,000") | empty (send disabled), filled, too long (error text, send disabled) |
 | Long-term line | a left rule in `--rec`, label "Long-term right", text | — |
 | Blocks chip | `#412 Subtitle migration` linking to `./?project=P&focus=412` | rest, focus |
 | Context | collapsed by default; the worker's question, evidence links, file links | collapsed, open |
-| Note box | appears after a choice; optional; 3 rows, grows | empty, filled |
-| Confirm bar | "Answer B" primary button, "Cancel" | enabled, sending (spinner, disabled) |
-| Result banner | recorded / delivered / Manager offline / already decided / defaulted / closed / failed | each with icon and one sentence |
-| History row | choice, by whom, via, when, delivered or picked up | answered, defaulted, overridden |
+| Note box | appears after a listed option is chosen; optional; 3 rows, grows | empty, filled |
+| Confirm bar | "Answer B" (or "Answer with your own") primary button, "Cancel" | enabled, disabled, sending (spinner) |
+| Result banner | recorded / delivered / Manager offline / needs re-plan / already decided / defaulted / closed / failed | each with icon and one sentence |
+| History row | choice (or the custom text, first 4 lines, "Show all"), by whom, via, when, delivered or picked up; a "Needs re-plan" or "Re-planned" tag for a custom answer | answered, custom, defaulted, overridden |
 | Empty state | "Nothing needs you." and the next known deadline, or "No decisions are open." | — |
 
 ### 9.5 Interaction
 
 1. A tap on an option selects it (radio group: arrow keys move, Space selects). The note box and the confirm bar
    appear under the card.
-2. "Answer B" sends. The button shows a spinner; the options are disabled.
-3. The result replaces the footer:
+2. "Other answer…" opens the custom field in place of the note box and moves focus into it. The confirm button
+   reads "Answer with your own" and stays disabled while the field is empty.
+3. "Answer B" or "Answer with your own" sends. The button shows a spinner; the options are disabled.
+4. The result replaces the footer:
    - `recorded` + `socket`: "Recorded · Delivered to the Manager".
+   - `recorded` + `needs_replan`: "Recorded · Tasks stay blocked until the Manager re-plans", with the delivery state.
    - `recorded` + `queued` or `failed`: "Recorded · Manager offline: picked up at the next drain".
    - `already_decided` / `defaulted`: the winner, and "Send as override".
    - `closed`: "Closed without an answer".
    - failure before the row: "Not recorded. Try again." The choice stays.
-4. After 4 s a recorded card leaves the list with a short collapse (no motion with `prefers-reduced-motion`), and the
+5. After 4 s a recorded card leaves the list with a short collapse (no motion with `prefers-reduced-motion`), and the
    History count goes up. The History view shows the delivery state, and "Picked up by the Manager" once
    `decided_seen` covers the row.
 
 ### 9.6 Accessibility
 
-- Every control is a native `button`, `input type=radio` or `textarea`. Tab order follows the card.
+- Every control is a Radix primitive (radio group, tabs, collapsible) or a native `button` or `textarea`. Tab order
+  follows the card.
 - Focus ring: 3 px `--accent` outline with 2 px offset, on every interactive element.
 - Hit targets at least 44 × 44 px.
 - The result banner is in an `aria-live="polite"` region.
 - Decision text has `lang` from the content (`zh-CN` for this owner), so a screen reader reads it correctly.
 
-## 10. Phases and files
+## 10. Tech stack
 
-### 10.1 Phase 1: read-only session view and inbox
+The Live and Decisions views are a React app built with shadcn/ui. `tg serve` stays Python. Users get a built,
+committed bundle and need no Node.
+
+### 10.1 Project setup
+
+| Item | Choice |
+|---|---|
+| Source | `plugins/taskgraph/skills/taskgraph/app/` (`package.json`, `pnpm-lock.yaml`, `vite.config.ts`, `tsconfig.json`, `components.json`, `src/`) |
+| Built bundle | `plugins/taskgraph/skills/taskgraph/scripts/web/` (`index.html`, `assets/*.js`, `assets/*.css`), next to `tg.py` and `vendor/` |
+| Toolchain, contributors only | Node 22.16.0 (LTS), pnpm 10.11.0 through Corepack (`"packageManager": "pnpm@10.11.0"`); `.nvmrc` holds the Node version |
+| Build | Vite 6.3.5, `@vitejs/plugin-react` 4.5.0, TypeScript 5.8.3 |
+| UI | React 19.1.0, React DOM 19.1.0; Tailwind CSS 4.1.8 with `@tailwindcss/vite` 4.1.8 |
+| Components | shadcn/ui components copied into `src/components/ui/` by the shadcn CLI 2.6.0 (run once per component; not a runtime dependency): `radio-group`, `tabs`, `collapsible`, `button`, `textarea`, `badge`, `card`, `sheet`, `sonner` |
+| Radix | `@radix-ui/react-radio-group` 1.3.7, `@radix-ui/react-tabs` 1.1.12, `@radix-ui/react-collapsible` 1.1.11, `@radix-ui/react-dialog` 1.1.14, `@radix-ui/react-slot` 1.2.3 |
+| Helpers | `class-variance-authority` 0.7.1, `clsx` 2.1.1, `tailwind-merge` 3.3.0, `lucide-react` 0.511.0, `sonner` 2.0.5 |
+| Tests | Vitest 3.2.0, `@testing-library/react` 16.3.0, `jsdom` 26.1.0, `@playwright/test` 1.63.0, `@axe-core/playwright` 4.10.2 |
+
+Every version is exact (no `^` or `~`) in `package.json`, and `pnpm install --frozen-lockfile` is the only install
+command. The first implementation task checks each pin against the registry and records the result in the
+commit; this table is the plan, not a registry check. No router library: three views do not need one.
+Data fetching is a small hook around `fetch` with polling and `AbortController`; no data library.
+
+### 10.2 Build and release
+
+- **The bundle is committed.** A marketplace plugin is a copy of the git tree with no install step, so the built
+  files must be in git, as `scripts/vendor/` already is. `.gitattributes` marks `scripts/web/**` as
+  `linguist-generated=true -diff`, so a review shows the source change, not the minified bundle.
+- **Reproducible build.** `vite build` with `base: "./"`, content-hash file names, no build time or git hash in the
+  output, `SOURCE_DATE_EPOCH=0`, sorted inputs. Two builds of one commit are byte-identical.
+- **CI check.** A new `taskgraph-ui` job in `.github/workflows/validate.yml`: set up Node 22.16.0 and Corepack,
+  `pnpm install --frozen-lockfile`, `pnpm build --outDir "$RUNNER_TEMP/web"`, then
+  `diff -r "$RUNNER_TEMP/web" plugins/taskgraph/skills/taskgraph/scripts/web`. A difference fails the job with
+  "rebuild the UI: cd app && pnpm build". The same job runs Vitest, the size check and the Playwright suite.
+- **Size budget**, checked by `scripts/check-size.mjs` in the same job, gzip sizes:
+
+  | Part | Budget |
+  |---|---|
+  | JS of the first load (Live and Decisions) | 150 KB |
+  | CSS | 25 KB |
+  | Whole `scripts/web/`, uncompressed | 600 KB |
+
+  The Plan view's cytoscape stays in `scripts/vendor/` and loads only on `#/plan`.
+- **Users.** `tg serve` and `tg graph` need Python only, as today. Node is needed only to change the UI.
+
+### 10.3 Server
+
+`tg serve` (Python, `ThreadingHTTPServer`) serves:
+
+- `./` → `scripts/web/index.html`. The server fills one `<meta name="tg-csrf" content="…">` tag at serve time; this
+  is the only change it makes to the file. The app reads the token from it.
+- `./assets/<name>` → the files in `scripts/web/assets/`, only names that match `[A-Za-z0-9._-]+`, with
+  `Cache-Control: public, max-age=31536000, immutable` (the names carry a content hash). `index.html` and every
+  API reply have `Cache-Control: no-store`.
+- `./graph`, `./data.json`, `./version` as today, and the API of section 4.4.
+
+**Content Security Policy** on `index.html`:
+
+```text
+default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline';
+img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'none';
+base-uri 'none'; frame-ancestors 'none'; object-src 'none'
+```
+
+`style-src-attr 'unsafe-inline'` is needed because Radix sets `style` attributes for sizes and positions; no inline
+`<style>` or `<script>` element is allowed. No web fonts and no outside requests.
+
+**Same origin.** The app calls only relative URLs (`api/live`, never `/api/live`), so it works under page-gate's
+`/taskgraph/` prefix and on `127.0.0.1:7777`. The server answers no `OPTIONS` and sends no CORS headers. The
+rules of section 8 apply unchanged.
+
+### 10.4 API contract
+
+`GET ./api/live?project=P[&task=N]`:
+
+```json
+{
+  "project": "vmt",
+  "at": "2026-12-02T09:20:04Z",
+  "provider": "ok",
+  "error": null,
+  "tasks": [
+    {
+      "id": 412, "title": "字幕编辑器 v2", "attempt": 2,
+      "sessions": [
+        {
+          "id": "a1b2c3d4", "role": "worker", "attempt": 2, "name": "task-412",
+          "status": "waiting_prompt", "waiting_for": "Bash: pnpm --filter api db:reset --force",
+          "model": "claude-sonnet-4-5", "profile": "default",
+          "started_at": "2026-12-02T07:40:12Z", "last_write": "2026-12-02T09:02:10Z",
+          "transcript": "local",
+          "tail": [{"at": "…", "kind": "tool", "tool": "Bash", "text": "…", "error": false, "cut": 0}],
+          "skipped": {"sidechain": 2, "thinking": 3}
+        }
+      ]
+    }
+  ]
+}
+```
+
+`provider` is `ok`, `none` (no provider registered) or `failed` (then `error` holds the first line and `tasks`
+lists the task ids and titles with no sessions).
+
+`GET ./api/decisions?project=P`:
+
+```json
+{
+  "project": "vmt",
+  "at": "2026-12-02T09:20:04Z",
+  "answerable": true,
+  "manager": {"online": true, "last_drain": "2026-12-02T09:18:00Z"},
+  "open": [
+    {
+      "id": 57, "title": "发布 v2.3 前，要不要先迁移旧的字幕数据？", "lang": "zh-CN",
+      "state": "open",
+      "options": [{"key": "A", "label": "先迁移，再发布", "detail": "…"}],
+      "recommended": "A", "default": "B", "long_term": "A，因为……",
+      "due_at": "2026-12-02T08:40:00+08:00", "urgency": "overdue",
+      "blocks": [{"id": 412, "title": "字幕编辑器 v2"}], "blocks_open": 4,
+      "asked_by": {"session": "manager", "task": 412, "ask": 91, "at": "2026-12-02T07:52:00+08:00"},
+      "context": "…", "evidence": [{"label": "src/subtitles/legacy_reader.ts:88", "ref": "…"}],
+      "answerable": true
+    }
+  ],
+  "needs_replan": [
+    {"id": 66, "title": "…", "custom": "…", "answered_at": "…", "blocks_open": 2}
+  ],
+  "history": [
+    {
+      "id": 52, "title": "…", "outcome": "answered",
+      "choice": "B", "label": "换，但只用于新项目", "custom": null, "note": null,
+      "by_you": true, "via": "page", "at": "2026-11-30T21:14:00+08:00",
+      "delivery": "socket", "picked_up_at": "2026-11-30T21:15:00+08:00", "replanned_at": null
+    }
+  ]
+}
+```
+
+`state` is `open`; `outcome` is `answered`, `custom`, `defaulted` or `overridden`. `urgency` is `overdue`, `soon`
+(within 24 h), `later` or `none`. `by_you` comes from the identity match, never from stored data (section 7.2).
+
+`POST ./api/decisions/<id>/answer`, request:
+
+```json
+{"choice": "B", "note": "下周三之前做完迁移"}
+```
+
+```json
+{"choice": "custom", "custom": "两个都不要：先做只读导出，迁移等 v2.4。"}
+```
+
+```json
+{"choice": "B", "override": true}
+```
+
+Reply, always JSON, with the HTTP status of the outcome:
+
+```json
+{
+  "http_status": 200,
+  "state": "recorded",
+  "needs_replan": false,
+  "delivery": "socket",
+  "row": 1201,
+  "winner": null,
+  "message": "Recorded · Delivered to the Manager"
+}
+```
+
+| `state` | HTTP | `winner` |
+|---|---|---|
+| `recorded` | 200 | null |
+| `already_decided`, `defaulted` | 409 | `{"choice": "A", "label": "…", "custom": null, "via": "manager", "at": "…", "row": 1199}` |
+| `closed` | 410 | null |
+| `refused` | 400 (bad input) or 403 (identity, CSRF, Origin) | null |
+| `failed` (handler error or timeout) | 502 | null |
+
+### 10.5 Migration
+
+1. **Phase 1.** `./` serves the React app with three tabs. Live and Decisions are React views. The Plan tab is a
+   link to `./graph`, which serves `graph_template.html` as today, with a small "Live · Decisions" link bar added at
+   its top. An iframe is not possible: page-gate sends `X-Frame-Options: DENY` on every reply.
+2. **Later (its own task).** The Plan view becomes a React component that mounts cytoscape from `scripts/vendor/`
+   in a `useEffect` and keeps the current graph code as a module (`app/src/plan/`), moved out of
+   `graph_template.html` in steps, with the current graph tests kept green.
+3. **`graph_template.html`.** It stays the engine of `tg graph --out file.html` (a single offline file) and of
+   `export --svg`. It is removed only when the React Plan view can also build as one self-contained file
+   (`vite-plugin-singlefile`) that `tg graph` fills with data. Until then, a graph fix is made in the template.
+4. **Routing.** Hash routing: `#/live`, `#/decisions`, `#/decisions/57`, `#/plan`. A hash needs no server fallback
+   route, survives page-gate's prefix stripping, and keeps all URLs relative. The query keeps `project=P`.
+
+### 10.6 Theming and type
+
+- The colour tokens of section 9.3 become shadcn CSS variables in `app/src/index.css`, on `:root` for light and on
+  `.dark` for dark. The app sets `.dark` on `<html>` from `matchMedia("(prefers-color-scheme: dark)")` at start
+  and on each change (from the bundled script, so the CSP holds).
+
+  | shadcn variable | Token |
+  |---|---|
+  | `--background` | `--bg` |
+  | `--card`, `--popover` | `--surface` |
+  | `--muted`, `--secondary` | `--surface-2` |
+  | `--border`, `--input` | `--line` |
+  | `--foreground`, `--card-foreground` | `--text` |
+  | `--muted-foreground` | `--muted` |
+  | `--primary`, `--ring` | `--accent` |
+  | `--primary-foreground` | `--accent-ink` |
+  | `--destructive` | `--urgent` |
+
+  The status tokens (`--rec`, `--urgent`, `--soon`, `--later`, `--ok`, `--violet` and their `-soft` forms) are added
+  to Tailwind with `@theme inline`, so classes such as `bg-rec-soft text-rec` work.
+- Font stacks, system fonts only:
+  - sans: `system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif`;
+  - mono: `ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace`.
+  Latin fonts come first so digits and Latin letters use the Latin face; CJK falls through to the CJK face.
+
+### 10.7 Testing of the app
+
+- **Vitest** (jsdom) for components: option selection by click and by arrow keys; "Other answer…" opens the
+  field and moves focus; send disabled while the custom field is empty or too long; each result state of 9.5 from
+  a mocked reply; history rows with a custom text.
+- **Playwright** e2e against a real `tg serve --port 0` with a temp database, `TASKGRAPH_PROVIDERS` pointing at a
+  fake provider and a fake handler (Python scripts in the test folder), and the identity headers and proof set by
+  the test, as page-gate would. Chromium only (installed on the owner's Mac; CI installs it). Projects: 375 × 812
+  and 1280 × 900, light and dark. Checks: no horizontal scroll; answer with an option; answer with custom text;
+  conflict and override; Live view tail and badges; polling stops when the page is hidden.
+- **axe** through `@axe-core/playwright` on Live, Decisions (open and history) and a card in the confirm state:
+  no `serious` or `critical` violation.
+- **Python** tests of section 12 stay the tests of the API and of `run.py`.
+
+### 10.8 Costs, and why React
+
+| | React + shadcn/ui | Vanilla HTML, as `graph_template.html` |
+|---|---|---|
+| Toolchain | Node, pnpm and a lockfile in the repo, for UI contributors only | none |
+| Repo size | about 300–600 KB of committed bundle, more with each UI change in history | one HTML file |
+| CI | one more job (about 3 minutes) | none |
+| Accessible controls | Radix radio group, tabs, collapsible and sheet: keyboard, focus and ARIA done and tested | written by hand for each control |
+| State | polling, optimistic states, conflict and override, history: components and hooks | hand-written DOM updates; `graph_template.html` is already 3,909 lines |
+| Polish | shadcn's components as a consistent base for the owner's "must look good" | each detail made by hand |
+
+React + shadcn/ui wins here. The app has many states per card, and the owner judges it on polish and on a
+phone. Radix gives keyboard and screen-reader behaviour that a hand-written radio group and sheet would have to
+copy and test. The cost falls on contributors, not users: the bundle is committed, and the CI diff check keeps it
+true to the source.
+
+## 11. Phases and files
+
+### 11.1 Phase 1: read-only session view and inbox
 
 | File | Change |
 |---|---|
-| `plugins/taskgraph/skills/taskgraph/scripts/tg.py` | `make_handler`: Host check, `ThreadingHTTPServer`, routes `live`, `decisions`, `api/sessions`, `api/decisions`; `cmd_serve` unchanged otherwise |
+| `plugins/taskgraph/skills/taskgraph/scripts/tg.py` | `make_handler`: Host check, `ThreadingHTTPServer`, CSP, routes `./` (app), `./assets/*`, `./graph` (the old page), `api/live`, `api/decisions`; `cmd_serve` unchanged otherwise |
 | `plugins/taskgraph/skills/taskgraph/scripts/tgserve/__init__.py`, `providers.py`, `api.py` (new) | provider files, runner (timeout, cache, one call per project), decision card payload, `blocks_open` |
-| `plugins/taskgraph/skills/taskgraph/scripts/app_template.html` (new) | shared tokens and top bar; Live and Decisions views |
-| `plugins/taskgraph/skills/taskgraph/scripts/graph_template.html` | top bar tabs; "Live" section in the node panel |
+| `plugins/taskgraph/skills/taskgraph/app/` (new) | the React project of section 10.1: `src/main.tsx`, `src/App.tsx` (tabs, hash routes), `src/views/Live.tsx`, `src/views/Decisions.tsx`, `src/components/DecisionCard.tsx`, `SessionPanel.tsx`, `StatusBadge.tsx`, `src/components/ui/*` (shadcn), `src/lib/api.ts`, `src/index.css` (tokens) |
+| `plugins/taskgraph/skills/taskgraph/scripts/web/` (new, built, committed) | the bundle |
+| `plugins/taskgraph/skills/taskgraph/scripts/graph_template.html` | served at `./graph`; a link bar to Live and Decisions; "Live" section in the node panel |
+| `.gitattributes`, `.github/workflows/validate.yml` | `scripts/web/**` generated; the `taskgraph-ui` job (build diff, size, Vitest, Playwright, axe) |
+| `plugins/taskgraph/skills/taskgraph/app/tests/`, `app/e2e/` (new) | Vitest and Playwright suites, the fake provider |
 | `plugins/taskgraph/skills/taskgraph/references/serve-api.md` (new), `references/cli.md`, `references/graph.md` | the protocols of section 4; the decision card fields |
 | `plugins/agentic-team/scripts/run.py` | `session` command; provider file registration; `add` decision fields (`--option`, `--recommend`, `--default`, `--long-term`, `--due-at`, `--context-file`) |
 | `plugins/agentic-team/scripts/transcript_tail.py` (new) | backward reader, record filter, tool one-liners, redaction |
 | `plugins/agentic-team/agents/manager.md`, `playbooks/run.md` | the new Escalation form |
 | `plugins/agentic-team/docs/operations.md`, `docs/reference.md` | `session`, the provider file, `[view]` config |
 
-### 10.2 Phase 2: answering
+### 11.2 Phase 2: answering
 
 | File | Change |
 |---|---|
 | `plugins/agentic-team/model/Decision.tla`, `decision.cfg` (new) | the model of 7.6, checked first |
-| `plugins/agentic-team/scripts/run.py` | `decide` (with `--default`, `--override`); `record`: `decided`, `decision-defaulted`, `decision-repaired`, `decision-override`, `decision-closed-unanswered`; defaults for all operator decisions; `approve_due` onto `decide`; provider file gains `decide` |
+| `plugins/agentic-team/scripts/run.py` | `decide` (with `--custom-file`, `--default`, `--override`, `--replanned`); `record`: `decided` (with `— needs re-plan`), `decision … needs re-plan since`, `decision-replanned`, `decision-defaulted`, `decision-repaired`, `decision-override`, `decision-closed-unanswered`; defaults for all operator decisions; `approve_due` onto `decide`; provider file gains `decide` |
 | `plugins/agentic-team/scripts/mailbox.py` | the decision doorbell text constant |
-| `plugins/agentic-team/agents/manager.md`, `playbooks/run.md` | the Manager answers with `run decide --via manager`; never bare `tg done` on a decision |
+| `plugins/agentic-team/agents/manager.md`, `playbooks/run.md` | the Manager answers with `run decide --via manager`; never bare `tg done` on a decision; a `needs re-plan` line: re-plan, then `run decide <id> --replanned` |
 | `plugins/agentic-team/docs/messaging.md`, `docs/operations.md` | the decision doorbell; `locks/decision-<id>.lock` |
 | `plugins/taskgraph/skills/taskgraph/scripts/tgserve/api.py`, `tg.py` | POST route, CSRF token in the page, Origin, proof, identity map from `~/.taskgraph/serve.toml` |
-| `plugins/taskgraph/skills/taskgraph/scripts/app_template.html` | choose, note, confirm, result states, History |
+| `plugins/taskgraph/skills/taskgraph/app/src/components/DecisionCard.tsx`, `ConfirmBar.tsx`, `CustomAnswer.tsx`, `ResultBanner.tsx`, `views/History.tsx`; `scripts/web/` rebuilt | choose, note, custom answer, confirm, result states, History |
+| `plugins/taskgraph/skills/taskgraph/app/e2e/answer.spec.ts` (new) | the answer flows against `tg serve` with a fake handler |
 | `~/projects/page-gate` (other repository, its own session) | section 8.2 |
 
-### 10.3 Phase 3: outline
+### 11.3 Phase 3: outline
 
 | Action | Command | Open point |
 |---|---|---|
@@ -659,7 +995,7 @@ half, empty clock).
 
 Each action is a POST that calls a command from the provider file, under the same rules as section 8.
 
-## 11. Testing
+## 12. Testing
 
 **Phase 1, taskgraph (`tests/test_serve_api.py`, new).**
 - A fake provider: a Python script in the test's temp folder that prints a fixed reply, sleeps, exits 1 or prints
@@ -679,7 +1015,10 @@ Each action is a POST that calls a command from the provider file, under the sam
 - `add` refuses an operator decision without options, default, long-term or deadline.
 
 **Phase 2, agentic-team (`tests/test_decide.py`, new).**
-- Each transition T4 to T16 of 7.4, and each case of 7.5.
+- Each transition T4 to T21 of 7.4, and each case of 7.5.
+- Custom answer: the row body indents every line, so a line `Answer: x` in the text is not read as a field; NUL
+  refused; 4,001 characters refused; the decision stays open and its tasks stay out of `ready` until `--replanned`;
+  `--replanned` from a non-Manager session is refused; no default applies after a custom row.
 - Race: two `decide` processes started together (a barrier); exactly one exit 0, one exit 3.
 - Crash after the row (a fake `tg` that fails `done`): exit 0; the next `record` repairs and prints once.
 - Doorbell: a test Unix socket server receives one line; no socket → `queued`; refused connect → `failed`.
@@ -688,14 +1027,17 @@ Each action is a POST that calls a command from the provider file, under the sam
   action names, as `phase-edges.json` does for the lifecycle.
 
 **Phase 2, taskgraph.**
-- A fake handler script with each exit code of 4.3; the POST reply maps them.
+- A fake handler script with each exit code of 4.3; the POST reply maps them to the states and HTTP codes of 10.4.
+- A custom answer reaches the handler as `--custom-file`, never in argv.
+- `./` carries the CSP header and the CSRF meta tag; `./assets/../tg.py` and other bad names → 404.
+- The UI suites of section 10.7.
 - CSRF missing or wrong → 403; `Origin` wrong → 403; no proof → 403; login not in `deciders` → 403; body over
   16 KiB → 413; note passed by file, never in argv (the fake handler records its argv).
 
 **Manual check, both phases.** Through page-gate from the iPhone: Live view on a running task; one answer with the
 Manager online and one with it offline; then `run.py record` prints `decided`.
 
-## 12. Open questions for the owner
+## 13. Open questions for the owner
 
 | # | Question | Recommendation | Default if no answer by 2026-12-04 |
 |---|---|---|---|
@@ -706,8 +1048,10 @@ Manager online and one with it offline; then `run.py record` prints `decided`.
 | Q5 | Poll interval of the Live view | 5 s while visible, none when hidden | 5 s |
 | Q6 | Should the Live view show the Manager's own session too? | Not in phase 1: its tail holds your chat. Add it later behind a toggle | Hidden |
 | Q7 | Is a required deadline and default on every operator decision acceptable? | Yes: it is your rule already; `hold` stays possible for decisions that must wait for you | Required |
+| Q8 | After a custom answer, may the Manager release the tasks the answer does not touch before its full re-plan? | No in phase 2: one `--replanned` releases all. Partial release adds a state per task for little gain | All stay blocked until `--replanned` |
+| Q9 | Should a re-plan after a custom answer come back to you for approval? | No, unless the plan itself needs you; then the Manager adds a new decision, as for any decision | No approval step |
 
-## 13. Not verified
+## 14. Not verified
 
 - **`claude agents --json --all` output.** It did not return JSON in the design session's shell. The row fields here
   (`id`, `sessionId`, `name`, `cwd`, `status`, `state`, `waitingFor`, `pid`, `startedAt`) come from `run.py` and its
@@ -715,4 +1059,6 @@ Manager online and one with it offline; then `run.py record` prints `decided`.
 - **Transcript format.** Read from the tails of two local files on 2026-11-30 (Claude Code of that date). The
   format is not a public contract, so the reader ignores unknown types and tests use synthetic files.
 - **Answering a permission prompt remotely** (phase 3) needs a CLI capability that was not confirmed.
+- **Package versions.** The pins in 10.1 are known releases, not checked against the npm registry in this design
+  session. The first implementation task checks them.
 - **page-gate identity.** Verified absent today (section 8.2). The header names are this spec's proposal.
