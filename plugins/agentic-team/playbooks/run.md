@@ -39,7 +39,7 @@ every report, and on every wake (step 6).
      decision-forks principle. When evidence can answer it, write the answer to a file and run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --file <file>`. When only the operator can, add a decision as in Escalation (Manager index) with
      `--meta ask=<n>` (the worker's `Default:` and your own `Long-term right:` line in its notes), and after it is done run
-     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --decision <decision id>`. The worker waits idle at no cost; it is not stuck and not dead.
+     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --decision <decision id>` (it pastes the chosen option with its label and note, or, for a custom answer, the owner's text and then your plan; the decision must be done). The worker waits idle at no cost; it is not stuck and not dead.
      Workers ask before they report `ISSUES` or `BLOCKED` (Ask first in `agents/worker.md`), so answer what one answer can settle:
      when the worker needs a file outside SCOPE to meet the same ACCEPTANCE, widen the task's `scope` meta with `tg edit`, and
      put the new SCOPE in the answer's `Answer:` line (the worker's inbox also prints it under `SCOPE changed since your
@@ -48,6 +48,16 @@ every report, and on every wake (step 6).
      `asking`: the same ask still has no answer; nothing new to do. `ask-due`: the ask passed `[messaging] ask_due_minutes`;
      apply its default yourself with `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --default` (or a better answer): `run` never decides or answers for you.
    - `answer-seen`, `steer-seen`: the worker acked the message (the line names the transport and its one-line action). Nothing to do.
+   - `decided` (printed once for each answer you did not file): the operator answered a decision, on the Taskgraph page or at a
+     terminal, or the default applied. Its tasks are ready in the next `ready` line; act on the choice and tell the worker that waits on it
+     (`answer <id> --ask <n> --decision <decision id>`). A custom answer prints `custom ... — needs re-plan`: re-plan, then
+     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" decide <id> --replanned --note-file <plan> --via manager`. Until you do, every drain lists
+     `decision #<id>: needs re-plan since ...`, and the tasks it blocks stay blocked.
+   - `decision-override`: an answer came after another one had won (after the default, say). The first answer still stands. Re-plan what the
+     new answer changes, with a new decision if it needs the operator. `decision-defaulted`: `record` applied the default at the deadline.
+     `decision-repaired`: an answer was recorded and its state was not written; `record` wrote it. `decision-replanned`: the re-plan is filed.
+     `decision-closed-unanswered`: someone closed the decision with `tg done`, so no answer is recorded; ask again with a new decision if the
+     tasks still need one.
    - `steer-pending`: a steer reached no worker yet (a busy worker with no socket sees it at its next tool call). To interrupt it,
      run the hint: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" steer <id> --file <same text> --interrupt`.
    - `deliver-fallback`: the socket post did not work, or was not acked, and `run` used the next transport; the line says why.
