@@ -104,7 +104,7 @@ function Tail({ items, label }: { items: TailItem[]; label: string }) {
   );
 }
 
-export function SessionPanel({ session, taskId, now, defaultOpen = true }: { session: Session; taskId: number; now: number; defaultOpen?: boolean }) {
+export function SessionPanel({ session, taskId, now, defaultOpen = false }: { session: Session; taskId: number; now: number; defaultOpen?: boolean }) {
   const tail = session.tail ?? [];
   const hidden = s.live.hidden(session.skipped?.sidechain ?? 0, session.skipped?.thinking ?? 0);
   const who = [session.role, session.name].filter(Boolean).join(" ");

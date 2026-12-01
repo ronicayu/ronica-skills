@@ -18,7 +18,7 @@ from taskgraph_app.sources import Sources, build_env
 from taskgraph_app.tgclient import Store, TgClient, TgError, find_tg
 
 ROOT = Path(__file__).resolve().parent.parent.parent  # <install folder>: VERSION, server/, dist/
-LAUNCHD_PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+LAUNCHD_PATH = os.path.expanduser("~/.local/bin") + ":/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"  # as the plist sets it
 
 
 def app_version() -> str:
@@ -70,6 +70,8 @@ def check(sources: Sources, client: TgClient) -> int:
     for project in projects:
         if project.error:
             say("problem", f"{project.name}: {project.error}")
+    if any(sources.registration(p.name) for p in projects) and shutil.which("claude", path=LAUNCHD_PATH) is None:
+        say("problem", f"claude is not in {LAUNCHD_PATH}: Live cannot list the sessions of a registered project")
     if any(p.backend == "github" and not p.error for p in projects):
         gh = shutil.which("gh", path=LAUNCHD_PATH)
         if gh is None:

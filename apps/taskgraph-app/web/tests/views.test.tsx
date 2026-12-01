@@ -106,7 +106,7 @@ describe("Live", () => {
         { at: NOW_ISO(), kind: "result", text: "[file content hidden]" },
       ],
     });
-    render(<SessionPanel session={s} taskId={9} now={NOW} />);
+    render(<SessionPanel session={s} taskId={9} now={NOW} defaultOpen />);
     const log = screen.getByRole("log", { name: "Transcript tail of task 9" });
     expect(within(log).getByText("Bash")).toBeInTheDocument();
     expect(log).toHaveTextContent("<b>x</b>");
@@ -118,8 +118,15 @@ describe("Live", () => {
     expect(screen.getByText("2 subagent and 3 thinking records hidden")).toBeInTheDocument();
   });
 
+  it("keeps the transcript closed until it is opened", async () => {
+    render(<SessionPanel session={session("busy", { tail: [{ at: NOW_ISO(), kind: "text", text: "working" }] })} taskId={4} now={NOW} />);
+    expect(screen.queryByRole("log", { name: "Transcript tail of task 4" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Transcript/ }));
+    expect(screen.getByRole("log", { name: "Transcript tail of task 4" })).toBeInTheDocument();
+  });
+
   it("explains a transcript on another machine", () => {
-    render(<SessionPanel session={session("idle", { transcript: "none" })} taskId={1} now={NOW} />);
+    render(<SessionPanel session={session("idle", { transcript: "none" })} taskId={1} now={NOW} defaultOpen />);
     expect(screen.getByText("Transcript is on another machine")).toBeInTheDocument();
   });
 });
