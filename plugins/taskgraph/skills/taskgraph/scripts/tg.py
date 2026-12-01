@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import glob
+import hashlib
 import html
 import json
 import os
@@ -50,7 +51,15 @@ SUMMARY_MAX = 2000
 RESULT_COLUMNS = ("id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary")
 
 
+CONTRACT = 1  # the version of the JSON contract of version, projects, graph-data and decisions; see references/cli.md
+
+
 class Fail(Exception):
+    pass
+
+
+class OutsideConfig(Fail):
+    # exit 3: TASKGRAPH_CONFIG is set and does not list the project, so no store may be opened for it
     pass
 
 
@@ -2030,10 +2039,17 @@ def inline_vendor(html):
 
 
 def cmd_graph(store, conn, args):
+    token = contract_fields(store, conn)["token"] if args.live else None  # before the read: a write in between only costs one more fetch
     payload = graph_payload(conn, args)
+    if args.live:
+        payload.update(live=True, token=token, version=token)  # the page compares `version` of ./version and ./data.json
+    page = render_page(payload)
+    if args.out == "-":
+        sys.stdout.write(page)
+        return
     out = Path(args.out).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render_page(payload), encoding="utf-8")
+    out.write_text(page, encoding="utf-8")
     if not args.no_open:
         webbrowser.open(out.resolve().as_uri())
     emit(args, {"path": str(out), "nodes": len(payload["nodes"]), "edges": len(payload["edges"])}, str(out))
@@ -2177,6 +2193,11 @@ def cmd_serve(store, conn, args):
     except OSError:
         other = probe(base)
         url = base if args.all_projects else f"{base}?project={quote(args.project, safe='')}"
+        if other.get("app") == "taskgraph-app":  # the Taskgraph app holds the port: that is where Live and Decisions are
+            if not args.no_open:
+                webbrowser.open(url)
+            emit(args, {"url": url, "already_running": True, "app": "taskgraph-app"}, f"already served by the Taskgraph app at {url}")
+            return
         if other.get("app") != "taskgraph":
             raise Fail(f"port {args.port} in use")
         if other.get("db") != store.path():
@@ -2232,7 +2253,74 @@ def cmd_projects(store, conn, args):
         return (f"{s['project']:<20} {s['rag'].upper():<6} total {s['total']:>3}  done {s['done']:>3}  ready {s['ready']:>3}  blocked {s['blocked']:>3}"
                 f" · {s['late']} late · {plural(s['conflicts'], 'conflict')} · {s['at_risk']} at risk{nxt}")
 
+    for s in rows:
+        s["backend"] = store.name
     emit(args, rows, "\n".join(map(text, rows)))
+
+
+def plugin_version():
+    try:
+        return json.loads((Path(__file__).resolve().parents[3] / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError):
+        return "unknown"
+
+
+def contract_fields(store, conn):
+    # The token is read first, before the data it stands for: a write in between makes it older than the data, never newer.
+    raw = store.digest(conn) + today().isoformat()  # late_days changes at midnight with no write
+    return {"contract": CONTRACT, "token": f"{store.name[0]}:{hashlib.sha256(raw.encode()).hexdigest()[:10]}", "store": store.status(conn)}
+
+
+def cmd_version(store, conn, args):
+    fields = contract_fields(store, conn)
+    data = {"name": "taskgraph", "version": plugin_version(), "contract": CONTRACT, "project": args.project, "token": fields["token"], "store": fields["store"]}
+    emit(args, data, f"taskgraph {data['version']} (contract {CONTRACT}), {args.project}, token {data['token']}")
+
+
+def cmd_graph_data(store, conn, args):
+    fields = contract_fields(store, conn)
+    payload = dict(graph_payload(conn, args), live=True, **fields)
+    emit(args, payload, f"{len(payload['nodes'])} nodes, {len(payload['edges'])} edges, token {payload['token']}")
+
+
+def decision_blocks(tasks, root):
+    # the unfinished tasks that wait on `root` through effective dependencies, directly or through dependents, breadth first
+    dependents = {}
+    for t in tasks.values():
+        for d in t["waits_for"]:
+            dependents.setdefault(d, []).append(t["id"])
+    seen, found, queue = {root}, [], [root]
+    while queue:
+        for i in dependents.get(queue.pop(0), []):
+            if i not in seen:
+                seen.add(i)
+                queue.append(i)
+                if tasks[i]["status"] != "done":
+                    found.append({"id": i, "title": tasks[i]["title"], "status": tasks[i]["status"]})
+    return found
+
+
+def cmd_decisions(store, conn, args):
+    fields = contract_fields(store, conn)
+    since = resolve_since(args.since) if args.since else None
+    tasks = load(conn)
+    rows = {}
+    for r in result_rows(conn, "WHERE r.kind = ?", ("decision",)):
+        rows.setdefault(r["task_id"], []).append({k: r[k] for k in ("id", "at", "status", "author", "summary", "body")})
+    seen = dict(conn.execute("SELECT task_id, MAX(at) FROM events WHERE field = 'meta.decided_seen' GROUP BY task_id").fetchall())
+    out = []
+    for t in tasks.values():
+        if t["project"] != args.project or t["type"] != "decision":
+            continue
+        mine = rows.get(t["id"], [])
+        newest = max([(t["done_at"] or "")[:10]] + [r["at"][:10] for r in mine])
+        if since and t["status"] == "done" and newest < since:
+            continue
+        out.append({
+            "id": t["id"], "title": t["title"], "status": t["status"], "created_at": t["created_at"], "done_at": t["done_at"], "meta": t["meta"],
+            "blocks": decision_blocks(tasks, t["id"]), "rows": mine, "decided_seen_at": seen.get(t["id"]),
+        })
+    emit(args, {"contract": CONTRACT, "project": args.project, **fields, "decisions": out}, f"{len(out)} decisions, token {fields['token']}")
 
 
 WRITES = ("add", "dep add", "dep rm", "start", "done", "reopen", "edit", "rm", "date", "gate", "settle")
@@ -2270,6 +2358,9 @@ COMMANDS = {
     "graph": cmd_graph,
     "serve": cmd_serve,
     "projects": cmd_projects,
+    "version": cmd_version,
+    "graph-data": cmd_graph_data,
+    "decisions": cmd_decisions,
     "sync": cmd_sync,
 }
 
@@ -2281,6 +2372,7 @@ def build_parser():
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     common.add_argument("--brief", action="store_true", default=argparse.SUPPRESS)
     common.add_argument("--fresh", action="store_true", default=argparse.SUPPRESS)
+    common.add_argument("--stale-ok", action="store_true", default=argparse.SUPPRESS, help="read commands: when the GitHub refresh fails, serve the cache and say so in store.stale")
 
     parser = argparse.ArgumentParser(prog="tg", parents=[common])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2443,6 +2535,7 @@ def build_parser():
     p.add_argument("--out", default=str(DEFAULT_GRAPH))
     p.add_argument("--all-projects", action="store_true")
     p.add_argument("--no-open", action="store_true")
+    p.add_argument("--live", action="store_true", help="a page that polls ./version and ./data.json (served by the Taskgraph app or tg serve)")
 
     p = command("serve")
     p.add_argument("--port", type=int, default=7777)
@@ -2450,6 +2543,13 @@ def build_parser():
     p.add_argument("--no-open", action="store_true")
 
     command("projects")
+    command("version")
+
+    p = command("graph-data")
+    p.add_argument("--all-projects", action="store_true")
+
+    p = command("decisions")
+    p.add_argument("--since", help="leave out a done decision whose done time and newest row are both before DATE (YYYY-MM-DD, today, or an offset like 30d)")
 
     p = command("sync")
     p.add_argument("--full", action="store_true")
@@ -2475,18 +2575,30 @@ def named_ids(args):
     return found
 
 
+def check_in_config(project):
+    # With TASKGRAPH_CONFIG set, a project the file does not list must not fall back to the default database.
+    if not os.environ.get("TASKGRAPH_CONFIG"):
+        return
+    from tgstore.config import find_config, load_config
+
+    path = find_config()
+    if project not in load_config(path).projects:
+        raise OutsideConfig(f"project {project} is not in {path}")
+
+
 def main(argv=None):
     argv = join_offsets(sys.argv[1:] if argv is None else argv)
-    args = build_parser().parse_args(argv, argparse.Namespace(db=None, project=None, json=False, brief=False, fresh=False))
+    args = build_parser().parse_args(argv, argparse.Namespace(db=None, project=None, json=False, brief=False, fresh=False, stale_ok=False))
     args.json = args.json or args.brief
     args.project = args.project or default_project()
     key = f"{args.command} {getattr(args, args.command + '_command')}" if args.command in ("dep", "baseline", "result") else args.command
     try:
+        check_in_config(args.project)
         store = open_store(args)
         mode = "write" if key in WRITES else "none" if key in ("result add", "sync") else "read"
         if key == "edit" and getattr(store, "quiet", lambda a: False)(args):
             mode = "read"  # only local-only and deferred keys: nothing goes to the remote, so there is nothing to refresh for
-        conn = store.connect(fresh=args.fresh, mode=mode)
+        conn = store.connect(fresh=args.fresh, mode=mode, stale_ok=args.stale_ok and mode == "read")
         if hasattr(store, "ensure"):
             store.ensure(conn, named_ids(args))
         if hasattr(store, "fresh_edges") and (key in ("start", "done", "dep add") or args.fresh):
@@ -2494,6 +2606,9 @@ def main(argv=None):
         COMMANDS[key](store, conn, args)
         if key in AUTO_SETTLE and mode == "write" and os.environ.get("TASKGRAPH_SETTLE") != "manual":
             auto_settle(store, conn, args)
+    except OutsideConfig as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
     except (Fail, StoreError, sqlite3.Error) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

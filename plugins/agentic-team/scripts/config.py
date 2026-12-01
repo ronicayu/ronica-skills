@@ -67,6 +67,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 try:
     import tomllib
@@ -964,6 +965,16 @@ def taskgraph_file(root, env=None):
     return path if os.path.isfile(path) else None
 
 
+def taskgraph_lists(path, project):
+    """True when the .taskgraph.toml at `path` has a [projects."<project>"] table, whatever its backend. A file that does not parse lists nothing."""
+    try:
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    return isinstance(data.get("projects"), dict) and isinstance(data["projects"].get(project), dict)
+
+
 def taskgraph_store(root, project, env=None):
     """{"path", "local", "deferred", "results_local"} when tg's .taskgraph.toml maps `project` to the GitHub backend, else None (no
     file, the project is not in it, or the local SQLite store). A file that does not parse is None too: tg reports
@@ -1019,22 +1030,56 @@ def installed_tg():
 
 def taskgraph_app_problems():
     """A problem when the installed Taskgraph is older than 1.25.0: it has no `tg start --if-open`, which `run.py decide`
-    needs to keep a decision that was closed meanwhile closed, and its `tg serve` has no Live and Decisions views."""
+    needs to keep a decision that was closed meanwhile closed."""
     tg = installed_tg()
     if not tg:
         return []
-    found = []
     try:
         start = subprocess.run([sys.executable, tg, "start", "--help"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return []  # taskgraph_version_problems says that tg cannot be run
     if start.returncode == 0 and "--if-open" not in start.stdout:
-        found.append(f"taskgraph: {tg} is older than 1.25.0: `tg start` has no --if-open, which `run.py decide` needs for a custom "
-                     f"answer. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`")
-    if not os.path.isfile(os.path.join(os.path.dirname(tg), "tgserve", "api.py")):
-        found.append(f"taskgraph: {tg} is older than 1.25.0: `tg serve` has no Live and Decisions views, so the page cannot show "
-                     f"sessions or answer decisions. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`")
-    return found
+        return [f"taskgraph: {tg} is older than 1.25.0: `tg start` has no --if-open, which `run.py decide` needs for a custom "
+                f"answer. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`"]
+    return []
+
+
+def taskgraph_app_notes(config):
+    """(warnings, notes) about the Taskgraph app. A project works without the app, so neither fails the check. A warning when the installed
+    `tg` has no `version` command or reports a contract other than 1 (update Taskgraph), or when `tg --json version` fails for another
+    reason; a note when the app is not installed (~/.taskgraph/app/current). The probe runs against an empty scratch database with no
+    config: it creates no database of the owner's and refreshes no GitHub cache."""
+    warnings, notes = [], []
+    tg = installed_tg()
+    if tg:
+        project = config["taskgraph"]["project"]
+        argv = [sys.executable, tg, "--json", f"--project={project}" if isinstance(project, str) and project.strip() else "--project=probe", "version"]
+        problem = None
+        with tempfile.TemporaryDirectory() as scratch:
+            env = dict(os.environ, TASKGRAPH_DB=os.path.join(scratch, "probe.db"), TASKGRAPH_CONFIG="")
+            try:
+                done = subprocess.run(argv, capture_output=True, text=True, timeout=30, cwd=scratch, env=env)
+            except (OSError, subprocess.SubprocessError) as exc:
+                done, problem = None, f"could not run {tg}: {exc}"
+        if done is not None and done.returncode == 2:
+            problem = "old"
+        elif done is not None and done.returncode != 0:
+            problem = (done.stderr.strip().splitlines() or [f"exit {done.returncode}"])[0]
+        elif done is not None:
+            try:
+                reply = json.loads(done.stdout)
+            except ValueError:
+                reply = None
+            if not isinstance(reply, dict) or reply.get("contract") != 1:
+                problem = "old"
+        if problem == "old":
+            warnings.append(f"taskgraph: the Taskgraph app cannot read this project: {tg} has no `tg --json version` with contract 1; "
+                            f"update taskgraph: `claude plugin update taskgraph@ronica-skills`")
+        elif problem:
+            warnings.append(f"taskgraph: `tg --json version` failed, so the Taskgraph app may not read this project: {problem}")
+    if not os.path.lexists(os.path.join(os.path.expanduser("~"), ".taskgraph", "app", "current")):
+        notes.append("the Taskgraph app is not installed; Live and Decisions are not shown")
+    return warnings, notes
 
 
 def taskgraph_version_problems():
@@ -1246,13 +1291,16 @@ def main(argv=None):
         if args.command == "check":
             older = taskgraph_version_problems()  # an older Taskgraph says that, and nothing more
             found = problems(config) + older + ([] if older else taskgraph_app_problems())
-            warnings = messaging_warnings(config) + taskgraph_warnings(config)
+            app_warnings, notes = taskgraph_app_notes(config)
+            warnings = messaging_warnings(config) + taskgraph_warnings(config) + app_warnings
             if config.get(PROFILES) and not getattr(config, "missing", False):
                 more, extra = plugin_problems(config)
                 found += more
                 warnings += extra
             for warning in warnings:
                 print(f"config.py: warning: {warning}", file=sys.stderr)
+            for note in notes:
+                print(f"config.py: note: {note}", file=sys.stderr)
             found += workflow_check(config, args.root)
             if found:
                 print("\n".join(found))

@@ -153,7 +153,7 @@ import mailbox as mbx  # noqa: E402  (the plugin's own scripts/mailbox.py, found
 import transcript_tail  # noqa: E402
 from events import EVENTS  # noqa: E402
 from config import (ADJACENT_KINDS, DEFAULT_PROFILE, DISPOSABLE_DEFAULT, SCHEMA, ConfigError, load, problems as config_problems,  # noqa: E402
-                    manager_version, profile_path, resolve_model, taskgraph_store, tier_profiles, verifier_model)
+                    manager_version, profile_path, resolve_model, taskgraph_file, taskgraph_lists, taskgraph_store, tier_profiles, verifier_model)
 from report_summary import SECTION_PATTERN, sections as report_parse, summary_problem, summarize  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 
@@ -11458,10 +11458,15 @@ def provider_path(run):
 
 
 def provider_record(run):
-    """The paths that Taskgraph calls for this project: the `run` wrapper of this plugin copy, with absolute paths."""
+    """The paths that Taskgraph calls for this project: the `run` wrapper of this plugin copy, with absolute paths, and the
+    .taskgraph.toml that tg finds from the project root, when there is one."""
     script = os.path.join(PLUGIN_ROOT, "scripts", "run")
-    return {"version": PROVIDER_VERSION, "project": run.project, "cwd": run.root,
-            "sessions": [script, "session", "--json"], "decide": [script, "decide"]}
+    record = {"version": PROVIDER_VERSION, "project": run.project, "cwd": run.root,
+              "sessions": [script, "session", "--json"], "decide": [script, "decide"]}
+    config = taskgraph_file(run.root)  # the Taskgraph app reads the projects that this file lists
+    if config and taskgraph_lists(config, run.project):  # a file that does not list this project would only send the app to the wrong store
+        record["taskgraph_config"] = os.path.abspath(config)
+    return record
 
 
 def register_provider(run):
@@ -11476,7 +11481,7 @@ def register_provider(run):
             have = json.load(fh)
     except (OSError, ValueError):
         have = None
-    if isinstance(have, dict) and all(have.get(k) == v for k, v in want.items()):
+    if isinstance(have, dict) and all(have.get(k) == v for k, v in want.items()) and ("taskgraph_config" in have) == ("taskgraph_config" in want):
         return
     data = {**want, "written_by": f"agentic-team {manager_version()}", "written_at": utc_stamp()}
     temp = f"{path}.{os.getpid()}.tmp"

@@ -19,6 +19,7 @@ import config  # noqa: E402
 import reference_data  # noqa: E402
 
 MINIMAL = 'taskgraph.project = "demo"\n'
+APP_NOTES = config.taskgraph_app_notes  # the tests below that look at the app warning call this; the others do not run it
 
 
 class ConfigTest(unittest.TestCase):
@@ -29,8 +30,11 @@ class ConfigTest(unittest.TestCase):
         os.makedirs(self.user)
         self._env = unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.user})
         self._env.start()
+        self._notes = unittest.mock.patch.object(config, "taskgraph_app_notes", lambda cfg: ([], []))
+        self._notes.start()
 
     def tearDown(self):
+        self._notes.stop()
         self._env.stop()
         self._tmp.cleanup()
 
@@ -629,20 +633,81 @@ class ConfigTest(unittest.TestCase):
             fh.write("print('usage: tg result add [-h] [--summary SUMMARY]')\n")
         with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": new}):
             code, out, err = self.run_cli("check")
-        self.assertEqual(code, 2)  # 1.23.0 to 1.24.x: no `tg start --if-open`, and no tgserve folder
+        self.assertEqual(code, 2)  # 1.23.0 to 1.24.x: no `tg start --if-open`
         self.assertIn("`tg start` has no --if-open", out)
-        self.assertIn("is older than 1.25.0: `tg serve` has no Live and Decisions views", out)
         current = os.path.join(self.root, "tg-current.py")
         with open(current, "w") as fh:
             fh.write("print('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
         with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": current}):
-            code, out, err = self.run_cli("check")
-            self.assertEqual(code, 2)
-            self.assertNotIn("--if-open", out)
-            self.assertIn("no Live and Decisions views", out)  # the folder is still missing
-            os.makedirs(os.path.join(self.root, "tgserve"))
-            open(os.path.join(self.root, "tgserve", "api.py"), "w").close()
             self.assertEqual(self.run_cli("check"), (0, "ok\n", ""))
+
+    def fake_tg(self, name, body):
+        path = os.path.join(self.root, name)
+        with open(path, "w") as fh:
+            fh.write(body)
+        return path
+
+    def test_check_warns_when_the_app_cannot_read_the_project_and_notes_that_the_app_is_missing(self):
+        self.write(MINIMAL)
+        home = os.path.join(self.root, "home")
+        os.makedirs(home)
+        old = self.fake_tg("tg-old.py", "import sys\nsys.exit(2)\n")
+        with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": old, "HOME": home}), \
+                unittest.mock.patch.object(config, "taskgraph_app_notes", APP_NOTES):
+            warnings, notes = config.taskgraph_app_notes(config.load(self.root))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("cannot read this project", warnings[0])
+        self.assertIn("update taskgraph", warnings[0])
+        self.assertEqual(notes, ["the Taskgraph app is not installed; Live and Decisions are not shown"])
+
+    def test_the_app_warning_and_note_do_not_fail_the_check(self):
+        self.write(MINIMAL)
+        home = os.path.join(self.root, "home")
+        os.makedirs(home)
+        bad = self.fake_tg("tg-v0.py", "print('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
+        with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": bad, "HOME": home}), \
+                unittest.mock.patch.object(config, "taskgraph_app_notes", APP_NOTES):
+            code, out, err = self.run_cli("check")
+        self.assertEqual((code, out), (0, "ok\n"))
+        self.assertIn("config.py: warning: taskgraph: the Taskgraph app cannot read this project", err)
+        self.assertIn("config.py: note: the Taskgraph app is not installed", err)
+
+    def test_a_tg_that_fails_for_another_reason_is_not_called_too_old_and_the_probe_uses_a_scratch_store(self):
+        self.write(MINIMAL)
+        home = os.path.join(self.root, "home")
+        os.makedirs(os.path.join(home, ".taskgraph", "app", "current"))
+        seen = os.path.join(self.root, "seen.json")
+        failing = self.fake_tg("tg-fail.py", "import json, os, sys\n"
+                               f"json.dump({{'db': os.environ.get('TASKGRAPH_DB'), 'config': os.environ.get('TASKGRAPH_CONFIG'), 'cwd': os.getcwd()}}, open({seen!r}, 'w'))\n"
+                               "print('error: gh: no login', file=sys.stderr)\nsys.exit(1)\n")
+        with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": failing, "HOME": home}):
+            warnings, notes = APP_NOTES(config.load(self.root))
+        self.assertEqual(notes, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("failed, so the Taskgraph app may not read this project: error: gh: no login", warnings[0])
+        self.assertNotIn("update taskgraph", warnings[0])
+        with open(seen) as fh:
+            probe = json.load(fh)
+        self.assertEqual(probe["config"], "")
+        self.assertNotIn(home, probe["db"] + probe["cwd"])
+        self.assertFalse(os.path.exists(os.path.join(home, ".taskgraph", "tasks.db")))
+
+    def test_the_app_checks_stay_quiet_with_contract_1_and_an_installed_app(self):
+        self.write(MINIMAL)
+        home = os.path.join(self.root, "home")
+        os.makedirs(os.path.join(home, ".taskgraph", "app", "current"))
+        good = self.fake_tg("tg-v1.py", "import json, sys\n"
+                            "if '--json' in sys.argv and sys.argv[-1] == 'version':\n"
+                            "    assert '--project=demo' in sys.argv\n"
+                            "    print(json.dumps({'name': 'taskgraph', 'version': '1.26.0', 'contract': 1}))\n"
+                            "else:\n"
+                            "    print('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
+        with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": good, "HOME": home}), \
+                unittest.mock.patch.object(config, "taskgraph_app_notes", APP_NOTES):
+            self.assertEqual(self.run_cli("check"), (0, "ok\n", ""))
+        newer = self.fake_tg("tg-v2.py", "import json\nprint(json.dumps({'contract': 2}))\n")
+        with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": newer, "HOME": home}):
+            self.assertEqual(len(APP_NOTES(config.load(self.root))[0]), 1)
 
     def test_check_warns_when_revise_is_kept_local_and_says_it_must_stay_remote(self):
         self.write(MINIMAL)

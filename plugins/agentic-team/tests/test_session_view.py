@@ -53,7 +53,7 @@ class Base(unittest.TestCase):
         self.agents_file, self.claude_log = os.path.join(self.dir, "agents.json"), os.path.join(self.dir, "claude.log")
         self.env = {k: v for k, v in os.environ.items()
                     if k not in ("TASKGRAPH_TG", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_SESSION_ID",
-                                 "TASKGRAPH_PROVIDERS")}
+                                 "TASKGRAPH_PROVIDERS", "TASKGRAPH_CONFIG")}
         self.env.update({"HOME": self.home, "TASKGRAPH_DB": os.path.join(self.dir, "tasks.db"), "FAKE_CLAUDE_AGENTS": self.agents_file,
                          "FAKE_CLAUDE_LOG": self.claude_log, "PATH": self.bin + os.pathsep + os.environ.get("PATH", "")})
         self.providers = os.path.join(self.home, ".taskgraph", "providers")
@@ -541,6 +541,47 @@ class RegistrationTest(Base):
         self.assertTrue(os.path.isfile(script))
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.providers, "demo.json")).st_mode), 0o600)
         self.assertEqual([n for n in os.listdir(self.providers)], ["demo.json"])
+
+    def test_the_taskgraph_toml_that_tg_finds_is_recorded_so_that_the_app_can_open_the_project(self):
+        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        toml = os.path.join(self.root, ".taskgraph.toml")
+        with open(toml, "w") as fh:
+            fh.write('version = 1\n[projects."demo"]\nbackend = "github"\nrepo = "o/r"\n')
+        self.ok("notify-queue")
+        data = self.provider()
+        self.assertEqual(list(data), ["version", "project", "cwd", "sessions", "decide", "taskgraph_config", "written_by", "written_at"])
+        self.assertEqual(data["taskgraph_config"], os.path.realpath(toml))
+
+    def test_taskgraph_config_names_the_file_and_an_empty_value_turns_it_off(self):
+        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        elsewhere = os.path.join(self.dir, "elsewhere.toml")
+        with open(elsewhere, "w") as fh:
+            fh.write('version = 1\n[projects."demo"]\nbackend = "github"\nrepo = "o/r"\n')
+        self.ok("notify-queue", env=dict(self.env, TASKGRAPH_CONFIG=elsewhere))
+        self.assertEqual(self.provider()["taskgraph_config"], elsewhere)
+        self.ok("notify-queue", env=dict(self.env, TASKGRAPH_CONFIG=""))
+        self.assertNotIn("taskgraph_config", self.provider())
+
+    def test_a_taskgraph_toml_that_does_not_list_the_project_is_not_recorded(self):
+        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        for text in ("version = 1\n", 'version = 1\n[projects."other"]\nbackend = "github"\nrepo = "o/r"\n', "not toml ["):
+            with open(os.path.join(self.root, ".taskgraph.toml"), "w") as fh:
+                fh.write(text)
+            self.ok("notify-queue")
+            self.assertNotIn("taskgraph_config", self.provider(), text)
+
+    def test_a_file_gains_and_loses_the_taskgraph_config_when_the_toml_comes_and_goes(self):
+        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        self.ok("notify-queue")
+        self.assertNotIn("taskgraph_config", self.provider())
+        toml = os.path.join(self.root, ".taskgraph.toml")
+        with open(toml, "w") as fh:
+            fh.write('version = 1\n[projects."demo"]\nbackend = "github"\nrepo = "o/r"\n')
+        self.ok("notify-queue")
+        self.assertIn("taskgraph_config", self.provider())
+        os.remove(toml)
+        self.ok("notify-queue")
+        self.assertNotIn("taskgraph_config", self.provider())
 
     def test_an_unchanged_file_is_left_alone_and_a_stale_path_is_refreshed(self):
         os.makedirs(os.path.join(self.root, ".agentic-team"))

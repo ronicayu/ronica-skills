@@ -2,6 +2,14 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.36.0
+
+Upgrading from 0.35.0. Nothing needs migrating: the next `run.py` call rewrites the registration. The Live and Decisions views now come from the Taskgraph app (`apps/taskgraph-app/`), which needs Taskgraph 1.26.0 or later; see its README to install it.
+
+- **The provider registration carries `taskgraph_config`.** When `tg` finds a `.taskgraph.toml` from the project root (`$TASKGRAPH_CONFIG`, a parent folder, or the main checkout of a worktree) and that file has a `[projects."<project>"]` table for the project, `run.py` writes its absolute path into `~/.taskgraph/providers/<project>.json`, and rewrites the file on the next command when the path appears or goes away. The app reads the projects that file lists (GitHub projects, from their caches) and runs `session` and `decide` for them with that `TASKGRAPH_CONFIG`.
+- **`config.py check` follows the app.** It no longer looks for Taskgraph's `tgserve` folder. It still fails when `tg start` has no `--if-open` (`run.py decide` needs it). New warning, which does not fail the check: `tg` has no `version` command or reports a contract other than 1 (update Taskgraph), or `tg --json version` fails for another reason. The probe runs on a scratch database with no config, so it creates no database and refreshes no GitHub cache. New note: the app is not installed (`~/.taskgraph/app/current` is missing), so Live and Decisions are not shown.
+- **`test_serve_integration.py` moved** to the app's end-to-end test (`apps/taskgraph-app/tests/test_e2e.py`), which runs the real `run.py` from this plugin against the app.
+
 ## 0.35.0
 
 Upgrading from 0.34.2. The Live and Decisions views of the Taskgraph page need Taskgraph 1.25.0 or later, which reads the provider file and calls `session` and `decide`; every command works without it, and `config.py check` warns when the installed Taskgraph is older. Decisions that are open when you upgrade need a look, see "Decisions made before 0.35.0" below; nothing else needs migrating. Implements the agentic-team part of phases 1 and 2 of [the session view and decisions spec](docs/design/session-view-and-decisions.md).

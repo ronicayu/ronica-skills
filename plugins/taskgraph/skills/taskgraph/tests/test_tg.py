@@ -274,6 +274,7 @@ def test_all_projects_scope(raw, tg):
     assert len(tg("ready", "--all-projects")) == 2
 
 
+@pytest.mark.sqlite_only("names a project that the GitHub config does not list: exit 3 since 1.26.0")
 def test_default_project_is_cwd_basename(raw, tmp_path):
     work = tmp_path / "myproj"
     work.mkdir()
@@ -284,6 +285,7 @@ def test_default_project_is_cwd_basename(raw, tmp_path):
     assert json.loads(p.stdout)["project"] == "myproj"
 
 
+@pytest.mark.sqlite_only("names a project that the GitHub config does not list: exit 3 since 1.26.0")
 def test_env_project_and_flag_precedence(raw, tmp_path):
     env = {**os.environ, "TASKGRAPH_PROJECT": "fromenv"}
     assert json.loads(raw("--json", "add", "A", env=env).stdout)["project"] == "fromenv"
@@ -1378,6 +1380,7 @@ def test_baseline_set_ls_diff_rm(tg, fail, raw):
     fail("baseline", "diff", "--label", "nope")
 
 
+@pytest.mark.sqlite_only("names a project that the GitHub config does not list: exit 3 since 1.26.0")
 def test_baseline_is_per_project_and_in_graph_payload(tg, raw, tmp_path):
     a = add(tg, "A", "--due", "2026-11-01")
     tg("baseline", "set")
@@ -2473,3 +2476,37 @@ def test_agenda_all_projects_applies_the_rule_per_project(raw):
     orphan = run("one", "add", "orphan")["id"]
     run("two", "add", "plain task")
     assert [t["id"] for t in run("one", "agenda", "--all-projects")["feeds_nothing"]] == [orphan]
+
+
+@pytest.mark.sqlite_only("the database path is the SQLite store's")
+def test_a_database_folder_that_cannot_be_made_is_an_error_line_and_exit_1(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    done = subprocess.run([sys.executable, str(SCRIPT), "--db", str(blocker / "sub" / "t.db"), "--project", "demo", "--json", "ls"], capture_output=True, text=True)
+    assert done.returncode == 1 and done.stdout == ""
+    assert done.stderr.startswith("error: cannot create the folder of the database") and "Traceback" not in done.stderr
+
+
+@pytest.mark.sqlite_only("tg serve opens the SQLite store")
+def test_serve_says_where_the_app_is_when_the_app_holds_the_port(raw):
+    import http.server
+    import threading
+
+    class App(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"app": "taskgraph-app", "version": null}')
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), App)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        done = raw("--project", "demo", "serve", "--no-open", "--port", str(port))
+    finally:
+        server.shutdown()
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == f"already served by the Taskgraph app at http://127.0.0.1:{port}/?project=demo"
