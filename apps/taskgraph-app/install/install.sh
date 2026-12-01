@@ -85,7 +85,7 @@ target="$app/versions/$name"
 
 umask 077
 mkdir -p "$app/versions"
-chmod 700 "$HOME/.taskgraph" "$app" "$app/versions"
+chmod 700 "$app" "$app/versions"
 rm -rf "$target.tmp"
 mkdir -p "$target.tmp"
 cp "$root/VERSION" "$target.tmp/VERSION"

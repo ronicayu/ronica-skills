@@ -21,6 +21,9 @@ SHIM = HERE / "tg_shim.py"
 
 def real_tg():
     """The tg the app tests read with: the plugin's own tg.py when it already answers `version` with contract 1, else the shim."""
+    given = os.environ.get("TASKGRAPH_TEST_TG")  # a tg.py to read with, for running the suite against another checkout's contract
+    if given:
+        return Path(given)
     done = subprocess.run([sys.executable, str(PLUGIN_TG), "--json", "--project=probe", "version"], capture_output=True, text=True,
                           env={**os.environ, "TASKGRAPH_DB": os.devnull + ".none", "TASKGRAPH_CONFIG": ""})
     try:

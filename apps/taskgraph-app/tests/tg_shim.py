@@ -139,7 +139,7 @@ def main():
             when = get_state(conn, "last_pull_at")
             pulled = datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if when else None
         hint = {"backend": "github" if github else "sqlite", "stale": stale is not None, "error": stale, "refreshed_at": pulled}
-        head = {"contract": 1, "token": token, "store": dict(hint, project=project)}
+        head = {"contract": 1, "token": token, "store": hint}
         if command == "version":
             doc = {"name": "taskgraph", "version": "1.26.0", "contract": 1, "project": project, "token": token, "store": hint}
         elif command == "projects":

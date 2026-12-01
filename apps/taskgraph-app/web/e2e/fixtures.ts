@@ -26,6 +26,7 @@ function python(): string {
 
 // The tg the app reads with: the plugin's own tg.py once it answers `version` with contract 1, else the shim of tests/ (see conftest.real_tg).
 export function readTg(): string {
+  if (process.env.TASKGRAPH_TEST_TG) return process.env.TASKGRAPH_TEST_TG; // another checkout's tg.py, to run the suite against its contract
   const probe = spawnSync(python(), [PLUGIN_TG, "--json", "--project=probe", "version"], { encoding: "utf8", env: { ...process.env, TASKGRAPH_DB: "/nonexistent/none.db", TASKGRAPH_CONFIG: "" } });
   try {
     if (probe.status === 0 && JSON.parse(probe.stdout).contract === 1) return PLUGIN_TG;
