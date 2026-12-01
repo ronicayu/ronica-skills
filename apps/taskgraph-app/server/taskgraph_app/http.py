@@ -136,7 +136,8 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
         def answer(self, decision_id, query):
             project = self.project_of(query)
             if project is None:
-                self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 64 * 1024))  # drain: a close with unread data would reset the connection
+                length = self.headers.get("Content-Length") or "0"
+                self.rfile.read(min(int(length), 64 * 1024) if length.isascii() and length.isdigit() else 0)  # drain: a close with unread data would reset the connection
                 return
             status, payload = api.answer(project, decision_id, self.headers, self.rfile.read)
             self.send_json(payload, status)
