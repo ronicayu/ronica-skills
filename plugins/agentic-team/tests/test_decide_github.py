@@ -10,6 +10,7 @@ two separate caches of that one fake repository. run.py and the real tg.py run a
 """
 
 import json
+import importlib.util
 import os
 import subprocess
 import sys
@@ -22,9 +23,11 @@ RUN = os.path.join(PLUGIN, "scripts", "run.py")
 TG_DIR = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph")
 TG = os.path.join(TG_DIR, "scripts", "tg.py")
 FAKE_GH = os.path.join(TG_DIR, "tests", "fake_gh.py")
-sys.path.insert(0, os.path.join(TG_DIR, "tests"))
-
-from fake_gh import Fake  # noqa: E402
+# Loaded by path: putting taskgraph's tests folder on sys.path would shadow this suite's own test_config.
+_spec = importlib.util.spec_from_file_location("taskgraph_fake_gh", FAKE_GH)
+_fake_gh = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_fake_gh)
+Fake = _fake_gh.Fake
 
 CONFIG = """version = 1
 
