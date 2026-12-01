@@ -58,6 +58,6 @@ SOURCE_DATE_EPOCH=0 pnpm build              # writes ../dist; commit it
 pnpm exec playwright install chromium && pnpm e2e   # Playwright and axe, at 375 and 1280 px, light and dark
 ```
 
-The tests read through the plugin's own `tg.py` when it speaks contract 1, and through `tests/tg_shim.py` (the same contract over the plugin's internals) when it does not yet. `tests/fake_tg.py` is a scripted `tg` for the client and source tests. CI rebuilds the bundle and fails when it differs from `dist/`.
+The tests run against the plugin's own `tg.py` (`TASKGRAPH_TEST_TG=<tg.py>` names another). `tests/fake_tg.py` is a scripted `tg` for the client and source tests. CI rebuilds the bundle and fails when it differs from `dist/`.
 
 UI components are the shadcn CLI's own (`pnpm dlx shadcn@4.23.0 add <name>`), not edited. The project switcher is shadcn's `native-select`: Radix `select` writes an inline `<style>` that the page's CSP blocks.

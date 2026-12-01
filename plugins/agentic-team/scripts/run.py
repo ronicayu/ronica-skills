@@ -153,7 +153,7 @@ import mailbox as mbx  # noqa: E402  (the plugin's own scripts/mailbox.py, found
 import transcript_tail  # noqa: E402
 from events import EVENTS  # noqa: E402
 from config import (ADJACENT_KINDS, DEFAULT_PROFILE, DISPOSABLE_DEFAULT, SCHEMA, ConfigError, load, problems as config_problems,  # noqa: E402
-                    manager_version, profile_path, resolve_model, taskgraph_file, taskgraph_store, tier_profiles, verifier_model)
+                    manager_version, profile_path, resolve_model, taskgraph_file, taskgraph_lists, taskgraph_store, tier_profiles, verifier_model)
 from report_summary import SECTION_PATTERN, sections as report_parse, summary_problem, summarize  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 
@@ -11463,8 +11463,8 @@ def provider_record(run):
     script = os.path.join(PLUGIN_ROOT, "scripts", "run")
     record = {"version": PROVIDER_VERSION, "project": run.project, "cwd": run.root,
               "sessions": [script, "session", "--json"], "decide": [script, "decide"]}
-    config = taskgraph_file(run.root)  # the Taskgraph app opens the GitHub projects that this file lists
-    if config:
+    config = taskgraph_file(run.root)  # the Taskgraph app reads the projects that this file lists
+    if config and taskgraph_lists(config, run.project):  # a file that does not list this project would only send the app to the wrong store
         record["taskgraph_config"] = os.path.abspath(config)
     return record
 

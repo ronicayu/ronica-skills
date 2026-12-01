@@ -14,9 +14,13 @@ def store(fake, key="default", github=False, shared=False, **env):
     return Store(key, tuple(sorted(pairs.items())), str(fake.folder), github=github, shared=shared)
 
 
+LOG: list = []
+
+
 def client(**kw):
     kw.setdefault("version_ttl", 0)
-    return TgClient(lambda: str(FAKE_TG), sys.executable, log=lambda text: None, **kw)
+    LOG.clear()
+    return TgClient(lambda: str(FAKE_TG), sys.executable, log=LOG.append, **kw)
 
 
 def overlap(calls):
@@ -126,26 +130,29 @@ def test_a_failed_version_serves_the_last_token_as_stale(fake):
     c.version(s, "p")
     fake.update(exit={"version": 1}, stderr="gh: no login\nmore")
     version = c.version(s, "p")
-    assert version.token == "s:1" and version.store["stale"] is True and version.store["error"] == "gh: no login"
+    assert version.token == "s:1" and version.store["stale"] is True and version.store["error"] == "tg failed (see the log of the app)"
+    assert any("gh: no login" in line for line in LOG)  # the real line is in the log
 
 
 def test_a_failed_version_with_nothing_before_it_raises(fake):
     fake.update(exit={"version": 1}, stderr="boom")
     with pytest.raises(TgError) as caught:
         client().version(store(fake), "p")
-    assert (caught.value.kind, caught.value.message) == ("failed", "boom")
+    assert (caught.value.kind, caught.value.message) == ("failed", "tg failed (see the log of the app)")
+    assert any("boom" in line for line in LOG)
 
 
 @pytest.mark.parametrize("code,kind", [(2, "old"), (3, "project")])
 def test_exit_2_means_too_old_and_exit_3_a_project_error(fake, code, kind):
-    fake.update(exit={"version": code}, stderr="error: project p is not in config")
+    fake.update(exit={"version": code}, stderr="error: project p is not in /Users/owner/work/.taskgraph.toml")
     with pytest.raises(TgError) as caught:
         client().version(store(fake), "p")
     assert caught.value.kind == kind
     if kind == "old":
         assert "older than 1.26.0" in caught.value.message and "claude plugin update taskgraph@ronica-skills" in caught.value.message
     else:
-        assert "not in config" in caught.value.message
+        assert caught.value.message == "not in its .taskgraph.toml" and "/Users" not in caught.value.message
+        assert any("/Users/owner/work/.taskgraph.toml" in line for line in LOG)  # the log has the real line
 
 
 def test_a_contract_other_than_1_and_bad_json_are_refused(fake):
@@ -189,12 +196,12 @@ def test_a_shared_store_keeps_one_graph_for_every_project(fake):
     assert len(fake.calls("graph-data")) == 1 and fake.calls("graph-data")[0]["argv"][-1] == "--all-projects"
 
 
-def test_the_graph_page_is_text_cached_by_token_and_asked_without_stale_ok(fake):
+def test_the_graph_page_is_text_cached_by_token(fake):
     c, s = client(version_ttl=60), store(fake, shared=True)
     assert c.page(s, "p")[0].strip() == "<html>graph</html>"
     c.page(s, "p")
     call = fake.calls("graph")[0]
-    assert len(fake.calls("graph")) == 1 and call["argv"] == ["--json", "--project=p", "graph", "--live", "--out", "-", "--all-projects"]
+    assert len(fake.calls("graph")) == 1 and call["argv"] == ["--json", "--project=p", "graph", "--stale-ok", "--live", "--out", "-", "--all-projects"]
 
 
 def test_projects_are_cached(fake):
@@ -244,3 +251,64 @@ def test_tg_is_found_in_the_documented_order(tmp_path, monkeypatch):
     configured = tmp_path / "configured-tg.py"
     configured.write_text("")
     assert find_tg(str(configured)) == str(configured)
+
+
+def test_a_path_in_the_store_error_of_tg_does_not_reach_the_caller(fake):
+    err = "gh: cannot open /Users/owner/.taskgraph/cache/github/o/r.db: database is locked (see ~/x/y and https://api.github.com/repos/o/r)"
+    fake.set(version={"store": {"backend": "github", "stale": True, "error": err, "refreshed_at": None}},
+             commands={"decisions": {"contract": 1, "project": "p", "token": "s:1", "decisions": [],
+                                     "store": {"backend": "github", "stale": True, "error": "x /tmp/a/b.toml y", "refreshed_at": None}}})
+    c, s = client(), store(fake)
+    assert c.version(s, "p").store["error"] == "gh: cannot open <path>: database is locked (see <path> and https://api.github.com/repos/o/r)"
+    fake.update(version={"token": "s:1", "name": "taskgraph", "version": "1.26.0", "contract": 1, "project": "p", "store": {"backend": "github", "stale": False, "error": None, "refreshed_at": None}})
+    _, hint = client().read(s, "p", "decisions")
+    assert hint["stale"] is True and hint["error"] == "x <path> y"
+
+
+def test_the_exit_1_line_of_tg_is_logged_and_the_page_gets_one_sentence_per_kind(fake):
+    fake.update(exit={"version": 1}, stderr="Traceback (most recent call last):\n  File \"/Users/owner/x.py\", line 1")
+    with pytest.raises(TgError) as caught:
+        client().version(store(fake), "p")
+    assert caught.value.message == "tg failed (see the log of the app)"
+    assert LOG == ["tg version failed: Traceback (most recent call last):"]
+
+
+def test_projects_are_not_asked_again_within_their_ttl_and_never_call_version(fake):
+    fake.set(commands={"projects": [{"project": "p", "backend": "sqlite"}]})
+    c, s = client(projects_ttl=60), store(fake)
+    for _ in range(5):
+        c.projects(s, "p")
+    assert len(fake.calls("projects")) == 1 and fake.calls("version") == []
+
+
+def test_a_tg_that_the_user_does_not_own_or_others_can_write_is_not_used(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.delenv("TASKGRAPH_TG", raising=False)
+    said = []
+    tg = tmp_path / "tg.py"
+    tg.write_text("")
+    assert find_tg(str(tg), warn=said.append) == str(tg) and said == []
+    tg.chmod(0o666)
+    assert find_tg(str(tg), warn=said.append) is None and "writable by group or others" in said[0]
+    tg.chmod(0o644)
+    tg.parent.chmod(0o777)
+    try:
+        assert find_tg(str(tg), warn=said.append) is None and "folder that group or others can write" in said[1]
+    finally:
+        tg.parent.chmod(0o700)
+    link = tmp_path / "link.py"
+    link.symlink_to(tg)
+    assert find_tg(str(link), warn=said.append) is None and "a symlink" in said[2]
+    other = tmp_path / "other.py"
+    other.write_text("")
+    assert find_tg(str(tg), env={"TASKGRAPH_TG": str(other)}, warn=said.append) == str(tg)  # the next candidate is the one that passes
+
+
+def test_a_timeout_does_not_hang_on_a_process_that_will_not_die(fake):
+    fake.update(sleep={"version": 30})
+    began = time.time()
+    with pytest.raises(TgError) as caught:
+        client(sqlite_timeout=0.5).version(store(fake), "p")
+    assert caught.value.kind == "timeout" and time.time() - began < 8

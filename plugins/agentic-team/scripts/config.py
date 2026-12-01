@@ -67,6 +67,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 try:
     import tomllib
@@ -964,6 +965,16 @@ def taskgraph_file(root, env=None):
     return path if os.path.isfile(path) else None
 
 
+def taskgraph_lists(path, project):
+    """True when the .taskgraph.toml at `path` has a [projects."<project>"] table, whatever its backend. A file that does not parse lists nothing."""
+    try:
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    return isinstance(data.get("projects"), dict) and isinstance(data["projects"].get(project), dict)
+
+
 def taskgraph_store(root, project, env=None):
     """{"path", "local", "deferred", "results_local"} when tg's .taskgraph.toml maps `project` to the GitHub backend, else None (no
     file, the project is not in it, or the local SQLite store). A file that does not parse is None too: tg reports
@@ -1034,22 +1045,38 @@ def taskgraph_app_problems():
 
 
 def taskgraph_app_notes(config):
-    """(warnings, notes) about the Taskgraph app. A project works without the app, so neither fails the check. A warning when
-    `tg --json version` fails or reports a contract other than 1 (the app cannot read this project); a note when the app is
-    not installed (~/.taskgraph/app/current)."""
+    """(warnings, notes) about the Taskgraph app. A project works without the app, so neither fails the check. A warning when the installed
+    `tg` has no `version` command or reports a contract other than 1 (update Taskgraph), or when `tg --json version` fails for another
+    reason; a note when the app is not installed (~/.taskgraph/app/current). The probe runs against an empty scratch database with no
+    config: it creates no database of the owner's and refreshes no GitHub cache."""
     warnings, notes = [], []
     tg = installed_tg()
     if tg:
         project = config["taskgraph"]["project"]
-        argv = [sys.executable, tg, "--json"] + ([f"--project={project}"] if isinstance(project, str) and project.strip() else []) + ["version"]
-        try:
-            done = subprocess.run(argv, capture_output=True, text=True, timeout=30, cwd=config.root)
-            reply = json.loads(done.stdout) if done.returncode == 0 else None
-        except (OSError, subprocess.SubprocessError, ValueError):
-            reply = None
-        if not isinstance(reply, dict) or reply.get("contract") != 1:
+        argv = [sys.executable, tg, "--json", f"--project={project}" if isinstance(project, str) and project.strip() else "--project=probe", "version"]
+        problem = None
+        with tempfile.TemporaryDirectory() as scratch:
+            env = dict(os.environ, TASKGRAPH_DB=os.path.join(scratch, "probe.db"), TASKGRAPH_CONFIG="")
+            try:
+                done = subprocess.run(argv, capture_output=True, text=True, timeout=30, cwd=scratch, env=env)
+            except (OSError, subprocess.SubprocessError) as exc:
+                done, problem = None, f"could not run {tg}: {exc}"
+        if done is not None and done.returncode == 2:
+            problem = "old"
+        elif done is not None and done.returncode != 0:
+            problem = (done.stderr.strip().splitlines() or [f"exit {done.returncode}"])[0]
+        elif done is not None:
+            try:
+                reply = json.loads(done.stdout)
+            except ValueError:
+                reply = None
+            if not isinstance(reply, dict) or reply.get("contract") != 1:
+                problem = "old"
+        if problem == "old":
             warnings.append(f"taskgraph: the Taskgraph app cannot read this project: {tg} has no `tg --json version` with contract 1; "
                             f"update taskgraph: `claude plugin update taskgraph@ronica-skills`")
+        elif problem:
+            warnings.append(f"taskgraph: `tg --json version` failed, so the Taskgraph app may not read this project: {problem}")
     if not os.path.lexists(os.path.join(os.path.expanduser("~"), ".taskgraph", "app", "current")):
         notes.append("the Taskgraph app is not installed; Live and Decisions are not shown")
     return warnings, notes

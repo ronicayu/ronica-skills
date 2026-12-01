@@ -4,8 +4,7 @@ GitHub of the taskgraph tests, with its .taskgraph.toml recorded as `taskgraph_c
 
 Each test builds temporary git repositories, a database, a fake GitHub repository and a HOME (with the page-gate proof and serve.toml),
 starts the app on a free port with that HOME and sends the requests that page-gate would forward. A fake `claude` lists no sessions.
-The app reads through the plugin's own tg.py when it already speaks contract 1, else through tests/tg_shim.py (see conftest.real_tg);
-writes go through the plugin's tg.py and run.py.
+The app reads and the tests write through the plugin's own tg.py; run.py is agentic-team's.
 """
 import http.client
 import importlib.util
@@ -127,7 +126,7 @@ class World:
     def start(self):
         env = {**self.base, "TASKGRAPH_TG": str(TG_FOR_TESTS), "TASKGRAPH_APP_TEST_ENV": "FAKE_GH_STATE,TASKGRAPH_GH,TASKGRAPH_GH_PACE",
                **{k: self.hub.env[k] for k in ("FAKE_GH_STATE", "TASKGRAPH_GH", "TASKGRAPH_GH_PACE")}, "TASKGRAPH_HANDLER_TIMEOUT": "40"}
-        self.proc = subprocess.Popen([sys.executable, ENTRY, "--port", "0", "--rescan", "0", "--version-ttl", "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        self.proc = subprocess.Popen([sys.executable, ENTRY, "--port", "0", "--rescan", "0", "--version-ttl", "0", "--projects-ttl", "0"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         self.port = int(re.search(r":(\d+)/", self.proc.stdout.readline())[1])
         self.csrf = re.search(r'name="tg-csrf" content="([^"]+)"', self.request("GET", "/")[1])[1]
 

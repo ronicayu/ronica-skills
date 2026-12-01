@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -16,6 +17,8 @@ from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+
+from taskgraph_app.providers import owned_file
 
 CONTRACT = 1
 MIN_VERSION = "1.26.0"
@@ -66,6 +69,18 @@ def first_line(text: str) -> str:
     return ""
 
 
+PATH_RE = re.compile(r"(?<![\w.:/])(?:~|/)(?:[\w.@+~-]*/)*[\w.@+~-]*")
+
+
+def scrub(text):
+    """A line of tg's own error for the page: absolute paths are replaced (the whole line is in the log)."""
+    return PATH_RE.sub("<path>", text) if isinstance(text, str) else text
+
+
+def clean_store(store: dict) -> dict:
+    return dict(store, error=scrub(store["error"])) if isinstance(store.get("error"), str) else dict(store)
+
+
 def registry_tg(env=os.environ) -> str | None:
     """The rule of agentic-team's tg-path.sh: the taskgraph@ronica-skills entry of Claude Code's plugin registry, user scope first."""
     folder = env.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
@@ -81,16 +96,19 @@ def registry_tg(env=os.environ) -> str | None:
     return None
 
 
-def find_tg(configured: str | None = None, env=os.environ) -> str | None:
-    """First hit wins: `[app] tg` of serve.toml, $TASKGRAPH_TG, the plugin registry, the marketplace clone."""
-    for given in (configured, env.get("TASKGRAPH_TG")):
-        if given and Path(given).expanduser().is_file():
-            return str(Path(given).expanduser())
-    found = registry_tg(env)
-    if found:
-        return found
+def find_tg(configured: str | None = None, env=os.environ, warn=None) -> str | None:
+    """First hit wins: `[app] tg` of serve.toml, $TASKGRAPH_TG, the plugin registry, the marketplace clone. A file that the user does not own, or
+    that others can write (or whose folder they can write), is no hit: the app runs it with the owner's rights."""
     clone = Path.home() / ".claude" / "plugins" / "marketplaces" / "ronica-skills" / "plugins" / "taskgraph" / "skills" / "taskgraph" / "scripts" / "tg.py"
-    return str(clone) if clone.is_file() else None
+    for given in (configured, env.get("TASKGRAPH_TG"), registry_tg(env), str(clone)):
+        if not given or not Path(given).expanduser().is_file():
+            continue
+        path = str(Path(given).expanduser())
+        reason = owned_file(path)
+        if reason is None:
+            return path
+        (warn or (lambda text: print(f"taskgraph-app: {text}", file=sys.stderr)))(f"tg at {path} is not used: {reason}")
+    return None
 
 
 @dataclass
@@ -104,10 +122,10 @@ class Entry:
 
 class TgClient:
     def __init__(self, tg: Callable[[], str | None], python: str | Callable[[], str] = sys.executable, *, clock=time.monotonic,
-                 version_ttl: float = VERSION_TTL, sqlite_timeout: float = SQLITE_TIMEOUT, github_timeout: float = GITHUB_TIMEOUT,
+                 version_ttl: float = VERSION_TTL, projects_ttl: float = PROJECTS_TTL, sqlite_timeout: float = SQLITE_TIMEOUT, github_timeout: float = GITHUB_TIMEOUT,
                  processes: int = PROCESSES, updating_after: float = UPDATING_AFTER, log=None):
         self.tg, self.python, self.clock = tg, python, clock
-        self.version_ttl, self.updating_after = version_ttl, updating_after
+        self.version_ttl, self.projects_ttl, self.updating_after = version_ttl, projects_ttl, updating_after
         self.timeouts = {False: sqlite_timeout, True: github_timeout}
         self.log = log or (lambda text: print(f"taskgraph-app: {text}", file=sys.stderr))
         self.lock = threading.Lock()
@@ -165,15 +183,19 @@ class TgClient:
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
                 proc.kill()
-            proc.communicate()
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass  # a process that does not die is left to the system; the call is over
             raise TgError("timeout", "tg timed out")
         if proc.returncode == 2:
             raise TgError("old", TOO_OLD)
         if proc.returncode == 3:
-            raise TgError("project", first_line(err) or "the project is not in its config")
+            self.log(f"tg {argv[4]} for {argv[3]}: {first_line(err)}")  # the line names the config file: the log has it, the page does not
+            raise TgError("project", "not in its .taskgraph.toml")
         if proc.returncode != 0:
             self.log(f"tg {argv[4]} failed: {first_line(err)}")
-            raise TgError("failed", first_line(err) or f"tg exited {proc.returncode}")
+            raise TgError("failed", "tg failed (see the log of the app)")
         if raw:
             if not out.strip():
                 raise TgError("failed", "tg gave no page")
@@ -235,7 +257,7 @@ class TgClient:
         if reply.get("contract") != CONTRACT:
             raise TgError("contract", TOO_OLD if isinstance(reply.get("contract"), int) and reply["contract"] < CONTRACT
                           else "this app is older than taskgraph. Run: install.sh from the newest marketplace clone")
-        version = Version(reply["token"], dict(reply["store"]), self.clock())
+        version = Version(reply["token"], clean_store(reply["store"]), self.clock())
         with self.lock:
             self.versions[store.key] = version
             self.failures.pop(store.key, None)
@@ -265,8 +287,8 @@ class TgClient:
             return entry.value, dict(self.hint(version, entry), stale=True, error=e.message)
 
     def fetch(self, store: Store, project: str, command: str, extra, key: tuple, version: Version) -> Entry:
-        reply = self.run(store, project, command, extra, stale_ok=command != "graph", raw=command == "graph")
-        hint: dict = reply["store"] if isinstance(reply, dict) and isinstance(reply.get("store"), dict) else {}
+        reply = self.run(store, project, command, extra, stale_ok=True, raw=command == "graph")
+        hint: dict = clean_store(reply["store"]) if isinstance(reply, dict) and isinstance(reply.get("store"), dict) else {}
         entry = Entry(reply, version.token, self.clock(), hint, project)
         with self.lock:
             latest = self.versions.get(store.key)
@@ -304,26 +326,25 @@ class TgClient:
         return fetched.value, self.hint(version)
 
     def projects(self, store: Store, project: str) -> list[dict]:
-        """`tg --json projects`, cached by token and for at most PROJECTS_TTL seconds (rag moves with the date, names with the store)."""
-        version = self.version(store, project)
+        """`tg --json projects`, cached projects_ttl seconds per store without a `version` call (rag moves with the date, names with the store)."""
         key = ("projects", store.key, project)
         with self.lock:
             entry = self.entries.get(key)
-        if entry and entry.token == version.token and self.clock() - entry.at < PROJECTS_TTL:
+        if entry and self.clock() - entry.at < self.projects_ttl:
             return entry.value
         try:
-            return self.flight((key, version.token), lambda: self.fetch_projects(store, project, key, version)).result().value
+            return self.flight(key, lambda: self.fetch_projects(store, project, key)).result().value
         except TgError as e:
             if entry is None or e.kind in ("old", "contract", "missing", "project"):
                 raise
             return entry.value
 
-    def fetch_projects(self, store, project, key, version) -> Entry:
+    def fetch_projects(self, store, project, key) -> Entry:
         reply = self.run(store, project, "projects")
         rows = reply.get("projects") if isinstance(reply, dict) else reply
         if not isinstance(rows, list):
             raise TgError("failed", "tg gave no project list")
-        entry = Entry(rows, version.token, self.clock(), {}, project)
+        entry = Entry(rows, "", self.clock(), {}, project)
         with self.lock:
             self.entries[key] = entry
         return entry

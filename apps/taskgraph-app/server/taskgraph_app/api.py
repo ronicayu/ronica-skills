@@ -8,12 +8,11 @@ import re
 import stat
 import sys
 import tempfile
-import tomllib
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from taskgraph_app.providers import ProviderError, ProviderRunner, run_handler
+from taskgraph_app.providers import ProviderError, ProviderRunner, read_serve_toml, run_handler
 from taskgraph_app.sources import Project, Sources
 from taskgraph_app.tgclient import TgClient
 
@@ -92,10 +91,7 @@ class Gate:
             return None
 
     def settings(self) -> tuple[str | None, dict]:
-        try:
-            data = tomllib.loads((self.folder() / "serve.toml").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None, {}
+        data = read_serve_toml(self.folder() / "serve.toml")
         serve, deciders = data.get("serve"), data.get("deciders")
         origin = serve.get("origin") if isinstance(serve, dict) else None
         table = {k: [x for x in v if isinstance(x, str)] for k, v in deciders.items() if isinstance(v, list)} if isinstance(deciders, dict) else {}
@@ -154,7 +150,7 @@ def due_of(item) -> datetime | None:
     if given:
         return given
     # the decide_by date: the end of that day, local time
-    raw = item.get("due") or as_value(meta.get("decide_by"))
+    raw = as_value(meta.get("decide_by"))
     found = DAY_RE.match(raw) if isinstance(raw, str) else None
     if not found:
         return None

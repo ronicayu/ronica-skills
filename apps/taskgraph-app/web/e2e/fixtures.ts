@@ -9,7 +9,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const APP = join(here, "..", "..");
 const REPO = join(APP, "..", "..");
 export const PLUGIN_TG = join(REPO, "plugins", "taskgraph", "skills", "taskgraph", "scripts", "tg.py");
-const SHIM = join(APP, "tests", "tg_shim.py");
 const ENTRY = join(APP, "server", "taskgraph-app");
 const SEED = join(here, "fixtures", "seed.py");
 export const LOGIN = "owner@example.com";
@@ -24,16 +23,9 @@ function python(): string {
   throw new Error("The e2e suite needs Python 3.11 or later (set TG_PYTHON)");
 }
 
-// The tg the app reads with: the plugin's own tg.py once it answers `version` with contract 1, else the shim of tests/ (see conftest.real_tg).
+// The tg the app reads with: the plugin's own tg.py, or the one TASKGRAPH_TEST_TG names (another checkout's, for example).
 export function readTg(): string {
-  if (process.env.TASKGRAPH_TEST_TG) return process.env.TASKGRAPH_TEST_TG; // another checkout's tg.py, to run the suite against its contract
-  const probe = spawnSync(python(), [PLUGIN_TG, "--json", "--project=probe", "version"], { encoding: "utf8", env: { ...process.env, TASKGRAPH_DB: "/nonexistent/none.db", TASKGRAPH_CONFIG: "" } });
-  try {
-    if (probe.status === 0 && JSON.parse(probe.stdout).contract === 1) return PLUGIN_TG;
-  } catch {
-    // an older tg.py: the shim stands in
-  }
-  return SHIM;
+  return process.env.TASKGRAPH_TEST_TG || PLUGIN_TG;
 }
 
 export interface SeedOptions {
@@ -120,7 +112,7 @@ export async function startApp(options: SeedOptions = {}): Promise<App> {
     ids = seedInto(py, dir, flags);
   }
   const home = join(dir, "home");
-  const proc = spawn(py, [ENTRY, "--port", "0", "--rescan", "0", "--version-ttl", "0"], {
+  const proc = spawn(py, [ENTRY, "--port", "0", "--rescan", "0", "--version-ttl", "0", "--projects-ttl", "0"], {
     env: { ...cleanEnv(), HOME: home, TASKGRAPH_PROVIDERS: join(home, ".taskgraph", "providers"), TASKGRAPH_PROVIDER_TIMEOUT: "5", TASKGRAPH_TG: options.tg ?? readTg() },
     stdio: ["ignore", "pipe", "inherit"],
   });

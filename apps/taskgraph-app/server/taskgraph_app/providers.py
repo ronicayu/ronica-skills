@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import which
@@ -51,21 +52,74 @@ def argv_of(value):
 
 
 def owned_file(path) -> str | None:
-    """None when the file is one that the owner controls: absolute, a regular file, owned by this user, writable by no group or others.
-    Otherwise the reason, for one warning in the log (spec 7)."""
+    """None when the file is one that the owner controls: absolute, a regular file (not a symlink), owned by this user, in a folder and
+    with a mode that group and others cannot write. Otherwise the reason, for one warning in the log (spec 7)."""
     if not os.path.isabs(path):
         return "not an absolute path"
     try:
-        info = os.stat(path)
+        info = os.lstat(path)
     except OSError:
         return "missing"
+    if stat.S_ISLNK(info.st_mode):
+        return "a symlink"
     if not stat.S_ISREG(info.st_mode):
         return "not a regular file"
     if info.st_uid != os.getuid():
         return "not owned by the user of the app"
     if info.st_mode & 0o022:
         return "writable by group or others"
+    try:
+        if os.stat(os.path.dirname(path)).st_mode & 0o022:
+            return "in a folder that group or others can write"
+    except OSError:
+        return "missing"
     return None
+
+
+def trusted_executable(path) -> str | None:
+    """None when `path` (an interpreter, often a Homebrew symlink) resolves to a regular file that this user or root owns and that group
+    and others cannot write. Its folder is not looked at: Homebrew's are group-writable."""
+    if not os.path.isabs(path):
+        return "not an absolute path"
+    try:
+        info = os.stat(os.path.realpath(path))
+    except OSError:
+        return "missing"
+    if not stat.S_ISREG(info.st_mode) or not os.access(path, os.X_OK):
+        return "not an executable file"
+    if info.st_uid not in (os.getuid(), 0):
+        return "not owned by the user of the app or root"
+    if info.st_mode & 0o022:
+        return "writable by group or others"
+    return None
+
+
+_warned_toml: set = set()
+
+
+def read_serve_toml(path: Path) -> dict:
+    """serve.toml, or {} when it is missing, does not parse, or is not the owner's own file: it names executables (`[app] tg`, sources) and
+    the logins that may answer, so a file that others could have written counts for nothing."""
+    try:
+        reason = owned_file(str(path))
+    except OSError:
+        reason = "missing"
+    if reason == "missing":
+        return {}
+    if reason:
+        if (str(path), reason) not in _warned_toml:
+            _warned_toml.add((str(path), reason))
+            warn(f"{path.name}: {reason}; its [app], [[sources]], [serve] and [deciders] are ignored")
+        return {}
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        return {}
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        if (str(path), str(e)) not in _warned_toml:
+            _warned_toml.add((str(path), str(e)))
+            warn(f"{path.name} cannot be read: {str(e).splitlines()[0] if str(e) else 'unreadable'}")
+        return {}
 
 
 def load_registrations(folder: Path | None = None, warned: set | None = None) -> dict[str, Registration]:

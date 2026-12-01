@@ -1,4 +1,4 @@
-"""The API of the app, from the HTTP side, against a tg that speaks the contract (tests/tg_shim.py, or the plugin's own tg.py once it does)."""
+"""The API of the app, from the HTTP side, against the plugin's own tg.py."""
 import http.client
 import json
 import os
@@ -127,7 +127,7 @@ class Server:
 
 
 def start(env, *flags):
-    proc = subprocess.Popen([sys.executable, str(ENTRY), "--port", "0", "--rescan", "0", "--version-ttl", "0", *flags], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    proc = subprocess.Popen([sys.executable, str(ENTRY), "--port", "0", "--rescan", "0", "--version-ttl", "0", "--projects-ttl", "0", *flags], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     url = proc.stdout.readline().strip()
     return proc, int(re.search(r":(\d+)/", url)[1])
 
@@ -885,7 +885,7 @@ def test_an_unknown_project_is_a_404_on_every_route_and_starts_no_process(fake_s
     assert server.get("/api/decisions?project=--evil")[0] == 404
     assert [c for c in fake.calls() if c["project"] in ("nope", "--evil")] == []
     # with the token trusted as it is in service (4 s), the 404s start nothing at all
-    proc, port = start(app_env(world.home, world.providers, TASKGRAPH_TG=str(FAKE_TG), FAKE_TG_STATE=str(fake.folder), TASKGRAPH_APP_TEST_ENV="FAKE_TG_STATE"), "--version-ttl", "60")
+    proc, port = start(app_env(world.home, world.providers, TASKGRAPH_TG=str(FAKE_TG), FAKE_TG_STATE=str(fake.folder), TASKGRAPH_APP_TEST_ENV="FAKE_TG_STATE"), "--version-ttl", "60", "--projects-ttl", "60")
     try:
         quiet = Server(world, proc, port)
         quiet.get("/api/decisions?project=demo")
@@ -899,7 +899,7 @@ def test_an_unknown_project_is_a_404_on_every_route_and_starts_no_process(fake_s
 
 def test_a_tg_that_is_too_old_gives_503_with_a_sentence_and_no_path(fake_server):
     server, world, fake = fake_server
-    fake.update(exit={"version": 2}, stderr="usage: tg: error: argument command: invalid choice: 'version'")
+    fake.update(exit={"version": 2, "projects": 2}, stderr="usage: tg: error: argument command: invalid choice: 'version'")
     for path in ("/api/decisions?project=demo", "/api/live?project=demo", "/version?project=demo", "/data.json?project=demo", "/graph?project=demo", "/api/projects"):
         status, _, body = server.get(path)
         assert status == 503 and body["error"] == "tg_too_old", path
@@ -913,10 +913,10 @@ def test_a_project_that_its_config_does_not_list_is_a_502_with_the_switcher_data
     world.register("gh")
     path = world.providers / "gh.json"
     path.write_text(json.dumps({**json.loads(path.read_text()), "taskgraph_config": str(config)}))
-    fake.update(by_project={"gh": {"exit": {"version": 3, "projects": 3}, "stderr": "error: project gh is not in .taskgraph.toml"}})
+    fake.update(by_project={"gh": {"exit": {"version": 3, "projects": 3}, "stderr": f"error: project gh is not in {config}"}})
     status, _, body = server.get("/api/decisions?project=gh")
-    assert status == 502 and body["error"] == "project_error" and body["message"] == "error: project gh is not in .taskgraph.toml"
-    assert {p["name"]: p["error"] for p in body["projects"]}["gh"] == "error: project gh is not in .taskgraph.toml"
+    assert status == 502 and body["error"] == "project_error" and body["message"] == "not in its .taskgraph.toml"
+    assert {p["name"]: p["error"] for p in body["projects"]}["gh"] == "not in its .taskgraph.toml"
     assert server.get("/api/live?project=gh")[0] == 502
     assert fake.calls("decisions") == []
 
@@ -955,7 +955,7 @@ def test_the_store_hint_reaches_the_page_and_a_failed_refresh_says_why(fake_serv
     assert data["store"] == stale and data["projects"] == [{"name": "demo", "backend": "sqlite", "error": None}]
     fake.update(exit={"version": 1}, stderr="gh: no login\nsecond")
     data = server.get("/api/decisions?project=demo")[2]
-    assert data["store"]["stale"] is True and data["store"]["error"] == "gh: no login"
+    assert data["store"]["stale"] is True and data["store"]["error"] == "tg failed (see the log of the app)"
 
 
 def test_live_lists_the_in_progress_tasks_of_the_project_from_graph_data(fake_server):
@@ -984,7 +984,7 @@ def test_data_json_and_version_and_graph_come_from_tg_by_token(fake_server):
     status, head, page = server.get("/graph?project=demo")
     assert status == 200 and "the live page" in page and "default-src 'none'" in head["content-security-policy"]
     server.get("/graph?project=demo")
-    assert fake.calls("graph")[0]["argv"] == ["--json", "--project=demo", "graph", "--live", "--out", "-", "--all-projects"] and len(fake.calls("graph")) == 1
+    assert fake.calls("graph")[0]["argv"] == ["--json", "--project=demo", "graph", "--stale-ok", "--live", "--out", "-", "--all-projects"] and len(fake.calls("graph")) == 1
 
 
 def test_an_answer_drops_the_cached_replies_so_the_card_shows_the_new_row(fake_server):
@@ -1040,3 +1040,111 @@ def test_the_handler_and_provider_get_the_environment_of_their_project(tmp_path)
     tg_envs = {c["project"]: c["env"] for c in fake.calls("version")}
     assert "GH_TOKEN" not in tg_envs["demo"] and tg_envs["gh"]["GH_TOKEN"] == "ghp_secret" and tg_envs["gh"]["TASKGRAPH_CONFIG"] == str(config)
     assert all("TASKGRAPH_TODAY" not in c["env"] and "SECRET" not in c["env"] for c in fake.calls())
+
+
+def test_the_real_exit_3_and_exit_1_lines_of_tg_never_reach_the_page(tmp_path):
+    """The real tg names the config file in its errors; the app logs the line and shows a sentence."""
+    world = World(tmp_path)
+    world.db.write_text("")
+    config = world.work / ".taskgraph.toml"
+    config.write_text(GITHUB)
+    world.register("gh")
+    path = world.providers / "gh.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "taskgraph_config": str(config)}))
+    proc, port = start(app_env(world.home, world.providers), "--rescan", "1000")  # the files are read once: the changes below are tg's to find
+    try:
+        server = Server(world, proc, port)
+        assert [p["name"] for p in server.get("/api/projects")[2]] == ["gh"]
+        config.write_text('version = 1\n[projects."other"]\nbackend = "github"\nrepo = "o/r"\n')  # tg now exits 3: gh is not in its config
+        status, _, text = server.request("GET", "/api/decisions?project=gh")
+        assert status == 502 and json.loads(text)["message"] == "not in its .taskgraph.toml"
+        listed = server.request("GET", "/api/projects")[2]
+        assert {p["name"]: p["error"] for p in json.loads(listed)}["gh"] == "not in its .taskgraph.toml"
+        config.unlink()  # tg now exits 1: TASKGRAPH_CONFIG is not a file
+        status, _, text2 = server.request("GET", "/api/decisions?project=gh")
+        assert status == 502 and json.loads(text2)["message"] == "tg failed (see the log of the app)"
+        for body in (text, listed, text2):
+            assert str(tmp_path) not in body and "/private" not in body and "Traceback" not in body
+    finally:
+        err = stop(proc)
+    assert f"project gh is not in {config}" in err and f"{config} is not a file" in err  # the log has the real lines
+
+
+def test_polling_starts_no_process_for_the_config_projects_and_one_per_token_for_the_rest(tmp_path):
+    world = World(tmp_path)
+    fake = FakeTg(tmp_path / "fake-tg")
+    world.db.write_text("")
+    config = world.work / ".taskgraph.toml"
+    config.write_text(GITHUB)
+    world.register("gh")
+    path = world.providers / "gh.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "taskgraph_config": str(config)}))
+    fake.set(commands={"projects": [{"project": "demo", "backend": "sqlite"}], "decisions": decisions_reply(item(1))})
+    proc, port = start(app_env(world.home, world.providers, TASKGRAPH_TG=str(FAKE_TG), FAKE_TG_STATE=str(fake.folder), TASKGRAPH_APP_TEST_ENV="FAKE_TG_STATE"),
+                       "--version-ttl", "60", "--projects-ttl", "60")
+    try:
+        server = Server(world, proc, port)
+        for _ in range(6):
+            assert [p["name"] for p in server.get("/api/projects")[2]] == ["demo", "gh"]
+            assert server.get("/api/decisions?project=demo")[0] == 200
+            assert server.get("/api/decisions?project=nope")[0] == 404
+        assert len(fake.calls("projects")) == 1 and len(fake.calls("version")) == 1 and len(fake.calls("decisions")) == 1
+        assert [c for c in fake.calls() if c["project"] == "gh"] == []
+        assert server.get("/api/decisions?project=gh")[0] == 200
+        for _ in range(5):
+            server.get("/api/decisions?project=gh")
+        assert len([c for c in fake.calls() if c["project"] == "gh"]) == 2  # one version and one decisions call, for six polls
+    finally:
+        stop(proc)
+
+
+def test_a_serve_toml_that_others_can_write_is_ignored_and_the_log_says_so(world):
+    world.gate()
+    world.tg("add", "Seed")
+    os.chmod(world.home / ".taskgraph" / "serve.toml", 0o666)
+    proc, port = start(app_env(world.home, world.providers))
+    try:
+        server = Server(world, proc, port)
+        assert server.get("/api/projects")[2] == []  # [app] default_db is ignored, and the default store is the empty one under HOME
+        world.register()
+        assert server.post(1, {"choice": "A"})[1]["code"] == "origin"  # [serve] origin is ignored too: nobody may answer
+    finally:
+        err = stop(proc)
+    assert err.count("serve.toml: writable by group or others") == 1
+
+
+@pytest.mark.skipif(not (PLUGIN_TG.parent / "tgserve" / "api.py").is_file(), reason="the plugin no longer has its own tg serve (taskgraph 1.27.0)")
+def test_the_cards_and_the_live_list_equal_what_tg_serve_of_the_plugin_gives_for_the_same_store(server, world):
+    """The app reads through tg --json; the in-plugin server reads the store itself. For one seed they must show the same."""
+    task = world.tg("add", "Fix subtitles")["id"]
+    world.tg("start", str(task))
+    world.register()
+    world.gate()
+    now = stamp(timedelta(minutes=-5))
+    first = world.decision("open one", recommended="A", default="B", long_term="A, because", due_at="2099-01-01T08:40:00+08:00", blocks=2, chain=1,
+                           asked_by={"session": "manager", "task": task, "ask": 91}, context="Worker asked.", evidence=[{"label": "x.ts:88", "ref": "src/x.ts"}])
+    world.decision("dated by day", decide_by="2099-01-01")
+    answered = world.decision("answered")
+    world.row(answered, "DECIDED", f"Choice: B\nLabel: 先发布\nNote: 下周三前\nVia: page\nAt: {now}", summary="B: 先发布")
+    world.tg("done", str(answered))
+    custom = world.decision("custom", blocks=2)
+    world.row(custom, "DECIDED", f"Choice: custom\nVia: page\nAt: {now}\nCustom:\n    first\n    Answer: not a field")
+    world.tg("edit", str(custom), "--meta", "needs_replan=true")
+    world.tg("start", str(custom))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TASKGRAPH_", "CLAUDE_"))}
+    env.update(HOME=str(world.home), TASKGRAPH_PROVIDERS=str(world.providers), TASKGRAPH_PROVIDER_TIMEOUT="5")
+    old = subprocess.Popen([sys.executable, str(PLUGIN_TG), "--db", str(world.db), "--project", "demo", "serve", "--no-open", "--port", "0"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        port = int(re.search(r":(\d+)/", old.stdout.readline())[1])
+        reference = Server(world, old, port)
+        for path, drop in (("/api/decisions?project=demo", ("at", "store", "projects")), ("/api/live?project=demo", ("at", "store"))):
+            ours, theirs = server.get(path, headers=IDENTITY)[2], reference.get(path, headers=IDENTITY)[2]
+            for key in drop:
+                ours.pop(key, None)
+                theirs.pop(key, None)
+            assert ours == theirs, path
+        assert first in [c["id"] for c in server.get("/api/decisions?project=demo")[2]["open"]]
+    finally:
+        old.terminate()
+        old.communicate(timeout=5)

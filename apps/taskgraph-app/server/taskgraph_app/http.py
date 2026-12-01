@@ -53,6 +53,8 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
             code = "tg_too_old" if e.kind in ("old", "contract", "missing") else "project_error" if e.kind == "project" else "store_unavailable"
             body = problem(UNREADABLE[e.kind], code, e.message)
             if e.kind == "project":  # the switcher stays usable
+                if self.reading:
+                    sources.note(self.reading, e.message)
                 try:
                     body["projects"] = api.projects()
                 except TgError:
@@ -93,6 +95,13 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
                 self.asset(path[len("/assets/"):])
             elif path == "/api/projects":
                 self.guarded(lambda: self.send_json(api.projects()))
+            elif path == "/version" and not query.get("project"):  # the probe of `tg serve` and of a second app: who answers here
+                try:
+                    project = sources.get(sources.default_project() or "")
+                    token = client.version(sources.store(project), project.name).token if project else None
+                except TgError:
+                    token = None
+                self.send_json({"app": APP_NAME, "version": token})
             elif path in ("/graph", "/version", "/data.json", "/api/decisions", "/api/live"):
                 task = (query.get("task") or [""])[0]
                 if path == "/api/live" and task and not re.fullmatch(r"[0-9]+", task):  # str.isdigit() accepts "²" and int() then fails
@@ -101,14 +110,18 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
             else:
                 self.send_error(404)
 
+        reading = None
+
         def route(self, path, query, task):
             project = self.project_of(query)
             if project is None:
                 return
+            self.reading = project.name if project.config else None
             if project.error:  # the switcher stays usable: the body lists the projects
                 return self.send_json(dict(problem(502, "project_error", project.error), projects=api.projects()), 502)
             if path == "/api/decisions":
                 self.send_json(api.decisions(project, self.headers))
+                sources.note(project.name, None)
             elif path == "/api/live":
                 self.send_json(api.live(project, task))
             elif path == "/version":

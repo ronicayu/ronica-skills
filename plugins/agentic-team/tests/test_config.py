@@ -672,6 +672,26 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("config.py: warning: taskgraph: the Taskgraph app cannot read this project", err)
         self.assertIn("config.py: note: the Taskgraph app is not installed", err)
 
+    def test_a_tg_that_fails_for_another_reason_is_not_called_too_old_and_the_probe_uses_a_scratch_store(self):
+        self.write(MINIMAL)
+        home = os.path.join(self.root, "home")
+        os.makedirs(os.path.join(home, ".taskgraph", "app", "current"))
+        seen = os.path.join(self.root, "seen.json")
+        failing = self.fake_tg("tg-fail.py", "import json, os, sys\n"
+                               f"json.dump({{'db': os.environ.get('TASKGRAPH_DB'), 'config': os.environ.get('TASKGRAPH_CONFIG'), 'cwd': os.getcwd()}}, open({seen!r}, 'w'))\n"
+                               "print('error: gh: no login', file=sys.stderr)\nsys.exit(1)\n")
+        with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": failing, "HOME": home}):
+            warnings, notes = APP_NOTES(config.load(self.root))
+        self.assertEqual(notes, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("failed, so the Taskgraph app may not read this project: error: gh: no login", warnings[0])
+        self.assertNotIn("update taskgraph", warnings[0])
+        with open(seen) as fh:
+            probe = json.load(fh)
+        self.assertEqual(probe["config"], "")
+        self.assertNotIn(home, probe["db"] + probe["cwd"])
+        self.assertFalse(os.path.exists(os.path.join(home, ".taskgraph", "tasks.db")))
+
     def test_the_app_checks_stay_quiet_with_contract_1_and_an_installed_app(self):
         self.write(MINIMAL)
         home = os.path.join(self.root, "home")

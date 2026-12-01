@@ -14,4 +14,6 @@ Upgrading from 1.25.0: nothing to do. This release adds the JSON contract that t
 - **Exit code 3.** When `TASKGRAPH_CONFIG` names a file and `--project` is not one of its projects, `tg` exits 3 and opens no store. Before, it silently used the default SQLite database for that project, so a read or write for a stale GitHub registration went to the wrong store.
 - **New flag `--stale-ok`** for read commands. A failed GitHub refresh (network, `gh` login, rate limit, lock wait) serves the cache and sets `store.stale` and `store.error`. An empty cache with a failed first pull still exits 1.
 - **`graph --live --out -`.** `--out -` writes the page to stdout and implies `--no-open`. `--live` sets `live: true` and adds `token` and `version`, so the page polls `./version` and `./data.json`; the polls carry `?project=` when the page URL has one.
+- **`tg serve` finds the app.** When its port answers `/version` with `"app": "taskgraph-app"`, `tg serve` prints `already served by the Taskgraph app at <url>` and exits 0 instead of failing with `port in use`.
+- **A database folder that cannot be made** (`TASKGRAPH_DB` or `--db` under a file, or a folder without rights) is now `error: cannot create the folder of the database ...` and exit 1, not a traceback.
 - Docs: [the JSON contract](skills/taskgraph/references/cli.md#the-json-contract).

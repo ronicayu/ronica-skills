@@ -21,7 +21,7 @@ class World:
         self.environ = {"PATH": os.environ["PATH"], "HOME": str(self.home), "FAKE_TG_STATE": str(fake.folder), "TASKGRAPH_APP_TEST_ENV": "FAKE_TG_STATE",
                         "TASKGRAPH_PROVIDERS": str(self.providers), **(environ or {})}
         self.sources = Sources(home=self.home, rescan=0, environ=self.environ)
-        self.client = TgClient(lambda: str(FAKE_TG), sys.executable, version_ttl=0, log=lambda text: None)
+        self.client = TgClient(lambda: str(FAKE_TG), sys.executable, version_ttl=0, projects_ttl=0, log=lambda text: None)
         self.sources.bind(self.client)
         (self.folder / "tasks.db").write_text("")  # the default store exists
         fake.set(commands={"projects": [{"project": "vmt", "backend": "sqlite"}, {"project": "web-docs", "backend": "sqlite"}]})
@@ -164,11 +164,17 @@ def test_a_config_that_does_not_list_the_project_of_its_registration_is_an_error
     assert world.names()["honest-router"] == ("github", "not in .taskgraph.toml") and world.names()["other"] == ("github", None)
 
 
-def test_exit_3_of_tg_marks_the_project_with_its_error_and_nothing_is_read(world):
+def test_listing_config_projects_starts_no_process_and_a_failed_read_marks_the_project(world):
     config = world.toml(GITHUB.format("honest-router", "hr"))
     world.register("honest-router", config)
-    world.fake.update(by_project={"honest-router": {"exit": {"version": 3}, "stderr": "error: project honest-router is not in .taskgraph.toml"}})
-    assert world.names()["honest-router"] == ("github", "error: project honest-router is not in .taskgraph.toml")
+    for _ in range(3):
+        assert world.names()["honest-router"] == ("github", None)
+        assert world.sources.get("honest-router") is not None and world.sources.get("nope") is None
+    assert {c["project"] for c in world.fake.calls()} == {"taskgraph"}  # only the default store is listed; no tg call for the config project
+    world.sources.note("honest-router", "not in its .taskgraph.toml")
+    assert world.names()["honest-router"] == ("github", "not in its .taskgraph.toml")
+    world.sources.note("honest-router", None)
+    assert world.names()["honest-router"] == ("github", None)
 
 
 def test_an_unreadable_serve_toml_source_is_only_a_warning(world, capsys):
@@ -189,10 +195,10 @@ def test_the_files_are_read_again_only_after_the_rescan_time(world):
 
 
 def test_settings_come_from_the_app_table(world):
-    world.serve('[app]\ntg = "~/bin/tg.py"\npython = "/usr/bin/python3.11"\ndefault_db = "~/store/tasks.db"\n')
+    world.serve(f'[app]\ntg = "~/bin/tg.py"\npython = "{sys.executable}"\ndefault_db = "~/store/tasks.db"\n')
     settings = world.sources.settings()
     assert settings.tg == str(world.home / "bin" / "tg.py") or settings.tg.endswith("/bin/tg.py")
-    assert settings.python == "/usr/bin/python3.11" and settings.default_db.endswith("/store/tasks.db")
+    assert settings.python == sys.executable and settings.default_db.endswith("/store/tasks.db")
 
 
 def test_a_default_store_that_does_not_exist_is_not_listed_and_not_created(world):
@@ -213,7 +219,8 @@ def test_tg_gets_that_environment_when_it_runs(world):
     config = world.toml(GITHUB.format("honest-router", "hr"))
     world.register("honest-router", config)
     world.sources.projects()
-    seen = {c["project"]: c["env"] for c in world.fake.calls("projects")}
+    world.client.version(world.sources.store(world.sources.get("honest-router")), "honest-router")
+    seen = {c["project"]: c["env"] for c in world.fake.calls()}
     assert seen["honest-router"]["TASKGRAPH_CONFIG"] == config and "TASKGRAPH_DB" not in seen["honest-router"]
     assert seen["taskgraph"]["TASKGRAPH_CONFIG"] == "" and "FAKE_TG_STATE" in seen["taskgraph"]
 
@@ -223,3 +230,50 @@ def test_a_too_old_tg_raises_for_the_whole_list(world):
     with pytest.raises(TgError) as caught:
         world.sources.projects()
     assert caught.value.kind == "old"
+
+
+def test_the_test_setting_refuses_what_is_already_set_and_the_names_that_steer_tg():
+    environ = {"PATH": "/p", "HOME": "/h", "TASKGRAPH_DB": "/d", "TASKGRAPH_CONFIG": "/c", "TASKGRAPH_TODAY": "2020-01-01", "TASKGRAPH_PROVIDERS": "/x",
+               "TASKGRAPH_APP_TEST_ENV": "PATH,HOME,TASKGRAPH_DB,TASKGRAPH_CONFIG,TASKGRAPH_TODAY,TASKGRAPH_PROVIDERS,TASKGRAPH_APP_TEST_ENV,FAKE_OK"}
+    assert build_env(None, "/db", environ) == {"PATH": "/p", "HOME": "/h", "TASKGRAPH_DB": "/db", "TASKGRAPH_CONFIG": ""}
+    assert build_env("/c.toml", "/db", {**environ, "FAKE_OK": "1"})["FAKE_OK"] == "1"
+    assert build_env("/c.toml", "/db", {**environ, "FAKE_OK": "1"})["TASKGRAPH_CONFIG"] == "/c.toml"
+
+
+def test_a_config_that_is_a_symlink_or_sits_in_a_folder_others_can_write_is_not_accepted(world):
+    real = world.toml(GITHUB.format("honest-router", "hr"), "real/.taskgraph.toml")
+    link = world.tmp / "link.toml"
+    link.symlink_to(real)
+    world.register("one", str(link))
+    shared = world.toml(GITHUB.format("two", "t"), "shared/.taskgraph.toml")
+    os.chmod(os.path.dirname(shared), 0o777)
+    world.register("two", shared)
+    names = world.names()
+    assert names["one"][1] == "config a symlink: link.toml" and names["two"][1] == "config in a folder that group or others can write: .taskgraph.toml"
+    assert owned_file(real) is None
+
+
+def test_serve_toml_that_others_can_write_is_ignored_with_one_warning(world, capsys):
+    world.serve('[app]\ntg = "/x/tg.py"\n[[sources]]\nconfig = "/nowhere/.taskgraph.toml"\n[deciders]\noperator = ["a@b"]\n')
+    os.chmod(world.folder / "serve.toml", 0o666)
+    for _ in range(3):
+        assert world.sources.settings().tg is None
+    err = capsys.readouterr().err
+    assert err.count("serve.toml: writable by group or others") == 1
+    os.chmod(world.folder / "serve.toml", 0o600)
+    world.sources.signature = None
+    assert world.sources.settings().tg == "/x/tg.py"
+
+
+def test_a_python_that_others_can_write_or_that_is_missing_is_not_used(world, tmp_path):
+    exe = tmp_path / "py"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    world.serve(f'[app]\npython = "{exe}"\n')
+    assert world.sources.settings().python == str(exe)
+    exe.chmod(0o777)
+    world.sources.signature = None
+    assert world.sources.settings().python is None
+    world.serve('[app]\npython = "relative/python"\n')
+    world.sources.signature = None
+    assert world.sources.settings().python is None

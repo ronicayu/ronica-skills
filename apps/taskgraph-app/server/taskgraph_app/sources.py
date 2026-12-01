@@ -14,11 +14,12 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from taskgraph_app.providers import Registration, load_registrations, owned_file, providers_dir
+from taskgraph_app.providers import Registration, load_registrations, owned_file, providers_dir, read_serve_toml, trusted_executable
 from taskgraph_app.tgclient import Store, TgClient, TgError
 
 TEST_ENV = "TASKGRAPH_APP_TEST_ENV"  # names of variables of the app's own environment that tg gets as well; the test harness only
 NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+FORBIDDEN_TEST_ENV = re.compile(r"TASKGRAPH_(DB|CONFIG|TODAY|PROVIDERS|APP_TEST_ENV)")
 LIST_PROJECT = "taskgraph"  # `tg projects` of the default store needs a --project, and lists every project whatever it is
 GITHUB_PREFIXES = ("GH_", "GITHUB_")
 SERVE_TOML = "serve.toml"
@@ -60,8 +61,9 @@ def build_env(config: str | None, default_db: str, environ=os.environ) -> dict:
         env["TASKGRAPH_CONFIG"] = config
         env.update({k: v for k, v in environ.items() if k.startswith(GITHUB_PREFIXES)})
     for name in (environ.get(TEST_ENV) or "").split(","):
-        if NAME_RE.fullmatch(name.strip()) and name.strip() in environ:
-            env[name.strip()] = environ[name.strip()]
+        name = name.strip()
+        if NAME_RE.fullmatch(name) and name in environ and name not in env and not FORBIDDEN_TEST_ENV.fullmatch(name):
+            env[name] = environ[name]
     return env
 
 
@@ -69,8 +71,12 @@ def config_projects(path: str) -> dict[str, str]:
     """{project: backend} of the [projects."NAME"] tables. Raises ValueError for a file that does not parse."""
     try:
         data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
-        raise ValueError(str(e).splitlines()[0] if str(e) else "unreadable")
+    except OSError:
+        raise ValueError("unreadable")
+    except UnicodeDecodeError:
+        raise ValueError("not UTF-8")
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError(str(e).splitlines()[0] if str(e) else "not TOML")
     tables = data.get("projects")
     if not isinstance(tables, dict):
         return {}
@@ -86,6 +92,7 @@ class Sources:
         self.checked = None
         self.signature = None
         self.static: dict[str, Project] = {}
+        self.failed: dict[str, str] = {}
         self.registered: dict[str, Registration] = {}
         self.cached_settings = Settings()
 
@@ -104,17 +111,21 @@ class Sources:
     # ------------------------------------------------------------ files
 
     def serve_toml(self) -> dict:
-        try:
-            return tomllib.loads((self.folder / SERVE_TOML).read_text(encoding="utf-8"))
-        except OSError:
-            return {}
-        except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
-            self.warn_once(("toml", str(e)), f"{SERVE_TOML} cannot be read: {str(e).splitlines()[0]}")
-            return {}
+        return read_serve_toml(self.folder / SERVE_TOML)
 
     def settings(self) -> Settings:
         self.scan()
         return self.cached_settings
+
+    def trusted_python(self, given) -> str | None:
+        if not isinstance(given, str) or not given:
+            return None
+        path = str(Path(given).expanduser())
+        reason = trusted_executable(path)
+        if reason:
+            self.warn_once(("python", path, reason), f"[app] python {path} is not used: {reason}")
+            return None
+        return path
 
     def watched(self) -> list[Path]:
         folder = providers_dir(self.environ)
@@ -156,7 +167,7 @@ class Sources:
         default_db: str = app["default_db"] if isinstance(app.get("default_db"), str) and app["default_db"] else str(self.folder / "tasks.db")
         self.cached_settings = Settings(
             tg=str(Path(app["tg"]).expanduser()) if isinstance(app.get("tg"), str) and app["tg"] else None,
-            python=str(Path(app["python"]).expanduser()) if isinstance(app.get("python"), str) and app["python"] else None,
+            python=self.trusted_python(app.get("python")),
             default_db=str(Path(default_db).expanduser()),
         )
         registrations = load_registrations(providers_dir(self.environ), self.warned)
@@ -240,18 +251,17 @@ class Sources:
                 self.warn_once(("shadow", name), f"project {name} has tasks in the default store and is in {found[name].config}; the config wins")
             else:
                 found.setdefault(name, Project(name, "sqlite"))
-        out = []
-        for project in sorted(found.values(), key=lambda p: p.name):
-            if project.config and not project.error:
-                try:
-                    self.client.projects(self.store(project), project.name)
-                except TgError as e:
-                    if e.kind == "project":
-                        project = Project(project.name, project.backend, e.message, project.config)
-                    elif e.kind in ("old", "contract", "missing"):
-                        raise
-            out.append(project)
-        return out
+        with self.lock:
+            failed = dict(self.failed)
+        return [Project(p.name, p.backend, p.error or failed.get(p.name), p.config) if p.config else p for p in sorted(found.values(), key=lambda p: p.name)]
+
+    def note(self, name: str, error: str | None) -> None:
+        """A read of a config project failed with exit 3 (error), or worked (None): the switcher shows what the last read said. No tg call is made for it."""
+        with self.lock:
+            if error:
+                self.failed[name] = error
+            else:
+                self.failed.pop(name, None)
 
     def get(self, name: str) -> Project | None:
         """One project by name, without a tg call for a project of a config (a failed read says what is wrong)."""

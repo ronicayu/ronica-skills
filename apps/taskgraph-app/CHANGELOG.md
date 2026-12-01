@@ -11,4 +11,5 @@ The Plan, Live and Decisions app, moved out of the taskgraph plugin into this fo
 - **Which `tg`**: `[app] tg` in `serve.toml`, `$TASKGRAPH_TG`, the plugin registry, the marketplace clone. A `tg` without contract 1 shows "Taskgraph is too old" with the command that updates it.
 - **Install**: `install/install.sh` copies the app to `~/.taskgraph/app/versions/<version>-<commit>` and points `current` at it; `--check` and `--rollback`. `install/local.taskgraph-app.plist.in` is the launchd job `local.taskgraph-app` (port 7777, `PATH` with `/opt/homebrew/bin` so a GitHub project finds `gh`).
 - **Security** is the session view spec's section 8: loopback only, the Host check, the CSP, the CSRF token, the page-gate proof, one set of identity headers, the identity map, no paths in errors. New: `tg` gets an allowlisted environment, config files must be owned by the user and not writable by others, and a project that no source lists never starts a process.
+- **A port that is taken** says who holds it: the old `tg serve` (with the `launchctl bootout` line), another copy of the app, or something else.
 - Docs: [README](README.md), [docs/api.md](docs/api.md).

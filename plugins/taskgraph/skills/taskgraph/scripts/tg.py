@@ -2193,6 +2193,11 @@ def cmd_serve(store, conn, args):
     except OSError:
         other = probe(base)
         url = base if args.all_projects else f"{base}?project={quote(args.project, safe='')}"
+        if other.get("app") == "taskgraph-app":  # the Taskgraph app holds the port: that is where Live and Decisions are
+            if not args.no_open:
+                webbrowser.open(url)
+            emit(args, {"url": url, "already_running": True, "app": "taskgraph-app"}, f"already served by the Taskgraph app at {url}")
+            return
         if other.get("app") != "taskgraph":
             raise Fail(f"port {args.port} in use")
         if other.get("db") != store.path():

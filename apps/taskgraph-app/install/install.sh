@@ -6,7 +6,10 @@
 #                          switch `current`, write the launchd plist when it is missing or differs, run the check, and print
 #                          the launchctl lines to run. It never runs launchctl itself.
 #   install.sh --check     only the check: Python 3.11, the tg contract, the projects it finds, gh under a launchd-like environment
-#   install.sh --rollback  point `current` at the version before it and print the kickstart line
+#   install.sh --rollback  point `current` at the version before it (again and again: one step further back each time) and print the kickstart line
+#
+# An install never replaces a version folder that exists, because it may be the running one: installing the same version and commit again
+# makes <version>-<commit>-2. Restart the app after every install: launchctl kickstart -k gui/$UID/local.taskgraph-app
 #
 # Environment: TASKGRAPH_APP_PYTHON names the interpreter (default: /opt/homebrew/bin/python3.11, then python3 when it is 3.11 or later).
 # Everything is written under $HOME, so HOME=<folder> install.sh tries it out without touching the real one.
@@ -35,16 +38,18 @@ find_python() {
   die "Python 3.11 or later not found. Install it (brew install python@3.11) or set TASKGRAPH_APP_PYTHON."
 }
 
-# The newest version folder that is not the one `current` names.
+# The version folder before the one `current` names, newest first (a folder still being built is not one). Without a current: the newest.
 previous_version() {
-  local current="" dir
+  local current="" dir seen=0
   [[ -L $app/current ]] && current="$(basename "$(readlink "$app/current")")"
   # shellcheck disable=SC2012
   for dir in $(ls -1t "$app/versions" 2>/dev/null); do
-    if [[ $dir != "$current" ]]; then
+    [[ $dir == *.tmp ]] && continue
+    if [[ -z $current ]] || (( seen )); then
       printf '%s\n' "$dir"
       return 0
     fi
+    [[ $dir == "$current" ]] && seen=1
   done
   return 1
 }
@@ -58,7 +63,7 @@ case "${1:-}" in
   "") ;;
   --check) mode="check" ;;
   --rollback) mode="rollback" ;;
-  -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) die "unknown option $1 (try --help)" ;;
 esac
 
@@ -81,20 +86,26 @@ fi
 version="$(tr -d '[:space:]' < "$root/VERSION")"
 commit="$(git -C "$root" rev-parse --short HEAD 2>/dev/null || printf 'nogit')"
 name="$version-$commit"
+# A folder that exists is never replaced, because it may be the live one: the copy gets a fresh name.
+n=1
+while [[ -e $app/versions/$name ]]; do
+  n=$((n + 1))
+  name="$version-$commit-$n"
+done
 target="$app/versions/$name"
 
 umask 077
 mkdir -p "$app/versions"
 chmod 700 "$app" "$app/versions"
-rm -rf "$target.tmp"
-mkdir -p "$target.tmp"
-cp "$root/VERSION" "$target.tmp/VERSION"
-cp -R "$root/server" "$target.tmp/server"
-cp -R "$root/dist" "$target.tmp/dist"
-find "$target.tmp" -name __pycache__ -type d -prune -exec rm -rf {} +
-find "$target.tmp" -type d -exec chmod 700 {} +
-rm -rf "$target"
-mv "$target.tmp" "$target"
+build="$app/incoming.$$"  # outside versions/, so a rollback never sees a half-built copy
+rm -rf "$build"
+mkdir -p "$build"
+cp "$root/VERSION" "$build/VERSION"
+cp -R "$root/server" "$build/server"
+cp -R "$root/dist" "$build/dist"
+find "$build" -name __pycache__ -type d -prune -exec rm -rf {} +
+find "$build" -type d -exec chmod 700 {} +
+mv "$build" "$target"
 touch "$target"
 switch_current "versions/$name"
 printf 'installed %s in %s\n' "$name" "$app/versions"
@@ -111,7 +122,11 @@ done
 
 plist="$agents/$label.plist"
 mkdir -p "$agents"
-wanted="$(sed -e "s#@PYTHON@#$py#g" -e "s#@HOME@#$HOME#g" "$here/$label.plist.in")"
+wanted="$("$py" -c '
+import sys
+from xml.sax.saxutils import escape
+text = open(sys.argv[1], encoding="utf-8").read()
+print(text.replace("@PYTHON@", escape(sys.argv[2])).replace("@HOME@", escape(sys.argv[3])).rstrip("\n"))' "$here/$label.plist.in" "$py" "$HOME")"
 if [[ ! -f $plist ]] || [[ "$(cat "$plist")" != "$wanted" ]]; then
   printf '%s\n' "$wanted" > "$plist"
   printf 'wrote %s\n' "$plist"

@@ -6,7 +6,7 @@ The app (`apps/taskgraph-app/`) serves three views, Plan, Live and Decisions, an
 |---|---|
 | `./` | The app. Views by hash: `#/plan` (leads to `./graph`), `#/live`, `#/decisions`, `#/decisions/57`. `?project=NAME` picks the project; without it, the first project of the list. The top bar lists every project and opens the one you pick. |
 | `./graph?project=P` | The graph page, from `tg graph --live --out -`, with a CSP that allows its inline script and style. Cached by change token. The default store shows all its projects (as before); a GitHub project shows alone |
-| `./data.json?project=P`, `./version?project=P` | What the graph page polls: `tg graph-data`, and `{"app": "taskgraph-app", "version": <token>}` |
+| `./data.json?project=P`, `./version?project=P` | What the graph page polls: `tg graph-data` (with `version` set to its token), and `{"app": "taskgraph-app", "version": <token>}`. `./version` with no project only says who answers: `{"app": "taskgraph-app", "version": <token of the first project, or null>}`; `tg serve` and a second app read it when the port is taken |
 | `./assets/<name>` | The app's hashed script and style, cached for a year |
 | `./api/projects`, `./api/live`, `./api/decisions`, `POST ./api/decisions/<id>/answer` | The API below |
 
@@ -19,14 +19,14 @@ For each project the app runs `[python, tg.py, "--json", "--project=<name>", <co
 | Command | Used for |
 |---|---|
 | `version` | The contract check (`contract` must be `1`) and the change token. Trusted for 4 s per store |
-| `projects` | The project list (`project`, `backend`; the rest is ignored). Cached by token, at most 60 s |
+| `projects` | The project list of the default store (`project`, `backend`; the rest is ignored). Cached 60 s, with no `version` call. Projects of a `.taskgraph.toml` are named by the file and the registration: no `tg` call lists them |
 | `graph-data [--all-projects]` | The graph payload (`nodes`, `edges`, `projects`, `live`, ...). The Live view takes its tasks in progress from `nodes` (`project`, `status` = `in_progress`, `type` = `task` or `issue`). The default store is read with `--all-projects`, once for every project |
 | `decisions --since DATE` | The facts of the decision cards: `id`, `title`, `status`, `created_at`, `done_at`, `meta`, `blocks` (`id`, `title`, `status`), `rows` (`id`, `at`, `status`, `author`, `summary`, `body`) and `decided_seen_at` |
 | `graph --live --out - [--all-projects]` | The graph page |
 
 Replies are cached by the token of `version`: a request for an older token that finds a newer fetch running for more than 1 s gets the older reply with `store.updating: true`. Identical concurrent calls share one process; at most 4 processes run in all and 1 per GitHub project; a call has 10 s (SQLite) or 45 s (GitHub) and its process group is killed on a timeout, keeping the last good reply with `store.stale`. Exit codes: 2 means the Taskgraph is too old (the app answers 503 `tg_too_old`), 3 means the project is not in its config (`project_error`), 1 keeps the last good reply and sets `store.stale` and `store.error`.
 
-**Which `tg`.** First hit wins: `[app] tg` in `~/.taskgraph/serve.toml`, `$TASKGRAPH_TG`, the `taskgraph@ronica-skills` entry of Claude Code's plugin registry (user scope first), the marketplace clone. The app does not fall through when the contract is old: it says so.
+**Which `tg`.** First hit wins: `[app] tg` in `~/.taskgraph/serve.toml`, `$TASKGRAPH_TG`, the `taskgraph@ronica-skills` entry of Claude Code's plugin registry (user scope first), the marketplace clone. A file that the user does not own, that is a symlink, or that group or others can write (or whose folder they can write) is skipped with a log line. The app does not fall through when the contract is old: it says so. `[app] python` must resolve to a file that the user or root owns and that others cannot write.
 
 **Environment per project.** `PATH`, `HOME` and `LANG` from the app; for a project of the default store `TASKGRAPH_DB=<default_db>` and `TASKGRAPH_CONFIG=""`; for a project of a `.taskgraph.toml` `TASKGRAPH_CONFIG=<path>` and the variables that start with `GH_` or `GITHUB_`. The provider and the handler get the same table. Nothing else passes, never `TASKGRAPH_TODAY` or `TASKGRAPH_PROVIDERS`.
 
@@ -47,7 +47,7 @@ config = "/Users/me/projects/honest-router/.taskgraph.toml"
 The files are read again when one changes, at most every 5 s. A `.taskgraph.toml` serves every `[projects."NAME"]` table it holds.
 
 - **Order and duplicates.** Registrations first, in file-name order, then `serve.toml` in file order. The first source that lists a project wins and one warning in the log names both files. A project in a config and in the default store is served from the config, once, with `backend: github`.
-- **Config files.** Accepted only when absolute, a regular file, owned by the user of the app and not writable by group or others (the same for registration files). Otherwise the project of its registration is listed with `error` (`config missing: .taskgraph.toml`, `not in .taskgraph.toml`) and is not read; the app never falls back to the default store for it.
+- **Config files.** Accepted only when absolute, a regular file (not a symlink), owned by the user of the app, not writable by group or others, in a folder that they cannot write either (the same for registration files and for `serve.toml` itself: when it fails, its `[app]`, `[[sources]]`, `[serve]` and `[deciders]` are ignored and the log says so once). Otherwise the project of its registration is listed with `error` (`config missing: .taskgraph.toml`, `not in .taskgraph.toml`) and is not read; the app never falls back to the default store for it.
 - **A registration without `taskgraph_config`** adds its project to the list (read from the default store) and names that project's provider and handler.
 - **Unknown project.** A project that no source lists answers 404 `unknown_project`, and no process is started.
 - **Under launchd.** The environment is minimal, so a GitHub project needs `gh` to find its login: `HOME` (set by launchd) and `/opt/homebrew/bin` in `PATH` (the plist sets it), or `GH_TOKEN` in the plist's `EnvironmentVariables`. Without a login, `tg --stale-ok` serves the cache and the page shows "Out of date: <first line of the error>". `install.sh --check` tries this.
@@ -70,7 +70,7 @@ The files are read again when one changes, at most every 5 s. A `.taskgraph.toml
   The files are read again on every request.
 - Opened without page-gate (`http://127.0.0.1:7777/`), every GET works. Every POST answers 403 `answer through page-gate, or run: run.py decide <id> --choice <key>`, and the cards show "Read-only here".
 - Without a registered handler the decisions are read-only (the app has no answer command of its own).
-- Errors name no path and no system text. The first line of a failure goes to the log (`~/.taskgraph/app/app.log`), and to the page only as `store.error` (a line of `tg`'s own error) or as the `message` of a problem.
+- Errors name no path and no system text. The first line of every `tg` failure goes to the log (`~/.taskgraph/app/app.log`). The page gets one fixed sentence per kind (`not in its .taskgraph.toml`, `tg failed (see the log of the app)`, `tg timed out`, too old). `store.error`, the line that `tg` reports for a failed refresh, has its absolute paths replaced by `<path>`.
 
 ## Provider registration
 
@@ -198,7 +198,7 @@ When the app cannot read Taskgraph, a GET answers with `{"http_status", "error",
 | Status | `error` | Meaning |
 |---|---|---|
 | 503 | `tg_too_old` | No `tg` found, or its `version` has no contract 1. `message`: `taskgraph is older than 1.26.0. Run: claude plugin update taskgraph@ronica-skills` |
-| 502 | `project_error` | `tg` exits 3 (the project is not in its config), or the config cannot be used. The body also has `projects`, so the switcher stays |
+| 502 | `project_error` | `tg` exits 3 (the project is not in its config), or the config cannot be used. The switcher shows the error of the last read. The body also has `projects`, so the switcher stays |
 | 502 | `store_unavailable` | `tg` failed or timed out and the app has no earlier reply |
 | 404 | `unknown_project` | No source lists the project |
 | 400 | `bad_task` | `task` is not a number |

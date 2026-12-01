@@ -542,11 +542,11 @@ class RegistrationTest(Base):
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.providers, "demo.json")).st_mode), 0o600)
         self.assertEqual([n for n in os.listdir(self.providers)], ["demo.json"])
 
-    def test_the_taskgraph_toml_that_tg_finds_is_recorded_so_that_tg_serve_can_open_the_project(self):
+    def test_the_taskgraph_toml_that_tg_finds_is_recorded_so_that_the_app_can_open_the_project(self):
         os.makedirs(os.path.join(self.root, ".agentic-team"))
         toml = os.path.join(self.root, ".taskgraph.toml")
         with open(toml, "w") as fh:
-            fh.write("version = 1\n")
+            fh.write('version = 1\n[projects."demo"]\nbackend = "github"\nrepo = "o/r"\n')
         self.ok("notify-queue")
         data = self.provider()
         self.assertEqual(list(data), ["version", "project", "cwd", "sessions", "decide", "taskgraph_config", "written_by", "written_at"])
@@ -556,11 +556,19 @@ class RegistrationTest(Base):
         os.makedirs(os.path.join(self.root, ".agentic-team"))
         elsewhere = os.path.join(self.dir, "elsewhere.toml")
         with open(elsewhere, "w") as fh:
-            fh.write("version = 1\n")
+            fh.write('version = 1\n[projects."demo"]\nbackend = "github"\nrepo = "o/r"\n')
         self.ok("notify-queue", env=dict(self.env, TASKGRAPH_CONFIG=elsewhere))
         self.assertEqual(self.provider()["taskgraph_config"], elsewhere)
         self.ok("notify-queue", env=dict(self.env, TASKGRAPH_CONFIG=""))
         self.assertNotIn("taskgraph_config", self.provider())
+
+    def test_a_taskgraph_toml_that_does_not_list_the_project_is_not_recorded(self):
+        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        for text in ("version = 1\n", 'version = 1\n[projects."other"]\nbackend = "github"\nrepo = "o/r"\n', "not toml ["):
+            with open(os.path.join(self.root, ".taskgraph.toml"), "w") as fh:
+                fh.write(text)
+            self.ok("notify-queue")
+            self.assertNotIn("taskgraph_config", self.provider(), text)
 
     def test_a_file_gains_and_loses_the_taskgraph_config_when_the_toml_comes_and_goes(self):
         os.makedirs(os.path.join(self.root, ".agentic-team"))
@@ -568,7 +576,7 @@ class RegistrationTest(Base):
         self.assertNotIn("taskgraph_config", self.provider())
         toml = os.path.join(self.root, ".taskgraph.toml")
         with open(toml, "w") as fh:
-            fh.write("version = 1\n")
+            fh.write('version = 1\n[projects."demo"]\nbackend = "github"\nrepo = "o/r"\n')
         self.ok("notify-queue")
         self.assertIn("taskgraph_config", self.provider())
         os.remove(toml)
