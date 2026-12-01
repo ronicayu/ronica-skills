@@ -195,10 +195,14 @@ def test_the_files_are_read_again_only_after_the_rescan_time(world):
 
 
 def test_settings_come_from_the_app_table(world):
-    world.serve(f'[app]\ntg = "~/bin/tg.py"\npython = "{sys.executable}"\ndefault_db = "~/store/tasks.db"\n')
+    python = world.home / "bin" / "python3"  # the test's own file: a CI runner's interpreter may fail the owner check
+    python.parent.mkdir(parents=True, exist_ok=True)
+    python.write_text("#!/bin/sh\n")
+    python.chmod(0o755)
+    world.serve(f'[app]\ntg = "~/bin/tg.py"\npython = "{python}"\ndefault_db = "~/store/tasks.db"\n')
     settings = world.sources.settings()
     assert settings.tg == str(world.home / "bin" / "tg.py") or settings.tg.endswith("/bin/tg.py")
-    assert settings.python == sys.executable and settings.default_db.endswith("/store/tasks.db")
+    assert settings.python == str(python) and settings.default_db.endswith("/store/tasks.db")
 
 
 def test_a_default_store_that_does_not_exist_is_not_listed_and_not_created(world):
