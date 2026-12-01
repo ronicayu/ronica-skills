@@ -750,11 +750,12 @@ def test_a_decision_with_a_free_text_default_and_no_card_fields_is_read_only_as_
     assert server.get("/api/decisions?project=demo", headers=IDENTITY)[2]["read_only"] == "legacy"
 
 
-def test_a_decision_with_no_options_and_no_default_still_takes_a_custom_answer(server, world, ready):
+def test_a_decision_with_no_options_is_read_only_and_answered_in_the_manager_session(server, world, ready):
     free = world.decision("Free text?", options=None)
     card = next(c for c in server.get("/api/decisions?project=demo", headers=IDENTITY)[2]["open"] if c["id"] == free)
-    assert card["read_only"] is None and card["options"] == []
-    assert server.post(free, {"choice": "custom", "custom": "mine"})[0] == 200
+    assert card["read_only"] == "legacy" and card["options"] == []
+    status, reply = server.post(free, {"choice": "custom", "custom": "mine"})[:2]
+    assert status == 403 and reply["code"] == "legacy"
 
 
 @pytest.mark.parametrize("name", ["X-Page-Gate-Login", "X-Page-Gate-Proof"])

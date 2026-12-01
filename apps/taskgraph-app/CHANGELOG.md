@@ -7,6 +7,7 @@ Each entry says what a version changes and how to upgrade from the version befor
 Upgrading from 1.0.0: run `install/install.sh` again (it rewrites the plist), then `launchctl bootout gui/$UID/local.taskgraph-app` and `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist`, because launchd reads a changed plist only on bootstrap.
 
 - **Live could not list sessions under launchd**: the provider (`run.py session`) runs `claude agents`, and the plist's `PATH` had no `~/.local/bin`, where Claude Code installs `claude`. The plist's `PATH` now starts with `~/.local/bin`. `--check` reports a problem when a registered project exists and `claude` is not in that `PATH`.
+- **A decision with no options is read-only** (`read_only: "legacy"`, answered in the Manager session), as a decision with a free-text default already was. Before, its card offered only "Other answer", which turned any reply into a re-plan of a decision that never asked a question (seen on honest-router #1156 and #1270, decisions made before agentic-team 0.35.0).
 
 ## 1.0.0
 

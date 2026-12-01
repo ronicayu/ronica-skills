@@ -134,9 +134,9 @@ def options_of(meta) -> list[dict]:
 
 
 def is_legacy(meta, options) -> bool:
-    """A decision made before the card fields: no options and no due_at, with a free-text default that only the Manager can read."""
-    default = as_value(meta.get("default"))
-    return not options and not meta.get("due_at") and isinstance(default, str) and default.strip() not in ("", "hold") and not is_approval(meta)
+    """A decision without the card fields (made before agentic-team 0.35.0, or by hand): with no options the page has no
+    question to offer, only "Other answer", so the Manager session answers it."""
+    return not options and not is_approval(meta)
 
 
 def evidence_of(meta) -> list[dict]:
