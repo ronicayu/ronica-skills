@@ -22,12 +22,12 @@ test("the inbox lists the open decisions, most urgent first", async ({ page, app
   await noSidewaysScroll(page);
 });
 
-test("the context opens and shows the worker's question and evidence", async ({ page, app }) => {
+test("the description shows the worker's question and the evidence opens", async ({ page, app }) => {
   await page.goto(`${app.url}/?project=vmt#/decisions`);
   const card = page.locator('[data-slot="card"][data-id]').first();
-  await expect(card.getByText("3,214")).toBeHidden();
-  await card.getByRole("button", { name: /Context and evidence/ }).click();
-  await expect(card.locator("blockquote")).toContainText("3,214");
+  await expect(card.locator("[data-description] blockquote")).toContainText("3,214");
+  await expect(card.getByRole("link", { name: /Report of attempt 2/ })).toBeHidden();
+  await card.getByRole("button", { name: /Evidence/ }).click();
   await expect(card.getByRole("link", { name: /Report of attempt 2/ })).toHaveAttribute("rel", /noopener/);
   await expect(card.locator(".ev .ref")).toContainText("legacy_reader.ts:88");
 });

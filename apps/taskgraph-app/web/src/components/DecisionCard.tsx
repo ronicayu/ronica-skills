@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useReducer, useRef, type ReactNode } from "react";
 import { graphUrl, type AnswerBody, type AnswerReply, type Card as CardData, type Winner } from "@/lib/api";
 import { useAnnounce } from "@/lib/announce";
-import { Markdown } from "@/lib/markdown";
 import { ago, hhmm, parse, when } from "@/lib/time";
 import { s } from "@/strings";
 import { DueChip } from "./DueChip";
+import { Description } from "./Description";
 import { Check, ChevronRight, ClockAlert, ExternalLink, FileText, Info, LoaderCircle, Lock, TriangleAlert } from "lucide-react";
 import { tone } from "@/lib/tone";
 import { cn } from "@/lib/utils";
@@ -190,6 +190,8 @@ export function DecisionCard({ card, project, now, focused, onAnswer, onSettled,
           </p>
         )}
 
+        {card.description && <Description text={card.description} lang={card.lang} className="mb-3.5" />}
+
         {readOnly ? (
           <ul className="flex flex-col gap-2" aria-label={s.card.choose(card.id)}>
             {card.options.map((o) => (
@@ -258,7 +260,7 @@ export function DecisionCard({ card, project, now, focused, onAnswer, onSettled,
           </div>
         )}
 
-        {(card.context || card.evidence.length > 0) && (
+        {card.evidence.length > 0 && (
           <Collapsible className="-mx-4 mt-3.5 border-t min-[600px]:-mx-[22px]">
             <CollapsibleTrigger asChild>
               <Button
@@ -266,11 +268,10 @@ export function DecisionCard({ card, project, now, focused, onAnswer, onSettled,
                 className="group h-11 w-full justify-start rounded-none px-4 text-sm font-medium text-muted-foreground focus-visible:ring-inset min-[600px]:px-[22px]"
               >
                 <ChevronRight className="transition-transform group-data-[state=open]:rotate-90" />
-                {s.card.context}
+                {s.card.evidence}
               </Button>
             </CollapsibleTrigger>
             <CollapsibleContent className="px-4 pb-4 text-sm leading-[22px] min-[600px]:px-[22px] min-[600px]:pb-[18px]" lang={card.lang}>
-              {card.context && <Markdown text={card.context} />}
               {card.evidence.length > 0 && (
                 <ul className="ev flex flex-col gap-1.5" lang="en">
                   {card.evidence.map((e, n) => (

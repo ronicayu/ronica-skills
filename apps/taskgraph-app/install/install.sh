@@ -3,8 +3,9 @@
 # Install the Taskgraph app as a versioned copy and point ~/.taskgraph/app/current at it.
 #
 #   install.sh             copy VERSION, server/ and dist/ of this checkout to ~/.taskgraph/app/versions/<version>-<commit>,
-#                          switch `current`, write the launchd plist when it is missing or differs, run the check, and print
-#                          the launchctl lines to run. It never runs launchctl itself.
+#                          switch `current`, write the launchd plist when it is missing or differs, write a minimal ~/.taskgraph/serve.toml
+#                          (the owner as the one operator) when there is none, run the check, and print the launchctl lines to run.
+#                          It never runs launchctl itself and never changes an existing serve.toml.
 #   install.sh --check     only the check: Python 3.11, the tg contract, the projects it finds, gh under a launchd-like environment
 #   install.sh --rollback  point `current` at the version before it (again and again: one step further back each time) and print the kickstart line
 #
@@ -63,7 +64,7 @@ case "${1:-}" in
   "") ;;
   --check) mode="check" ;;
   --rollback) mode="rollback" ;;
-  -h|--help) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | grep '^#' | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) die "unknown option $1 (try --help)" ;;
 esac
 
@@ -130,6 +131,19 @@ print(text.replace("@PYTHON@", escape(sys.argv[2])).replace("@HOME@", escape(sys
 if [[ ! -f $plist ]] || [[ "$(cat "$plist")" != "$wanted" ]]; then
   printf '%s\n' "$wanted" > "$plist"
   printf 'wrote %s\n' "$plist"
+fi
+
+# A fresh machine has no serve.toml: name the owner as the one operator, so the page answers decisions at 127.0.0.1 (trust_localhost is on by default).
+serve="$HOME/.taskgraph/serve.toml"
+if [[ -e $serve ]]; then
+  printf 'serve.toml: left alone (%s)\n' "$serve"
+else
+  login="$(git config --global user.email 2>/dev/null || true)"
+  login="${login:-${USER:-$(id -un)}}"
+  mkdir -p "$HOME/.taskgraph"
+  "$py" -c 'import json, sys; sys.stdout.write("[deciders]\noperator = [" + json.dumps(sys.argv[1]) + "]\n")' "$login" > "$serve"
+  chmod 600 "$serve"
+  printf 'serve.toml: wrote %s (operator %s)\n' "$serve" "$login"
 fi
 
 status=0

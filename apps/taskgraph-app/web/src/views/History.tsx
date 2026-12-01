@@ -2,7 +2,10 @@ import { Fragment, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Markdown } from "@/lib/markdown";
 import { Separator } from "@/components/ui/separator";
+import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { tone } from "@/lib/tone";
 import type { HistoryRow, Via } from "@/lib/api";
@@ -85,6 +88,19 @@ export function History({ rows, now }: { rows: HistoryRow[]; now: number }) {
             {row.choice === "custom" && row.needs_replan && <Tag className={tone.soon} tag="replan">{s.history.replan}</Tag>}
             {row.choice === "custom" && row.replanned_at && <Tag className={tone.ok} tag="done">{s.history.replanned}</Tag>}
           </div>
+          {row.description && (
+            <Collapsible data-description-row>
+              <CollapsibleTrigger asChild>
+                <Button variant="ghost" className="group h-8 justify-start px-0 text-xs font-medium text-muted-foreground hover:bg-transparent">
+                  <ChevronRight className="transition-transform group-data-[state=open]:rotate-90" />
+                  {s.history.description}
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="pb-1 text-xs leading-[18px] text-muted-foreground" lang={row.lang}>
+                <Markdown text={row.description} />
+              </CollapsibleContent>
+            </Collapsible>
+          )}
           {row.custom && <CustomText text={row.custom} lang={row.lang} />}
           {row.note && (
             <div className="text-xs text-muted-foreground" lang={row.lang}>

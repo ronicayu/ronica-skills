@@ -65,18 +65,23 @@ class World:
         path.write_text(json.dumps(data))
         path.chmod(0o600)
 
-    def serve_toml(self, deciders=(LOGIN,), origin=ORIGIN):
-        """serve.toml always names the default store; origin None leaves [serve] out."""
-        text = f'[app]\ndefault_db = "{self.db}"\n'
+    def serve_toml(self, deciders=(LOGIN,), origin=ORIGIN, trust=False, local_login=None):
+        """serve.toml always names the default store. trust is trust_localhost: False (the default here, so a test does not depend on
+        the accounts of the machine), True, or None to leave it out."""
+        text = f'[app]\ndefault_db = "{self.db}"\n[serve]\n'
         if origin:
-            text += f'[serve]\norigin = "{origin}"\n'
+            text += f'origin = "{origin}"\n'
+        if trust is not None:
+            text += f"trust_localhost = {'true' if trust else 'false'}\n"
+        if local_login:
+            text += f'local_login = "{local_login}"\n'
         (self.home / ".taskgraph" / "serve.toml").write_text(text + f'\n[deciders]\noperator = {json.dumps(list(deciders))}\n')
 
-    def gate(self, deciders=(LOGIN,), origin=ORIGIN):
+    def gate(self, deciders=(LOGIN,), origin=ORIGIN, **trust):
         folder = self.home / ".taskgraph"
         (folder / "gate-proof").write_text(PROOF + "\n")
         (folder / "gate-proof").chmod(0o600)
-        self.serve_toml(deciders, origin)
+        self.serve_toml(deciders, origin, **trust)
 
     def calls(self, name):
         path = self.state / name
@@ -1139,13 +1144,189 @@ def test_the_cards_and_the_live_list_equal_what_tg_serve_of_the_plugin_gives_for
     try:
         port = int(re.search(r":(\d+)/", old.stdout.readline())[1])
         reference = Server(world, old, port)
-        for path, drop in (("/api/decisions?project=demo", ("at", "store", "projects")), ("/api/live?project=demo", ("at", "store"))):
+        for path, drop in (("/api/decisions?project=demo", ("at", "store", "projects", "local_login")), ("/api/live?project=demo", ("at", "store"))):
             ours, theirs = server.get(path, headers=IDENTITY)[2], reference.get(path, headers=IDENTITY)[2]
             for key in drop:
                 ours.pop(key, None)
                 theirs.pop(key, None)
+            for card in ours.get("open", []) + ours.get("history", []):
+                card.pop("description", None)  # the cards of the app have a description that tg serve does not know
             assert ours == theirs, path
         assert first in [c["id"] for c in server.get("/api/decisions?project=demo")[2]["open"]]
     finally:
         old.terminate()
         old.communicate(timeout=5)
+
+
+# ---------------------------------------------------------------- trust_localhost
+
+LOCAL = "owner@local.example"
+
+
+def local_post(server, decision, body, *, host="127.0.0.1", origin="same", csrf=True, headers=None):
+    """A POST that comes straight to the app, as the page does at http://127.0.0.1:<port>/, with no page-gate header."""
+    netloc = f"{host}:{server.port}"
+    head = {"Host": netloc, "Content-Type": "application/json", **({"Origin": f"http://{netloc}" if origin == "same" else origin} if origin else {}),
+            **({"X-Taskgraph-CSRF": csrf if isinstance(csrf, str) else server.csrf} if csrf else {}), **(headers or {})}
+    status, _, text = server.request("POST", f"/api/decisions/{decision}/answer?project=demo", json.dumps(body).encode(), head)
+    return status, json.loads(text)
+
+
+@pytest.fixture
+def trusted(server, world):
+    world.register()
+    world.serve_toml(trust=True, local_login=LOCAL, deciders=(LOCAL,))
+    return world.decision("Q", recommended="A", default="B")
+
+
+def test_a_direct_post_is_refused_when_local_trust_is_off(server, world):
+    world.register()
+    world.serve_toml(trust=False, local_login=LOCAL, deciders=(LOCAL,))
+    decision = world.decision("Q", recommended="A", default="B")
+    status, reply = local_post(server, decision, {"choice": "A"})
+    assert status == 403 and reply["code"] == "no_identity" and world.calls("handler-calls.jsonl") == []
+    card = server.get("/api/decisions?project=demo", headers={"Host": f"127.0.0.1:{server.port}"})[2]
+    assert card["answerable"] is False and card["local_login"] is None and card["open"][0]["read_only"] == "no_identity"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_a_direct_post_with_local_trust_is_recorded_as_the_local_login(server, world, trusted, host):
+    head = {"Host": f"{host}:{server.port}"}
+    page = server.get("/api/decisions?project=demo", headers=head)[2]
+    assert page["answerable"] is True and page["local_login"] == LOCAL and page["open"][0]["answerable"] is True and page["open"][0]["read_only"] is None
+    status, reply = local_post(server, trusted, {"choice": "A"}, host=host)
+    assert status == 200 and reply["state"] == "recorded"
+    assert ["--by", LOCAL] == world.calls("handler-calls.jsonl")[0]["argv"][3:5]
+
+
+def test_local_trust_defaults_to_the_first_operator_decider(server, world):
+    world.register()
+    world.serve_toml(trust=True, deciders=("first@example.com", "second@example.com"))
+    decision = world.decision("Q", recommended="A", default="B")
+    assert local_post(server, decision, {"choice": "A"})[0] == 200
+    assert ["--by", "first@example.com"] == world.calls("handler-calls.jsonl")[0]["argv"][3:5]
+
+
+def test_local_trust_without_any_login_stays_read_only(server, world):
+    world.register()
+    world.serve_toml(trust=True, deciders=())
+    decision = world.decision("Q", recommended="A", default="B")
+    page = server.get("/api/decisions?project=demo", headers={"Host": f"127.0.0.1:{server.port}"})[2]
+    assert page["answerable"] is False and page["local_login"] is None and page["open"][0]["read_only"] == "no_identity"
+    status, reply = local_post(server, decision, {"choice": "A"})
+    assert status == 403 and reply["code"] == "no_identity" and world.calls("handler-calls.jsonl") == []
+
+
+@pytest.mark.parametrize("origin", [None, "http://evil.example", "http://127.0.0.1:1", "https://127.0.0.1", "null", "http://localhost:PORT"])
+def test_a_direct_post_needs_the_origin_of_its_own_host(server, world, trusted, origin):
+    if origin == "http://localhost:PORT":
+        origin = f"http://localhost:{server.port}"  # the other loopback name: not equal to the Host
+    status, reply = local_post(server, trusted, {"choice": "A"}, origin=origin)
+    assert status == 403 and reply["code"] == "origin" and world.calls("handler-calls.jsonl") == []
+
+
+@pytest.mark.parametrize("token", [False, "wrong-token", ""])
+def test_a_direct_post_needs_the_csrf_token(server, world, trusted, token):
+    status, reply = local_post(server, trusted, {"choice": "A"}, csrf=token)
+    assert status == 403 and reply["code"] == "csrf" and world.calls("handler-calls.jsonl") == []
+
+
+def test_a_direct_post_with_a_local_login_outside_the_deciders_is_refused(server, world):
+    world.register()
+    world.serve_toml(trust=True, local_login="stranger@example.com", deciders=(LOCAL,))
+    decision = world.decision("Q", recommended="A", default="B")
+    page = server.get("/api/decisions?project=demo", headers={"Host": f"127.0.0.1:{server.port}"})[2]
+    assert page["open"][0]["read_only"] == "not_allowed"
+    status, reply = local_post(server, decision, {"choice": "A"})
+    assert status == 403 and reply["code"] == "not_allowed" and world.calls("handler-calls.jsonl") == []
+
+
+@pytest.mark.parametrize("gate_headers", [{"X-Page-Gate-Login": LOCAL}, {"X-Page-Gate-Proof": PROOF}, {"X-Page-Gate-Login": LOCAL, "X-Page-Gate-Proof": "forged"},
+                                          {"X-Page-Gate-Login": "", "X-Page-Gate-Proof": ""}])
+def test_a_gate_header_never_falls_back_to_local_trust(server, world, trusted, gate_headers):
+    (world.home / ".taskgraph" / "gate-proof").write_text(PROOF + "\n")
+    (world.home / ".taskgraph" / "gate-proof").chmod(0o600)
+    status, reply = local_post(server, trusted, {"choice": "A"}, headers=gate_headers)
+    assert status == 403 and reply["code"] in ("no_identity", "origin") and world.calls("handler-calls.jsonl") == []
+    page = server.get("/api/decisions?project=demo", headers={"Host": f"127.0.0.1:{server.port}", **gate_headers})[2]
+    assert page["answerable"] is False and page["local_login"] is None
+
+
+def test_local_trust_does_not_change_a_request_with_a_valid_gate_identity(server, world, trusted):
+    world.gate(trust=True, local_login=LOCAL, deciders=(LOGIN, LOCAL))
+    assert server.post(trusted, {"choice": "A"})[0] == 200
+    assert ["--by", LOGIN] == world.calls("handler-calls.jsonl")[0]["argv"][3:5]
+
+
+def test_local_trust_is_on_by_default_and_an_explicit_false_turns_it_off(tmp_path):
+    from taskgraph_app.api import Gate
+
+    (tmp_path / ".taskgraph").mkdir()
+    toml = tmp_path / ".taskgraph" / "serve.toml"
+
+    def trust(text=""):
+        toml.write_text(text + '\n[deciders]\noperator = ["o@example.com", "p@example.com"]\n')
+        toml.chmod(0o600)
+        return Gate(tmp_path).trust()
+
+    assert trust() == {"on": True, "why": "default", "login": "o@example.com"}
+    assert trust("[serve]\ntrust_localhost = true") == {"on": True, "why": "explicit", "login": "o@example.com"}
+    assert trust("[serve]\ntrust_localhost = false") == {"on": False, "why": "explicit", "login": "o@example.com"}
+    assert trust("[serve]\ntrust_localhost = \"no\"")["why"] == "default"
+    assert trust('[serve]\nlocal_login = "me@example.com"')["login"] == "me@example.com"
+
+
+def run_check(world, capsys, monkeypatch):
+    from taskgraph_app.main import build, check
+
+    monkeypatch.setenv("HOME", str(world.home))
+    sources, client = build(0, 0, 0)
+    check(sources, client)
+    return [l for l in capsys.readouterr().out.splitlines() if "trust_localhost" in l]
+
+
+def test_check_says_whether_local_trust_is_on_and_as_whom(world, monkeypatch, capsys):
+    monkeypatch.setenv("TASKGRAPH_TG", str(TG_FOR_TESTS))
+    world.serve_toml(trust=None, local_login=LOCAL, deciders=(LOCAL,))
+    (line,) = run_check(world, capsys, monkeypatch)
+    assert line.startswith("note: trust_localhost is on (the default)") and f"as {LOCAL}" in line
+    world.serve_toml(trust=True, deciders=(LOCAL, "b@example.com"))
+    (line,) = run_check(world, capsys, monkeypatch)
+    assert "set in serve.toml" in line and f"as {LOCAL}" in line
+    world.serve_toml(trust=False, deciders=(LOCAL,))
+    (line,) = run_check(world, capsys, monkeypatch)
+    assert line.startswith("note: trust_localhost is off (set in serve.toml)") and "read-only" in line
+    world.serve_toml(trust=None, deciders=())
+    assert "no login" in run_check(world, capsys, monkeypatch)[0]
+
+
+# ---------------------------------------------------------------- description
+
+def test_the_description_comes_from_the_context_else_from_the_notes_without_the_decided_block(fake_server):
+    server, world, fake = fake_server
+    world.register()
+    world.gate()
+    row = {"id": 1199, "at": "2026-12-02T08:11:04Z", "status": "DECIDED", "author": "operator", "summary": "B: x", "body": "Choice: B\nVia: page\nAt: 2026-12-02T08:11:04Z\n"}
+    fake.set(version={"project": "demo"}, commands={
+        "projects": [{"project": "demo", "backend": "sqlite"}],
+        "decisions": decisions_reply(
+            item(1, "Notes only", notes="Why we ask.\n\n- one\n- two"),
+            item(2, "Context wins", notes="the notes", meta={"context": "The **context**."}),
+            item(3, "Nothing", notes=""),
+            item(4, "Blank context falls back", notes="From notes.", meta={"context": "  "}),
+            item(11, "Answered", status="done", rows=[row], notes="Decided #1199: B: Release now\nBefore Friday.\n\n---\nWhy we ask.\n\n---\nMore text."),
+            item(12, "Answered, no description", status="done", rows=[row], notes="Decided #1199: B"),
+            item(13, "Custom", status="done", rows=[row], notes="Why we ask.\n\n---\nCustom answer #1200:\nmy own text"),
+            item(14, "Context kept", status="done", rows=[row], notes="Decided #1199: B\n\n---\nold", meta={"context": "Context text."}),
+        )})
+    data = server.get("/api/decisions?project=demo", headers=IDENTITY)[2]
+    assert {c["id"]: c["description"] for c in data["open"]} == {1: "Why we ask.\n\n- one\n- two", 2: "The **context**.", 3: None, 4: "From notes."}
+    assert {h["id"]: h["description"] for h in data["history"]} == {11: "Why we ask.\n\n---\nMore text.", 12: None, 13: "Why we ask.", 14: "Context text."}
+
+
+def test_a_read_only_card_carries_its_description_too(fake_server):
+    server, world, fake = fake_server
+    fake.set(version={"project": "demo"}, commands={"projects": [{"project": "demo", "backend": "sqlite"}],
+                                                    "decisions": decisions_reply(item(1, "Legacy", notes="Old text.", meta={"options": None, "default": "do it"}))})
+    (card,) = server.get("/api/decisions?project=demo")[2]["open"]
+    assert card["read_only"] == "legacy" and card["description"] == "Old text."

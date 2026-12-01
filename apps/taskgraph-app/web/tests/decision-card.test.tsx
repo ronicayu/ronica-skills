@@ -58,13 +58,49 @@ describe("choosing", () => {
     expect(screen.queryByRole("button", { name: "Answer B" })).not.toBeInTheDocument();
   });
 
-  it("opens the context", async () => {
+  it("opens the evidence", async () => {
     const { user } = setup();
-    expect(screen.queryByText("The worker asked.")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Context and evidence/ }));
-    expect(screen.getByText("The worker asked.")).toBeInTheDocument();
-    expect(screen.getByText("legacy_reader.ts", { selector: "code" })).toBeInTheDocument();
+    expect(screen.queryByText("legacy_reader.ts:88")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Evidence/ }));
     expect(screen.getByText("legacy_reader.ts:88")).toBeInTheDocument();
+  });
+
+  it("shows the description under the title as safe Markdown, before the options", () => {
+    setup({ card: card({ description: "**Why** we ask.\n\n<img src=x onerror=alert(1)> and `code`", lang: "zh-CN" }) });
+    const box = document.querySelector("[data-description]") as HTMLElement;
+    expect(box).toHaveAttribute("lang", "zh-CN");
+    expect(within(box).getByText("Why", { selector: "strong" })).toBeInTheDocument();
+    expect(box.querySelector("img")).toBeNull();
+    expect(box.textContent).toContain("<img src=x onerror=alert(1)>");
+    expect(box.compareDocumentPosition(screen.getByRole("radiogroup")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+  });
+
+  it("clamps a long description and toggles it with Show more", async () => {
+    const long = Array.from({ length: 12 }, (_, n) => `Line ${n + 1}`).join("\n\n");
+    const { user } = setup({ card: card({ description: long }) });
+    const box = document.querySelector("[data-description]") as HTMLElement;
+    const more = screen.getByRole("button", { name: "Show more" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(box).toHaveAttribute("data-open", "false");
+    expect(box.className).toContain("max-h-[132px]");
+    await user.click(more);
+    const less = screen.getByRole("button", { name: "Show less" });
+    expect(less).toHaveAttribute("aria-expanded", "true");
+    expect(box).toHaveAttribute("data-open", "true");
+    expect(box.className).not.toContain("max-h-");
+    await user.click(less);
+    expect(box).toHaveAttribute("data-open", "false");
+  });
+
+  it("shows the description of a read-only card as well", () => {
+    setup({ card: card({ answerable: false, read_only: "legacy", description: "Why we ask." }) });
+    expect(screen.getByText("Why we ask.")).toBeInTheDocument();
+  });
+
+  it("shows no description block without one", () => {
+    setup({ card: card({ description: null }) });
+    expect(document.querySelector("[data-description]")).toBeNull();
   });
 });
 

@@ -2,6 +2,14 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.0.2
+
+Upgrading from 1.0.1: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. The description of a card needs Taskgraph 1.26.1 (`claude plugin update taskgraph@ronica-skills`); with 1.26.0 the cards show their `context` only.
+
+- **Local trust (`[serve] trust_localhost`), on by default.** A page opened at `http://127.0.0.1:7777/` answers decisions with no page-gate: as `[serve] local_login`, else the first `[deciders] operator`. It needs no `[serve] origin`. A request with any page-gate header is checked by page-gate rules only. It trusts every process and every local user that can reach 127.0.0.1; `trust_localhost = false` turns it off. The page shows "Answering as <login> (trusted localhost)", and `--check` says whether it is on and as whom. See the README.
+- **A card shows its description under the title**, before the options: `context`, else the notes of the decision without the `Decided #…` block, as safe Markdown, six lines with "Show more". Read-only cards show it too, History rows keep it collapsed. The evidence list stays collapsible.
+- **`install.sh` writes a minimal `~/.taskgraph/serve.toml`** (the owner as the only operator) when the file is missing, and never touches an existing one. The README has an "Another Mac" section.
+
 ## 1.0.1
 
 Upgrading from 1.0.0: run `install/install.sh` again (it rewrites the plist), then `launchctl bootout gui/$UID/local.taskgraph-app` and `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist`, because launchd reads a changed plist only on bootstrap.

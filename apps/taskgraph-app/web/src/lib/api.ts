@@ -34,6 +34,7 @@ export interface Card {
   blocks_open: number;
   asked_by: AskedBy | null;
   context: string | null;
+  description: string | null;
   evidence: { label: string; ref: string }[];
   decider: string | null;
   approval?: boolean;
@@ -52,6 +53,7 @@ export interface HistoryRow {
   label: string | null;
   custom: string | null;
   note: string | null;
+  description: string | null;
   by_you: boolean;
   via: Via;
   at: string;
@@ -86,6 +88,7 @@ export interface DecisionsPayload {
   at: string;
   answerable: boolean;
   read_only: ReadOnlyReason;
+  local_login: string | null;
   manager: ManagerState;
   store: StoreHint;
   projects: ProjectInfo[];

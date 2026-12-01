@@ -32,6 +32,7 @@ export interface SeedOptions {
   gate?: boolean;
   handler?: boolean;
   provider?: boolean;
+  trust?: boolean; // false writes trust_localhost = false; the default leaves it out, so local trust is on
   tg?: string; // the tg the app reads with, instead of readTg(): a script that exits 2 stands for an old Taskgraph
 }
 
@@ -127,7 +128,7 @@ export async function startApp(options: SeedOptions = {}): Promise<App> {
   });
   // The origin of a POST is the page's own: the port is known only now.
   mkdirSync(join(home, ".taskgraph"), { recursive: true });
-  writeFileSync(join(home, ".taskgraph", "serve.toml"), `[app]\ndefault_db = "${join(dir, "tg.db")}"\n\n[serve]\norigin = "${url}"\n\n[deciders]\noperator = ["${LOGIN}"]\n`);
+  writeFileSync(join(home, ".taskgraph", "serve.toml"), `[app]\ndefault_db = "${join(dir, "tg.db")}"\n\n[serve]\norigin = "${url}"\n${options.trust === false ? "trust_localhost = false\n" : ""}\n[deciders]\noperator = ["${LOGIN}"]\n`);
   return new App(url, dir, ids, proc, options.gate !== false);
 }
 

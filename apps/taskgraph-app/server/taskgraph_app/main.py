@@ -12,7 +12,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from taskgraph_app.api import Api
+from taskgraph_app.api import Api, Gate
 from taskgraph_app.http import ThreadedServer, make_handler
 from taskgraph_app.sources import Sources, build_env
 from taskgraph_app.tgclient import Store, TgClient, TgError, find_tg
@@ -35,7 +35,7 @@ def build(rescan: float, version_ttl: float, projects_ttl: float = 60.0) -> tupl
     return sources, client
 
 
-def check(sources: Sources, client: TgClient) -> int:
+def check(sources: Sources, client: TgClient, gate: Gate | None = None) -> int:
     """One line per finding; the exit code is 1 when a line starts with "problem"."""
     problems = 0
 
@@ -70,6 +70,14 @@ def check(sources: Sources, client: TgClient) -> int:
     for project in projects:
         if project.error:
             say("problem", f"{project.name}: {project.error}")
+    trust = (gate or Gate()).trust()
+    how = "set in serve.toml" if trust["why"] == "explicit" else "the default"
+    if not trust["on"]:
+        say("note", f"trust_localhost is off ({how}): a direct page at 127.0.0.1 is read-only")
+    elif trust["login"]:
+        say("note", f"trust_localhost is on ({how}): a direct page at 127.0.0.1 answers decisions as {trust['login']}")
+    else:
+        say("note", f"trust_localhost is on ({how}) but no login is set (local_login, or the first [deciders] operator): a direct page at 127.0.0.1 stays read-only")
     if any(sources.registration(p.name) for p in projects) and shutil.which("claude", path=LAUNCHD_PATH) is None:
         say("problem", f"claude is not in {LAUNCHD_PATH}: Live cannot list the sessions of a registered project")
     if any(p.backend == "github" and not p.error for p in projects):
@@ -123,7 +131,7 @@ def main(argv=None) -> int:
         return 0
     sources, client = build(args.rescan, args.version_ttl, args.projects_ttl)
     if args.check:
-        return check(sources, client)
+        return check(sources, client, Gate())
     web = ROOT / "dist"
     api = Api(sources, client, secrets.token_urlsafe(32))
     try:
