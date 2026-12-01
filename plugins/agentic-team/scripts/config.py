@@ -1019,22 +1019,40 @@ def installed_tg():
 
 def taskgraph_app_problems():
     """A problem when the installed Taskgraph is older than 1.25.0: it has no `tg start --if-open`, which `run.py decide`
-    needs to keep a decision that was closed meanwhile closed, and its `tg serve` has no Live and Decisions views."""
+    needs to keep a decision that was closed meanwhile closed."""
     tg = installed_tg()
     if not tg:
         return []
-    found = []
     try:
         start = subprocess.run([sys.executable, tg, "start", "--help"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return []  # taskgraph_version_problems says that tg cannot be run
     if start.returncode == 0 and "--if-open" not in start.stdout:
-        found.append(f"taskgraph: {tg} is older than 1.25.0: `tg start` has no --if-open, which `run.py decide` needs for a custom "
-                     f"answer. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`")
-    if not os.path.isfile(os.path.join(os.path.dirname(tg), "tgserve", "api.py")):
-        found.append(f"taskgraph: {tg} is older than 1.25.0: `tg serve` has no Live and Decisions views, so the page cannot show "
-                     f"sessions or answer decisions. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`")
-    return found
+        return [f"taskgraph: {tg} is older than 1.25.0: `tg start` has no --if-open, which `run.py decide` needs for a custom "
+                f"answer. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`"]
+    return []
+
+
+def taskgraph_app_notes(config):
+    """(warnings, notes) about the Taskgraph app. A project works without the app, so neither fails the check. A warning when
+    `tg --json version` fails or reports a contract other than 1 (the app cannot read this project); a note when the app is
+    not installed (~/.taskgraph/app/current)."""
+    warnings, notes = [], []
+    tg = installed_tg()
+    if tg:
+        project = config["taskgraph"]["project"]
+        argv = [sys.executable, tg, "--json"] + ([f"--project={project}"] if isinstance(project, str) and project.strip() else []) + ["version"]
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=30, cwd=config.root)
+            reply = json.loads(done.stdout) if done.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            reply = None
+        if not isinstance(reply, dict) or reply.get("contract") != 1:
+            warnings.append(f"taskgraph: the Taskgraph app cannot read this project: {tg} has no `tg --json version` with contract 1; "
+                            f"update taskgraph: `claude plugin update taskgraph@ronica-skills`")
+    if not os.path.lexists(os.path.join(os.path.expanduser("~"), ".taskgraph", "app", "current")):
+        notes.append("the Taskgraph app is not installed; Live and Decisions are not shown")
+    return warnings, notes
 
 
 def taskgraph_version_problems():
@@ -1246,13 +1264,16 @@ def main(argv=None):
         if args.command == "check":
             older = taskgraph_version_problems()  # an older Taskgraph says that, and nothing more
             found = problems(config) + older + ([] if older else taskgraph_app_problems())
-            warnings = messaging_warnings(config) + taskgraph_warnings(config)
+            app_warnings, notes = taskgraph_app_notes(config)
+            warnings = messaging_warnings(config) + taskgraph_warnings(config) + app_warnings
             if config.get(PROFILES) and not getattr(config, "missing", False):
                 more, extra = plugin_problems(config)
                 found += more
                 warnings += extra
             for warning in warnings:
                 print(f"config.py: warning: {warning}", file=sys.stderr)
+            for note in notes:
+                print(f"config.py: note: {note}", file=sys.stderr)
             found += workflow_check(config, args.root)
             if found:
                 print("\n".join(found))

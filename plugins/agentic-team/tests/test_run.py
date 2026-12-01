@@ -9868,7 +9868,9 @@ class ProfileTest(Base):
                     fh.write(plugins)
         out = subprocess.run([sys.executable, os.path.join(os.path.dirname(RUN), "config.py"), "--root", self.root, "check"],
                              capture_output=True, text=True, env=self.env)
-        return out.returncode, out.stdout, out.stderr
+        # the app warning and note depend on the installed Taskgraph and on ~/.taskgraph/app: not what these tests look at
+        err = "".join(l for l in out.stderr.splitlines(True) if "the Taskgraph app" not in l)
+        return out.returncode, out.stdout, err
 
     def test_08_config_check_of_profiles(self):
         mine = config.manager_version()
