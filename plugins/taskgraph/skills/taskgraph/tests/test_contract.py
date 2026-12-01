@@ -288,7 +288,7 @@ def test_decisions_shape_rows_and_blocks(tg_):
     assert list(out) == ["contract", "project", "token", "store", "decisions"]
     assert out["contract"] == 1 and out["project"] == "demo" and out["token"] == tg_("version")["token"]
     (item,) = out["decisions"]
-    assert list(item) == ["id", "title", "status", "created_at", "done_at", "meta", "blocks", "rows", "decided_seen_at"]
+    assert list(item) == ["id", "title", "status", "created_at", "done_at", "notes", "meta", "blocks", "rows", "decided_seen_at"]
     assert item["id"] == d and item["title"] == "Which way" and item["status"] == "open" and item["done_at"] is None
     assert item["meta"]["decider"] == "operator" and item["meta"]["default"] == "B"
     assert [x["id"] for x in item["blocks"]] == [a, p, c, b] and item["blocks"][0] == {"id": a, "title": "A waits", "status": "open"}
@@ -296,6 +296,17 @@ def test_decisions_shape_rows_and_blocks(tg_):
     assert [r["id"] for r in item["rows"]] == [first["id"], second["id"]]
     assert item["rows"][0] == {"id": first["id"], "at": first["at"], "status": "DECIDED", "author": "operator", "summary": "A: first", "body": "Choice: B\n"}
     assert item["decided_seen_at"] is None
+
+
+def test_decisions_carry_the_notes_and_the_token_moves_when_they_change(tg_, token):
+    d = tg_("add", "Which way", "--type", "decision", "--notes", "Why we ask.\n\n- one\n- two")["id"]
+    empty = tg_("add", "No notes", "--type", "decision")["id"]
+    before = token()
+    by_id = {x["id"]: x for x in tg_("decisions")["decisions"]}
+    assert by_id[d]["notes"] == "Why we ask.\n\n- one\n- two" and by_id[empty]["notes"] == ""
+    tg_("edit", str(d), "--notes", "Changed text")
+    assert token() != before
+    assert {x["id"]: x for x in tg_("decisions")["decisions"]}[d]["notes"] == "Changed text"
 
 
 def test_decisions_decided_seen_at_comes_from_the_journal(tg_, db):

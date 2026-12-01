@@ -2,6 +2,12 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see [SKILL.md](skills/taskgraph/SKILL.md) and [the CLI reference](skills/taskgraph/references/cli.md). Entries before 1.26.0 are in git history.
 
+## 1.26.1
+
+Upgrading from 1.26.0: nothing to do.
+
+- **`tg --json decisions` carries `notes`.** Each decision item has the task's notes (a string, empty when there are none), so the Taskgraph app can show the question's description. An additive field: the contract stays 1. The change `token` already covered the notes.
+
 ## 1.26.0
 
 Upgrading from 1.25.0: nothing to do. This release adds the JSON contract that the Taskgraph app reads, from [the spec](../../docs/design/taskgraph-app-standalone.md). `tg serve`, the app and every existing command and its output stay as they were, apart from the two additions to `projects` and `graph` below.
