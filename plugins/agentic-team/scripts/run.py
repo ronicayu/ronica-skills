@@ -11463,7 +11463,7 @@ def provider_record(run):
     script = os.path.join(PLUGIN_ROOT, "scripts", "run")
     record = {"version": PROVIDER_VERSION, "project": run.project, "cwd": run.root,
               "sessions": [script, "session", "--json"], "decide": [script, "decide"]}
-    config = taskgraph_file(run.root)  # tg serve opens the GitHub projects that this file lists (Taskgraph 1.26.0)
+    config = taskgraph_file(run.root)  # the Taskgraph app opens the GitHub projects that this file lists
     if config:
         record["taskgraph_config"] = os.path.abspath(config)
     return record

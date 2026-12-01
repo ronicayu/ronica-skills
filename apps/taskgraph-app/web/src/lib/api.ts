@@ -1,0 +1,250 @@
+export type Urgency = "overdue" | "soon" | "later" | "none";
+export type ReadOnlyReason = "no_handler" | "no_identity" | "not_allowed" | "python" | "legacy" | null;
+
+export interface Option {
+  key: string;
+  label: string;
+  detail: string;
+}
+
+export interface BlockRef {
+  id: number;
+  title: string;
+}
+
+export interface AskedBy {
+  session?: string;
+  task?: number;
+  ask?: number;
+  at?: string;
+}
+
+export interface Card {
+  id: number;
+  title: string;
+  lang: string;
+  state: "open";
+  options: Option[];
+  recommended: string | null;
+  default: string | null;
+  long_term: string | null;
+  due_at: string | null;
+  urgency: Urgency;
+  blocks: BlockRef[];
+  blocks_open: number;
+  asked_by: AskedBy | null;
+  context: string | null;
+  evidence: { label: string; ref: string }[];
+  decider: string | null;
+  approval?: boolean;
+  answerable: boolean;
+  read_only: ReadOnlyReason;
+}
+
+export type Via = "page" | "manager" | "cli" | "default" | null;
+
+export interface HistoryRow {
+  id: number;
+  title: string;
+  lang: string;
+  outcome: "answered" | "custom" | "defaulted" | "overridden";
+  choice: string | null;
+  label: string | null;
+  custom: string | null;
+  note: string | null;
+  by_you: boolean;
+  via: Via;
+  at: string;
+  delivery: "socket" | "queued" | "failed" | "none" | null;
+  picked_up_at: string | null;
+  replanned_at: string | null;
+  needs_replan: boolean;
+  override: { choice: string | null; label: string | null; custom: string | null; at: string } | null;
+  blocks: BlockRef[];
+}
+
+export interface ManagerState {
+  online: boolean | null;
+  last_drain: string | null;
+}
+
+export interface StoreHint {
+  backend: "sqlite" | "github";
+  stale: boolean;
+  error: string | null;
+  refreshed_at: string | null;
+}
+
+export interface ProjectInfo {
+  name: string;
+  backend: StoreHint["backend"];
+}
+
+export interface DecisionsPayload {
+  project: string;
+  at: string;
+  answerable: boolean;
+  read_only: ReadOnlyReason;
+  manager: ManagerState;
+  store: StoreHint;
+  projects: ProjectInfo[];
+  open: Card[];
+  needs_replan: { id: number; title: string; custom: string | null; answered_at: string; blocks_open: number }[];
+  history: HistoryRow[];
+}
+
+export type SessionStatus = "ended" | "waiting_prompt" | "waiting_answer" | "stuck" | "busy" | "quiet" | "idle" | "ghost";
+
+export interface TailItem {
+  at: string;
+  kind: "text" | "tool" | "result" | "user" | "system";
+  text: string;
+  tool?: string;
+  error?: boolean;
+  cut?: number;
+}
+
+export interface Session {
+  id: string;
+  role?: string;
+  attempt?: number;
+  name?: string;
+  status: SessionStatus;
+  waiting_for?: string | null;
+  model?: string;
+  profile?: string;
+  started_at?: string;
+  last_write?: string;
+  transcript?: "local" | "none" | "unreadable";
+  tail?: TailItem[];
+  skipped?: { sidechain?: number; thinking?: number };
+  ask?: number;
+  decision?: number;
+  detail?: string;
+}
+
+export interface LiveTask {
+  id: number;
+  title: string;
+  attempt: number | null;
+  sessions: Session[];
+}
+
+export interface LivePayload {
+  project: string;
+  at: string;
+  provider: "ok" | "none" | "failed";
+  error: string | null;
+  store: StoreHint;
+  tasks: LiveTask[];
+  manager?: Partial<ManagerState> & { workers?: number };
+}
+
+export interface Winner {
+  choice: string | null;
+  label: string | null;
+  custom: string | null;
+  via: Via;
+  at: string | null;
+  row: number | null;
+}
+
+export interface AnswerReply {
+  http_status: number;
+  state: "recorded" | "already_decided" | "defaulted" | "closed" | "refused" | "failed";
+  needs_replan: boolean;
+  delivery: "socket" | "queued" | "failed" | "none" | null;
+  row: number | null;
+  winner: Winner | null;
+  message: string;
+  code?: string;
+  override?: boolean;
+}
+
+export interface AnswerBody {
+  choice: string;
+  note?: string;
+  custom?: string;
+  override?: boolean;
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function projectParam(): string | null {
+  return new URLSearchParams(window.location.search).get("project");
+}
+
+export function withProject(path: string, extra: Record<string, string> = {}): string {
+  const params = new URLSearchParams(extra);
+  const project = projectParam();
+  if (project) params.set("project", project);
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+export function projectUrl(project: string): string {
+  return `?${new URLSearchParams({ project })}${window.location.hash}`;
+}
+
+export function graphUrl(project: string, task?: number): string {
+  const params = new URLSearchParams({ project });
+  if (task != null) params.set("task", String(task));
+  return `./graph?${params}`;
+}
+
+export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(path, { headers: { Accept: "application/json" }, cache: "no-store", signal });
+  if (!res.ok) throw new ApiError(res.status, `${path} ${res.status}`);
+  return (await res.json()) as T;
+}
+
+let token: string | null = null;
+
+function csrfFrom(html: string): string | null {
+  return /<meta name="tg-csrf" content="([^"]*)"/.exec(html)?.[1] || null;
+}
+
+export function csrfToken(): string {
+  if (token === null) token = document.querySelector<HTMLMetaElement>('meta[name="tg-csrf"]')?.content ?? "";
+  return token;
+}
+
+async function renewCsrf(): Promise<void> {
+  try {
+    const res = await fetch("./", { cache: "no-store" });
+    token = csrfFrom(await res.text()) ?? token;
+  } catch {
+    // the next send shows the failure
+  }
+}
+
+export async function postAnswer(id: number, body: AnswerBody): Promise<AnswerReply> {
+  let res: Response;
+  try {
+    res = await fetch(withProject(`api/decisions/${id}/answer`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Taskgraph-CSRF": csrfToken() },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return failure(0, "network");
+  }
+  let reply: AnswerReply;
+  try {
+    reply = (await res.json()) as AnswerReply;
+  } catch {
+    return failure(res.status, "bad_reply");
+  }
+  if (reply.code === "csrf") await renewCsrf();
+  return { ...reply, http_status: res.status };
+}
+
+function failure(status: number, code: string): AnswerReply {
+  return { http_status: status, state: "failed", needs_replan: false, delivery: null, row: null, winner: null, message: "", code };
+}
