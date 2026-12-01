@@ -6,6 +6,8 @@ test("Live shows each task in progress with its badges, the waiting prompt and t
   await page.goto(live(app));
   const cards = page.locator("[data-task]");
   await expect(cards).toHaveCount(3);
+  await expect(page.locator(".term")).toHaveCount(0);
+  for (const button of await page.getByRole("button", { name: /Transcript/ }).all()) await button.click();
   await expect(cards.nth(0)).toContainText("字幕编辑器 v2");
   await expect(cards.nth(0).locator('[data-slot="badge"]')).toHaveText("Waiting: permission");
   await expect(cards.nth(0).locator('[data-slot="alert"]')).toContainText("Bash wants to run pnpm --filter api db:reset --force");
@@ -22,14 +24,14 @@ test("Live shows each task in progress with its badges, the waiting prompt and t
   await noSidewaysScroll(page);
 });
 
-test("a transcript collapses and opens again", async ({ page, app }) => {
+test("a transcript starts closed, opens and closes again", async ({ page, app }) => {
   await page.goto(live(app));
   const card = page.locator("[data-task]").first();
-  await expect(card.locator(".term")).toBeVisible();
-  await card.getByRole("button", { name: /Transcript/ }).click();
   await expect(card.locator(".term")).toBeHidden();
   await card.getByRole("button", { name: /Transcript/ }).click();
   await expect(card.locator(".term")).toBeVisible();
+  await card.getByRole("button", { name: /Transcript/ }).click();
+  await expect(card.locator(".term")).toBeHidden();
 });
 
 test("Live polls every 5 s while the page is visible and stops when it is hidden", async ({ page, app }) => {
