@@ -78,7 +78,7 @@ export const s = {
         : reason === "not_allowed"
           ? "Your login may not answer this decision."
           : reason === "legacy"
-            ? `This decision was made before the card fields, with a free-text default. Answer it in the Manager session, or run: run.py decide ${id} --choice <key>`
+            ? `This decision has no options to choose from (it was made before the card fields). Answer it in the Manager session.`
             : `Answer through page-gate, or run: run.py decide ${id} --choice <key>`,
   },
   result: {
