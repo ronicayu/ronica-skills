@@ -46,7 +46,7 @@ local = ["ack", "steer"]
 """
 FAKE_CLAUDE = "#!/bin/sh\nif [ \"$1\" = agents ]; then echo '[]'; fi\nexit 0\n"
 OPTIONS = ["--option", "A=Migrate first", "--option", "B=Ship first", "--recommend", "A", "--default", "B",
-           "--long-term", "A, because the old format costs a branch in every feature.", "--due-at", "2099-01-01T00:00"]
+           "--long-term", "A, because the old format costs a branch in every feature.", "--due-at", "2099-01-01T00:00", "--notes", "Why we ask."]
 
 
 class GitHubDecisionTest(unittest.TestCase):

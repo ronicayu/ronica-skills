@@ -356,8 +356,9 @@ def both_hosts(test):
 
 
 CARD = ('--option A="<label>" --option B="<label>" --recommend <key> --default <key|hold> '
-        '--long-term "<key>, because <reason>" --due-at <time>')  # the fields that `add` asks of an operator decision, as a hint shows them
-OPERATOR_DECISION = ["--option", "A=Keep it", "--option", "B=Drop it", "--recommend", "A", "--long-term", "A, because it is simpler."]
+        '--long-term "<key>, because <reason>" --due-at <time> --context-file <file>')  # the fields that `add` asks of an operator decision, as a hint shows them
+OPERATOR_DECISION = ["--option", "A=Keep it", "--option", "B=Drop it", "--recommend", "A", "--long-term", "A, because it is simpler.",
+                     "--notes", "Why we ask."]
 POLL_SCALE = 0.02  # the share of each pause between polls that the tests keep
 
 
