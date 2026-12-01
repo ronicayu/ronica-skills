@@ -2,6 +2,7 @@
 
 Status: accepted by the owner, 2026-11-30, with every recommendation in section 13 (React UI and custom answers added after
 her first review). Target: both phases ship together, in taskgraph 1.25.0 and agentic-team 0.35.0.
+Moved out of the plugin (owner, 2026-12-01): see [the standalone app spec](../../../../docs/design/taskgraph-app-standalone.md).
 Input: the owner's request of 2026-11-30. Mockup of the decisions page: shared separately with this spec (not in git).
 
 ## 1. Summary
