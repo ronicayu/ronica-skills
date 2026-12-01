@@ -3,7 +3,7 @@
 ## Invocation and data
 
 ```bash
-python3 scripts/tg.py [--db PATH] [--project NAME] [--json | --brief] [--fresh] COMMAND ...
+python3 scripts/tg.py [--db PATH] [--project NAME] [--json | --brief] [--fresh] [--stale-ok] COMMAND ...
 ```
 
 For an installed plugin, use `${CLAUDE_PLUGIN_ROOT}/skills/taskgraph/scripts/tg.py`. In the example, `scripts/` is relative to the skill directory. The script uses only the Python standard library (3.9 or later; a `.taskgraph.toml` needs 3.11, see [the GitHub backend](#the-github-backend)). Data lives in `$TASKGRAPH_DB`; the default is `~/.taskgraph/tasks.db`. Storage sits behind a store interface (`scripts/tgstore/`). The default store is this SQLite file, and with no `.taskgraph.toml` nothing changes for it. A project can instead live in GitHub Issues, see [the GitHub backend](#the-github-backend). `--fresh` makes a read command refresh a GitHub project first; the local store ignores it. The graph works offline. Cytoscape.js, dagre, and cytoscape-dagre (MIT) are vendored in `scripts/vendor/` and inlined.
@@ -29,7 +29,7 @@ When parsing output, pass `--json` or `--brief`. See [planning and task semantic
 | `path ID` | Show the upstream chain, slack at each step, driving chain, and verdict. |
 | `why ID` | Show the chains from a task to its goals, through dependencies and parents (`via`: `blocks` or `parent`). |
 | `tree [ID]` / `tree --children [ID]` | Show the dependency tree from goals or the parent hierarchy. |
-| `graph [--out PATH] [--all-projects] [--no-open]` | Create and open the interactive graph. |
+| `graph [--out PATH] [--all-projects] [--no-open] [--live]` | Create and open the interactive graph. **New in 1.26.0:** `--out -` writes the page to stdout and implies `--no-open`; `--live` marks the page live and adds the change token, so the page polls `./version` and `./data.json` of the app that serves it. See [the JSON contract](#the-json-contract). |
 | `serve [--port N] [--all-projects] [--no-open]` | Serve all projects live on `127.0.0.1` (port 0 picks a free one; the first output line is the URL). `./` is the app (Plan, Live, Decisions), `./graph` the graph page, which refreshes when the database changes. **New in 1.25.0:** `./` was the graph page before, and the server answers each request on its own thread. See [the serve API](./serve-api.md). |
 | `changes [--since 7d\|2w\|DATE] [--all-projects]` | Show changes since a date. |
 | `baseline set [--label L] [--replace]` / `baseline ls` / `baseline diff [--label L]` / `baseline rm LABEL` | Create, list, compare, or remove date snapshots. |
@@ -41,11 +41,73 @@ When parsing output, pass `--json` or `--brief`. See [planning and task semantic
 | `export [--all-projects] [--out PATH]` | Export tasks, metadata, links, and results as JSON. Taskgraph has no import command. |
 | `export --svg OUT.svg [--view graph\|lanes\|timeline] [--goal ID] [--width PX] [--state LINK]` | Write a view as an SVG file using a headless browser (Playwright, else Chrome, Chromium or Edge). `--view load` is an error. |
 | `sync [--full]` | GitHub projects only: send deferred meta, then refresh the cache. `--full` also re-reads every task's dependencies and every comment, and drops tasks that left GitHub. The local store answers `error: tg sync: this project uses the local store; nothing to sync`. |
-| `projects` | Show each project's RAG status, totals, done, ready, blocked, late, conflicts, at-risk milestones, and next milestone. |
+| `projects` | Show each project's RAG status, totals, done, ready, blocked, late, conflicts, at-risk milestones, and next milestone. **New in 1.26.0:** each row has `backend` (`sqlite` or `github`). |
+| `version` / `graph-data [--all-projects]` / `decisions [--since DATE]` | **New in 1.26.0.** The read commands of [the JSON contract](#the-json-contract), for the Taskgraph app. |
 
 The result log is append-only. `result add` is one insert, so several writers can add to the same task at once. It does not change the task: not its status, notes, metadata, or `updated_at`, and it writes no history. Taskgraph has no command to edit or delete a single entry. On a GitHub project, an entry with a summary is posted as a comment in this order: the hidden meta line, the summary as Markdown (with `&`, `<` and `>` escaped, so that `<!--` in it cannot hide the rest of the comment), then the full body in a `<details><summary>Full result</summary>` block, inside a fenced code block (the fence is longer than any run of backticks in the body). The summary and the fence length are also in the meta line, so `result ls` returns the exact body and summary, not the rendered comment. An entry with no summary is posted as before. A body that splits into several comments shows the summary on the first only; each later comment holds `Full result (part N of M)`. A SQLite database gets the `summary` column when tg first opens it. Removing the task removes its entries. `show --json` lists the entries without bodies, `show --brief` leaves them out, and `result ls` reads them. Use this command as the one write that a background agent may make. A permission rule that allows it still lets the agent read any file it can open into the log through `--body-file PATH`, and create a database anywhere through `--db`. To narrow it, pin `--db` and allow only `--body` or `--body-file -`.
 
-Stored statuses are `open`, `in_progress`, and `done`. Taskgraph derives `blocked` and `ready`. Exit code 1 and an `error:` message on stderr indicate an error.
+Stored statuses are `open`, `in_progress`, and `done`. Taskgraph derives `blocked` and `ready`. Exit code 1 and an `error:` message on stderr indicate an error. Exit code 3 (new in 1.26.0) means that `TASKGRAPH_CONFIG` is set and does not list the project; see [the JSON contract](#the-json-contract).
+
+## The JSON contract
+
+**New in 1.26.0.** Another program (the Taskgraph app) reads Taskgraph by running `tg --json` and parsing one JSON document from stdout. This section is that interface. `contract` is `1`. An additive change (a new field, a new optional flag) keeps it; a removed or renamed field, or a changed meaning, raises it. A warning goes to stderr, never into the JSON.
+
+Call it as `[python, tg.py, "--json", "--project=NAME", COMMAND, ...]`, never through a shell, and always with `--project`, so that `tg` never runs `git rev-parse` to guess a project. The `=` form keeps a name from reading as an option. Which store `tg` opens follows from the environment: `TASKGRAPH_DB=PATH` with `TASKGRAPH_CONFIG=""` for a SQLite file (the empty value turns config discovery off), or `TASKGRAPH_CONFIG=PATH` for a project of a `.taskgraph.toml`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Done. Stdout is the JSON document. |
+| 1 | `error: MESSAGE` on stderr: a store error, or a failed GitHub refresh without `--stale-ok`. |
+| 2 | Usage error from argparse: an unknown command or flag. An older `tg` gives this for `version`. |
+| 3 | `TASKGRAPH_CONFIG` is set and `--project` is not one of its projects. No store is opened and nothing is read or written. Before 1.26.0 `tg` used the default SQLite database for such a project. This applies to every command. |
+
+### Shared fields
+
+`token` is opaque. Two equal tokens of one project mean that `graph-data` and `decisions` give the same reply; a different token may or may not mean a change. It is a hash of the store's rows (tasks with their meta and notes, dependencies, decision result rows, the counts and newest ids of events and results, baselines, and in a GitHub cache the remote conflicts, deferred meta, claims and local result positions) and of today's date, because `late_days` changes at midnight with no write. It starts with `s:` (SQLite) or `g:` (GitHub). A refresh of a GitHub cache that finds nothing new does not move it; one that changes a task, a dependency or a decision row does. `version` computes it without reading the whole model.
+
+`store` has four fields: `backend` (`sqlite` or `github`); `stale` and `error` (see `--stale-ok`); `refreshed_at`, the UTC time of the last pull of a GitHub cache, `null` for SQLite.
+
+`--stale-ok` (read commands only) makes a failed GitHub refresh (network, `gh` login, rate limit, a lock wait over `lock_wait`) read the cache as it is, exit 0, and report `store.stale: true` and `store.error`, the first line of the failure. An empty cache with a failed first pull still exits 1. On SQLite, and on a write command, the flag does nothing. `--fresh` still makes a read refresh first.
+
+### `version`
+
+```json
+{"name": "taskgraph", "version": "1.26.0", "contract": 1, "project": "honest-router", "token": "g:9f2c41d0a7",
+ "store": {"backend": "github", "stale": false, "error": null, "refreshed_at": "2026-12-01T09:20:04Z"}}
+```
+
+The contract check and the poll. It never calls the model reader (`load()`); it runs a few queries. On a GitHub project it opens the store like any read, so it is also the call that refreshes a cache older than `cache_ttl`.
+
+### `projects`
+
+The existing rows (`project`, `total`, `done`, `in_progress`, `ready`, `blocked`, `late`, `conflicts`, `at_risk`, `next_milestone`, `rag`), each with `backend`. Without a config it lists every project of the SQLite database. Under `TASKGRAPH_CONFIG` it lists the one project that `--project` names, from its own cache (exit 3 when the file does not list it).
+
+### `graph-data [--all-projects]`
+
+The payload of the graph page (`nodes`, `edges`, `projects`, `generated_at`, `today`) with `live: true`, plus `contract`, `token` and `store`. It does not carry result bodies; `export` does, and is much larger.
+
+### `decisions [--since DATE]`
+
+```json
+{"contract": 1, "project": "vmt", "token": "s:41c09e2b77",
+ "store": {"backend": "sqlite", "stale": false, "error": null, "refreshed_at": null},
+ "decisions": [
+   {"id": 57, "title": "...", "status": "open", "created_at": "2026-12-02T07:52:00Z", "done_at": null,
+    "meta": {"decider": "operator", "default": "B"},
+    "blocks": [{"id": 412, "title": "...", "status": "open"}],
+    "rows": [{"id": 1199, "at": "2026-12-02T08:11:04Z", "status": "DECIDED", "author": "operator", "summary": "B: ...", "body": "Choice: B\n"}],
+    "decided_seen_at": "2026-12-02T08:15:00Z"}]}
+```
+
+- `decisions`: every task of type `decision` in the project, by id. `--since DATE` (`YYYY-MM-DD`, `today`, or an offset such as `30d`) leaves out a done decision whose `done_at` and newest row are both before DATE; an open decision, and a done one with a newer row, stay.
+- `meta`: the task's meta as stored. `status`: the stored status (`open`, `in_progress` or `done`).
+- `blocks`: the unfinished tasks that wait on the decision through effective dependencies (a child waits for what its parent waits for), directly or through other tasks, in breadth-first order.
+- `rows`: the decision's result rows of kind `decision`, oldest first, in the order `result ls` gives (on a GitHub cache a local row sorts after the remote row it followed).
+- `decided_seen_at`: the newest time of the history rows for `meta.decided_seen` on the task, or `null`. On a GitHub cache each cache records the change when it pulls it, so the time is when this cache saw it, and it is `null` when the cache was built after the change.
+
+### `graph --live --out -`
+
+Writes the graph page to stdout (nothing else), without opening a browser. With `--live` the page data has `live: true`, `token` and `version` (both the token), so the page polls `./version` and `./data.json` of whatever serves it, and passes `?project=` on both when its own URL has one. The server's `./data.json` must carry `version` equal to the token for the page to refresh.
 
 ### Gates
 

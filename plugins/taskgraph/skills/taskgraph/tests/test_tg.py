@@ -274,6 +274,7 @@ def test_all_projects_scope(raw, tg):
     assert len(tg("ready", "--all-projects")) == 2
 
 
+@pytest.mark.sqlite_only("names a project that the GitHub config does not list: exit 3 since 1.26.0")
 def test_default_project_is_cwd_basename(raw, tmp_path):
     work = tmp_path / "myproj"
     work.mkdir()
@@ -284,6 +285,7 @@ def test_default_project_is_cwd_basename(raw, tmp_path):
     assert json.loads(p.stdout)["project"] == "myproj"
 
 
+@pytest.mark.sqlite_only("names a project that the GitHub config does not list: exit 3 since 1.26.0")
 def test_env_project_and_flag_precedence(raw, tmp_path):
     env = {**os.environ, "TASKGRAPH_PROJECT": "fromenv"}
     assert json.loads(raw("--json", "add", "A", env=env).stdout)["project"] == "fromenv"
@@ -1378,6 +1380,7 @@ def test_baseline_set_ls_diff_rm(tg, fail, raw):
     fail("baseline", "diff", "--label", "nope")
 
 
+@pytest.mark.sqlite_only("names a project that the GitHub config does not list: exit 3 since 1.26.0")
 def test_baseline_is_per_project_and_in_graph_payload(tg, raw, tmp_path):
     a = add(tg, "A", "--due", "2026-11-01")
     tg("baseline", "set")

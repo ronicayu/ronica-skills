@@ -63,7 +63,7 @@ class Store(Protocol):
     name: str  # "sqlite" or "github"
     caps: Capabilities
 
-    def connect(self, *, fresh: bool = False, mode: str = "read") -> sqlite3.Connection: ...  # mode: "read", "write" (always refresh) or "none"
+    def connect(self, *, fresh: bool = False, mode: str = "read", stale_ok: bool = False) -> sqlite3.Connection: ...  # mode: "read", "write" (always refresh) or "none"; stale_ok: a failed refresh reads the cache as it is
 
     @contextmanager
     def write(self, conn: sqlite3.Connection, *, journal: bool = True) -> Iterator[None]: ...
@@ -83,5 +83,9 @@ class Store(Protocol):
     def sync(self, *, full: bool = False) -> dict: ...
 
     def version(self, conn) -> int | str: ...
+
+    def digest(self, conn) -> str: ...  # a hash of what graph-data and decisions read; it moves with every change to it
+
+    def status(self, conn) -> dict: ...  # backend, stale, error, refreshed_at: the "store" of the JSON contract
 
     def path(self) -> str: ...  # for serve: identity of the data

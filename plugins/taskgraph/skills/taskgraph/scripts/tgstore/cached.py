@@ -15,7 +15,7 @@ from tgstore.base import Capabilities, StoreError, now
 from tgstore.changes import PRIORITIES, ChangeSet, changeset, event_rows
 from tgstore.github import body as bodies
 from tgstore.remote import KEEP, Create, Edit, Plan, Probe, SyncState, canon
-from tgstore.sqlite import DB_TIMEOUT, SCHEMA, migrate
+from tgstore.sqlite import DB_TIMEOUT, SCHEMA, change_digest, migrate
 
 EXTRA = """
 CREATE TABLE IF NOT EXISTS remote_tasks (
@@ -96,17 +96,23 @@ class CachedRemoteStore:
         self.restated = set()  # task ids whose status this write sends although the cache already has it
         self.warnings = []
         self.new_blockers = {}  # task id -> blockers that fresh_edges found and the cache lacked
+        self.stale_error = None  # the first line of a failed refresh that stale_ok let pass
 
     # -- opening and refreshing -------------------------------------------------------------------------------------
 
-    def connect(self, *, fresh=False, mode="read"):
+    def connect(self, *, fresh=False, mode="read", stale_ok=False):
         # mode: "read" (refresh when older than cache_ttl), "write" (always refresh), "none" (result add, sync: no refresh here)
         conn = self.conn = open_cache(self.cache)
         if mode == "none":
             return conn
         last = get_state(conn, "last_pull_at")
         if last is None or mode == "write" or fresh or time.time() - last >= self.entry.cache_ttl:
-            self.refresh(conn, wait=last is None or mode == "write" or fresh, recheck=not (mode == "write" or fresh or last is None))
+            try:
+                self.refresh(conn, wait=last is None or mode == "write" or fresh, recheck=not (mode == "write" or fresh or last is None))
+            except StoreError as e:
+                if not stale_ok or last is None:  # an empty cache has nothing to serve
+                    raise
+                self.stale_error = (str(e).splitlines() or [type(e).__name__])[0]
         return conn
 
     @contextmanager
@@ -731,6 +737,14 @@ class CachedRemoteStore:
 
     def version(self, conn):
         return conn.execute("PRAGMA data_version").fetchone()[0]
+
+    def digest(self, conn):
+        return change_digest(conn, ("remote_conflicts", "pending_meta", "claims", "local_results"))
+
+    def status(self, conn):
+        last = get_state(conn, "last_pull_at")
+        pulled = None if last is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(last))
+        return {"backend": self.name, "stale": self.stale_error is not None, "error": self.stale_error, "refreshed_at": pulled}
 
     def path(self):
         return str(self.cache)

@@ -1,3 +1,4 @@
+import hashlib
 import os
 import sqlite3
 from contextlib import closing, contextmanager
@@ -102,6 +103,33 @@ def data_version(conn):
     return conn.execute("PRAGMA data_version").fetchone()[0]
 
 
+def change_digest(conn, extra=()):
+    """A hash of everything `graph-data` and `decisions` read from the store, taken in one read transaction. `extra` names tables that only a
+    cache has; their rows are hashed whole. It never calls load(): a few aggregates, and one pass over the task, dependency and decision rows."""
+    queries = [
+        "SELECT COUNT(*), MAX(id) FROM events",
+        "SELECT COUNT(*), MAX(id) FROM results",
+        "SELECT id, task_id, at, status, author, summary, body FROM results WHERE kind = 'decision'",
+        "SELECT id, project, title, status, notes, meta, created_at, done_at, parent_id FROM tasks",
+        "SELECT task_id, depends_on FROM deps",
+        "SELECT project, label, at, task_id, title, type, start, due FROM baselines",
+        *(f"SELECT * FROM {table}" for table in extra),
+    ]
+    digest = hashlib.sha256()
+    began = not conn.in_transaction
+    if began:
+        conn.execute("BEGIN")
+    try:
+        for sql in queries:
+            for row in sorted(repr(tuple(r)) for r in conn.execute(sql)):
+                digest.update(row.encode("utf-8"))
+            digest.update(b"\x00")
+    finally:
+        if began:
+            conn.rollback()
+    return digest.hexdigest()
+
+
 def db_path(conn):
     return conn.execute("PRAGMA database_list").fetchone()[2]
 
@@ -127,7 +155,7 @@ class SqliteStore:
         self.resolved = None
         self.before = None  # tasks as they were when the write began; only a remote store keeps it
 
-    def connect(self, *, fresh=False, mode="read"):
+    def connect(self, *, fresh=False, mode="read", stale_ok=False):
         conn = connect(self.db)
         self.resolved = db_path(conn)
         return conn
@@ -173,6 +201,12 @@ class SqliteStore:
 
     def version(self, conn):
         return data_version(conn)
+
+    def digest(self, conn):
+        return change_digest(conn)
+
+    def status(self, conn):
+        return {"backend": self.name, "stale": False, "error": None, "refreshed_at": None}
 
     def path(self):
         if self.resolved is None:

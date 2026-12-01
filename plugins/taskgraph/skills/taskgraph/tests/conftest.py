@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -54,9 +55,9 @@ def fake(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def backend(request, tmp_path, monkeypatch):
-    # No test is routed by a stray .taskgraph.toml. On --backend=github-fake, tests/test_tg.py runs against a fake repository: project demo is mapped to it.
+    # No test is routed by a stray .taskgraph.toml. On --backend=github-fake, tests/test_tg.py and tests/test_contract.py run against a fake repository: project demo is mapped to it.
     monkeypatch.setenv("TASKGRAPH_CONFIG", "")
-    if request.config.getoption("--backend") != "github-fake" or request.module.__name__ != "test_tg":
+    if request.config.getoption("--backend") != "github-fake" or request.module.__name__ not in ("test_tg", "test_contract"):
         return
     state = Fake.create(tmp_path / "github-fake.json", repo="o/demo")
     config = tmp_path / "github-fake.toml"
@@ -65,3 +66,11 @@ def backend(request, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_GH_STATE", str(state.path))
     monkeypatch.setenv("TASKGRAPH_GH", f"{sys.executable} -I {HERE / 'fake_gh.py'}")
     monkeypatch.setenv("TASKGRAPH_GH_PACE", "0")
+
+
+@pytest.fixture
+def fake_state(request):
+    # the fake GitHub repository of the current test (--backend=github-fake)
+    if request.config.getoption("--backend") != "github-fake":
+        pytest.skip("needs the fake GitHub")
+    return Fake(os.environ["FAKE_GH_STATE"])
