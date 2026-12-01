@@ -167,7 +167,7 @@ install needs no Node, and the CI job checks that the bundle is what the source 
 </array>
 <key>EnvironmentVariables</key>
 <dict>
-  <key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  <key>PATH</key><string>~/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   <key>LANG</key><string>en_US.UTF-8</string>
 </dict>
 <key>WorkingDirectory</key><string>/Users/ronica/.taskgraph/app</string>

@@ -46,7 +46,7 @@ def test_the_install_makes_a_versioned_copy_a_current_link_and_the_plist(machine
     plist = plistlib.loads((home / "Library" / "LaunchAgents" / "local.taskgraph-app.plist").read_bytes())
     assert plist["Label"] == "local.taskgraph-app"
     assert plist["ProgramArguments"] == [sys.executable, f"{home}/.taskgraph/app/current/server/taskgraph-app", "--port", "7777"]
-    assert plist["EnvironmentVariables"]["PATH"] == "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" and plist["EnvironmentVariables"]["LANG"] == "en_US.UTF-8"
+    assert plist["EnvironmentVariables"]["PATH"] == f"{home}/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" and plist["EnvironmentVariables"]["LANG"] == "en_US.UTF-8"
     assert plist["WorkingDirectory"] == f"{home}/.taskgraph/app" and plist["KeepAlive"] is True and plist["RunAtLoad"] is True and plist["ThrottleInterval"] == 15
     assert plist["StandardOutPath"] == plist["StandardErrorPath"] == f"{home}/.taskgraph/app/app.log"
     assert "launchctl bootstrap" in done.stdout and "launchctl bootout gui/$UID/local.taskgraph-serve" in done.stdout and "kickstart -k" in done.stdout

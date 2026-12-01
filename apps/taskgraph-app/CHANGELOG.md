@@ -2,6 +2,12 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.0.1
+
+Upgrading from 1.0.0: run `install/install.sh` again (it rewrites the plist), then `launchctl bootout gui/$UID/local.taskgraph-app` and `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist`, because launchd reads a changed plist only on bootstrap.
+
+- **Live could not list sessions under launchd**: the provider (`run.py session`) runs `claude agents`, and the plist's `PATH` had no `~/.local/bin`, where Claude Code installs `claude`. The plist's `PATH` now starts with `~/.local/bin`. `--check` reports a problem when a registered project exists and `claude` is not in that `PATH`.
+
 ## 1.0.0
 
 The Plan, Live and Decisions app, moved out of the taskgraph plugin into this folder. It needs Taskgraph 1.26.0 or later (contract 1) and, for Live and Decisions, agentic-team 0.35.0 or later (0.36.0 for GitHub projects). Nothing in the taskgraph plugin changes yet: its own `tg serve` keeps working next to the app until the plugin drops it (taskgraph 1.27.0).
