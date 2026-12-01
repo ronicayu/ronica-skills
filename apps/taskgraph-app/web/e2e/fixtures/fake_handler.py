@@ -13,7 +13,7 @@ from pathlib import Path
 
 state = Path(os.environ["TASKGRAPH_DB"]).parent
 config = json.loads((state / "handler.json").read_text())
-TG = Path(__file__).resolve().parents[3] / "scripts" / "tg.py"
+TG = Path(__file__).resolve().parents[5] / "plugins" / "taskgraph" / "skills" / "taskgraph" / "scripts" / "tg.py"
 
 parser = argparse.ArgumentParser()
 parser.add_argument("id", type=int)

@@ -1,5 +1,5 @@
 export type Urgency = "overdue" | "soon" | "later" | "none";
-export type ReadOnlyReason = "no_handler" | "no_identity" | "not_allowed" | "python" | "legacy" | null;
+export type ReadOnlyReason = "no_handler" | "no_identity" | "not_allowed" | "legacy" | null;
 
 export interface Option {
   key: string;
@@ -78,6 +78,7 @@ export interface StoreHint {
 export interface ProjectInfo {
   name: string;
   backend: StoreHint["backend"];
+  error?: string | null;
 }
 
 export interface DecisionsPayload {
@@ -168,12 +169,27 @@ export interface AnswerBody {
   override?: boolean;
 }
 
+export type ProblemCode = "tg_too_old" | "project_error" | "store_unavailable";
+
+// What the server says when it cannot read Taskgraph: a code, a sentence without paths, and for a project it cannot read the project list.
+export interface Problem {
+  error: ProblemCode | "unknown_project" | "bad_task";
+  message: string;
+  projects?: ProjectInfo[];
+}
+
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  problem: Problem | null;
+  constructor(status: number, message: string, problem: Problem | null = null) {
     super(message);
     this.status = status;
+    this.problem = problem;
   }
+}
+
+export function problemOf(error: Error | null): Problem | null {
+  return error instanceof ApiError && error.problem && ["tg_too_old", "project_error", "store_unavailable"].includes(error.problem.error) ? error.problem : null;
 }
 
 export function projectParam(): string | null {
@@ -200,7 +216,16 @@ export function graphUrl(project: string, task?: number): string {
 
 export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, { headers: { Accept: "application/json" }, cache: "no-store", signal });
-  if (!res.ok) throw new ApiError(res.status, `${path} ${res.status}`);
+  if (!res.ok) {
+    let problem: Problem | null = null;
+    try {
+      const body = await res.json();
+      if (body && typeof body.error === "string" && typeof body.message === "string") problem = body as Problem;
+    } catch {
+      // no JSON body: the status says it
+    }
+    throw new ApiError(res.status, `${path} ${res.status}`, problem);
+  }
   return (await res.json()) as T;
 }
 

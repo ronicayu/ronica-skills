@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import type { LivePayload, LiveTask, Session } from "@/lib/api";
 import { useNow } from "@/lib/hooks";
+import { problemText } from "@/lib/problem";
 import { ago, hhmm } from "@/lib/time";
 import { s } from "@/strings";
 
@@ -125,7 +126,7 @@ export function LiveView({ live, error, updatedAt, project, onRetry }: LiveViewP
 
           {error && (
             <Banner kind="bad" role="alert" icon={<TriangleAlert />}>
-              <span>{s.error.server}</span>
+              <span>{problemText(error) ?? s.error.server}</span>
               <Button variant="outline" className={`${btnOutline} ml-auto h-9`} onClick={onRetry}>
                 {s.common.retry}
               </Button>

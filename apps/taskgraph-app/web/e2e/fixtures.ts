@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 import { test as base, expect, type Page } from "@playwright/test";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const TG = join(here, "..", "..", "scripts", "tg.py");
+const APP = join(here, "..", "..");
+const REPO = join(APP, "..", "..");
+export const PLUGIN_TG = join(REPO, "plugins", "taskgraph", "skills", "taskgraph", "scripts", "tg.py");
+const SHIM = join(APP, "tests", "tg_shim.py");
+const ENTRY = join(APP, "server", "taskgraph-app");
 const SEED = join(here, "fixtures", "seed.py");
 export const LOGIN = "owner@example.com";
 const PROOF = "e2e-proof-0123456789";
@@ -20,11 +24,22 @@ function python(): string {
   throw new Error("The e2e suite needs Python 3.11 or later (set TG_PYTHON)");
 }
 
+// The tg the app reads with: the plugin's own tg.py once it answers `version` with contract 1, else the shim of tests/ (see conftest.real_tg).
+export function readTg(): string {
+  const probe = spawnSync(python(), [PLUGIN_TG, "--json", "--project=probe", "version"], { encoding: "utf8", env: { ...process.env, TASKGRAPH_DB: "/nonexistent/none.db", TASKGRAPH_CONFIG: "" } });
+  try {
+    if (probe.status === 0 && JSON.parse(probe.stdout).contract === 1) return PLUGIN_TG;
+  } catch {
+    // an older tg.py: the shim stands in
+  }
+  return SHIM;
+}
+
 export interface SeedOptions {
   gate?: boolean;
   handler?: boolean;
   provider?: boolean;
-  python?: string; // stands in for the interpreter's version in tg serve (tests only): "3.10"
+  tg?: string; // the tg the app reads with, instead of readTg(): a script that exits 2 stands for an old Taskgraph
 }
 
 export class App {
@@ -71,7 +86,7 @@ export class App {
   async stop() {
     this.proc.kill();
     await new Promise((r) => this.proc.once("exit", r));
-    rmSync(this.dir, { recursive: true, force: true });
+    rmSync(this.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
@@ -83,6 +98,10 @@ export function seedInto(py: string, dir: string, flags: string[]) {
 }
 
 export { python };
+
+function cleanEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(TASKGRAPH_|GH_|GITHUB_|CLAUDE_)/.test(k)));
+}
 
 export async function startApp(options: SeedOptions = {}): Promise<App> {
   const py = python();
@@ -100,8 +119,8 @@ export async function startApp(options: SeedOptions = {}): Promise<App> {
     ids = seedInto(py, dir, flags);
   }
   const home = join(dir, "home");
-  const proc = spawn(py, [TG, "--db", join(dir, "tg.db"), "--project", "vmt", "serve", "--no-open", "--port", "0"], {
-    env: { ...process.env, HOME: home, TASKGRAPH_PROVIDERS: join(home, ".taskgraph", "providers"), TASKGRAPH_PROVIDER_TIMEOUT: "5", TASKGRAPH_CONFIG: "", ...(options.python ? { TASKGRAPH_TEST_PYTHON: options.python } : {}) },
+  const proc = spawn(py, [ENTRY, "--port", "0", "--rescan", "0", "--version-ttl", "0"], {
+    env: { ...cleanEnv(), HOME: home, TASKGRAPH_PROVIDERS: join(home, ".taskgraph", "providers"), TASKGRAPH_PROVIDER_TIMEOUT: "5", TASKGRAPH_TG: options.tg ?? readTg() },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const url = await new Promise<string>((resolve, reject) => {
@@ -111,11 +130,11 @@ export async function startApp(options: SeedOptions = {}): Promise<App> {
       const m = /(http:\/\/127\.0\.0\.1:\d+)\//.exec(out);
       if (m) resolve(m[1]);
     });
-    proc.once("exit", (code) => reject(new Error(`tg serve exited with ${code}`)));
+    proc.once("exit", (code) => reject(new Error(`the app exited with ${code}`)));
   });
   // The origin of a POST is the page's own: the port is known only now.
   mkdirSync(join(home, ".taskgraph"), { recursive: true });
-  writeFileSync(join(home, ".taskgraph", "serve.toml"), `[serve]\norigin = "${url}"\n\n[deciders]\noperator = ["${LOGIN}"]\n`);
+  writeFileSync(join(home, ".taskgraph", "serve.toml"), `[app]\ndefault_db = "${join(dir, "tg.db")}"\n\n[serve]\norigin = "${url}"\n\n[deciders]\noperator = ["${LOGIN}"]\n`);
   return new App(url, dir, ids, proc, options.gate !== false);
 }
 

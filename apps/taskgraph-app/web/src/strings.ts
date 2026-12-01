@@ -17,6 +17,9 @@ export const s = {
   error: {
     server: "The server does not answer. This page may be out of date.",
     decisions: "The decisions did not load.",
+    tg_too_old: "Taskgraph is too old",
+    project_error: "This project cannot be read",
+    store_unavailable: "Taskgraph cannot read this store",
   },
   decisions: {
     title: "Decisions",
@@ -29,8 +32,6 @@ export const s = {
     emptyNew: "New decisions appear here and in your notifications.",
     emptyNext: (when: string) => `Next deadline: ${when}.`,
     emptyHistory: "No decision was answered in the last 30 days.",
-    pythonTitle: "Answers are off on this server",
-    pythonBody: "tg serve runs on a Python older than 3.11, which cannot read the owner's settings. Run it with Python 3.11 or later to answer here; until then every card is read-only.",
     waitingReplan: (n: number) => `${plural(n, "answer")} wait for the Manager's re-plan.`,
   },
   card: {
@@ -76,11 +77,9 @@ export const s = {
         ? `No decision handler is registered for this project. Run: run.py decide ${id} --choice <key>`
         : reason === "not_allowed"
           ? "Your login may not answer this decision."
-          : reason === "python"
-            ? `This server runs on a Python older than 3.11, so answers are off. Run: run.py decide ${id} --choice <key>`
-            : reason === "legacy"
-              ? `This decision was made before the card fields, with a free-text default. Answer it in the Manager session, or run: run.py decide ${id} --choice <key>`
-              : `Answer through page-gate, or run: run.py decide ${id} --choice <key>`,
+          : reason === "legacy"
+            ? `This decision was made before the card fields, with a free-text default. Answer it in the Manager session, or run: run.py decide ${id} --choice <key>`
+            : `Answer through page-gate, or run: run.py decide ${id} --choice <key>`,
   },
   result: {
     recorded: (what: string) => `Recorded: ${what}`,

@@ -5,27 +5,29 @@ usage: seed.py <folder> [--no-gate] [--no-handler] [--no-provider]
 Writes <folder>/tg.db, handler.json, provider.json and <folder>/home/.taskgraph/ (providers, gate-proof).
 """
 import json
+import os
 import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+ENV = {**os.environ, "TASKGRAPH_CONFIG": ""}
 folder = Path(sys.argv[1])
 flags = set(sys.argv[2:])
-TG = Path(__file__).resolve().parents[3] / "scripts" / "tg.py"
+TG = Path(__file__).resolve().parents[5] / "plugins" / "taskgraph" / "skills" / "taskgraph" / "scripts" / "tg.py"
 PROJECT = "vmt"
 db = folder / "tg.db"
 
 
 def tg(*cmd):
-    done = subprocess.run([sys.executable, str(TG), "--db", str(db), "--project", PROJECT, "--json", *cmd], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, str(TG), "--db", str(db), "--project", PROJECT, "--json", *cmd], capture_output=True, text=True, env=ENV)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout) if done.stdout.strip() else None
 
 
 def other_project():
-    done = subprocess.run([sys.executable, str(TG), "--db", str(db), "--project", "web-docs", "--json", "add", "Write the install guide"], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, str(TG), "--db", str(db), "--project", "web-docs", "--json", "add", "Write the install guide"], capture_output=True, text=True, env=ENV)
     assert done.returncode == 0, done.stderr
 
 
@@ -132,7 +134,7 @@ if "--no-provider" not in flags:
     (home / "providers" / f"{PROJECT}.json").write_text(json.dumps(registration))
 if "--no-gate" not in flags:
     (home / "gate-proof").write_text("e2e-proof-0123456789\n")
-    (home / "gate-proof").chmod(0o600)  # tg serve refuses a proof that others can read
+    (home / "gate-proof").chmod(0o600)  # the app refuses a proof that others can read
 (folder / "handler.json").write_text(json.dumps({"project": PROJECT, "race": {str(d63): {"choice": "A", "via": "manager"}}, "delivery": "socket"}))
 
 

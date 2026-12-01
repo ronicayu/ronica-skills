@@ -74,7 +74,7 @@ def config_projects(path: str) -> dict[str, str]:
     tables = data.get("projects")
     if not isinstance(tables, dict):
         return {}
-    return {name: (t.get("backend") if isinstance(t.get("backend"), str) else "github") for name, t in tables.items() if isinstance(t, dict)}
+    return {name: str(t["backend"]) if isinstance(t.get("backend"), str) else "github" for name, t in tables.items() if isinstance(t, dict)}
 
 
 class Sources:
@@ -152,15 +152,15 @@ class Sources:
 
     def read(self) -> None:
         data = self.serve_toml()
-        app = data.get("app") if isinstance(data.get("app"), dict) else {}
-        default_db = app.get("default_db") if isinstance(app.get("default_db"), str) and app["default_db"] else str(self.folder / "tasks.db")
+        app: dict = data["app"] if isinstance(data.get("app"), dict) else {}
+        default_db: str = app["default_db"] if isinstance(app.get("default_db"), str) and app["default_db"] else str(self.folder / "tasks.db")
         self.cached_settings = Settings(
             tg=str(Path(app["tg"]).expanduser()) if isinstance(app.get("tg"), str) and app["tg"] else None,
             python=str(Path(app["python"]).expanduser()) if isinstance(app.get("python"), str) and app["python"] else None,
             default_db=str(Path(default_db).expanduser()),
         )
         registrations = load_registrations(providers_dir(self.environ), self.warned)
-        listed = [(r.taskgraph_config, f"the registration of {r.project}", r) for r in registrations.values() if r.taskgraph_config]
+        listed: list[tuple[str, str, Registration | None]] = [(str(r.taskgraph_config), f"the registration of {r.project}", r) for r in registrations.values() if r.taskgraph_config]
         for item in data.get("sources", []) if isinstance(data.get("sources"), list) else []:
             path = item.get("config") if isinstance(item, dict) else None
             if isinstance(path, str) and path:
@@ -168,7 +168,6 @@ class Sources:
         wanted: dict[str, Project] = {}
         origins: dict[str, str] = {}
         for path, origin, reg in listed:
-            assert path is not None
             base = os.path.basename(path)
             reason = owned_file(path)
             names: dict[str, str] = {}

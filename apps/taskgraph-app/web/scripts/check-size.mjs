@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-const dir = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "web"));
+const dir = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist"));
 const KB = 1024;
 const budget = { js: 150 * KB, css: 25 * KB, total: 600 * KB };
 

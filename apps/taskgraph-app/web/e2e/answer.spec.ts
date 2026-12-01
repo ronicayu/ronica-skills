@@ -1,4 +1,4 @@
-import { LOGIN, expect, noSidewaysScroll, python, startApp, test } from "./fixtures";
+import { LOGIN, PLUGIN_TG, expect, noSidewaysScroll, python, startApp, test } from "./fixtures";
 
 const open = (app: { url: string }) => `${app.url}/?project=vmt#/decisions`;
 
@@ -146,7 +146,7 @@ test("without a handler the cards are read-only", async ({ page }) => {
 test("when every decision is answered the page says so", async ({ page, app }) => {
   for (const id of Object.values(app.ids.decisions).slice(0, 4)) {
     const { spawnSync } = await import("node:child_process");
-    spawnSync(python(), [`${new URL("../../scripts/tg.py", import.meta.url).pathname}`, "--db", app.file("tg.db"), "--project", "vmt", "done", String(id)]);
+    spawnSync(python(), [PLUGIN_TG, "--db", app.file("tg.db"), "--project", "vmt", "done", String(id)]);
   }
   await page.goto(open(app));
   await expect(page.getByRole("heading", { name: "Nothing needs you" })).toBeVisible();

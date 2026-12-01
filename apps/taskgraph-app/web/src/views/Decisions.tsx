@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Info, TriangleAlert } from "lucide-react";
 import { DecisionCard } from "@/components/DecisionCard";
 import { Banner, Dot, EmptyState, Rail, RailPanel, Stat, btnOutline, gridClass, headClass, titleClass } from "@/components/parts";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import type { AnswerBody, AnswerReply, Card, DecisionsPayload, ManagerState } from "@/lib/api";
 import { useNow } from "@/lib/hooks";
+import { problemText } from "@/lib/problem";
 import { ago, parse, when } from "@/lib/time";
 import { urgencyAt } from "@/components/DueChip";
 import { s } from "@/strings";
@@ -99,18 +99,11 @@ export function DecisionsView({ data, error, project, manager, workers, focusId,
 
             {error && (
               <Banner kind="bad" role="alert" icon={<TriangleAlert />}>
-                <span>{data ? s.error.server : s.error.decisions}</span>
+                <span>{problemText(error) ?? (data ? s.error.server : s.error.decisions)}</span>
                 <Button variant="outline" className={`${btnOutline} ml-auto h-9`} onClick={onReload}>
                   {s.common.retry}
                 </Button>
               </Banner>
-            )}
-            {data?.read_only === "python" && (
-              <Alert variant="destructive" className="mb-3 w-auto">
-                <TriangleAlert />
-                <AlertTitle>{s.decisions.pythonTitle}</AlertTitle>
-                <AlertDescription>{s.decisions.pythonBody}</AlertDescription>
-              </Alert>
             )}
             {data && data.needs_replan.length > 0 && (
               <Banner kind="warn" role="status" icon={<Info />}>

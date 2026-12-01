@@ -10,7 +10,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   build: {
-    outDir: "../scripts/web",
+    outDir: "../dist",
     emptyOutDir: true,
     sourcemap: false,
     target: "es2022",
@@ -19,8 +19,8 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     reportCompressedSize: false,
   },
-  // tg serve answers only a Host of 127.0.0.1:<port> or localhost:<port>, so the proxy sends the target's Host (changeOrigin).
-  // Dev: run `tg serve --port 7777`, then `pnpm dev`; the page's own index.html has no CSRF token, so answers stay off there.
+  // The app answers only a Host of 127.0.0.1:<port> or localhost:<port>, so the proxy sends the target's Host (changeOrigin).
+  // Dev: run `server/taskgraph-app --port 7777`, then `pnpm dev`; the page's own index.html has no CSRF token, so answers stay off there.
   server: { proxy: Object.fromEntries(["/api", "/graph", "/data.json", "/version"].map((path) => [path, { target: api, changeOrigin: true }])) },
   test: {
     environment: "jsdom",

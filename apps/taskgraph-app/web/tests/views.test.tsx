@@ -6,11 +6,11 @@ import { SessionPanel } from "@/components/SessionPanel";
 import { StatusBadge } from "@/components/StatusBadge";
 import { ProjectSwitcher, TopBar } from "@/components/TopBar";
 import { Tabs } from "@/components/ui/tabs";
-import type { LiveTask, Session } from "@/lib/api";
+import { ApiError, type LiveTask, type ProblemCode, type Session } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
 import { History } from "@/views/History";
 import { DecisionsView, mergeSticky } from "@/views/Decisions";
-import { needAttention, sortTasks } from "@/views/Live";
+import { LiveView, needAttention, sortTasks } from "@/views/Live";
 import { card, history, NOW, SQLITE } from "./fixtures";
 
 describe("History", () => {
@@ -128,20 +128,30 @@ function NOW_ISO() {
   return new Date(NOW - 60_000).toISOString();
 }
 
-describe("Decisions on a server that cannot answer", () => {
-  const props = { error: null, project: "demo", manager: { online: null, last_drain: null }, workers: null, focusId: null, onAnswer: async () => { throw new Error("no"); }, onReload: () => {} };
-  const payload = (over = {}) => ({ project: "demo", at: "2026-12-02T09:20:00Z", answerable: false, read_only: "python" as const, manager: { online: null, last_drain: null }, store: SQLITE, projects: [], open: [card({ answerable: false, read_only: "python" })], needs_replan: [], history: [], ...over });
+describe("Decisions when Taskgraph cannot be read", () => {
+  const props = { project: "demo", manager: { online: null, last_drain: null }, workers: null, focusId: null, onAnswer: async () => { throw new Error("no"); }, onReload: () => {} };
+  const fail = (code: ProblemCode, message: string) => new ApiError(code === "tg_too_old" ? 503 : 502, "api/decisions", { error: code, message });
 
-  it("shows an alert for a Python older than 3.11 and says so on the card", () => {
-    render(<DecisionsView {...props} data={payload()} />);
-    expect(screen.getByText("Answers are off on this server")).toBeInTheDocument();
-    expect(screen.getByRole("alert", { name: "" })).toBeInTheDocument();
-    expect(screen.getByText(/older than 3\.11, so answers are off/)).toBeInTheDocument();
+  it("says that Taskgraph is too old and what to run", () => {
+    render(<DecisionsView {...props} data={null} error={fail("tg_too_old", "taskgraph is older than 1.26.0. Run: claude plugin update taskgraph@ronica-skills")} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Taskgraph is too old. taskgraph is older than 1.26.0. Run: claude plugin update taskgraph@ronica-skills");
   });
 
-  it("shows no alert for any other reason", () => {
-    render(<DecisionsView {...props} data={payload({ read_only: "no_identity" })} />);
-    expect(screen.queryByText("Answers are off on this server")).not.toBeInTheDocument();
+  it("says that a project cannot be read and why", () => {
+    render(<DecisionsView {...props} data={null} error={fail("project_error", "not in .taskgraph.toml")} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("This project cannot be read. not in .taskgraph.toml");
+  });
+
+  it("keeps the generic line for an error that carries no problem", () => {
+    render(<DecisionsView {...props} data={null} error={new Error("network")} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("The decisions did not load.");
+  });
+});
+
+describe("Live when Taskgraph is too old", () => {
+  it("shows the same banner", () => {
+    render(<LiveView live={null} updatedAt={null} project="demo" onRetry={() => {}} error={new ApiError(503, "api/live", { error: "tg_too_old", message: "update taskgraph" })} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Taskgraph is too old. update taskgraph");
   });
 });
 

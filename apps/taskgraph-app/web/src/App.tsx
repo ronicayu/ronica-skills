@@ -2,7 +2,7 @@ import { useCallback, useEffect } from "react";
 import { TopBar, type View } from "@/components/TopBar";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { AnnounceProvider } from "@/lib/announce";
-import { getJson, graphUrl, postAnswer, projectParam, withProject, type DecisionsPayload, type LivePayload } from "@/lib/api";
+import { getJson, graphUrl, postAnswer, problemOf, projectParam, withProject, type DecisionsPayload, type LivePayload } from "@/lib/api";
 import { useHash, usePoll } from "@/lib/hooks";
 import { DecisionsView } from "@/views/Decisions";
 import { LiveView, needAttention } from "@/views/Live";
@@ -40,7 +40,7 @@ export function App() {
   return (
     <AnnounceProvider>
       <Tabs value={view} onValueChange={(v) => (window.location.hash = `#/${v}`)} className="gap-0">
-      <TopBar project={project} decisions={decisions.data?.open.length ?? 0} attention={needAttention(live.data)} manager={manager} projects={decisions.data?.projects} store={decisions.data?.store} />
+      <TopBar project={project} decisions={decisions.data?.open.length ?? 0} attention={needAttention(live.data)} manager={manager} projects={decisions.data?.projects ?? problemOf(decisions.error)?.projects} store={decisions.data?.store} />
       <main className="mx-auto max-w-[1104px] px-4 pt-4 pb-[120px] min-[960px]:pt-7 max-[380px]:px-3">
         <TabsContent value={view}>
         {view === "live" ? (

@@ -74,7 +74,7 @@ def registry_tg(env=os.environ) -> str | None:
     except (OSError, ValueError, AttributeError):
         return None
     rank = {"user": 0, "project": 1, "local": 2}
-    for entry in sorted((e for e in entries if isinstance(e, dict)), key=lambda e: rank.get(e.get("scope"), 9)):
+    for entry in sorted((e for e in entries if isinstance(e, dict)), key=lambda e: rank.get(str(e.get("scope")), 9)):
         path = Path(str(entry.get("installPath", ""))) / "skills" / "taskgraph" / "scripts" / "tg.py"
         if path.is_file():
             return str(path)
@@ -266,7 +266,7 @@ class TgClient:
 
     def fetch(self, store: Store, project: str, command: str, extra, key: tuple, version: Version) -> Entry:
         reply = self.run(store, project, command, extra, stale_ok=command != "graph", raw=command == "graph")
-        hint = reply.get("store") if isinstance(reply, dict) and isinstance(reply.get("store"), dict) else {}
+        hint: dict = reply["store"] if isinstance(reply, dict) and isinstance(reply.get("store"), dict) else {}
         entry = Entry(reply, version.token, self.clock(), hint, project)
         with self.lock:
             latest = self.versions.get(store.key)
