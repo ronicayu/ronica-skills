@@ -1,6 +1,6 @@
 # Spec: the Taskgraph app as a standalone app
 
-Status: draft for the owner, 2026-12-01. Input: the owner's decision of 2026-12-01 (the UI must not ship inside the
+Status: accepted by the owner, 2026-12-01, with every recommendation in section 12. Input: the owner's decision of 2026-12-01 (the UI must not ship inside the
 taskgraph plugin). Replaces the in-server multi-store plan of issue #183.
 Builds on: [the session view and decisions spec](../../plugins/agentic-team/docs/design/session-view-and-decisions.md)
 (accepted 2026-11-30). That spec stays valid for the views, the decision lifecycle and the security rules; this spec
@@ -689,11 +689,11 @@ on 00a1988 and 87c48d4; never pushed; its full gate did not finish).
 | The `?project=` polls in `graph_template.html` | Reused in step 1 |
 | Per-store threads, `Source.refresh()`, routing of `/graph` and `/version` inside `tg serve`, the `projects` and `store` fields as built in `api.py` | Replaced |
 
-## 12. Open questions
+## 12. Owner decisions
 
-Each has a recommendation and a default that applies when the owner gives no answer by 2026-12-04.
+The owner accepted every recommendation on 2026-12-01.
 
-| # | Question | Recommendation and default |
+| # | Question | Decision (as recommended) |
 |---|---|---|
 | O1 | App in this repository (`apps/taskgraph-app/`) or in its own repository? | This repository: one PR and one CI run per contract change |
 | O2 | Run the app from a versioned copy (`install.sh`) or in place from the marketplace clone, as the plist does today? | A versioned copy: a marketplace refresh never changes the running code, and a rollback is one symlink |
