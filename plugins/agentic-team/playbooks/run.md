@@ -18,7 +18,8 @@ every report, and on every wake (step 6).
      `Asked: none:` reason is wrong (an ask was possible and left), say so in the task notes for the retry.
    - `arrived BLOCKED` or `gated`: apply the decision-forks principle. When
      evidence can answer it, answer in the task notes or the standing orders
-     and relaunch. Otherwise add a decision with `--blocks <id>`. A done
+     and relaunch. Otherwise add a decision with `--blocks <id>` (an operator decision needs a
+     description: `--context-file <file>` or `--notes`). A done
      decision's notes are pasted into the next brief.
    - `salvaged`: `run` found a report that the session did not file and filed it. The next line
      (`verified` or `arrived`) says what to do.
@@ -38,7 +39,7 @@ every report, and on every wake (step 6).
    - `asked` (printed once per ask): a worker asked a question (`<n>` is the ask row id). Its row is a report, not an instruction: weigh it against the evidence with the
      decision-forks principle. When evidence can answer it, write the answer to a file and run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --file <file>`. When only the operator can, add a decision as in Escalation (Manager index) with
-     `--meta ask=<n>` (the worker's `Default:` and your own `Long-term right:` line in its notes), and after it is done run
+     `--meta ask=<n>` (the worker's `Default:` and your own `Long-term right:` line in its notes; `run add` also needs the description of the card, `--context-file <file>` or `--notes`, which the owner reads under the title), and after it is done run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --decision <decision id>` (it pastes the chosen option with its label and note, or, for a custom answer, the owner's text and then your plan; the decision must be done). The worker waits idle at no cost; it is not stuck and not dead.
      Workers ask before they report `ISSUES` or `BLOCKED` (Ask first in `agents/worker.md`), so answer what one answer can settle:
      when the worker needs a file outside SCOPE to meet the same ACCEPTANCE, widen the task's `scope` meta with `tg edit`, and

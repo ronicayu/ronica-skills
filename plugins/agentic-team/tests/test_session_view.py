@@ -631,15 +631,34 @@ class AddDecisionTest(Base):
     FULL = ["--option", "A=Migrate first", "--option", "B=Ship first", "--detail", "A=costs a day", "--recommend", "A", "--default", "B",
             "--long-term", "A, because the old format costs a branch in every feature.", "--due-at", "2026-12-03T18:00"]
 
-    def add(self, *extra, title="Migrate before the release?"):
-        return self.run_cmd("--json", "add", title, "--type", "decision", "--meta", "decider=operator", *extra, "--blocks", str(self.waiting))
+    def add(self, *extra, title="Migrate before the release?", described=True):
+        return self.run_cmd("--json", "add", title, "--type", "decision", "--meta", "decider=operator", *extra,
+                            *(["--notes", "Why we ask."] if described else []), "--blocks", str(self.waiting))
 
     def test_an_operator_decision_without_its_fields_is_refused_and_the_message_lists_what_is_missing(self):
         out = self.add()
         self.assertEqual(out.returncode, 2)
-        for word in ("2 to 6 options", "--recommend", "--default", "--long-term", "--due-at"):
+        for word in ("2 to 6 options", "--recommend", "--default", "--long-term", "--due-at", "--context-file"):
             self.assertIn(word, out.stderr)
         self.assertEqual(self.tg("ls", "--type", "decision"), [])
+
+    def test_an_operator_decision_needs_a_description_from_notes_or_a_context_file(self):
+        out = self.add(*self.FULL, described=False)
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("a description the owner can read on the card", out.stderr)
+        self.assertIn("--context-file", out.stderr)
+        self.assertIn("--notes", out.stderr)
+        blank = self.run_cmd("--json", "add", "Q", "--type", "decision", "--meta", "decider=operator", *self.FULL, "--notes", "  \n", "--blocks", str(self.waiting))
+        self.assertEqual(blank.returncode, 2)
+        self.assertEqual(self.tg("ls", "--type", "decision"), [])
+        ctx = os.path.join(self.dir, "why.md")
+        with open(ctx, "w") as fh:
+            fh.write("Because.\n")
+        by_file = self.add(*self.FULL, "--context-file", ctx, described=False)
+        self.assertEqual(by_file.returncode, 0, by_file.stderr)
+        self.assertEqual(self.add(*self.FULL, title="By notes").returncode, 0)
+        manager = self.run_cmd("--json", "add", "For the Manager", "--type", "decision", "--blocks", str(self.waiting), "--meta", "decider=manager")
+        self.assertEqual(manager.returncode, 0, manager.stderr)
 
     def test_each_field_is_checked(self):
         cases = {
@@ -705,7 +724,7 @@ class AddDecisionTest(Base):
     def test_the_fields_may_also_come_from_meta_and_a_manager_decision_needs_none(self):
         out = self.run_cmd("--json", "add", "Mixed", "--type", "decision", "--blocks", str(self.waiting), "--meta", "decider=operator",
                            'options=[{"key":"A","label":"One"},{"key":"B","label":"Two"}]', "recommended=\"A\"", "default=\"A\"",
-                           'long_term="A, because"', 'due_at="2026-12-03T18:00:00+00:00"')
+                           'long_term="A, because"', 'due_at="2026-12-03T18:00:00+00:00"', 'context="Why we ask."')
         self.assertEqual(out.returncode, 0, out.stderr)
         plain = self.run_cmd("--json", "add", "For the Manager", "--type", "decision", "--blocks", str(self.waiting), "--meta", "decider=manager")
         self.assertEqual(plain.returncode, 0, plain.stderr)

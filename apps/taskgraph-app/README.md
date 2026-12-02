@@ -11,9 +11,20 @@ It reads Taskgraph only by running the installed `tg.py --json` (taskgraph 1.26.
 launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist
 ```
 
-`install.sh` needs Python 3.11 or later (`TASKGRAPH_APP_PYTHON` names one; `/opt/homebrew/bin/python3.11` is tried first). It copies `VERSION`, `server/` and `dist/` to `~/.taskgraph/app/versions/<version>-<commit>/`, points `~/.taskgraph/app/current` at it, writes `~/Library/LaunchAgents/local.taskgraph-app.plist` when it is missing or differs, runs the check, and prints the `launchctl` lines. It never runs `launchctl` itself. Node is not needed: the built UI is committed in `dist/`.
+`install.sh` needs Python 3.11 or later (`TASKGRAPH_APP_PYTHON` names one; `/opt/homebrew/bin/python3.11` is tried first). It copies `VERSION`, `server/` and `dist/` to `~/.taskgraph/app/versions/<version>-<commit>/`, points `~/.taskgraph/app/current` at it, writes `~/Library/LaunchAgents/local.taskgraph-app.plist` when it is missing or differs, writes a minimal `~/.taskgraph/serve.toml` when there is none, runs the check, and prints the `launchctl` lines. It never runs `launchctl` itself. Node is not needed: the built UI is committed in `dist/`.
 
 Moving from the old `tg serve` job: update the plugins first (`claude plugin update taskgraph@ronica-skills`, `claude plugin update agentic-team@ronica-skills`), run `install.sh`, then `launchctl bootout gui/$UID/local.taskgraph-serve` and `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist`. The old plist stays where it is as the way back. The log is `~/.taskgraph/app/app.log`.
+
+## Another Mac
+
+On a Mac that has the projects as local SQLite stores and no page-gate:
+
+1. Update the marketplace and the plugins: `claude plugin marketplace update ronica-skills`, `claude plugin update taskgraph@ronica-skills` and `claude plugin update agentic-team@ronica-skills`.
+2. Run `~/.claude/plugins/marketplaces/ronica-skills/apps/taskgraph-app/install/install.sh`. When `~/.taskgraph/serve.toml` is missing it writes one with the owner as the only operator (`git config --global user.email`, else `$USER`, mode 0600) and says so; an existing file is never touched.
+3. `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist`
+4. Open <http://127.0.0.1:7777/>.
+
+A project appears after its Manager has run `run.py record` on agentic-team 0.36.0 or later (that writes the registration the app reads).
 
 ## Update and roll back
 
@@ -37,11 +48,26 @@ default_db = "~/.taskgraph/tasks.db"     # the default SQLite store
 config = "/Users/me/projects/honest-router/.taskgraph.toml"
 
 [serve]
-origin = "https://host.example.ts.net"   # the page origin that page-gate forwards
+origin = "https://host.example.ts.net"   # the page origin that page-gate forwards (only page-gate POSTs need it)
+trust_localhost = true                   # default: on. false makes the page at 127.0.0.1 read-only
+local_login = "owner@example.com"        # the login of a local request; default: the first [deciders] operator
 
 [deciders]
 operator = ["owner@example.com"]         # the logins that may answer decisions of this decider
 ```
+
+### Local trust
+
+`trust_localhost` is **on by default**: a request that comes straight to `http://127.0.0.1:7777/` (or `localhost`), with no page-gate header, may answer decisions as `local_login`, else as the first `[deciders] operator`; the page says "Answering as <login> (trusted localhost)". The login must still be a decider, and CSRF, the content type, the body limit and the `Origin` check (exactly the page's own address) still apply. A request with a page-gate header is never a local one.
+
+This trusts **every process and every local user that can reach 127.0.0.1** on that Mac: anyone who can run `curl` there can answer a decision as that login. The app does not count accounts and does not check the OS. On a shared Mac, turn it off:
+
+```toml
+[serve]
+trust_localhost = false
+```
+
+Then answers need page-gate, or `run.py decide <id> --choice <key>` in the Manager session. `server/taskgraph-app --check` prints one line that says whether local trust is on and as whom.
 
 Projects also come from `taskgraph_config` in `~/.taskgraph/providers/<project>.json`, which agentic-team 0.36.0 writes when `tg` finds a `.taskgraph.toml` from the project root. A GitHub project needs `gh` to find its login under launchd: `HOME` is set by launchd and the plist puts `/opt/homebrew/bin` in `PATH`; or set `GH_TOKEN` in the plist's `EnvironmentVariables`.
 

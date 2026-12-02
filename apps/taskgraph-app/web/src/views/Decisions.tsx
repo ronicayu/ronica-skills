@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Info, TriangleAlert } from "lucide-react";
+import { Info, ShieldCheck, TriangleAlert } from "lucide-react";
 import { DecisionCard } from "@/components/DecisionCard";
 import { Banner, Dot, EmptyState, Rail, RailPanel, Stat, btnOutline, gridClass, headClass, titleClass } from "@/components/parts";
 import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import type { AnswerBody, AnswerReply, Card, DecisionsPayload, ManagerState } from "@/lib/api";
 import { useNow } from "@/lib/hooks";
@@ -104,6 +105,12 @@ export function DecisionsView({ data, error, project, manager, workers, focusId,
                   {s.common.retry}
                 </Button>
               </Banner>
+            )}
+            {data?.local_login && (
+              <Alert className="mb-3.5 items-center px-3.5 py-2 text-xs leading-5 text-muted-foreground" role="note" data-local-login>
+                <ShieldCheck />
+                <AlertDescription className="text-xs">{s.decisions.localLogin(data.local_login)}</AlertDescription>
+              </Alert>
             )}
             {data && data.needs_replan.length > 0 && (
               <Banner kind="warn" role="status" icon={<Info />}>

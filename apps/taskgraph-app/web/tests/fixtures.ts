@@ -14,7 +14,7 @@ export function card(over: Partial<Card> = {}): Card {
     due_at: "2026-12-02T08:40:00Z", urgency: "overdue",
     blocks: [{ id: 412, title: "Subtitle editor" }, { id: 418, title: "SRT export" }, { id: 420, title: "Release" }], blocks_open: 4,
     asked_by: { session: "manager", task: 412, ask: 91, at: "2026-12-02T07:52:00Z" },
-    context: "> The worker asked.\n\nSee `legacy_reader.ts`.", evidence: [{ label: "legacy_reader.ts:88", ref: "src/legacy_reader.ts:88" }],
+    context: "> The worker asked.\n\nSee `legacy_reader.ts`.", description: "> The worker asked.\n\nSee `legacy_reader.ts`.", evidence: [{ label: "legacy_reader.ts:88", ref: "src/legacy_reader.ts:88" }],
     decider: "operator", answerable: true, read_only: null, ...over,
   };
 }
@@ -25,7 +25,7 @@ export function reply(over: Partial<AnswerReply> = {}): AnswerReply {
 
 export function history(over: Partial<HistoryRow> = {}): HistoryRow {
   return {
-    id: 52, title: "Switch the default font?", lang: "en", outcome: "answered", choice: "B", label: "Yes, new projects only", custom: null, note: null,
+    id: 52, title: "Switch the default font?", lang: "en", outcome: "answered", choice: "B", label: "Yes, new projects only", custom: null, note: null, description: null,
     by_you: true, via: "page", at: "2026-12-01T13:14:00Z", delivery: "socket", picked_up_at: "2026-12-01T13:15:00Z", replanned_at: null,
     needs_replan: false, override: null, blocks: [], ...over,
   };

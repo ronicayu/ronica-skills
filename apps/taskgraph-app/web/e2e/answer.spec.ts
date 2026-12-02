@@ -114,7 +114,7 @@ test("a stale CSRF token is renewed and the choice stays", async ({ page, app })
 });
 
 test("without page-gate the cards are read-only and a POST is refused", async ({ page }) => {
-  const app = await startApp({ gate: false });
+  const app = await startApp({ gate: false, trust: false });
   try {
     await page.goto(open(app));
     const card = page.locator('[data-slot="card"][data-id]').first();

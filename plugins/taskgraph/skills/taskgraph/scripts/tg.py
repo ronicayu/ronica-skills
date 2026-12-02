@@ -2317,7 +2317,7 @@ def cmd_decisions(store, conn, args):
         if since and t["status"] == "done" and newest < since:
             continue
         out.append({
-            "id": t["id"], "title": t["title"], "status": t["status"], "created_at": t["created_at"], "done_at": t["done_at"], "meta": t["meta"],
+            "id": t["id"], "title": t["title"], "status": t["status"], "created_at": t["created_at"], "done_at": t["done_at"], "notes": t["notes"], "meta": t["meta"],
             "blocks": decision_blocks(tasks, t["id"]), "rows": mine, "decided_seen_at": seen.get(t["id"]),
         })
     emit(args, {"contract": CONTRACT, "project": args.project, **fields, "decisions": out}, f"{len(out)} decisions, token {fields['token']}")

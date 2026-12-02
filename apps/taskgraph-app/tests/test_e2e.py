@@ -76,7 +76,7 @@ class Project:
         self.task = self.tg("add", "Build the editor", "--meta", "scope=src/", "verify=make test", "estimate=1")["id"]
         self.decision = self.events("add", "Ship or migrate first?", "--type", "decision", "--meta", "decider=operator", "--option", "A=Migrate first",
                                     "--option", "B=Ship first", "--recommend", "A", "--default", "B", "--long-term", "A, because the old format costs every feature",
-                                    "--due-at", "2099-01-01T18:00", "--blocks", str(self.task))[0]["task"]
+                                    "--due-at", "2099-01-01T18:00", "--notes", "Why we ask.", "--blocks", str(self.task))[0]["task"]
 
     def ready(self):
         return [t["id"] for t in self.tg("ready")]
@@ -213,9 +213,10 @@ def test_an_option_answered_on_the_page_releases_the_task_and_is_picked_up_once(
     (card,) = fresh.card(project)["open"]
     assert (card["id"], card["answerable"], [o["key"] for o in card["options"]], card["blocks_open"]) == (project.decision, True, ["A", "B"], 1)
     assert (card["asked_by"]["session"], card["urgency"], card["read_only"]) == ("manager", "later", None)
-    assert fresh.get(f"/api/decisions?project={project.name}", identity=False)["open"][0]["read_only"] == "no_identity"
+    # without gate headers the request is a local one (trust_localhost is on): it reads as the first decider, but the page-gate origin is no local origin
+    assert fresh.get(f"/api/decisions?project={project.name}", identity=False)["local_login"] == LOGIN
     status, reply = fresh.answer(project, {"choice": "A", "note": "Before Friday."}, identity=False)
-    assert (status, reply["code"]) == (403, "no_identity")
+    assert (status, reply["code"]) == (403, "origin")
     assert project.task not in project.ready()
 
     status, reply = fresh.answer(project, {"choice": "A", "note": "Before Friday."})
@@ -236,7 +237,6 @@ def test_an_option_answered_on_the_page_releases_the_task_and_is_picked_up_once(
     (row,) = data["history"]
     assert (row["outcome"], row["choice"], row["label"], row["note"], row["via"], row["by_you"], row["delivery"]) == ("answered", "A", "Migrate first", "Before Friday.", "page", True, "queued")
     assert row["picked_up_at"] is not None
-    assert not fresh.get(f"/api/decisions?project={project.name}", identity=False)["history"][0]["by_you"]
 
 
 def test_an_answer_on_one_project_leaves_the_other_alone(fresh):
@@ -273,3 +273,73 @@ def test_a_custom_answer_keeps_the_task_blocked_until_the_manager_replans(fresh,
     assert page["needs_replan"] == []
     assert (page["history"][0]["outcome"], page["history"][0]["needs_replan"]) == ("custom", False)
     assert page["history"][0]["replanned_at"] is not None
+
+
+@pytest.mark.parametrize("which", ["local", "hub"])
+def test_a_direct_answer_at_127_0_0_1_is_recorded_as_the_first_decider_by_run_py(fresh, which):
+    project = getattr(fresh, which)
+    page = fresh.request("GET", f"/api/decisions?project={project.name}")
+    data = json.loads(page[1])
+    assert data["answerable"] is True and data["local_login"] == LOGIN and data["open"][0]["description"] == "Why we ask."
+    origin = f"http://127.0.0.1:{fresh.port}"
+    head = {"Content-Type": "application/json", "Origin": origin, "X-Taskgraph-CSRF": fresh.csrf}
+    status, text = fresh.request("POST", f"/api/decisions/{project.decision}/answer?project={project.name}", json.dumps({"choice": "B"}).encode(), head)
+    reply = json.loads(text)
+    assert (status, reply["state"]) == (200, "recorded"), reply
+    node = project.tg("show", str(project.decision))
+    assert (node["status"], node["meta"]["decided_choice"], node["meta"]["decided_by"]) == ("done", "B", "operator")
+    (line,) = project.decided_lines()
+    assert 'B "Ship first" (operator via page)' in line["detail"]
+
+
+def test_a_fresh_install_answers_a_decision_over_127_0_0_1_with_local_trust(tmp_path):
+    """install.sh into an empty HOME writes serve.toml; the app then takes a direct answer, and run.py decide accepts that login."""
+    import shutil
+    import types
+
+    home = tmp_path / "home"
+    bin_dir = tmp_path / "bin"
+    home.mkdir()
+    bin_dir.mkdir()
+    (bin_dir / "claude").write_text(FAKE_CLAUDE)
+    (bin_dir / "claude").chmod(0o755)
+    (home / ".gitconfig").write_text("[user]\n\temail = fresh.mac@example.com\n")
+    checkout = tmp_path / "checkout"
+    shutil.copytree(APP, checkout, ignore=shutil.ignore_patterns("node_modules", "__pycache__", "test-results", "playwright-report", "web"))
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("TASKGRAPH_", "CLAUDE_", "GH_", "GITHUB_", "FAKE_", "XDG_"))}
+    base.update({"HOME": str(home), "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""), "TASKGRAPH_TG": str(TG_FOR_TESTS), "TASKGRAPH_APP_PYTHON": sys.executable})
+    done = subprocess.run(["bash", str(checkout / "install" / "install.sh")], capture_output=True, text=True, env=base)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "serve.toml: wrote" in done.stdout and "fresh.mac@example.com" in done.stdout
+    assert (home / ".taskgraph" / "serve.toml").read_text() == '[deciders]\noperator = ["fresh.mac@example.com"]\n'
+
+    project = Project(types.SimpleNamespace(dir=str(tmp_path)), "demo", {**base, "TASKGRAPH_DB": str(home / ".taskgraph" / "tasks.db")})
+    project.build()
+    project.events("record")  # registers the project: the provider file names `run.py decide`
+    proc = subprocess.Popen([sys.executable, str(home / ".taskgraph" / "app" / "current" / "server" / "taskgraph-app"), "--port", "0", "--rescan", "0", "--version-ttl", "0", "--projects-ttl", "0"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={k: v for k, v in base.items() if k != "TASKGRAPH_DB"})
+    try:
+        port = int(re.search(r":(\d+)/", proc.stdout.readline())[1])
+
+        def request(method, path, body=None, headers=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=90)
+            try:
+                conn.request(method, path, body=body, headers=headers or {})
+                res = conn.getresponse()
+                return res.status, res.read().decode("utf-8")
+            finally:
+                conn.close()
+
+        csrf = re.search(r'name="tg-csrf" content="([^"]+)"', request("GET", "/")[1])[1]
+        data = json.loads(request("GET", "/api/decisions?project=demo")[1])
+        assert data["answerable"] is True and data["local_login"] == "fresh.mac@example.com"
+        head = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}", "X-Taskgraph-CSRF": csrf}
+        status, text = request("POST", f"/api/decisions/{project.decision}/answer?project=demo", json.dumps({"choice": "A"}).encode(), head)
+        assert (status, json.loads(text)["state"]) == (200, "recorded"), text
+        node = project.tg("show", str(project.decision))
+        assert (node["status"], node["meta"]["decided_choice"]) == ("done", "A")
+        (row,) = [r for r in project.tg("result", "ls", str(project.decision), "--kind", "decision")]
+        assert row["author"] == "operator"
+    finally:
+        proc.terminate()
+        proc.communicate(timeout=10)

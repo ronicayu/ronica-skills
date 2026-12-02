@@ -13,7 +13,7 @@ export const s = {
     decisions: (n: number) => `${plural(n, "decision")} need you`,
     live: (n: number) => `${plural(n, "session")} need attention`,
   },
-  common: { loading: "Loading…", retry: "Retry", cancel: "Cancel", hide: "Hide", showAll: "Show all", showLess: "Show less", reload: "Reload" },
+  common: { loading: "Loading…", retry: "Retry", cancel: "Cancel", hide: "Hide", showAll: "Show all", showLess: "Show less", showMore: "Show more", reload: "Reload" },
   error: {
     server: "The server does not answer. This page may be out of date.",
     decisions: "The decisions did not load.",
@@ -32,6 +32,7 @@ export const s = {
     emptyNew: "New decisions appear here and in your notifications.",
     emptyNext: (when: string) => `Next deadline: ${when}.`,
     emptyHistory: "No decision was answered in the last 30 days.",
+    localLogin: (login: string) => `Answering as ${login} (trusted localhost)`,
     waitingReplan: (n: number) => `${plural(n, "answer")} wait for the Manager's re-plan.`,
   },
   card: {
@@ -51,7 +52,7 @@ export const s = {
     defaultAt: (key: string) => `default ${key} applies at the deadline`,
     defaultNow: (key: string) => `default ${key} applies at the next drain`,
     holds: "no default: waits for you",
-    context: "Context and evidence",
+    evidence: "Evidence",
     note: "Note for the Manager (optional)",
     answer: (key: string) => `Answer ${key}`,
     answerCustom: "Answer with your own",
@@ -107,6 +108,7 @@ export const s = {
   },
   who: { manager: "by the Manager", you: "by you", cli: "in the terminal", default: "by the deadline default", page: "on this page", other: "elsewhere" },
   history: {
+    description: "Description",
     own: "Own answer",
     replan: "Needs re-plan",
     replanned: "Re-planned",

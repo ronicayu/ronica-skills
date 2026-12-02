@@ -58,8 +58,12 @@ def one_header(headers, name) -> tuple[str | None, bool]:
     return (values[0] if len(values) == 1 else None), len(values) > 1
 
 
+LOCAL_HOST = re.compile(r"(127\.0\.0\.1|localhost):[0-9]{1,5}")
+GATE_HEADERS = ("X-Page-Gate-Login", "X-Page-Gate-Proof")
+
+
 class Gate:
-    """The identity that page-gate proves, and the owner's settings in ~/.taskgraph (spec 8.1)."""
+    """The identity that page-gate proves, the identity of a trusted local request, and the owner's settings in ~/.taskgraph (spec 8.1)."""
 
     def __init__(self, home=None):
         self.home = Path(home) if home else None
@@ -74,11 +78,42 @@ class Gate:
         except OSError:
             return False
 
+    @staticmethod
+    def gated(headers) -> bool:
+        """True when the request carries any page-gate header, valid or not: it is then never a local request."""
+        return any(headers.get_all(name) for name in GATE_HEADERS)
+
+    def trust(self) -> dict:
+        """The local trust of serve.toml: on (the default; `trust_localhost = false` turns it off), why (explicit or default), and the login a local request gets."""
+        data = read_serve_toml(self.folder() / "serve.toml")
+        serve, deciders = data.get("serve"), data.get("deciders")
+        serve = serve if isinstance(serve, dict) else {}
+        explicit = serve.get("trust_localhost")
+        on, why = (explicit, "explicit") if isinstance(explicit, bool) else (True, "default")
+        named = serve.get("local_login")
+        operators = deciders.get("operator") if isinstance(deciders, dict) else None
+        first = next((x for x in operators if isinstance(x, str) and x.strip()), None) if isinstance(operators, list) else None
+        login = named.strip() if isinstance(named, str) and named.strip() else first.strip() if first else None
+        return {"on": on, "why": why, "login": login}
+
+    def local_login(self, headers, post=False) -> str | None:
+        """The login of a request that comes straight to 127.0.0.1 with trust_localhost on, else None. A POST must also carry the
+        page's own Origin, equal to its Host."""
+        if self.gated(headers):
+            return None
+        trust = self.trust()
+        host = headers.get("Host") or ""
+        if not (trust["on"] and trust["login"]) or not LOCAL_HOST.fullmatch(host):
+            return None
+        if post and headers.get("Origin") != f"http://{host}":
+            return None
+        return trust["login"]
+
     def fault(self, headers) -> tuple[str, str] | None:
         """(code, message) when the identity cannot be trusted, whatever the headers say, else None."""
-        if any(one_header(headers, name)[1] for name in ("X-Page-Gate-Login", "X-Page-Gate-Proof")):
+        if any(one_header(headers, name)[1] for name in GATE_HEADERS):
             return "identity", "Send exactly one X-Page-Gate-Login and one X-Page-Gate-Proof header."
-        if self.proof_loose():
+        if self.gated(headers) and self.proof_loose():
             return "proof_mode", "~/.taskgraph/gate-proof can be read by other users. Run: chmod 600 ~/.taskgraph/gate-proof"
         return None
 
@@ -195,7 +230,18 @@ def winner_row(rows):
     return next((r for r in rows if r["status"] in ("DECIDED", "DEFAULTED")), None)
 
 
+DECIDED_HEAD = re.compile(r"Decided #\d+:.*?(?:\n\n---\n|\Z)", re.DOTALL)
+CUSTOM_TAIL = re.compile(r"(?:^|\n\n---\n)Custom answer #\d+:.*\Z", re.DOTALL)
 
+
+def description_of(item) -> str | None:
+    """The text under the title of a card: meta.context, else the notes without the blocks that `run.py decide` adds."""
+    context = (item.get("meta") or {}).get("context")
+    if isinstance(context, str) and context.strip():
+        return context.strip()
+    notes = item.get("notes") if isinstance(item.get("notes"), str) else ""
+    text = CUSTOM_TAIL.sub("", DECIDED_HEAD.sub("", notes, count=1) if notes.startswith("Decided #") else notes).strip()
+    return text or None
 
 
 def lang_of(item) -> str:
@@ -228,6 +274,10 @@ class Api:
         reply, hint = self.client.read(self.sources.store(project), project.name, "decisions", [f"--since={since}"])
         return [d for d in reply.get("decisions", []) if isinstance(d, dict)], hint
 
+    def identity(self, headers, post=False) -> str | None:
+        """The page-gate login of a request, or the trusted local login of a request without gate headers."""
+        return self.gate.login(headers) if self.gate.gated(headers) else self.gate.local_login(headers, post)
+
     def access(self, login, handler: bool, decider, legacy: bool = False) -> str | None:
         if legacy:
             return "legacy"
@@ -245,7 +295,7 @@ class Api:
         now = utc_now()
         reg = self.sources.registration(project.name)
         handler = bool(reg and reg.decide)
-        login = self.gate.login(headers)
+        login = self.identity(headers)
         opened, replan, history = [], [], []
         for t in items:
             meta = t.get("meta") or {}
@@ -269,7 +319,7 @@ class Api:
                 seen_row = meta.get("decided_seen")
                 history.append({
                     "id": t["id"], "title": t["title"], "lang": lang_of(t), "outcome": outcome, "choice": info["choice"], "label": info["label"],
-                    "custom": info["custom"], "note": info["note"], "by_you": bool(login) and info["by"] == "operator", "via": info["via"],
+                    "custom": info["custom"], "note": info["note"], "description": description_of(t), "by_you": bool(login) and info["by"] == "operator", "via": info["via"],
                     "at": info["at"], "delivery": meta.get("decided_delivery"),
                     "picked_up_at": t.get("decided_seen_at") if isinstance(seen_row, int) and seen_row >= won["id"] else None,
                     "replanned_at": replanned["at"] if replanned else None, "needs_replan": waiting,
@@ -287,7 +337,7 @@ class Api:
                     "recommended": meta.get("recommended"), "default": meta.get("default"), "long_term": meta.get("long_term"),
                     "due_at": due.isoformat() if due else None, "urgency": urgency_of(due, now),
                     "blocks": blocks[:MAX_BLOCKS], "blocks_open": len(blocks), "asked_by": asked if isinstance(asked, dict) else None,
-                    "context": meta.get("context") if isinstance(meta.get("context"), str) else None,
+                    "context": meta.get("context") if isinstance(meta.get("context"), str) else None, "description": description_of(t),
                     "evidence": evidence_of(meta), "decider": meta.get("decider"), "approval": is_approval(meta),
                     "answerable": reason is None, "read_only": reason,
                 })
@@ -296,7 +346,7 @@ class Api:
         ok = any(c["answerable"] for c in opened) if opened else bool(handler and login and self.gate.allowed(login, "operator"))
         top = (None if ok else "legacy" if opened and all(c["read_only"] == "legacy" for c in opened)
                else "no_handler" if not handler else "no_identity" if not login else "not_allowed")
-        return {"project": project.name, "at": iso(now), "answerable": ok, "read_only": top, "manager": self.runner.manager_of(project.name),
+        return {"project": project.name, "at": iso(now), "answerable": ok, "read_only": top, "local_login": login if login and not self.gate.gated(headers) else None, "manager": self.runner.manager_of(project.name),
                 "store": hint, "projects": self.projects(), "open": opened, "needs_replan": replan, "history": history}
 
     def graph(self, project: Project) -> tuple[dict, dict]:
@@ -336,12 +386,20 @@ class Api:
         fault = self.gate.fault(headers)
         if fault:
             return refuse(403, fault[0], fault[1])
-        login = self.gate.login(headers)
-        if login is None:
-            return refuse(403, "no_identity", GATE_HINT.format(id=decision_id))
-        origin, _ = self.gate.settings()
-        if not origin or headers.get("Origin") != origin:
-            return refuse(403, "origin", "The request does not come from the configured page origin.")
+        gated = self.gate.gated(headers)
+        if gated or not self.gate.trust()["on"]:
+            login = self.gate.login(headers)
+            if login is None:
+                return refuse(403, "no_identity", GATE_HINT.format(id=decision_id))
+            origin, _ = self.gate.settings()
+            if not origin or headers.get("Origin") != origin:
+                return refuse(403, "origin", "The request does not come from the configured page origin.")
+        else:
+            if self.gate.local_login(headers) is None:
+                return refuse(403, "no_identity", GATE_HINT.format(id=decision_id))
+            login = self.gate.local_login(headers, post=True)
+            if login is None:
+                return refuse(403, "origin", "The request does not come from the page of this address.")
         if not hmac.compare_digest((headers.get("X-Taskgraph-CSRF") or "").encode(), self.csrf.encode()):
             return refuse(403, "csrf", "The page token is stale. Reload the page and send again.")
         if (headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":

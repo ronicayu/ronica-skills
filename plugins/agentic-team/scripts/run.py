@@ -3187,7 +3187,7 @@ def open_blocks(task, snap=None):
 
 
 DECISION_CARD = ('--option A="<label>" --option B="<label>" --recommend <key> --default <key|hold> '
-                 '--long-term "<key>, because <reason>" --due-at <time>')  # the fields that `add` asks of an operator decision
+                 '--long-term "<key>, because <reason>" --due-at <time> --context-file <file>')  # the fields that `add` asks of an operator decision
 
 
 def decision_text(text, task, snap=None, extra=""):
@@ -11838,10 +11838,13 @@ def decision_fields(run, args):
     day = args.due or given.get("decide_by")  # Taskgraph's own due date also names the deadline: the end of that day
     if not (due_at or day) and default != "hold":
         problems.append("--due-at <time> (a default that is not hold needs a deadline)")
+    context = read_text(args.context_file) if args.context_file else given.get("context")
+    if not ((context if isinstance(context, str) else "").strip() or (args.notes or "").strip()):
+        problems.append("a description the owner can read on the card: --context-file <file> (a Markdown subset) or --notes \"<text>\"")
     if problems:
         raise Refused("an operator decision needs " + "; ".join(problems) + ". Example: run.py add \"<question>\" --type decision "
                       "--meta decider=operator --option A=\"<label>\" --option B=\"<label>\" --recommend A --default B "
-                      "--long-term \"A, because <reason>\" --due-at 2026-12-03T18:00 --blocks <ids>")
+                      "--long-term \"A, because <reason>\" --due-at 2026-12-03T18:00 --context-file <file> --blocks <ids>")
     fields = {"options": options, "recommended": recommend, "default": default, "long_term": long_term}
     ask = given.get("ask")
     fields["asked_by"] = {"session": "manager", **({"ask": ask} if isinstance(ask, int) and not isinstance(ask, bool) else {})}
@@ -11851,7 +11854,7 @@ def decision_fields(run, args):
     elif day:
         fields["decide_by"] = str(day)
     if args.context_file:
-        fields["context"] = read_text(args.context_file)
+        fields["context"] = context
     return fields
 
 
@@ -12467,7 +12470,7 @@ def build_parser():
     p.add_argument("--default", metavar="KEY", help="an operator decision: the option that applies at the deadline, or hold")
     p.add_argument("--long-term", metavar="TEXT", help='an operator decision: "<option>, because <reason>", the long-term-right line')
     p.add_argument("--due-at", metavar="TIME", help="an operator decision: the deadline, an ISO time (no zone: the project's zone)")
-    p.add_argument("--context-file", metavar="FILE", help="an operator decision: the context shown under the card (a Markdown subset)")
+    p.add_argument("--context-file", metavar="FILE", help="an operator decision: the description shown under the title of the card (a Markdown subset); required unless --notes says it")
 
     p = sub.add_parser("session", help="the session provider that Taskgraph calls: a JSON request on stdin, a JSON reply on stdout")
     p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="accepted; the reply is always JSON")

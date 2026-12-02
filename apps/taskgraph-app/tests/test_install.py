@@ -179,3 +179,36 @@ def test_a_second_app_on_the_port_names_who_holds_it(tmp_path):
         finally:
             server.shutdown()
         assert done.returncode == 1 and words in done.stderr, (who, done.stderr)
+
+
+def test_a_fresh_home_gets_a_minimal_serve_toml_for_the_git_email(machine):
+    home, checkout, run, env = machine
+    (home / ".gitconfig").write_text("[user]\n\temail = me+tg@example.com\n")
+    done = run(checkout("1.0.0"), USER="someone")
+    assert done.returncode == 0, done.stdout + done.stderr
+    serve = home / ".taskgraph" / "serve.toml"
+    assert serve.read_text() == '[deciders]\noperator = ["me+tg@example.com"]\n' and stat.S_IMODE(serve.stat().st_mode) == 0o600
+    assert stat.S_IMODE((home / ".taskgraph").stat().st_mode) == 0o700
+    assert f"serve.toml: wrote {serve} (operator me+tg@example.com)" in done.stdout
+
+
+def test_without_a_git_email_the_login_is_the_user(machine):
+    home, checkout, run, env = machine
+    done = run(checkout("1.0.0"), USER='a "b"')
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (home / ".taskgraph" / "serve.toml").read_text() == '[deciders]\noperator = ["a \\"b\\""]\n'
+
+
+def test_an_existing_serve_toml_is_never_touched(machine):
+    home, checkout, run, env = machine
+    (home / ".taskgraph").mkdir()
+    serve = home / ".taskgraph" / "serve.toml"
+    serve.write_text("# mine\n[serve]\ntrust_localhost = false\n")
+    serve.chmod(0o644)
+    before = serve.stat().st_mtime_ns
+    done = run(checkout("1.0.0"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert serve.read_text() == "# mine\n[serve]\ntrust_localhost = false\n" and serve.stat().st_mtime_ns == before and stat.S_IMODE(serve.stat().st_mode) == 0o644
+    assert f"serve.toml: left alone ({serve})" in done.stdout
+    again = run(checkout("1.0.1"))
+    assert "left alone" in again.stdout

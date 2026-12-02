@@ -25,7 +25,6 @@ test("Decisions, open and history, have no serious accessibility violation", asy
 test("a card in each confirm state has no serious accessibility violation", async ({ page, app }) => {
   await page.goto(`${app.url}/?project=vmt#/decisions`);
   const card = page.locator(`[data-slot="card"][data-id="${app.ids.decisions.d61}"]`);
-  await card.getByRole("button", { name: /Context and evidence/ }).click();
   await card.getByRole("radio", { name: /保持 2/ }).click();
   expect(await serious(page)).toEqual([]);
   await card.getByRole("radio", { name: /Other answer/ }).click();
@@ -47,7 +46,7 @@ test("a lost race and the read-only footer have no serious accessibility violati
 });
 
 test("the read-only page has no serious accessibility violation", async ({ page }) => {
-  const app = await startApp({ gate: false });
+  const app = await startApp({ gate: false, trust: false });
   try {
     await page.goto(`${app.url}/?project=vmt#/decisions`);
     await expect(page.locator('[data-slot="card"][data-id]')).toHaveCount(4);

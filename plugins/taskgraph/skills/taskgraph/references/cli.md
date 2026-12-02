@@ -92,7 +92,7 @@ The payload of the graph page (`nodes`, `edges`, `projects`, `generated_at`, `to
 {"contract": 1, "project": "vmt", "token": "s:41c09e2b77",
  "store": {"backend": "sqlite", "stale": false, "error": null, "refreshed_at": null},
  "decisions": [
-   {"id": 57, "title": "...", "status": "open", "created_at": "2026-12-02T07:52:00Z", "done_at": null,
+   {"id": 57, "title": "...", "status": "open", "created_at": "2026-12-02T07:52:00Z", "done_at": null, "notes": "Why this is asked.",
     "meta": {"decider": "operator", "default": "B"},
     "blocks": [{"id": 412, "title": "...", "status": "open"}],
     "rows": [{"id": 1199, "at": "2026-12-02T08:11:04Z", "status": "DECIDED", "author": "operator", "summary": "B: ...", "body": "Choice: B\n"}],
@@ -100,6 +100,7 @@ The payload of the graph page (`nodes`, `edges`, `projects`, `generated_at`, `to
 ```
 
 - `decisions`: every task of type `decision` in the project, by id. `--since DATE` (`YYYY-MM-DD`, `today`, or an offset such as `30d`) leaves out a done decision whose `done_at` and newest row are both before DATE; an open decision, and a done one with a newer row, stay.
+- `notes`: the task's notes as stored (a string, empty when there are none). **New in 1.26.1**; an additive field, the contract stays 1.
 - `meta`: the task's meta as stored. `status`: the stored status (`open`, `in_progress` or `done`).
 - `blocks`: the unfinished tasks that wait on the decision through effective dependencies (a child waits for what its parent waits for), directly or through other tasks, in breadth-first order.
 - `rows`: the decision's result rows of kind `decision`, oldest first, in the order `result ls` gives (on a GitHub cache a local row sorts after the remote row it followed).

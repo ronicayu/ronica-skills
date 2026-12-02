@@ -2,6 +2,13 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.36.1
+
+Upgrading from 0.36.0: nothing to do. Managers that run now keep their old prompt; `run.py add` answers them with the new refusal and the fix.
+
+- **`run.py add --type decision --meta decider=operator` refuses a decision with no description.** It needs `--context-file <file>` (a Markdown subset), `--notes "<text>"`, or meta `context`; blank text does not count. I chose a refusal, not a warning: a card with no text under its question is the defect, a warning would be read once and then every later card would have it too, and the refusal lists the missing field and an example in the same call, as for the other card fields, so a running Manager fixes the call and repeats it. The hints `run.py` prints (`asked`, `blocked`) name `--context-file`. A workflow approval decision and a `decider=manager` decision are not checked. The Taskgraph app 1.0.2 shows the description under the title of the card: `context`, else the notes.
+- `agents/manager.md` and `playbooks/run.md` say what a description holds and that `add` needs one.
+
 ## 0.36.0
 
 Upgrading from 0.35.0. Nothing needs migrating: the next `run.py` call rewrites the registration. The Live and Decisions views now come from the Taskgraph app (`apps/taskgraph-app/`), which needs Taskgraph 1.26.0 or later; see its README to install it.

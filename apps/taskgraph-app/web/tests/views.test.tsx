@@ -22,6 +22,24 @@ describe("History", () => {
     expect(row).toHaveTextContent(/Picked up by the Manager \d\d:\d\d/);
   });
 
+  it("keeps the description of an answered decision collapsed until it is opened", async () => {
+    const user = userEvent.setup();
+    render(<History rows={[history({ description: "Why we **asked**." }), history({ id: 53, title: "No text" })]} now={NOW} />);
+    expect(screen.queryByText("asked")).not.toBeInTheDocument();
+    expect(document.querySelectorAll("[data-description-row]")).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Description" }));
+    expect(screen.getByText("asked", { selector: "strong" })).toBeInTheDocument();
+  });
+
+  it("says in Decisions who a trusted local request answers as", () => {
+    const data = { project: "demo", at: "", answerable: true, read_only: null, local_login: "me@example.com", manager: { online: null, last_drain: null }, store: SQLITE, projects: [], open: [], needs_replan: [], history: [] };
+    const props = { project: "demo", manager: data.manager, workers: null, focusId: null, onAnswer: async () => { throw new Error("no"); }, onReload: () => {} };
+    const { rerender } = render(<DecisionsView {...props} data={data} error={null} />);
+    expect(screen.getByRole("note")).toHaveTextContent("Answering as me@example.com (trusted localhost)");
+    rerender(<DecisionsView {...props} data={{ ...data, local_login: null }} error={null} />);
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+
   it("shows a custom answer with a re-plan tag, a clamp and Show all", async () => {
     const text = ["one", "two", "three", "four", "five"].join("\n");
     render(<History rows={[history({ choice: "custom", label: null, outcome: "custom", custom: text, needs_replan: true, picked_up_at: null, blocks: [{ id: 377, title: "a" }, { id: 380, title: "b" }] })]} now={NOW} />);

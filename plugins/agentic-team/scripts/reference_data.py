@@ -43,9 +43,9 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "`workflows --stats` reads them.")),
     (("options", "recommended", "long_term", "context", "asked_by"), "`add --type decision`",
      ("The card of an operator decision (`decider=operator`): `options` (2 to 6 of `{\"key\", \"label\", \"detail\"}`), `recommended` "
-      "(an option key), `long_term` (`<key>, because <reason>`), `context` (text for the card) and `asked_by` "
+      "(an option key), `long_term` (`<key>, because <reason>`), `context` (the description under the title of the card; the notes are it when there is no context) and `asked_by` "
       "(`{\"session\": \"manager\"}`, with `ask` when meta `ask` names a worker's ask). `run.py add` requires the first "
-      "three, `default` and a deadline (`due_at`, with `decide_by` its date) for an operator decision; `default` is an option key or "
+      "three, `default` and a deadline (`due_at`, with `decide_by` its date), and a description (`--context-file` or `--notes`), for an operator decision; `default` is an option key or "
       "`hold`.")),
     (("decided_choice", "decided_by", "decided_at", "decided_row", "decided_delivery", "decided_seen", "needs_replan", "replanned_row",
       "replanned_at", "legacy_default_warned"),
@@ -375,8 +375,8 @@ COMMAND_DOCS: dict[str, str] = {
      "`--parent`, `--start`, `--due`, `--promised` and `--priority` to `tg add`, and needs exactly one way of "
      "settling dependencies: `--depends <ids>` and/or `--blocks <ids>`, or `--independent \"<reason>\"` (recorded as "
      "meta `independent`). Without one it refuses (exit 2). An operator decision (`--type decision --meta decider=operator`) also needs "
-     "its card: 2 to 6 `--option KEY=LABEL`, `--recommend`, `--default` (an option key or `hold`), `--long-term` and `--due-at` "
-     "(see [Decisions](operations.md#decisions-and-the-session-view)). It lists the open and in-progress tasks that may be "
+     "its card: 2 to 6 `--option KEY=LABEL`, `--recommend`, `--default` (an option key or `hold`), `--long-term`, `--due-at` and a description "
+     "(`--context-file <file>` or `--notes`) (see [Decisions](operations.md#decisions-and-the-session-view)). It lists the open and in-progress tasks that may be "
      "related, at most 10, strongest first, as `candidate` lines: `SCOPE overlap` (the write paths of `--meta scope=` "
      "against each task's; a directory covers the paths under it; write the paths a task must not change after `;` or "
      "`；`, or after `不改`, `不要改`, `do not`, `never` or `not:`, and they are not compared; a shared file or a shared "

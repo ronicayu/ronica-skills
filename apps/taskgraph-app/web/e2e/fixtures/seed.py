@@ -42,9 +42,9 @@ def task(title, *deps, start=False):
     return made
 
 
-def decision(title, options, *, due=None, blocks=(), **meta):
+def decision(title, options, *, due=None, blocks=(), notes=None, **meta):
     meta = {"decider": "operator", "options": options, **meta, **({"due_at": due} if due else {})}
-    made = tg("add", title, "--type", "decision", "--meta", *[f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in meta.items()])["id"]
+    made = tg("add", title, "--type", "decision", *(["--notes", notes] if notes else []), "--meta", *[f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in meta.items()])["id"]
     for t in blocks:
         tg("dep", "add", str(t), str(made))
     return made
@@ -104,6 +104,7 @@ d63 = decision(
     due=stamp(days=2), blocks=[t441, t442],
     recommended="A", default="B", long_term="A，因为数据已经支持新版；翻译成本只付一次。",
     asked_by={"session": "verify-441-1", "task": t441},
+    notes="\n\n".join(f"第 {n} 段：A/B 测试跑了两周，新版文案在 {n} 个地区的转化率都更高，只有一个地区持平。" for n in range(1, 9)),
 )
 d64 = decision(
     "删除已废弃的 v1 导出 API 吗？",
@@ -112,13 +113,14 @@ d64 = decision(
         {"key": "B", "label": "保留，再观察一个季度", "detail": "不改代码。"},
     ],
     blocks=[t450], recommended="A", default="hold", long_term="A，因为没有用户还在调用；删除是不可撤回的，所以等你确认。",
+    notes="过去 90 天没有任何调用。\n\n删除是**不可撤回**的。",
 )
 
 h48 = decision("素材库的缩略图要不要改成按需生成？", [{"key": "A", "label": "按需生成"}, {"key": "B", "label": "保持预生成"}], blocks=[t377, t380], default="hold")
 row(h48, "DECIDED", "custom", "page", text="两个方案都先不做。先查清楚为什么缩略图队列在周末会积压到 2 万张，原因找到后再决定。这周只加监控。", at=stamp(hours=-30))
 tg("edit", str(h48), "--meta", "needs_replan=true")
 tg("start", str(h48))
-h52 = decision("字幕默认字体换成思源黑体吗？", [{"key": "A", "label": "换"}, {"key": "B", "label": "换，但只用于新项目"}])
+h52 = decision("字幕默认字体换成思源黑体吗？", [{"key": "A", "label": "换"}, {"key": "B", "label": "换，但只用于新项目"}], notes="Decided #7: B: 换，但只用于新项目\n\n---\n新字体覆盖更多字符，但旧项目会变样。")
 row(h52, "DECIDED", "B", "page", label="换，但只用于新项目", at=stamp(hours=-12))
 tg("done", str(h52))
 
