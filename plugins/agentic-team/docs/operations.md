@@ -247,8 +247,8 @@ A mistake that happens twice should become impossible or loud (principle `encode
 |---|---|
 | a verifier's `verify-failed` row, each `blocking[<category>]:` line | `finding:<category>` (`finding:uncategorised` without one); `(revised)` when a `revise` row names the row |
 | a worker `ISSUES` report that is not a timebox stop | `issues:<role>` |
-| a `flake: <check>` or `found: <path>` follow-up | `flake:<check>` (lowercased, digits as `#`, 60 characters), `found:<first path segment>` |
-| a `Deviations:` line | `deviation:<adjacent, scope, long-term right or other>`; `finding F<n>` and steer lines are skipped |
+| a `flake: <check>` or `found: <path>` follow-up | `flake:<check>` (lowercased, digits as `#`, 60 characters), `found:<directory>` (the first two segments of the path's directory, `apps/api`; a first word that is no path is skipped) |
+| a `Deviations:` line | `deviation:<adjacent, scope or long-term right>`; free prose, `finding F<n>` and steer lines are skipped |
 | a `DISMISSED` triage row | `dismissed:<follow-up label>` |
 | an operator steer or answer | `operator:steer-<kind>`, `operator:answer` |
 | a decision override or custom answer, a Manager verdict that overrides a verifier, a workflow override | `override:decision`, `override:custom`, `override:verdict-<verdict>`, `override:workflow-<from>-<to>` |

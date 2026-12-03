@@ -148,7 +148,7 @@ class CaseTest(unittest.TestCase):
         rows = [row(1, 1, "task", "PASS", "Follow-ups:\n- flake: pytest tests/test_e2_api.py: failed once\n- found: src/x/y.py: a bug: why\n- found: README.md: typo\n"),
                 row(2, 2, "verify", "PASS", "Verdict: test-verified\nFollow-ups: flake: Pytest tests/test_e17_api.py: timeout\n", "verifier")]
         self.assertEqual(self.keys(rows), ["flake:pytest tests/test_e#_api.py", "flake:pytest tests/test_e#_api.py",
-                                           "found:README.md", "found:src"])
+                                           "found:README.md", "found:src/x"])
         long = "flake: " + "x" * 100 + ": why"
         self.assertEqual(len(lsn.flake_key(long)), len("flake:") + 60)
 
@@ -156,7 +156,19 @@ class CaseTest(unittest.TestCase):
         body = ("Deviations:\n- adjacent: own-lint: a.py\n- scope: answer #4: b/\n- long-term right: chose X: why\n- finding F1: fixed\n"
                 "- finding P0: premise held\n- steer #9: applied\n- the build was slow\n")
         self.assertEqual(self.keys([row(1, 1, "task", "PASS", body)]),
-                         ["deviation:adjacent", "deviation:long-term right", "deviation:other", "deviation:scope"])
+                         ["deviation:adjacent", "deviation:long-term right", "deviation:scope"])  # free prose is no class
+
+    def test_a_wrapped_item_counts_once_and_a_found_path_groups_by_its_directory(self):
+        body = ("Deviations:\n- adjacent: own-lint: a.py,\n  wrapped on a second line\n  and a third\n- scope: answer #4: b/\n"
+                "Follow-ups:\n- found: apps/api/app/x.py:345: a bug\n- found: apps/web/src/y.ts: another\n- found: README.md: typo\n"
+                "- found: the build is slow: why\n")
+        cases, _ = lsn.collect([row(1, 1, "task", "PASS", body)], [])
+        self.assertEqual(sorted((c["key"], c["line"]) for c in cases if c["key"].startswith("deviation")),
+                         [("deviation:adjacent", "adjacent: own-lint: a.py, wrapped on a second line and a third"),
+                          ("deviation:scope", "scope: answer #4: b/")])
+        self.assertEqual(sorted(c["key"] for c in cases if c["key"].startswith("found")),
+                         ["found:README.md", "found:apps/api", "found:apps/web"])
+        self.assertEqual(lsn.lines_of("Issues:\nblocking: one\nblocking[test]: two\n", "Issues"), ["blocking: one", "blocking[test]: two"])
 
     def test_triage_steer_answer_decision_override_workflow_and_abandon_rows(self):
         rows = [row(1, 1, "triage", "DISMISSED", "Row: 3#1\nLine: flake: pytest: x\nTo: dismissed\nWhy: noise\n", "manager"),

@@ -206,15 +206,29 @@ def hit_class(line: str, keys: list[str]) -> str | None:
 
 # ------------------------------------------------------------------ reading a report
 
+ITEM_START = re.compile(r"^(?:[-*]|\d+[.)])\s+")
+LABELLED = re.compile(r"^[A-Za-z][\w -]{0,24}(?:\[[\w-]+\])?:(?:\s|$)")
+
+
 def lines_of(body: str, name: str) -> list[str]:
+    """The items of a report field. A bullet or a numbered marker starts an item, and so does a line that starts with a label
+    (`blocking[test]:`, `found:`); any other line continues the item before it, so a wrapped item counts once."""
     out: list[str] = []
     for label, text in sections(body or ""):
         if label != name:
             continue
+        items: list[str] = []
         for raw in text.splitlines():
-            line = re.sub(r"^[-*]\s+", "", raw.strip())
-            if line and line.rstrip(".").lower() != "none":
-                out.append(line)
+            line = raw.strip()
+            if not line:
+                continue
+            marked = bool(ITEM_START.match(line))
+            line = ITEM_START.sub("", line)
+            if items and not marked and not LABELLED.match(line):
+                items[-1] += " " + line
+            else:
+                items.append(line)
+        out += [i for i in items if i.rstrip(".").lower() != "none"]
     return out
 
 
@@ -255,16 +269,22 @@ def flake_key(line: str) -> str:
     return "flake:" + re.sub(r"\d+", "#", check.lower())[:60].strip()
 
 
-def found_key(line: str) -> str:
-    target = line.split(":", 1)[1].strip().split(": ")[0].strip("` ")
-    return "found:" + (target.split("/")[0] or target)
+def found_key(line: str) -> str | None:
+    """`found:<directory>`: the first two segments of the path's directory (`apps/api`), or the file for a path at the root.
+    None when the first word is no path (it has no `/` and no extension)."""
+    words = line.split(":", 1)[1].split()
+    target = re.sub(r":\d+(?:-\d+)?:?$", "", words[0].strip("`,;:")) if words else ""
+    parts = [p for p in target.split("/") if p]
+    if not parts or not ("/" in target or re.search(r"\.\w+$", target)):
+        return None
+    return "found:" + ("/".join(parts[:-1][:2]) if len(parts) > 1 else target)
 
 
 def deviation_key(line: str) -> str | None:
     if re.match(r"(?i)^(finding\s+[FP]\d+|steer\b)", line):
         return None
     label = line.split(":", 1)[0].strip().lower() if ":" in line else ""
-    return "deviation:" + (label if label in DEVIATION_LABELS else "other")
+    return f"deviation:{label}" if label in DEVIATION_LABELS else None  # free prose is no class: it names no lesson
 
 
 def task_role(task: dict[str, Any] | None) -> str:
@@ -298,12 +318,11 @@ def row_cases(row: dict[str, Any], roles: dict[int, str]) -> list[tuple[str, str
         for label, line in ups:
             if label == "flake":
                 found.append((flake_key(line), line))
-            elif label == "found":
-                found.append((found_key(line), line))
+            elif label == "found" and (key := found_key(line)):
+                found.append((key, line))
         if kind == "task":
             for line in lines_of(body, "Deviations"):
-                key = deviation_key(line)
-                if key:
+                if key := deviation_key(line):
                     found.append((key, line))
     if kind == "triage" and status == "DISMISSED":
         match = re.match(r"^([a-z]+(?:-[a-z]+)*):", field_line(body, "Line"))
