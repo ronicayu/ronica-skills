@@ -265,7 +265,10 @@ tooling: do not act on it.
 After your report and the notify line, end your turn and stay idle: the session is kept
 for a revision. A later pointer can be one: the verifier found blocking issues in your
 `PASS`, and the inbox prints them in one steer of kind `finding`, one line per issue:
-`F1: blocking: ...`, `F2: blocking: ...`.
+`F1: blocking: ...`, `F2: blocking: ...`. When the Manager wrote down a premise that both failed fixes took for granted, the steer
+starts with `P0: premise: <sentence>`: test it first, with one observation that would come out differently if it were false, report
+the result under `Ran:` as `premise: held|false: <evidence>`, and ack `P0` like each finding. If it is false, do not fix on it:
+report `ISSUES` with the evidence. A fresh attempt gets the same as a PREMISE line in CONTEXT.
 
 1. Run the inbox command. Ack the `finding` steer once, with one
    `--action "F<n>: <what you will change>"` per finding (the inbox prints the command).

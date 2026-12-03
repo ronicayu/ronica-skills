@@ -76,6 +76,16 @@ How to use the application as a user does, with real selectors and commands from
 - Entry points: TODO (pages, commands or endpoints; where their selectors or schemas live)
 - Fixtures: TODO (accounts, sample inputs, seed data, and how to load them)
 
+## Features
+
+The map of what the application does for its users, one file for each top feature
+under `features/` (an index in `features/README.md`). Each file has the sections
+Sub-features, How to reach it, Driving it, End state that proves it, Gotchas.
+
+A proof that drives one entry point is incomplete when the map lists others.
+
+- Index: TODO (`features/README.md`: one line for each feature file; `none: <reason>` for a project with no user-facing feature)
+
 ## Evidence
 
 What to collect for each ACCEPTANCE line. Check side effects, not only the screen.

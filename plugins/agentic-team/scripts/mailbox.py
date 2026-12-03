@@ -110,10 +110,10 @@ def listed_ids(meta):
 
 
 def finding_ids(body):
-    """The finding ids (`F1`, `F2`, ...) of a body's `F<n>: <text>` lines, in order: the findings of a `finding` steer,
+    """The finding ids (`F1`, `F2`, ..., and `P0`, the premise to test first) of a body's `F<n>: <text>` lines, in order: the findings of a `finding` steer,
     or the findings that an ack answers. A line with no text after the colon names nothing."""
     import re
-    return [m.group(1) for m in re.finditer(r"(?m)^(F[1-9][0-9]*):[ \t]*\S", body or "")]
+    return [m.group(1) for m in re.finditer(r"(?m)^(P0|F[1-9][0-9]*):[ \t]*\S", body or "")]
 
 
 def is_finding_steer(row):
@@ -404,7 +404,7 @@ def finding_ack_body(steer, actions):
     import re
     wanted, named = finding_ids(steer["body"]), {}
     for action in actions:
-        match = re.fullmatch(r"(F[1-9][0-9]*):\s*(\S.*)", action)
+        match = re.fullmatch(r"(P0|F[1-9][0-9]*):\s*(\S.*)", action)
         if not match:
             raise Fail(f'steer #{steer["id"]} holds findings {", ".join(wanted)}: give each --action as '
                        f'"F<n>: <what you will change>", not {action!r}')

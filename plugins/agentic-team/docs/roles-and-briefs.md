@@ -14,7 +14,10 @@ notes, ACCEPTANCE is the `- [ ]` items and `Exit test:` or `Acceptance:` lines,
 SCOPE and VERIFY are the `scope` and `verify` meta, and TIMEBOX is twice the
 `estimate` meta (2 hours without one). CONTEXT holds the base commit, the last
 checkpoint, the previous report of a fix round, and the latest report of each
-task this one depends on (see "Carried reports" below). To change the brief for every task, edit the
+task this one depends on (see "Carried reports" below). A code task's CONTEXT also has a COMPAT line, from `[compat] external_users`
+(`false`: "no external users: apply principle-no-compat-layers everywhere"; `true`: the documented public interface keeps the old
+form for one release, everything else follows the principle), and, after two failures on one blocking category, a PREMISE line
+that the Manager wrote with `launch --premise` (see [Lessons retro](operations.md#lessons-retro)). To change the brief for every task, edit the
 template. `run.py verify` fills the same template, with verifier values in
 GOAL, SCOPE, SETUP, UPSTREAM, and AUTONOMY, and a `Verdict:` line request in
 REPORT. `run.py verify` fills VERIFY with the task's VERIFY meta, then a `### Project verify skill` note (where `.claude/skills/verify/SKILL.md` is, or that it is missing), then
@@ -184,7 +187,7 @@ A role's `skills` are loaded by the worker with the Skill tool, as its brief tel
 
 A workflow is a markdown playbook for one kind of work: a frontmatter that lists its stages (prd, spec, impl, test, ...) with their roles, verify kinds, approval levels and order, and a prose body that tells the Manager when to use it. The design is in [docs/design/workflow-templates.md](design/workflow-templates.md). Workflows are off by default (`[workflow_policy] enabled = false`).
 
-Five workflows ship with the plugin, in [templates/workflows/](../templates/workflows/): `hotfix` (`impl → test`), `fix` (`spec? → impl → test`), `change` (`prd → impl → test`), `feature` (`prd → ux? → spec → impl* → test`) and `figure-it-out` (`investigate`, which decides the rest). `?` marks an optional stage and `*` a stage that may be split. `run.py workflows` lists the workflows a project has.
+Six workflows ship with the plugin, in [templates/workflows/](../templates/workflows/): `hotfix` (`impl → test`), `fix` (`spec? → impl → test`), `change` (`prd → impl → test`), `feature` (`prd → ux? → spec → impl* → test`), `refactor` (`spec? → pin → impl* → test`: structure changes, behaviour does not; a `pin` stage fixes today's behaviour with a test and a caller census first, then `impl` is split into one part for each caller wave, the last of which deletes the old API) and `figure-it-out` (`investigate`, which decides the rest). A rename with no behaviour change is a refactor, not a `change`. `?` marks an optional stage and `*` a stage that may be split. `run.py workflows` lists the workflows a project has.
 
 ### The commands
 
@@ -211,7 +214,7 @@ The project folder is the one that holds the project's roles. The workflows a pr
 
 ### The stage library
 
-`stages.toml` has one table per stage type, `[stage.<type>]`, read with `tomllib`. Keys: `role`, `verify` (`code`, `schema` or `design-doc`), `approval` (`auto`, `manager` or `human`), `estimate` (hours), `scope` (`"instance"`, or a path template with `{design_dir}` and `{slug}`), `verify_cmd` and `acceptance` (a list of lines). A new type needs `role`, `verify` and `approval`. The shipped types are `investigate`, `prd`, `ux`, `spec`, `impl` and `test`; `{design_dir}` is `[workflow_policy] design_dir`.
+`stages.toml` has one table per stage type, `[stage.<type>]`, read with `tomllib`. Keys: `role`, `verify` (`code`, `schema` or `design-doc`), `approval` (`auto`, `manager` or `human`), `estimate` (hours), `scope` (`"instance"`, or a path template with `{design_dir}` and `{slug}`), `verify_cmd` and `acceptance` (a list of lines). A new type needs `role`, `verify` and `approval`. The shipped types are `investigate`, `prd`, `ux`, `spec`, `pin`, `impl` and `test`; `{design_dir}` is `[workflow_policy] design_dir`.
 
 ### The file format
 

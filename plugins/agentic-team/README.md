@@ -102,6 +102,7 @@ you or the Manager answer with `run answer`.
 | `/agentic-team:manager` | Make a running session act as the Manager. Model-invocable, so "switch to the Manager role" also works. |
 | `/agentic-team:setup` | Create or complete `.agentic-team.toml`. |
 | `principle-<name>` | One rule each, such as `principle-decision-forks`. Hidden from automatic invocation; the Manager reads them by path. |
+| `why`, `how` | Method skills, read by path: `why` answers from the commit history before code is changed or removed, and finds a bug's introducing commit; `how` builds the mental model of a large area with one read-only subagent. |
 
 ## Where to look next
 
@@ -111,7 +112,7 @@ you or the Manager answer with `run answer`.
 | Understand attempts, phases, verification, revisions and rounds | [docs/lifecycle.md](docs/lifecycle.md) |
 | Merge through pull or merge requests, handle conflicts and restacks | [docs/merge.md](docs/merge.md) |
 | Let workers ask questions and let the Manager steer them | [docs/messaging.md](docs/messaging.md) |
-| Tune report checks, worker hooks, notifications, cost and the run directory | [docs/operations.md](docs/operations.md) |
+| Tune report checks, worker hooks, notifications, cost, the lessons retro and the run directory | [docs/operations.md](docs/operations.md) |
 | Shape briefs and task roles, or plan new work with workflows (stages, approvals, a pick) | [docs/roles-and-briefs.md](docs/roles-and-briefs.md) |
 | Run the project on the Taskgraph GitHub backend | [docs/github-backend.md](docs/github-backend.md) |
 | Read the config, pick verifier models, or use more than one Claude profile | [docs/configuration.md](docs/configuration.md) |
