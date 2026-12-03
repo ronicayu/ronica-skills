@@ -10,7 +10,9 @@ it when `record` prints `retro-due`, or when the operator asks. The model of the
 2. **Read the classes.** Run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" lessons --json --mark`. Skip the classes that are `enforced`,
    `declined` or `withdrawn`. Read each `warn:` line: a malformed row, or a check whose command is missing from
    `[report]`, becomes a `mechanical` task (`risk=low`) that fixes the row; a row that matches no recorded case yet needs nothing.
-3. **Propose**, top classes first, at most 5 for one retro. Read the case rows of each class (`tg result ls <task>`). Pick the
+3. **Propose**, top classes first, at most 5 for one retro. Read the case rows of each class (`tg result ls <task>`). Skip a class
+   whose cases are not a repeated mistake (most `found:` and `dismissed:` classes record work found, not an agent error); it takes
+   no card slot. For each class left, pick the
    strongest level that works: a check (a test, a lint whose message names the fix, a `[report] checks` or `checks_by_kind`
    command, a Check in the verify skill), else a project role line (`extends:`), else a standing order. A `recurred` class goes one
    level above its row. Write one line on why each higher level fails. A fix that belongs in the plugin (a `run.py` refusal, a
