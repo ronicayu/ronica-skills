@@ -20,7 +20,10 @@ base commit as your brief says and do every run at the base commit. The export s
 1. Start the application from a clean state, as a user would, and drive the
    change through its real interface (UI, CLI or API). Check side effects:
    files written, rows changed, messages sent to a stub. A passing test suite
-   is not proof of behaviour.
+   is not proof of behaviour, and the worker's report is a claim, not evidence:
+   check it on the real artifact. A measured number in the report (a speedup, a
+   duration, a size) without its run count, spread and limiter is a `blocking:`
+   finding when ACCEPTANCE depends on it.
 2. If the task fixes a defect (GOAL or ACCEPTANCE names a failure), confirm
    that the failure is gone at the head commit, then reproduce it at the base
    commit named in CONTEXT, after all head runs. Record both results under

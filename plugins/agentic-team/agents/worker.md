@@ -159,8 +159,13 @@ command is `file-verify`, which files its report.
   of behavior. Prove each check from this run's output, never from memory: under `Ran:`,
   give each command with the result line it printed (for example `Ran 605 tests in 162s`
   and `OK`, or the exit code). A command whose result you did not see in this session did
-  not pass. Every number in a delivered report or document names its source (script, job id
-  or `file:line`).
+  not pass. When a check fails, suspect how you looked (wrong file, stale cache, other
+  commit, a filter) before you suspect the code. A check that could not run is
+  `inconclusive` under `Ran:`, with what stopped it, never a pass. Every number in a delivered
+  report or document names its source (script, job id or `file:line`). A measured number
+  (a speedup, a duration, a size) also carries its run count, its spread and what limits it,
+  and rules out that it measured something else: errors, skipped or cached work, code that
+  never ran in the timed region, an untuned side, noise.
 - **Flakes.** A check that fails, then passes when you run it again with no change, is a
   flake, not a failure. Rerun a failed check once, with no change, only when the failure
   is not plainly caused by the change: a timeout, a network error, or a test order
