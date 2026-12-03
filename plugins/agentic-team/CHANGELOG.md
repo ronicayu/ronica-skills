@@ -6,6 +6,7 @@ Each entry says what a version changes and, where it needs one, how to upgrade f
 
 Upgrading from 0.36.1: nothing to do.
 
+- **New principles `prove-it-works` and `explain-the-number`** (from pstack). `prove-it-works`: check the real artifact before calling anything done or stating it as a fact, suspect how you looked before the system, report a check that could not run as `inconclusive`, and check an inherited claim that no record backs. `explain-the-number`: before trusting or reporting a measured number, name what limits it, rule out other readings, and keep the run count and spread with it. They are in the Manager's principle table, its Start pickup step and the report playbook; the worker's Verify rule adds the observation, `inconclusive` and number lines; the code verifier treats the worker's report as a claim and a number without its context as a finding when ACCEPTANCE depends on it.
 - **The long-term-right principle covers every decision**, not only those put to the operator. A Manager, worker or verifier that chooses between options takes the long-term-right one, and writes `Long-term right: <option>, because <reason>` where its work is recorded when that choice costs more now. A decision for the operator still carries the line as `--long-term`. Changed: `skills/principle-long-term-right/SKILL.md` and its row in `agents/manager.md`.
 
 ## 0.36.1
