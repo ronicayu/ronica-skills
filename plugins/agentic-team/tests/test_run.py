@@ -10004,7 +10004,8 @@ class MessagingTest(Base):
         ctx = self.ctx()
         self.assertEqual(ctx, {"python": sys.executable, "tg": TG, "db": self.db, "project": "demo", "task": 1, "attempt": 1,
                                "by": "task-1-1", "asks_cap": 3, "lock": os.path.join(self.root, ".agentic-team", "locks", "task-1.lock"),
-                               "scope": "src/", "inbox_dir": os.path.join(self.root, ".agentic-team", "inbox")})
+                               "scope": "src/", "inbox_dir": os.path.join(self.root, ".agentic-team", "inbox"),
+                               "report_checks": {"armed": [], "warn": []}})
         argv = self.calls("--bg")[0]
         self.assertEqual(argv[argv.index("--settings") + 1], self.worker_settings(1, 1))
         self.assertEqual(argv.index("--settings"), argv.index("--name") + 2)  # right after --name, before the brief
