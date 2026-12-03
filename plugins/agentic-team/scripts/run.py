@@ -153,6 +153,7 @@ import host as codehost  # noqa: E402
 import workflows as wfl  # noqa: E402
 import workflow_stats as wst  # noqa: E402
 import lessons as lsn  # noqa: E402
+import orders as ords  # noqa: E402
 import mailbox as mbx  # noqa: E402  (the plugin's own scripts/mailbox.py, found first on the path)
 import transcript_tail  # noqa: E402
 from events import EVENTS  # noqa: E402
@@ -2718,6 +2719,16 @@ def task_own_base(run, task, base):
     return str((task.get("meta") or {}).get("base") or base or "")
 
 
+def brief_orders(text, vkind, scope, role):
+    """The STANDING ORDERS of one brief: every order that applies to the task's verify kind, its SCOPE paths and its role
+    (orders.filtered). An order with no scope tag always applies, so a file with no tag reads as before; with tags, a line says how many
+    of the orders the brief holds."""
+    if not ords.has_scopes(ords.parse(text)):
+        return text
+    kept, count, total = ords.filtered(text, vkind, sorted(write_paths(scope)), getattr(role, "name", None))
+    return f"({count} of {total} orders apply to this task: its verify kind, SCOPE paths and role)\n\n{kept}"
+
+
 def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, retry=False, cap=0, role=None, seat=None,
            tier=None):
     """The brief text. Taskgraph is the only source of task content. `role` is the task's role, or the round kind's role
@@ -2795,7 +2806,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
         "FORBIDDEN": "\n".join(forbidden) or "None beyond the worker rules.",
         "ROLE": role_section(role, kind, {"TASK_ID": str(tid), "TASK_TITLE": task["title"], "PROJECT": run.project,
                                           **round_values(run, task)}),
-        "STANDING_ORDERS": orders.text,
+        "STANDING_ORDERS": brief_orders(orders.text, verify_kind(run, task, strict=False), meta.get("scope"), role),
         "REPORT_FILE": report,
         "CHECK_COMMAND": (f"{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'run.py'))} "
                           f"check-report {quote(report)}{worker_args}{verifier_arg}"),

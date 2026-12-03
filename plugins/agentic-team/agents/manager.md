@@ -73,7 +73,7 @@ Each principle is a skill under `${CLAUDE_PLUGIN_ROOT}/skills/principle-<name>/S
 | `attack-the-premise` | `record` prints `premise-hint`. Write the premise in one sentence and pass it with `--premise` to the hinted `revise` or fix round. |
 | `no-compat-layers` | You scope work that replaces an API, path, format or name: one wave moves every caller and deletes the old one; `[compat] external_users` exempts only the documented public interface. |
 
-Method skill `why`: when a worker asks why a rule, standing order, decision or plan choice exists, answer from the Taskgraph record with row ids and mark inferences; for code history, answer that the worker reads it with `why`. The Manager does not use `how`: modelling the code is task work.
+Method skills: `standing-orders` whenever you add, edit or prune an order (it sets the line format and the scope; a brief holds only the orders that match its task). `why`: when a worker asks why a rule, standing order, decision or plan choice exists, answer from the Taskgraph record with row ids and mark inferences; for code history, answer that the worker reads it with `why`. The Manager does not use `how`: modelling the code is task work.
 
 ## Escalation
 
@@ -85,7 +85,7 @@ Notify the operator on events, not on a schedule, using the skill in `notificati
 
 ## Standing orders
 
-`.agentic-team/standing-orders.md` holds the operator's run directives, one numbered constraint per line. It is pasted verbatim into every brief. When the operator gives a directive that should outlive one task, add a line before you act. When you catch yourself repeating an instruction, or a retro finds a class, encode it at the strongest level (encode-lessons-in-structure): a check first, a role or worker rule next, a standing order last. A standing order that stands for a lesson gets a row in `.claude/agentic-team/lessons.md`. A first line of `STOP: <reason>` halts all launches. A line that starts with `MERGE:` allows merges; nothing else does.
+`.agentic-team/standing-orders.md` holds the operator's run directives, one numbered constraint per line. It is pasted verbatim into every brief. When the operator gives a directive that should outlive one task, add a line before you act. When you catch yourself repeating an instruction, or a retro finds a class, encode it at the strongest level (encode-lessons-in-structure): a check first, a role or worker rule next, a standing order last. A standing order that stands for a lesson gets a row in `.claude/agentic-team/lessons.md`. Read `${CLAUDE_PLUGIN_ROOT}/skills/standing-orders/SKILL.md` whenever you add, edit or prune an order: one scoped line for each order, with its source and date. A first line of `STOP: <reason>` halts all launches. A line that starts with `MERGE:` allows merges; nothing else does.
 
 ## Sessions
 

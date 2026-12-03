@@ -55,7 +55,7 @@ run `npm install -g pele` once, then
 | `agents/pr-manager.md` | The optional merge-queue session (Haiku) for GitHub |
 | `playbooks/` | Step-by-step procedures the Manager follows (`plan`, `run`, `report`, `pause`, `retro`) |
 | `skills/principle-*/` | One principle each, hidden from automatic invocation |
-| `skills/why/`, `skills/how/` | Method skills that workers read by path: history before a change, and the mental model of a large area |
+| `skills/why/`, `skills/how/`, `skills/standing-orders/` | Method skills read by path: history before a change, the mental model of a large area, and the format of a standing order |
 | `skills/manager/` | `/agentic-team:manager`, which makes a running session act as the Manager |
 | `skills/setup/` | `/agentic-team:setup`, which creates the project config |
 | `templates/` | Project config (`agentic-team.toml`), the brief, the verifier method per kind (`verify-<kind>.md`), the task roles (`roles/<name>.md`), the project verify skill skeletons (`project-verify-skill-{code,document}.md`), the monthly verify-skill maintenance task (`maintenance-verify-skill.md`), the lessons table (`lessons.md`), the workflows (`workflows/`) and standing orders |
@@ -69,6 +69,7 @@ run `npm install -g pele` once, then
 | `scripts/host.py` | The code host seam: GitHub through `gh`, GitLab through `glab` |
 | `scripts/run.py` | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports |
 | `scripts/lessons.py` | The lessons retro as pure functions: the parse of `.claude/agentic-team/lessons.md`, the cases, classes and statuses that `run.py lessons` prints |
+| `scripts/orders.py` | The standing-orders format as pure functions: the parse of a scoped line, the filter that a brief applies, and the checks of `config.py check` |
 | `scripts/events.py` | The registry of event names that `run.py` prints, with what each means |
 | `scripts/reference_data.py` | The reference tables that no constant holds: command prose, meta keys, result kinds |
 | `scripts/gen_reference.py` | Generates `docs/reference.md` from the parser, the config schema and the two tables above; `--check` fails when the file is out of date |

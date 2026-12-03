@@ -32,4 +32,8 @@ it when `record` prints `retro-due`, or when the operator asks. The model of the
    when `warn_days` is 0). For answer B the task writes only the row, and you add the standing order when it merges. For answer C
    nothing is built: the class stays `declined` until it has 2 new cases. A withdrawal task removes the registration, sets `Level` to
    `withdrawn` and `Since` to the withdrawal date, so that the class comes back only after 2 new cases from that date.
-6. **Report** the classes, the levels and the card outcomes in the next report.
+6. **Prune the standing orders** (`${CLAUDE_PLUGIN_ROOT}/skills/standing-orders/SKILL.md`). Read `.agentic-team/standing-orders.md` and
+   `"${CLAUDE_PLUGIN_ROOT}/scripts/config" check`. Delete each order that is stale, repeats `agents/worker.md`, a role or the config, or
+   is now enforced by a check (a row of `lessons.md` with a check level); give each kept order without a scope its scope, source and
+   date. A replacement deletes the old order. List every removal in the report.
+7. **Report** the classes, the levels, the card outcomes and the removed orders in the next report.

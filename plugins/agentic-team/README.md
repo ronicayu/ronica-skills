@@ -102,7 +102,7 @@ you or the Manager answer with `run answer`.
 | `/agentic-team:manager` | Make a running session act as the Manager. Model-invocable, so "switch to the Manager role" also works. |
 | `/agentic-team:setup` | Create or complete `.agentic-team.toml`. |
 | `principle-<name>` | One rule each, such as `principle-decision-forks`. Hidden from automatic invocation; the Manager reads them by path. |
-| `why`, `how` | Method skills, read by path: `why` answers from the commit history before code is changed or removed, and finds a bug's introducing commit; `how` builds the mental model of a large area with one read-only subagent. |
+| `why`, `how`, `standing-orders` | Method skills, read by path: `standing-orders` sets the scoped line format of the standing orders and keeps the file short; `why` answers from the commit history before code is changed or removed, and finds a bug's introducing commit; `how` builds the mental model of a large area with one read-only subagent. |
 
 ## Where to look next
 

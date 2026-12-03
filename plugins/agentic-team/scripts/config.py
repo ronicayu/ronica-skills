@@ -1308,6 +1308,30 @@ def lessons_notes(config, root):
                                                                "checks_by_kind": config["report"]["checks_by_kind"]})
 
 
+def orders_warnings(root, run_dir=None):
+    """Warnings on the standing-orders file: orders with no scope tag or no source and date, orders over several lines, near-duplicates
+    of worker.md or a role, and a brief that would hold more than the budget (scripts/orders.py). Never an error."""
+    import glob  # noqa: PLC0415
+    import orders  # noqa: PLC0415 - the module beside this one
+    path = os.path.join(run_dir or os.path.join(root, ".agentic-team"), "standing-orders.md")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = re.sub(r"<!--.*?-->", "", fh.read(), flags=re.S)
+    except (OSError, UnicodeDecodeError):
+        return []
+    references = {}
+    for name, pattern in (("worker.md", os.path.join(PLUGIN_ROOT, "agents", "worker.md")),
+                          ("a shipped role", os.path.join(PLUGIN_ROOT, "templates", "roles", "*.md")),
+                          ("a project role", os.path.join(root, ".claude", "agentic-team", "roles", "*.md"))):
+        for number, file in enumerate(sorted(glob.glob(glob.escape(os.path.dirname(pattern)) + os.sep + os.path.basename(pattern)))):
+            try:
+                with open(file, encoding="utf-8") as fh:
+                    references[name if name == "worker.md" else f"{name} ({os.path.basename(file)})"] = fh.read()
+            except (OSError, UnicodeDecodeError):
+                pass
+    return orders.check(text, references)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".", help="repository root holding .agentic-team.toml (default: .)")
@@ -1330,6 +1354,8 @@ def main(argv=None):
             app_warnings, notes = taskgraph_app_notes(config)
             notes = notes + lessons_notes(config, args.root)
             warnings = messaging_warnings(config) + taskgraph_warnings(config) + app_warnings
+            if not getattr(config, "missing", False):
+                warnings += orders_warnings(args.root)
             if config.get(PROFILES) and not getattr(config, "missing", False):
                 more, extra = plugin_problems(config)
                 found += more

@@ -16393,6 +16393,63 @@ class LessonsTest(Base):
         self.assertNotIn("COMPAT", self.verify_text(self.running_task(verify_kind="design-doc")))
 
 
+class OrdersTest(Base):
+    """Scoped standing orders (#147): a brief holds only the orders whose scope matches its verify kind, SCOPE paths and role."""
+
+    FILE = "\n".join([
+        "MERGE: operator grant", "", "## General", "",
+        "1. [all] Always on, because it holds. (operator, 2026-12-01)", "",
+        "2. A legacy line without a tag", "",
+        "3. [code] Only for code, because lint. (operator, 2026-12-01)", "",
+        "4. [design-doc] Only for documents, because review. (operator, 2026-12-01)", "",
+        "## Web", "",
+        "5. [paths:apps/web/**] Only for the web app, because its build. (operator, 2026-12-01)", "",
+        "6. [role:architect] Only for architects, because designs. (operator, 2026-12-01)"])
+
+    @staticmethod
+    def orders_of(text):
+        return text.split("## STANDING ORDERS\n\n")[1].split("\n## MAILBOX")[0].strip()  # the orders hold `## ` headings of their own
+
+    def numbers(self, text):
+        return [int(n) for n in re.findall(r"(?m)^(\d+)\. ", self.orders_of(text))]
+
+    def test_a_worker_brief_holds_the_orders_of_its_kind_paths_and_role(self):
+        self.orders(self.FILE)
+        text = self.brief(self.add_task(scope="src/x.py"))
+        self.assertEqual(self.numbers(text), [1, 2, 3])
+        self.assertTrue(self.orders_of(text).startswith("(3 of 6 orders apply to this task"))
+        self.assertIn("MERGE: operator grant", text)
+        self.assertEqual(self.numbers(self.brief(self.add_task(scope="apps/web/src/a.ts"))), [1, 2, 3, 5])
+        self.assertEqual(self.numbers(self.brief(self.add_task(scope="docs/design/x.md", verify_kind="design-doc"))), [1, 2, 4])
+        self.assertEqual(self.numbers(self.brief(self.add_task(role="architect"))), [1, 2, 4, 6])  # the shipped role's kind is design-doc
+
+    def test_a_verifier_brief_is_filtered_the_same_way(self):
+        self.orders(self.FILE)
+        task = self.running_task(scope="apps/web/src/a.ts")
+        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
+        text = self.ok("verify", str(task), "--dry-run").stdout
+        self.assertEqual(self.numbers(text), [1, 2, 3, 5])
+        self.assertIn("(4 of 6 orders apply to this task", text)
+
+    def test_a_file_with_no_scope_tag_reaches_every_brief_unchanged(self):
+        self.orders("1. one\n\n2. two\n\nMERGE: x\n")
+        text = self.brief(self.add_task())
+        self.assertEqual(self.orders_of(text), "1. one\n\n2. two\n\nMERGE: x")
+        self.assertNotIn("orders apply", text)
+
+    def test_stop_and_merge_keep_their_meaning_in_a_scoped_file(self):
+        self.orders("STOP: hold everything\n\n1. [design-doc] a document order, because review. (operator, 2026-12-01)\n")
+        out = self.run_cmd("launch", str(self.add_task()))
+        self.assertEqual(out.returncode, 3, out.stderr)
+        self.assertIn("standing orders say 'STOP: hold everything'", out.stderr)
+        self.orders("MERGE: verified branches\n\n1. [design-doc] a document order, because review. (operator, 2026-12-01)\n")
+        import run as runner
+        self.assertTrue(runner.Run(types.SimpleNamespace(root=self.root, json=False, tg=TG, run_dir=None, dry_run=False)).orders().merge)
+        text = self.brief(self.add_task())
+        self.assertIn("MERGE: verified branches", text)
+        self.assertIn("(0 of 1 orders apply to this task", text)
+
+
 class NotifyTest(Base):
     """agentic-team 0.30.0: events queue operator notices; run.py sends nothing."""
 
