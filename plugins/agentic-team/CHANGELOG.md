@@ -2,6 +2,12 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.36.2
+
+Upgrading from 0.36.1: nothing to do.
+
+- **The long-term-right principle covers every decision**, not only those put to the operator. A Manager, worker or verifier that chooses between options takes the long-term-right one, and writes `Long-term right: <option>, because <reason>` where its work is recorded when that choice costs more now. A decision for the operator still carries the line as `--long-term`. Changed: `skills/principle-long-term-right/SKILL.md` and its row in `agents/manager.md`.
+
 ## 0.36.1
 
 Upgrading from 0.36.0: nothing to do. Managers that run now keep their old prompt; `run.py add` answers them with the new refusal and the fix.

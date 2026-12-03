@@ -65,7 +65,7 @@ Each principle is a skill under `${CLAUDE_PLUGIN_ROOT}/skills/principle-<name>/S
 | Principle | When it applies |
 |-----------|-----------------|
 | `decision-forks` | You are about to ask the operator "which approach", "how should I", or "what should this do", or you are applying the autonomy grant. Observe, investigate, or ask, in that order. |
-| `long-term-right` | A decision goes to the operator (a decision node, a question in a report, a worker's ask only the operator can answer). Name the long-term-right option and why, separate from the default. |
+| `long-term-right` | Any choice between options: one you make yourself (take the long-term-right option, and note it when it costs more now), and one that goes to the operator (a decision node, a question in a report, a worker's ask only the operator can answer: name the long-term-right option and why, separate from the default). |
 
 ## Escalation
 
