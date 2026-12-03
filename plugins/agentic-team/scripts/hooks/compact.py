@@ -59,7 +59,7 @@ def finding_lines(ctx_path):
     blocks = []
     for steer in steers:
         if mbx.is_finding_steer(steer):
-            found = re.findall(r"(?m)^F[1-9][0-9]*:.*$", steer.get("body") or "")
+            found = re.findall(r"(?m)^(?:P0|F[1-9][0-9]*):.*$", steer.get("body") or "")
             blocks.append(f"steer #{steer['id']}:\n" + "\n".join(found))
     return blocks
 

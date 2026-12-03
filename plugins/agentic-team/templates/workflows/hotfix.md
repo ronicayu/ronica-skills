@@ -13,6 +13,7 @@ after a short look (use fix or figure-it-out).
 ## Steps
 1. Put the repro in ACCEPTANCE as a test that is red at base and green at head.
 2. No optional stages. A worker census that touches more than its area escalates to fix.
+3. Add the ACCEPTANCE line `Names the commit that introduced the defect, or unknown (skills/why), as a Ran: introduced: line`.
 
 ## Stage notes
 ### impl

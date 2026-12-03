@@ -110,10 +110,10 @@ def listed_ids(meta):
 
 
 def finding_ids(body):
-    """The finding ids (`F1`, `F2`, ...) of a body's `F<n>: <text>` lines, in order: the findings of a `finding` steer,
+    """The finding ids (`F1`, `F2`, ..., and `P0`, the premise to test first) of a body's `F<n>: <text>` lines, in order: the findings of a `finding` steer,
     or the findings that an ack answers. A line with no text after the colon names nothing."""
     import re
-    return [m.group(1) for m in re.finditer(r"(?m)^(F[1-9][0-9]*):[ \t]*\S", body or "")]
+    return [m.group(1) for m in re.finditer(r"(?m)^(P0|F[1-9][0-9]*):[ \t]*\S", body or "")]
 
 
 def is_finding_steer(row):
@@ -138,10 +138,15 @@ def acked_ids(rows, attempt):
     return found
 
 
+def action_prompt(finding_id):
+    """The text after the id in an `--action` example: a premise is tested, a finding is changed."""
+    return "<how you will test the premise>" if finding_id == "P0" else "<what you will change>"
+
+
 def ack_action(body):
-    """The `Action:` line of an ack, followed by its `F<n>: <action>` lines (the ack of a `finding` steer), on one line."""
+    """The `Action:` line of an ack, followed by its `P0: <action>` and `F<n>: <action>` lines (the ack of a `finding` steer), on one line."""
     import re
-    lines = [field_line(body, "Action")] + [m.group(0).strip() for m in re.finditer(r"(?m)^F[1-9][0-9]*:[ \t]*\S.*$", body or "")]
+    lines = [field_line(body, "Action")] + [m.group(0).strip() for m in re.finditer(r"(?m)^(?:P0|F[1-9][0-9]*):[ \t]*\S.*$", body or "")]
     return "; ".join(line for line in lines if line)
 
 
@@ -389,7 +394,7 @@ def cmd_inbox(ctx, args):
                 lines.append(f"Steer #{r['id']} holds findings {', '.join(finding_ids(r['body']))}: ack it once, with one "
                              "--action per finding:")
                 lines.append(f"{command_stem(ctx, args.ctx)} ack {r['id']} "
-                             + " ".join(f'--action "{f}: <what you will change>"' for f in finding_ids(r["body"])))
+                             + " ".join(f'--action "{f}: {action_prompt(f)}"' for f in finding_ids(r["body"])))
     else:
         lines.append(f"No messages for task {task} attempt {attempt}.")
     if scope and scope != str(ctx.get("scope", "")).strip():
@@ -404,10 +409,10 @@ def finding_ack_body(steer, actions):
     import re
     wanted, named = finding_ids(steer["body"]), {}
     for action in actions:
-        match = re.fullmatch(r"(F[1-9][0-9]*):\s*(\S.*)", action)
+        match = re.fullmatch(r"(P0|F[1-9][0-9]*):\s*(\S.*)", action)
         if not match:
             raise Fail(f'steer #{steer["id"]} holds findings {", ".join(wanted)}: give each --action as '
-                       f'"F<n>: <what you will change>", not {action!r}')
+                       f'"F<n>: <what you will change>" (P0: <how you will test the premise>), not {action!r}')
         if match.group(1) not in wanted or match.group(1) in named:
             raise Fail(f"{match.group(1)} is {'named twice' if match.group(1) in named else 'not a finding of steer #' + str(steer['id'])}"
                        f"; its findings are {', '.join(wanted)}")
@@ -415,7 +420,7 @@ def finding_ack_body(steer, actions):
     missing = [f for f in wanted if f not in named]
     if missing:
         raise Fail(f"the ack of steer #{steer['id']} must name every finding: missing {', '.join(missing)}; add "
-                   + " ".join(f'--action "{f}: <what you will change>"' for f in missing))
+                   + " ".join(f'--action "{f}: {action_prompt(f)}"' for f in missing))
     return f"Action: one line per finding: {', '.join(wanted)}\n" + "".join(f"{f}: {named[f]}\n" for f in wanted)
 
 

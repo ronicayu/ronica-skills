@@ -35,7 +35,7 @@ APPROVALS = ("auto", "manager", "human")
 WORKFLOW_KEYS = ("name", "description", "extends", "stages")
 STAGE_KEYS = ("id", "type", "role", "verify", "approval", "estimate", "after", "optional", "split", "decides")
 STAGE_FLAGS = ("optional", "split", "decides")
-LIBRARY_KEYS = ("role", "verify", "approval", "estimate", "scope", "verify_cmd", "acceptance")
+LIBRARY_KEYS = ("role", "verify", "approval", "estimate", "scope", "verify_cmd", "acceptance", "own_acceptance")
 LIBRARY_REQUIRED = ("role", "verify", "approval")
 SCOPE_FIELDS = ("design_dir", "slug")  # the placeholders that a library `scope` may hold
 DESCRIPTION_MAX = 300  # characters
@@ -59,7 +59,7 @@ def where(path: str, line: int | None) -> str:
 # ------------------------------------------------------------------- library
 
 class Library:
-    """The stage types: {type: {role, verify, approval, estimate, scope, verify_cmd, acceptance}}, the plugin's with the
+    """The stage types: {type: {role, verify, approval, estimate, scope, verify_cmd, acceptance, own_acceptance}}, the plugin's with the
     project's fields laid over them. `errors` holds the problems of both stages.toml files."""
 
     def __init__(self) -> None:
@@ -152,6 +152,8 @@ def library_value(key: str, value: Any, roles: dict[str, str | None]) -> str | N
         return None if value in APPROVALS else f"must be one of {', '.join(APPROVALS)}, not {value!r}"
     if key == "estimate":
         return None if number_ok(value) else f"must be a number of hours above 0, not {value!r}"
+    if key == "own_acceptance":
+        return None if isinstance(value, bool) else "must be true or false"
     if key == "acceptance":
         ok = isinstance(value, list) and value and all(isinstance(v, str) and v.strip() for v in value)
         return None if ok else "must be a list of non-empty lines"
@@ -222,6 +224,7 @@ class Stage:
     decides: bool
     path: str
     line: int
+    own_acceptance: bool = False  # a code stage whose `acceptance` lines replace the instance's (`pin`); a design stage always uses its own
 
     def as_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -541,7 +544,8 @@ def apply_library(wf: Workflow, items: list[Item], library: Library) -> None:
             estimate=merged.get("estimate"), scope=merged.get("scope", "instance"), verify_cmd=merged.get("verify_cmd"),
             acceptance=list(merged.get("acceptance", [])), after=list(fields.get("after", [])),
             optional=bool(fields.get("optional", False)), split=bool(fields.get("split", False)),
-            decides=bool(fields.get("decides", False)), path=item.path, line=item.line))
+            decides=bool(fields.get("decides", False)), path=item.path, line=item.line,
+            own_acceptance=bool(merged.get("own_acceptance", False))))
 
 
 def check_graph(wf: Workflow) -> None:
@@ -966,7 +970,8 @@ def library_stage(library: Library, kind: str, stage_id: str | None = None) -> S
         return None
     return Stage(id=stage_id or kind, type=kind, role=base["role"], verify=base["verify"], approval=base["approval"],
                  estimate=base.get("estimate"), scope=base.get("scope", "instance"), verify_cmd=base.get("verify_cmd"),
-                 acceptance=list(base.get("acceptance", [])), after=[], optional=False, split=False, decides=False, path="", line=0)
+                 acceptance=list(base.get("acceptance", [])), after=[], optional=False, split=False, decides=False, path="", line=0,
+                 own_acceptance=bool(base.get("own_acceptance", False)))
 
 
 PLAN_BLOCK = re.compile(r"(?ms)^[ \t]*```workflow-plan[ \t]*\n(.*?)^[ \t]*```")

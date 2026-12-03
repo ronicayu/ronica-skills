@@ -1,6 +1,6 @@
 ---
 name: change
-description: A change to existing behaviour whose scope is already decided: a rule, a limit, a rename, a flow tweak. Product scope first, then code.
+description: A change to existing behaviour whose scope is already decided: a rule, a limit, a flow tweak. Product scope first, then code.
 stages:
   - {id: prd}
   - {id: impl, after: [prd]}

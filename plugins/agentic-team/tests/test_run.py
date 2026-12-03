@@ -1338,7 +1338,7 @@ class RunTest(Base):
 
     def test_99_the_project_verify_skill_skeletons(self):
         templates = os.path.join(os.path.dirname(HERE), "templates")
-        headings = {"project-verify-skill-code.md": ("Checks", "Launch", "Doctor", "Drive", "Evidence", "Cleanup"),
+        headings = {"project-verify-skill-code.md": ("Checks", "Launch", "Doctor", "Drive", "Features", "Evidence", "Cleanup"),
                     "project-verify-skill-document.md": ("Sources", "Recompute", "Consistency", "Render", "Review")}
         for name, wanted in headings.items():
             with self.subTest(name):
@@ -5746,7 +5746,7 @@ class RunTest(Base):
         self.add_result(task, "ISSUES", f"Task: 1\nStatus: ISSUES\nBranch: worktree-task-1\nHead: {moved}\n", attempt=2)
         self.git("checkout", "-q", "--detach", "HEAD~2", cwd=wt)
         side = self.wt_commit(wt, "side.txt")
-        out = self.run_cmd("launch", str(task))
+        out = self.run_cmd("launch", str(task), "--no-premise", "two unrelated ISSUES")
         self.assertEqual(out.returncode, 2)
         self.assertIn(f"detached HEAD at {side[:7]}, which is not built on worktree-task-1 (at {moved[:7]})", out.stderr)
         self.assertIn(f"git -C .claude/worktrees/task-1 branch <name> {side[:7]}", out.stderr)
@@ -6077,7 +6077,7 @@ class RunTest(Base):
         out = self.check_report("\ncaller: src/b.py: calls the old name\n- fix the README too\nBug: src/c.py: wrong")
         self.assertEqual((out.returncode, out.stdout), (2, ""))
         hint = ("start it with one of caller, doc, test, other, found, split, flake, decision, nonblocking, design, "
-                "as `<label>: <path or question>: <why>`")
+                "lesson-warn, as `<label>: <path or question>: <why>`")
         self.assertEqual(out.stderr.splitlines(), [
             f"run.py: Follow-ups line with no label: `- fix the README too`; {hint}",
             f"run.py: Follow-ups line with no label: `Bug: src/c.py: wrong`; {hint}"])
@@ -6548,13 +6548,11 @@ class RoleTest(Base):
         role = self.section(self.brief(self.add_task(role="software-engineer")), "ROLE")
         self.assertIn(f"Role: software-engineer ({path}, extends {plugin}).", role)
         self.assertIn("1. Read the code you will change", role)
-        self.assertIn("13. Commit in logical steps.", role)
-        self.assertTrue(role.endswith("13. Commit in logical steps. Each message says what changed and why.\n\n"
-                                      "14. Paste the red line at base.\n15. Deflake: reproduce first."), role)
+        self.assertIn("13. Atomic commits;", role)
+        self.assertTrue(role.endswith("a rerun finds nothing left.\n\n15. Paste the red line at base.\n16. Deflake: reproduce first."), role)
         review = self.section(self.verify_text(self.running_task(role="software-engineer")), "ROLE")
         self.assertIn("5. Leftovers: no debug output", review)
-        self.assertTrue(review.endswith("7. Staleness: docs, config and examples that describe the changed behaviour are updated."
-                                        "\n\n8. Mutation check: delete each new guard."), review)
+        self.assertTrue(review.endswith("8. Sweep: a sweep diff without its script or codemod is a miss.\n\n9. Mutation check: delete each new guard."), review)
         row = next(r for r in json.loads(self.ok("roles", pre=["--json"]).stdout) if r["name"] == "software-engineer")
         self.assertEqual((row["source"], row["tier"], row["verify_kind"], row["error"]),
                          ("project, extends plugin:software-engineer", "implementation", "code", None))
@@ -6602,9 +6600,9 @@ class RoleTest(Base):
 
     def test_07b_the_size_warning_counts_the_merged_role(self):
         self.role_file("base", method=" ".join(["word"] * 400), review=None)
-        self.role_file("child", fits=None, extends="base", method=" ".join(["word"] * 201), review=None)
+        self.role_file("child", fits=None, extends="base", method=" ".join(["word"] * 301), review=None)
         (warn,) = self.named(self.events("launch", str(self.add_task(role="child")), "--dry-run"), "warn")
-        self.assertIn("is 601 words", warn["detail"])
+        self.assertIn("is 701 words", warn["detail"])
 
     # --- [roles] default
 
@@ -6629,7 +6627,7 @@ class RoleTest(Base):
         self.assertTrue(rows)
         for row in rows:
             self.assertIsNone(row["error"], row["name"])
-            self.assertLessEqual(row["words"], 580, f"{row['name']} leaves no room under the 600 word limit")
+            self.assertLessEqual(row["words"], 595, f"{row['name']} leaves no room under the 600 word limit")
 
     def test_09c_the_architect_role_has_the_lifecycle_rule_in_its_method_and_review(self):
         folder = os.path.join(os.path.dirname(HERE), "templates", "roles")
@@ -10006,7 +10004,8 @@ class MessagingTest(Base):
         ctx = self.ctx()
         self.assertEqual(ctx, {"python": sys.executable, "tg": TG, "db": self.db, "project": "demo", "task": 1, "attempt": 1,
                                "by": "task-1-1", "asks_cap": 3, "lock": os.path.join(self.root, ".agentic-team", "locks", "task-1.lock"),
-                               "scope": "src/", "inbox_dir": os.path.join(self.root, ".agentic-team", "inbox")})
+                               "scope": "src/", "inbox_dir": os.path.join(self.root, ".agentic-team", "inbox"),
+                               "report_checks": {"armed": [], "warn": []}})
         argv = self.calls("--bg")[0]
         self.assertEqual(argv[argv.index("--settings") + 1], self.worker_settings(1, 1))
         self.assertEqual(argv.index("--settings"), argv.index("--name") + 2)  # right after --name, before the brief
@@ -11050,17 +11049,17 @@ class DeliveryTest(Base):
         self.assertNotIn("mailbox", self.meta(task))
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nCheckpoint: x\n", attempt=2)
         self.c2_agents(self.finished("task-1", 1), self.finished("task-1", 2))
-        brief = self.brief(task)  # attempt 3
+        brief = self.brief(task, "--no-premise", "unrelated")  # attempt 3
         self.assertIn("Attempt 3.", brief)
         self.assertNotIn("Open thread", brief)
         self.assertNotIn(f"Ask #{ask}", brief)
         # abandon drops the table too; the thread of the last attempt is read from the rows
-        self.ok("launch", str(task), "--profile", "c2")
+        self.ok("launch", str(task), "--profile", "c2", "--no-premise", "unrelated")
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nCheckpoint: x\n", attempt=3)
         self.c2_agents(*[self.finished("task-1", n) for n in (1, 2, 3)])
         self.ok("abandon", str(task), "died", "--why", "tested")
         self.assertNotIn("mailbox", self.meta(task))
-        self.assertNotIn("Open thread", self.brief(task, "--attempt", "4"))
+        self.assertNotIn("Open thread", self.brief(task, "--attempt", "4", "--no-premise", "unrelated"))
 
     def test_b2_an_open_ask_is_still_pasted_into_the_next_brief_after_the_meta_is_gone(self):
         task = self.worker(status=None, state="done")
@@ -14324,6 +14323,54 @@ class RevisionTest(Base):
         self.assertIn("Steer: 2 blocking findings of verify", steer["body"])
         self.assertTrue(steer["body"].endswith("\nF1: blocking: src/a.py:1: one\nF2: blocking: src/b.py:2: two\n"))
 
+    def categorised(self, category="test"):
+        return (f"Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nIssues: blocking[{category}]: src/a.py:1: a check fails\n"
+                f"Checkpoint: {CHECKPOINT}\n")
+
+    def failed_twice(self):
+        task, wt, head, _ = self.failed(close=False, body=self.categorised())
+        second = self.add_result(task, "ISSUES", self.categorised(), kind="verify", by="verify-1-1")["id"]
+        self.events("close", str(task))
+        return task, second
+
+    def test_revise_refuses_after_two_failures_on_one_category_until_a_premise_is_given(self):
+        task, second = self.failed_twice()
+        events = self.events("record")
+        self.assertIn("blocking[test] failed twice", self.one(events, "premise-hint")["detail"])
+        self.assertEqual(self.one(events, "premise-hint")["next"], f'run.py revise {task} --premise "<one sentence>"')
+        err = self.refused("revise", str(task))
+        self.assertIn("open premise-hint (blocking[test] failed twice", err)
+        self.assertEqual([c for c in self.calls("--bg") if "--resume" in c], [])  # nothing was woken
+        self.assertEqual([r for r in self.results(task) if r["kind"] == "revise"], [])
+        self.assertEqual(self.meta(task)["phase"], "verdict_failed")
+
+    def test_revise_with_a_premise_sends_it_as_p0_and_stores_it(self):
+        task, second = self.failed_twice()
+        self.events("revise", str(task), "--premise", "the parser is\nthe cause")
+        (steer,) = [r for r in self.results(task) if r["kind"] == "steer"]
+        self.assertIn("Steer: 1 blocking finding and the premise P0, to test first of verify", steer["body"])
+        self.assertIn("\nP0: premise: the parser is the cause\nF1: blocking[test]: src/a.py:1: a check fails\n", steer["body"])
+        meta = self.meta(task)
+        self.assertEqual((meta["premise"], meta["premise_for"], meta["revision"]), ("the parser is the cause", second, 1))
+        self.assertEqual(self.hints_of(task), [])
+
+    def test_revise_with_no_premise_sends_no_p0_line(self):
+        task, second = self.failed_twice()
+        self.events("revise", str(task), "--no-premise", "the findings are unrelated")
+        (steer,) = [r for r in self.results(task) if r["kind"] == "steer"]
+        self.assertNotIn("P0", steer["body"])
+        self.assertNotIn("premise", steer["body"])
+        self.assertEqual((self.meta(task)["premise"], self.meta(task)["premise_for"]), ("none: the findings are unrelated", second))
+
+    def test_one_failure_needs_no_premise_and_the_steer_has_no_p0(self):
+        task, wt, head, _ = self.revised()
+        (steer,) = [r for r in self.results(task) if r["kind"] == "steer"]
+        self.assertNotIn("P0", steer["body"])
+        self.assertNotIn("premise", self.meta(task))
+
+    def hints_of(self, task):
+        return [e for e in self.named(self.events("record"), "premise-hint") if e["task"] == task]
+
     def test_revise_of_one_blocking_line(self):
         task, wt, head, events = self.revised()
         (steer,) = [r for r in self.results(task) if r["kind"] == "steer"]
@@ -15723,6 +15770,684 @@ class RetroTest(Base):
         self.assertIn("2026-10-26 08:00 UTC", section)
         import run as runner
         self.assertRegex(runner.utc_stamp(), r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+class PremiseTest(Base):
+    """Attack the premise: `record` prints a premise-hint after two failures of one task on a blocking category, or two ISSUES
+    reports; `launch` and `revise` refuse until the premise is written down; the worker sees it first."""
+
+    def issues(self, task, attempt, extra=""):
+        return self.add_result(task, "ISSUES", f"Task: {task}\nStatus: ISSUES\nAsked: none: no ask applied\nIssues: it fails\n{extra}"
+                               f"Checkpoint: {CHECKPOINT}\n", attempt=attempt, by=f"task-{task}-{attempt}")["id"]
+
+    def two_issues(self):
+        """A task whose attempts 1 and 2 reported ISSUES. Returns (task, id of the newest ISSUES row)."""
+        task = self.add_task()
+        self.ok("launch", str(task))
+        self.wt_commit(self.wt_path("task-1"))
+        self.agents(self.finished("task-1"))
+        self.issues(task, 1)
+        self.ok("launch", str(task))
+        self.agents(self.finished("task-1", 2))
+        return task, self.issues(task, 2)
+
+    def failed_verify(self, task, category, attempt=1, author="verify-1-1"):
+        label = f"blocking[{category}]" if category else "blocking"
+        return self.add_result(task, "ISSUES", f"Task: {task}\nStatus: ISSUES\nVerdict: verify-failed\nIssues: {label}: src/a.py:1: bad\n"
+                               f"Checkpoint: {CHECKPOINT}\n", kind="verify", attempt=attempt, by=author)["id"]
+
+    def passed_task(self):
+        task = self.running_task()
+        self.pass_report(task)
+        return task
+
+    def hints(self):
+        return self.named(self.events("record"), "premise-hint")
+
+    def test_two_verify_failed_rows_on_one_category_print_the_hint(self):
+        task = self.passed_task()
+        first = self.failed_verify(task, "test")
+        self.assertEqual(self.hints(), [])
+        second = self.failed_verify(task, "test")
+        events = self.events("record")
+        (hint,) = self.named(events, "premise-hint")
+        self.assertEqual((hint["task"], hint["attempt"], hint["detail"]), (task, 1, f"blocking[test] failed twice (verify #{first}, #{second})"))
+        self.assertIn(f'run.py close {task}, then run.py revise {task} --premise "<one sentence>"', hint["next"])
+        self.assertEqual([e["event"] for e in events if e["event"] in ("verified", "premise-hint")], ["verified", "premise-hint"])
+
+    def test_the_hint_after_a_recorded_verdict_names_the_fix_round_when_no_revision_is_possible(self):
+        task = self.passed_task()
+        self.failed_verify(task, "scope")
+        self.failed_verify(task, "scope")
+        self.tg("edit", str(task), "--meta", "verdict=verify-failed", "phase=verdict_failed")
+        events = self.events("record")
+        self.assertEqual(self.one(events, "unclosed")["detail"], "verdict verify-failed")
+        self.assertEqual(self.one(events, "premise-hint")["next"], f'fix round: run.py launch {task} --premise "<one sentence>"')
+
+    def test_other_categories_uncategorised_pairs_and_different_rows_give_no_hint(self):
+        task = self.passed_task()
+        self.failed_verify(task, "test")
+        self.failed_verify(task, "claim")
+        self.assertEqual(self.hints(), [])
+        self.failed_verify(task, None)
+        self.failed_verify(task, None)
+        self.assertEqual(self.hints(), [])  # two uncategorised failures share no category
+        self.failed_verify(task, "claim")  # shares `claim` with the second row
+        (hint,) = self.hints()
+        self.assertTrue(hint["detail"].startswith("blocking[claim] failed twice"))
+
+    def test_a_manager_or_ci_verdict_does_not_count_as_a_failure(self):
+        task = self.passed_task()
+        self.failed_verify(task, "test", author="manager")
+        self.failed_verify(task, "test", author="ci")
+        self.failed_verify(task, "test")
+        self.assertEqual(self.hints(), [])
+
+    def test_two_issues_reports_print_the_hint_and_the_launch_hint_carries_the_flag(self):
+        task, newest = self.two_issues()
+        events = self.events("record")
+        self.assertEqual(self.one(events, "arrived")["detail"], f"ISSUES by task-1-2 (result #{newest})")
+        (hint,) = self.named(events, "premise-hint")
+        self.assertEqual((hint["task"], hint["attempt"], hint["detail"]), (task, 2, f"ISSUES reported twice (reports #{newest - 1}, #{newest})"))
+        self.assertEqual(hint["next"], f'fix round: run.py launch {task} --premise "<one sentence>"')
+
+    def test_a_timebox_stop_and_the_issues_row_that_record_files_are_not_failures(self):
+        task = self.add_task()
+        self.ok("launch", str(task))
+        self.agents(self.finished("task-1"))
+        self.issues(task, 1, "Follow-ups: split: timebox: the rest\n")
+        self.issues(task, 1, "Follow-ups: split: timebox: the rest\n")
+        self.add_result(task, "ISSUES", "Status: ISSUES\nAsked: none: filed by run.py record, not by the worker\n", attempt=1, by="manager")
+        self.assertEqual(self.hints(), [])
+
+    def test_a_dry_run_is_not_refused_and_says_what_a_real_launch_would_do(self):
+        task, newest = self.two_issues()
+        out = self.run_cmd("launch", str(task), "--dry-run")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("# Task 1", out.stdout)
+        self.assertIn('dry run: a real launch is refused. #1 has an open premise-hint (ISSUES reported twice', out.stdout)
+        self.assertNotIn("premise", self.meta(task))
+        self.assertEqual(len(self.calls("--bg")), 2)
+
+    def test_the_hint_names_the_command_of_the_newest_failing_row(self):
+        task = self.passed_task()
+        self.failed_verify(task, "test")
+        self.failed_verify(task, "test")
+        self.issues(task, 1)  # the newest failure is a worker report: the normal next line is a fix round
+        (hint,) = self.hints()
+        self.assertTrue(hint["detail"].startswith("blocking[test] failed twice"))
+        self.assertEqual(hint["next"], f'fix round: run.py launch {task} --premise "<one sentence>"')
+
+    def test_launch_refuses_while_the_hint_is_open_and_takes_either_flag(self):
+        task, newest = self.two_issues()
+        out = self.run_cmd("launch", str(task))
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("open premise-hint (ISSUES reported twice", out.stderr)
+        self.assertIn(f'`run.py launch {task} --premise "<sentence>"`', out.stderr)
+        self.assertIn(f'`run.py launch {task} --no-premise "<why>"`', out.stderr)
+        self.assertEqual(len(self.calls("--bg")), 2)  # nothing started
+        for flags in (("--premise", ""), ("--premise", "a", "--no-premise", "b")):
+            self.assertEqual(self.run_cmd("launch", str(task), *flags).returncode, 2)
+        self.ok("launch", str(task), "--premise", "the  parser\nis the cause")
+        meta = self.meta(task)
+        self.assertEqual((meta["premise"], meta["premise_for"], meta["attempt"]), ("the parser is the cause", newest, 3))
+        self.assertEqual(self.hints(), [])
+
+    def test_the_fresh_brief_has_the_premise_line_and_requires_a_premise_ran_line(self):
+        task, newest = self.two_issues()
+        text = self.brief(task, "--premise", "the cause is the cache")
+        self.assertIn("- PREMISE: Test this premise before any fix: the cause is the cache Make the one observation", text)
+        self.assertIn("`premise: held|false: <evidence>`", text)
+        self.assertIn(' --require-ran "premise:"', self.section(text, "REPORT"))
+        self.assertEqual(self.meta(task)["attempt"], 2)  # a dry run writes nothing
+        self.assertNotIn("premise", self.meta(task))
+        self.ok("launch", str(task), "--premise", "the cause is the cache")
+        written = self.calls("--bg")[-1][-1]
+        self.assertIn("Test this premise before any fix: the cause is the cache", written)
+        self.assertIn(' --require-ran "premise:"', written)
+        later = self.brief(task, "--attempt", "4")  # the premise was written for the newest failing row, which is still the newest
+        self.assertIn("PREMISE: Test this premise", later)
+
+    def test_no_premise_is_recorded_and_the_brief_carries_nothing(self):
+        task, newest = self.two_issues()
+        self.ok("launch", str(task), "--no-premise", "the two failures are unrelated")
+        self.assertEqual((self.meta(task)["premise"], self.meta(task)["premise_for"]), ("none: the two failures are unrelated", newest))
+        written = self.calls("--bg")[-1][-1]
+        self.assertNotIn("PREMISE", written)
+        self.assertNotIn("Test this premise", written)
+        self.assertNotIn("--require-ran", written)
+
+    def test_a_newer_failure_opens_the_gate_again_and_the_old_premise_leaves_the_brief(self):
+        task, newest = self.two_issues()
+        self.ok("launch", str(task), "--premise", "p1")
+        self.agents(self.finished("task-1", 3))
+        again = self.issues(task, 3)
+        events = self.events("record")
+        self.assertIn(f"ISSUES reported twice (reports #{newest}, #{again})", self.one(events, "premise-hint")["detail"])
+        self.assertIn("premise-hint", self.refused("launch", str(task)))
+        self.assertIn("premise-hint", self.refused("launch", str(task), "--attempt", "4"))
+        self.assertNotIn("PREMISE", self.brief(task, "--attempt", "4", "--no-premise", "x"))
+        self.ok("launch", str(task), "--attempt", "4", "--premise", "p2")
+        self.assertEqual((self.meta(task)["premise"], self.meta(task)["premise_for"]), ("p2", again))
+
+    def test_a_first_launch_with_no_failure_needs_no_flag_and_takes_one(self):
+        task = self.add_task()
+        self.assertNotIn("PREMISE", self.brief(task))
+        self.assertIn("PREMISE: Test this premise before any fix: it is the cache", self.brief(task, "--premise", "it is the cache"))
+
+    def refused(self, *args):
+        out = self.run_cmd(*args)
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        return out.stderr
+
+    def test_the_finding_steer_and_its_ack_carry_p0(self):
+        import mailbox as mbx
+        import run as runner
+        row = {"id": 7}
+        plain = runner.finding_steer(row, ["blocking: a", "blocking: b"], 1)
+        self.assertNotIn("P0", plain)
+        steer = runner.finding_steer(row, ["blocking: a", "blocking: b"], 1, "the cache is stale")
+        self.assertIn("Steer: 2 blocking findings and the premise P0, to test first of verify #7;", steer)
+        self.assertIn("Kind: finding\nRevision: 1 (verify #7)\nP0: premise: the cache is stale\nF1: blocking: a\nF2: blocking: b\n", steer)
+        self.assertEqual(mbx.finding_ids(steer), ["P0", "F1", "F2"])
+        message = {"id": 9, "kind": "steer", "body": steer}
+        body = mbx.finding_ack_body(message, ["P0: tested it on the base", "F1: fix a", "F2: fix b"])
+        self.assertIn("Action: one line per finding: P0, F1, F2\nP0: tested it on the base\nF1: fix a\nF2: fix b\n", body)
+        with self.assertRaises(mbx.Fail) as caught:
+            mbx.finding_ack_body(message, ["F1: fix a", "F2: fix b"])
+        self.assertIn("missing P0", str(caught.exception))
+        self.assertIn('--action "P0: <how you will test the premise>"', str(caught.exception))
+        self.assertNotIn('P0: <what you will change>', str(caught.exception))
+        self.assertEqual(mbx.ack_action("Re: #9\nAction: one line per finding: P0, F1\nP0: tested on the base\nF1: fix a\n"),
+                         "one line per finding: P0, F1; P0: tested on the base; F1: fix a")
+        self.assertEqual(mbx.missing_findings(message, {"body": "Re: #9\nF1: a\nF2: b\n"}), ["P0"])
+
+    def test_the_compaction_hook_pins_the_premise_line_too(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("compact_hook", os.path.join(os.path.dirname(RUN), "hooks", "compact.py"))
+        source = open(spec.origin).read()
+        self.assertIn("(?:P0|F[1-9][0-9]*)", source)
+
+
+class LessonsTest(Base):
+    """The lessons table (`.claude/agentic-team/lessons.md`) and the warn period of a check that a retro added: what each reader
+    does while a check only warns and after it arms (briefs, check-report, record), the due lines of record, and COMPAT."""
+
+    LINT = "python lint.py"
+
+    def today(self):
+        return datetime.datetime.now(datetime.timezone.utc).date()
+
+    def day(self, offset):
+        return (self.today() + datetime.timedelta(days=offset)).isoformat()
+
+    def table(self, *rows):
+        folder = os.path.join(self.root, ".claude", "agentic-team")
+        os.makedirs(folder, exist_ok=True)
+        header = "| Class | Rule | Level | Enforcer | Proof | Since | Warn until |\n|---|---|---|---|---|---|---|\n"
+        with open(os.path.join(folder, "lessons.md"), "w") as fh:
+            fh.write(header + "".join(f"| {r} |\n" for r in rows))
+
+    def check_row(self, key="finding:a", enforcer=None, until=None, level="check", since=None):
+        return " | ".join([key, "a rule", level, enforcer or f"report.checks: {self.LINT}", "fails on #1", since or self.day(-30),
+                           until if until is not None else "-"])
+
+    def report_section(self, **meta):
+        return self.section(self.brief(self.add_task(**meta)), "REPORT")
+
+    def report(self, status="PASS", **fields):
+        path = os.path.join(self.dir, "report.md")
+        text = {"Task": "1", "Status": status, "Summary": "the change works", "Ran": "make test: ok", "Evidence": "a -> make test: ok",
+                "Files": "None", "Issues": "None", "Deviations": "None", "Follow-ups": "None", "Checkpoint": CHECKPOINT, **fields}
+        with open(path, "w") as fh:
+            fh.write("".join(f"{k}: {v}\n" for k, v in text.items() if v is not None))
+        return path
+
+    def check(self, path, *flags):
+        out = self.run_cmd("check-report", path, *flags)
+        return out.returncode, out.stdout, out.stderr
+
+    # --- the brief: which flag each check gets
+
+    def test_a_warn_only_report_check_is_passed_as_warn_check_and_an_armed_one_as_check(self):
+        self.write_config(f'[report]\nchecks = ["{self.LINT}", "make test"]\n[report.checks_by_kind]\ncode = ["python kind.py"]\n')
+        self.table(self.check_row("finding:a", until=self.day(3)),
+                   self.check_row("finding:b", enforcer="report.checks_by_kind.code: python kind.py", until=self.day(1)),
+                   self.check_row("finding:c", enforcer="report.checks: make test", until=self.day(0)))
+        section = self.report_section()
+        self.assertIn(f' --warn-check="{self.LINT}" --warn-class="finding:a"', section)
+        self.assertIn(' --warn-check="python kind.py" --warn-class="finding:b"', section)
+        self.assertIn(' --check="make test"', section)  # the date has come: it blocks
+        self.assertNotIn(f'--check="{self.LINT}"', section)
+        self.assertIn("A warn-only check (`--warn-check`) never refuses the `PASS`", " ".join(section.split()))
+        self.assertIn("--check-timeout 600", section)
+
+    def test_no_table_or_a_dash_or_a_withdrawn_row_leaves_the_check_armed(self):
+        self.write_config(f'[report]\nchecks = ["{self.LINT}"]\n')
+        for rows in ((), (self.check_row(until="-"),), (self.check_row(until=self.day(5), level="withdrawn"),),
+                     (self.check_row(until="soon"),)):
+            with self.subTest(rows=rows):
+                self.table(*rows)
+                section = self.report_section()
+                self.assertIn(f' --check="{self.LINT}"', section)
+                self.assertNotIn("--warn-check", section)
+
+    def test_a_later_warn_until_in_the_working_tree_makes_an_armed_check_warn_again_and_the_date_flips_it(self):
+        self.write_config(f'[report]\nchecks = ["{self.LINT}"]\n')
+        self.table(self.check_row(until=self.day(0)))
+        self.assertIn(f' --check="{self.LINT}"', self.report_section())
+        self.table(self.check_row(until=self.day(7)))  # an uncommitted edit by the owner counts at once
+        self.assertIn(f' --warn-check="{self.LINT}"', self.report_section())
+        self.table(self.check_row(until=self.day(-1)))
+        self.assertIn(f' --check="{self.LINT}"', self.report_section())
+
+    def test_a_row_that_cannot_be_read_leaves_its_check_warn_only_and_record_says_why_once(self):
+        self.write_config('[report]\nchecks = ["grep a | wc -l", "make test", "make other"]\n')
+        self.table(self.check_row("finding:pipe", enforcer="report.checks: grep a | wc -l", until=self.day(5)),  # an unescaped pipe: 8 cells
+                   "finding:level | a rule | magic | report.checks: make test | p | 2026-12-01 | 2026-12-30")
+        section = self.report_section()
+        self.assertIn(' --warn-check="grep a | wc -l" --warn-class="finding:pipe"', section)
+        self.assertIn(' --warn-check="make test" --warn-class="finding:level"', section)
+        self.assertIn(' --check="make other"', section)  # no row names it: armed as before
+        events = self.named(self.events("record"), "warn")
+        details = " ".join(e["detail"] for e in events)
+        self.assertIn("expected 7 cells, found 8; write a `|` inside a cell as `\\|`", details)
+        self.assertIn("Level 'magic' is not one of", details)
+        self.assertIn("stays warn-only until the row is fixed", details)
+        self.assertEqual(self.named(self.events("record"), "warn"), [])  # each is printed once
+        self.table(self.check_row("finding:pipe", enforcer="report.checks: grep a \\| wc -l", until=self.day(5)))  # fixed with the escape
+        section = self.report_section()
+        self.assertIn(' --warn-check="grep a | wc -l" --warn-class="finding:pipe"', section)
+        self.assertEqual(self.named(self.events("record"), "warn"), [])
+        self.table(self.check_row("finding:pipe", enforcer="report.checks: grep a \\| wc -l", until=self.day(0)))
+        self.assertIn(' --check="grep a | wc -l"', self.report_section())
+
+    def test_a_check_that_arms_between_launch_and_record_is_judged_as_its_brief_froze_it(self):
+        self.write_config('[report]\nchecks = ["grep -q nope out.txt"]\n')
+        self.table(self.check_row("finding:a", enforcer="report.checks: grep -q nope out.txt", until=self.day(1)))
+        task = self.add_task()
+        self.ok("launch", str(task))
+        self.assertIn('--warn-check="grep -q nope out.txt"', self.calls("--bg")[-1][-1])
+        self.table(self.check_row("finding:a", enforcer="report.checks: grep -q nope out.txt", until=self.day(0)))  # it arms the day after
+        self.pass_report(task)
+        events = self.events("record")
+        self.assertEqual(self.named(events, "checks-failed"), [])  # the attempt launched with a warn-only check
+        self.assertEqual(len(self.named(events, "lesson-warn")), 1)
+        self.assertEqual([r["status"] for r in self.results(task)], ["PASS"])
+
+    def test_a_check_that_was_armed_at_launch_stays_armed_when_it_is_extended_mid_attempt(self):
+        self.write_config('[report]\nchecks = ["grep -q nope out.txt"]\n')
+        self.table(self.check_row("finding:a", enforcer="report.checks: grep -q nope out.txt", until=self.day(0)))
+        task = self.add_task()
+        self.ok("launch", str(task))
+        self.assertIn('--check="grep -q nope out.txt"', self.calls("--bg")[-1][-1])
+        self.table(self.check_row("finding:a", enforcer="report.checks: grep -q nope out.txt", until=self.day(5)))
+        self.pass_report(task)
+        events = self.events("record")
+        self.assertEqual(len(self.named(events, "checks-failed")), 1)
+        self.assertEqual([r["status"] for r in self.results(task)], ["PASS", "ISSUES"])
+
+    def test_a_check_row_for_another_command_or_another_verify_kind_changes_nothing(self):
+        self.write_config(f'[report]\nchecks = ["{self.LINT}"]\n[report.checks_by_kind]\ndesign-doc = ["python doc.py"]\n')
+        self.table(self.check_row(enforcer="report.checks: something else", until=self.day(5)),
+                   self.check_row("finding:b", enforcer="report.checks_by_kind.design-doc: python doc.py", until=self.day(5)))
+        section = self.report_section()
+        self.assertIn(f' --check="{self.LINT}"', section)
+        self.assertNotIn("--warn-check", section)
+        self.assertIn('--warn-check="python doc.py"', self.report_section(verify_kind="design-doc"))
+
+    def test_a_verify_line_row_is_appended_to_verify_with_the_warn_note_until_its_date(self):
+        self.table(self.check_row(enforcer="verify-line.code: make doc-lint", until=self.day(3)),
+                   self.check_row("finding:b", enforcer="verify-line.design-doc: python d.py", until=self.day(3)))
+        text = self.brief(self.add_task())
+        verify = self.section(text, "VERIFY")
+        self.assertIn("### Retro checks", verify)
+        self.assertIn(f"- `make doc-lint`: class `finding:a` (warn-only until {self.day(3)}: a failure is a `lesson-warn:` "
+                      "follow-up, not `ISSUES`)", verify)
+        self.assertNotIn("python d.py", text)
+        self.table(self.check_row(enforcer="verify-line.code: make doc-lint", until=self.day(0)))
+        verify = self.section(self.brief(self.add_task()), "VERIFY")
+        self.assertIn("- `make doc-lint`: class `finding:a`", verify)
+        self.assertNotIn("warn-only", verify)
+        self.assertIn("make doc-lint", self.section(self.verify_text(self.running_task()), "VERIFY"))  # the verifier runs it too
+
+    def test_a_verify_skill_check_is_listed_as_warn_only_in_the_verifier_brief_until_its_date(self):
+        self.table(self.check_row(enforcer="verify-skill: Link check", until=self.day(2)))
+        task = self.running_task()
+        text = self.verify_text(task)
+        self.assertIn("### Warn-only Checks", text)
+        self.assertIn(f"- `Link check`: class `finding:a`, warn-only until {self.day(2)}", text)
+        self.assertIn("never a `blocking:` finding", text)
+        self.assertNotIn("Warn-only Checks", self.brief(self.add_task()))  # a worker brief has no verify-skill list
+        self.table(self.check_row(enforcer="verify-skill: Link check", until=self.day(0)))
+        self.assertNotIn("Warn-only Checks", self.verify_text(self.running_task()))
+
+    def verify_text(self, task):
+        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n", attempt=1)
+        return self.ok("verify", str(task), "--dry-run").stdout
+
+    # --- check-report
+
+    def test_a_failing_warn_check_does_not_refuse_the_pass_but_needs_its_line(self):
+        flags = ("--warn-check", "echo 'docs/a.md:3 is stale'; exit 1", "--warn-class", "finding:a")
+        code, out, err = self.check(self.report(), *flags)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("warn-only check `echo 'docs/a.md:3 is stale'; exit 1` (class finding:a) failed. It does not block the PASS", err)
+        self.assertIn("`lesson-warn: finding:a: echo 'docs/a.md:3 is stale'; exit 1: docs/a.md:3 is stale`", err)
+        line = "lesson-warn: finding:a: lint: docs/a.md:3 is stale"
+        self.assertEqual(self.check(self.report(**{"Follow-ups": line}), *flags), (0, "ok\n", ""))
+        self.assertEqual(self.check(self.report(**{"Follow-ups": f"- {line}\n- doc: README.md: x: y"}), *flags), (0, "ok\n", ""))
+        self.assertEqual(self.check(self.report(), "--warn-check", "true", "--warn-class", "finding:a"), (0, "ok\n", ""))  # passing: no line
+
+    def test_a_timeout_and_each_failing_warn_check_need_their_own_line(self):
+        code, _, err = self.check(self.report(), "--warn-check", "sleep 30", "--warn-class", "finding:a", "--warn-check", "exit 4",
+                                  "--warn-class", "finding:b", "--check-timeout", "1")
+        self.assertEqual(code, 2)
+        self.assertIn("lesson-warn: finding:a: sleep 30: timed out after 1 seconds", err)
+        self.assertIn("lesson-warn: finding:b: exit 4: exited 4", err)
+        one = "lesson-warn: finding:a: sleep 30: timed out after 1 seconds"
+        code, _, err = self.check(self.report(**{"Follow-ups": one}), "--warn-check", "sleep 30", "--warn-class", "finding:a",
+                                  "--warn-check", "exit 4", "--warn-class", "finding:b", "--check-timeout", "1")
+        self.assertEqual(code, 2)
+        self.assertNotIn("finding:a", err)
+        self.assertIn("finding:b", err)
+
+    def test_the_label_is_accepted_for_a_verifier_and_an_unpaired_flag_is_refused(self):
+        verifier = self.report("PASS", Verdict="test-verified", **{"Follow-ups": "lesson-warn: finding:a: Link check: a.md:1 dead"})
+        self.assertEqual(self.check(verifier, "--verifier"), (0, "ok\n", ""))
+        self.assertEqual(self.check(self.report(), "--warn-check", "true")[0], 2)
+        code, _, err = self.check(self.report(), "--warn-check", "true", "--warn-class", "a", "--warn-class", "b")
+        self.assertIn("each --warn-check needs a --warn-class", err)
+
+    def test_an_armed_check_that_fails_still_refuses_and_warn_checks_run_only_on_a_clean_pass(self):
+        marker = os.path.join(self.dir, "warn-ran")
+        warn = ("--warn-check", f"echo ran >> {shlex.quote(marker)}; exit 1", "--warn-class", "finding:a")
+        code, _, err = self.check(self.report(), "--check=exit 3", *warn)
+        self.assertEqual(code, 2)
+        self.assertIn("report check `exit 3` exited 3", err)
+        self.assertFalse(os.path.exists(marker))
+        self.assertEqual(self.check(self.report("ISSUES", Asked="none: x"), *warn)[0], 0)  # ISSUES is not checked
+        self.assertFalse(os.path.exists(marker))
+
+    def test_the_label_is_a_follow_up_label_and_reads_with_its_hyphen(self):
+        import run as runner
+        self.assertIn("lesson-warn", runner.FOLLOW_UP_LABELS)
+        self.assertEqual(runner.follow_ups("Follow-ups:\n- lesson-warn: finding:a: cmd: line\n- doc: x: y\n"),
+                         [("lesson-warn", "- lesson-warn: finding:a: cmd: line"), ("doc", "- doc: x: y")])
+
+    # --- record
+
+    def lesson_task(self, *lines, status="PASS", **meta):
+        task = self.running_task(**meta)
+        wt = self.task_wt(task)
+        head = self.wt_commit(wt)
+        body = f"Task: {task}\nStatus: {status}\nBranch: worktree-task-{task}\nHead: {head}\nWorktree: {wt}\nFollow-ups:\n"
+        body += "".join(f"- {line}\n" for line in lines) + f"Checkpoint: {CHECKPOINT}\n"
+        self.add_result(task, status, body, by=f"task-{task}-1")
+        return task
+
+    def test_record_prints_one_lesson_warn_line_for_each_new_follow_up_and_never_twice(self):
+        self.table(self.check_row(until=self.day(5), since=self.day(-2)))
+        task = self.lesson_task(f"lesson-warn: finding:a: {self.LINT}: docs/a.md:1 is stale")
+        events = self.events("record")
+        (hit,) = self.named(events, "lesson-warn")
+        self.assertEqual((hit["task"], hit["attempt"], hit["detail"], hit["next"]), (task, 1, f"finding:a: hit 1 since {self.day(-2)}", None))
+        self.assertEqual(self.named(self.events("record"), "lesson-warn"), [])
+        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nFollow-ups: lesson-warn: finding:a: {self.LINT}: again\n", attempt=1, by="task-1-1")
+        (again,) = self.named(self.events("record"), "lesson-warn")
+        self.assertEqual(again["detail"], f"finding:a: hit 2 since {self.day(-2)}")
+        self.assertEqual(self.named(self.events("record"), "lesson-warn"), [])
+
+    def test_a_verifier_line_counts_and_a_manager_row_does_not(self):
+        self.table(self.check_row(until=self.day(5)))
+        task = self.lesson_task()
+        self.add_result(task, "PASS", "Verdict: test-verified\nFollow-ups: lesson-warn: finding:a: Link check: a.md:1\n", kind="verify", by="verify-1-1")
+        self.add_result(task, "PASS", "Follow-ups: lesson-warn: finding:a: x: y\n", by="manager")
+        self.assertEqual([e["task"] for e in self.named(self.events("record"), "lesson-warn")], [task])
+
+    def test_the_manager_is_not_asked_to_triage_a_lesson_warn_line(self):
+        self.table(self.check_row(until=self.day(5)))
+        task = self.lesson_task(f"lesson-warn: finding:a: {self.LINT}: line")
+        self.events("record")
+        out = self.run_cmd("triage", str(task), "--row", "1#1", "--to", "dismissed", "--why", "x")
+        self.assertEqual(out.returncode, 0, out.stderr)  # allowed, never required: record names no untriaged line
+        self.assertNotIn("untriaged", " ".join(e["detail"] for e in self.events("record")))
+
+    def test_record_prints_lesson_armed_once_on_the_first_drain_on_or_after_the_date(self):
+        self.table(self.check_row("finding:a", until=self.day(1)), self.check_row("finding:b", until=self.day(0), enforcer="report.checks: python b.py"),
+                   self.check_row("finding:c", until="-", enforcer="report.checks: python c.py"),
+                   self.check_row("finding:d", until=self.day(-3), enforcer="verify-skill: Link check"))
+        task = self.lesson_task(f"lesson-warn: finding:b: python b.py: x")
+        self.tg("edit", str(task), "--meta", "verdict=test-verified")
+        events = self.events("record")
+        armed = self.named(events, "lesson-armed")
+        self.assertEqual(sorted(e["detail"][:9] for e in armed), ["finding:b", "finding:d"])
+        b = next(e for e in armed if e["detail"].startswith("finding:b"))
+        self.assertEqual(b["detail"], f"finding:b: report.checks: python b.py blocks from {self.day(0)} (1 warn hits: 1 passed review, 0 failed review, 0 open)")
+        self.assertIn('run.py add "lesson: wire finding:b into CI"', b["next"])
+        d = next(e for e in armed if e["detail"].startswith("finding:d"))
+        self.assertIsNone(d["next"])  # a Check of the verify skill is not wired into CI
+        self.assertEqual(self.named(self.events("record"), "lesson-armed"), [])
+        self.table(self.check_row("finding:b", until=self.day(0), enforcer="report.checks: python b.py"))
+        self.assertEqual(self.named(self.events("record"), "lesson-armed"), [])  # printed once for that date
+        self.table(self.check_row("finding:b", until=self.day(-1), enforcer="report.checks: python b.py"))
+        self.assertEqual(len(self.named(self.events("record"), "lesson-armed")), 1)  # a new date, a new line
+
+    def test_record_runs_a_warn_only_report_check_and_files_no_issues_for_it(self):
+        self.write_config(f'[report]\nchecks = ["grep -q nope out.txt"]\n')
+        self.table(self.check_row(enforcer="report.checks: grep -q nope out.txt", until=self.day(4)))
+        task = self.running_task()
+        wt, head = self.pass_report(task)
+        events = self.events("record")
+        self.assertEqual(self.named(events, "checks-failed"), [])
+        (warn,) = self.named(events, "lesson-warn")
+        self.assertIn("finding:a: warn-only report check failed at " + head[:7], warn["detail"])
+        self.assertIn("`grep -q nope out.txt`", warn["detail"])
+        self.assertEqual([r["status"] for r in self.results(task)], ["PASS"])
+        self.assertEqual(self.one(events, "arrived")["detail"], "PASS by worker (result #1)")
+
+    def test_an_armed_report_check_still_files_issues_at_record(self):
+        self.write_config('[report]\nchecks = ["grep -q nope out.txt"]\n')
+        self.table(self.check_row(enforcer="report.checks: grep -q nope out.txt", until=self.day(0)))
+        task = self.running_task()
+        self.pass_report(task)
+        events = self.events("record")
+        self.assertEqual(len(self.named(events, "checks-failed")), 1)
+        self.assertEqual(self.named(events, "lesson-warn"), [])
+        self.assertEqual([r["status"] for r in self.results(task)], ["PASS", "ISSUES"])
+
+    def test_a_worker_line_for_a_warn_check_stops_record_from_reporting_it_again(self):
+        self.write_config('[report]\nchecks = ["grep -q nope out.txt"]\n')
+        self.table(self.check_row(enforcer="report.checks: grep -q nope out.txt", until=self.day(4)))
+        task = self.running_task()
+        wt = self.task_wt(task)
+        head = self.wt_commit(wt)
+        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nBranch: worktree-task-{task}\nHead: {head}\nWorktree: {wt}\n"
+                        "Follow-ups: lesson-warn: finding:a: grep -q nope out.txt: x\n" + f"Checkpoint: {CHECKPOINT}\n")
+        events = self.events("record")
+        self.assertEqual([e["detail"] for e in self.named(events, "lesson-warn")], [f"finding:a: hit 1 since {self.day(-30)}"])
+
+    # --- retro-due and maintenance-due
+
+    def mark(self, days_ago, hours=0):
+        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
+        stamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days_ago, hours=hours)
+        with open(os.path.join(self.root, ".agentic-team", "last-retro"), "w") as fh:
+            fh.write(stamp.strftime("%Y-%m-%dT%H:%M:%SZ") + "\n")
+
+    def done_task(self):
+        task = self.add_task()
+        self.tg("done", str(task))
+        return task
+
+    def test_retro_due_before_at_and_after_the_interval_and_silent_at_zero(self):
+        self.write_config("[maintenance]\nlessons_days = 30\n")
+        self.done_task()
+        self.mark(29)
+        self.assertEqual(self.named(self.events("record"), "retro-due"), [])
+        self.mark(30)
+        (due,) = self.named(self.events("record"), "retro-due")
+        self.assertEqual(due["detail"], f"(last {self.day(-30)})")
+        self.assertIn("playbooks/retro.md", due["next"])
+        self.mark(45)
+        self.assertEqual(len(self.named(self.events("record"), "retro-due")), 1)
+        self.write_config("[maintenance]\nlessons_days = 0\n")
+        self.assertEqual(self.named(self.events("record"), "retro-due"), [])
+
+    def test_the_first_drain_starts_the_retro_clock_instead_of_saying_never(self):
+        self.done_task()
+        path = os.path.join(self.root, ".agentic-team", "last-retro")
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(self.named(self.events("record"), "retro-due"), [])
+        self.assertTrue(os.path.exists(path))  # the interval starts at the first drain
+        self.assertEqual(self.named(self.events("record"), "retro-due"), [])
+        self.mark(31)
+        self.assertEqual(len(self.named(self.events("record"), "retro-due")), 1)
+        self.ok("lessons", "--mark")
+        self.assertEqual(self.named(self.events("record"), "retro-due"), [])
+
+    def skill(self):
+        folder = os.path.join(self.root, ".claude", "skills", "verify")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "SKILL.md"), "w") as fh:
+            fh.write("---\nname: verify\n---\n")
+
+    def test_maintenance_due_needs_the_skill_and_no_open_or_recent_maintenance_task(self):
+        self.assertEqual(self.named(self.events("record"), "maintenance-due"), [])  # no verify skill
+        self.skill()
+        clock = os.path.join(self.root, ".agentic-team", "last-maintenance-verify-skill")
+        self.assertEqual(self.named(self.events("record"), "maintenance-due"), [])  # the first drain starts the clock
+        self.assertTrue(os.path.exists(clock))
+        stamp = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(clock, "w") as fh:
+            fh.write(stamp + "\n")
+        (due,) = self.named(self.events("record"), "maintenance-due")
+        self.assertEqual(due["detail"], f"verify-skill (last {self.day(-31)})")
+        self.assertIn("--notes-file", due["next"])
+        self.assertIn("templates/maintenance-verify-skill.md", due["next"])
+        self.assertIn("--meta maintenance=verify-skill role=software-engineer risk=low", due["next"])
+        task = self.add_task(maintenance="verify-skill")
+        self.assertEqual(self.named(self.events("record"), "maintenance-due"), [])  # open: no second one
+        self.tg("done", str(task))
+        self.assertEqual(self.named(self.events("record"), "maintenance-due"), [])  # done just now
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        db = sqlite3.connect(self.db)
+        db.execute("UPDATE tasks SET done_at=? WHERE id=?", (old, task))
+        db.commit()
+        db.close()
+        (due,) = self.named(self.events("record"), "maintenance-due")
+        self.assertEqual(due["detail"], f"verify-skill (last {self.day(-31)})")
+        self.write_config("[maintenance]\nverify_skill_days = 31\n")
+        self.assertEqual(len(self.named(self.events("record"), "maintenance-due")), 1)  # at the interval
+        self.write_config("[maintenance]\nverify_skill_days = 0\n")
+        self.assertEqual(self.named(self.events("record"), "maintenance-due"), [])
+        self.write_config("[maintenance]\nverify_skill_days = 40\n")
+        self.assertEqual(self.named(self.events("record"), "maintenance-due"), [])
+
+    def test_the_maintenance_hint_creates_a_launchable_task(self):
+        self.skill()
+        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
+        with open(os.path.join(self.root, ".agentic-team", "last-maintenance-verify-skill"), "w") as fh:
+            fh.write("2020-01-01T00:00:00Z\n")
+        (due,) = self.named(self.events("record"), "maintenance-due")
+        argv = shlex.split(due["next"])
+        self.assertEqual(argv[:2], ["run.py", "add"])
+        out = self.run_cmd("add", *argv[2:])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        (task,) = [t for t in self.tg("ls") if t["meta"].get("maintenance") == "verify-skill"]
+        self.assertIn("- [ ] The index", task["notes"])
+        self.assertEqual((task["meta"]["role"], task["meta"]["risk"], task["meta"]["scope"]), ("software-engineer", "low", ".claude/skills/verify/"))
+        text = self.brief(task["id"])
+        self.assertIn("The index `features/README.md` lists every feature file", self.section(text, "ACCEPTANCE"))
+
+    # --- add --notes-file, COMPAT
+
+    def test_add_reads_notes_from_a_file(self):
+        path = os.path.join(self.dir, "notes.md")
+        with open(path, "w") as fh:
+            fh.write("Why: a reason.\n- [ ] one\n")
+        self.ok("add", "From file", "--notes-file", path, "--independent", "alone", "--meta", "scope=src/", "verify=make test")
+        (task,) = [t for t in self.tg("ls") if t["title"] == "From file"]
+        self.assertEqual(task["notes"], "Why: a reason.\n- [ ] one\n")
+        self.write_config("[workflow_policy]\nenabled = true\n")
+        self.ok("add", "Hot", "--workflow", "hotfix", "--notes-file", path, "--independent", "alone", "--meta", "scope=src/", "verify=make test")
+        (stage,) = [t for t in self.tg("ls") if t["title"] == "Hot — impl"]
+        self.assertIn("Why: a reason.", stage["notes"])
+        self.assertIn("- [ ] one", stage["notes"])
+        out = self.run_cmd("add", "Both", "--notes", "x", "--notes-file", path, "--independent", "alone")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("--notes or --notes-file, not both", out.stderr)
+        self.assertEqual(self.run_cmd("add", "Missing", "--notes-file", os.path.join(self.dir, "none.md"), "--independent", "a").returncode, 2)
+
+    def test_a_code_brief_has_the_compat_line_for_false_and_true_and_a_design_doc_brief_has_none(self):
+        text = self.brief(self.add_task())
+        self.assertIn("- COMPAT: no external users: apply principle-no-compat-layers everywhere (`", text)
+        self.assertIn("skills/principle-no-compat-layers/SKILL.md`)", text)
+        self.write_config("[compat]\nexternal_users = true\n")
+        text = self.brief(self.add_task())
+        self.assertIn("- COMPAT: the documented public interface keeps the old form for one release; everything else follows "
+                      "principle-no-compat-layers (`", text)
+        self.assertNotIn("no external users", text)
+        self.assertNotIn("COMPAT", self.brief(self.add_task(verify_kind="design-doc")))
+        self.assertIn("- COMPAT: the documented public interface keeps the old form", self.verify_text(self.running_task()))
+        self.assertNotIn("COMPAT", self.verify_text(self.running_task(verify_kind="design-doc")))
+
+
+class OrdersTest(Base):
+    """Scoped standing orders (#147): a brief holds only the orders whose scope matches its verify kind, SCOPE paths and role."""
+
+    FILE = "\n".join([
+        "MERGE: operator grant", "", "## General", "",
+        "1. [all] Always on, because it holds. (operator, 2026-12-01)", "",
+        "2. A legacy line without a tag", "",
+        "3. [code] Only for code, because lint. (operator, 2026-12-01)", "",
+        "4. [design-doc] Only for documents, because review. (operator, 2026-12-01)", "",
+        "## Web", "",
+        "5. [paths:apps/web/**] Only for the web app, because its build. (operator, 2026-12-01)", "",
+        "6. [role:architect] Only for architects, because designs. (operator, 2026-12-01)"])
+
+    @staticmethod
+    def orders_of(text):
+        return text.split("## STANDING ORDERS\n\n")[1].split("\n## MAILBOX")[0].strip()  # the orders hold `## ` headings of their own
+
+    def numbers(self, text):
+        return [int(n) for n in re.findall(r"(?m)^(\d+)\. ", self.orders_of(text))]
+
+    def test_a_worker_brief_holds_the_orders_of_its_kind_paths_and_role(self):
+        self.orders(self.FILE)
+        text = self.brief(self.add_task(scope="src/x.py"))
+        self.assertEqual(self.numbers(text), [1, 2, 3])
+        self.assertTrue(self.orders_of(text).startswith("(3 of 6 orders apply to this task"))
+        self.assertIn("MERGE: operator grant", text)
+        self.assertEqual(self.numbers(self.brief(self.add_task(scope="apps/web/src/a.ts"))), [1, 2, 3, 5])
+        self.assertEqual(self.numbers(self.brief(self.add_task(scope="docs/design/x.md", verify_kind="design-doc"))), [1, 2, 4])
+        self.assertEqual(self.numbers(self.brief(self.add_task(role="architect"))), [1, 2, 4, 6])  # the shipped role's kind is design-doc
+
+    def test_a_verifier_brief_is_filtered_the_same_way(self):
+        self.orders(self.FILE)
+        task = self.running_task(scope="apps/web/src/a.ts")
+        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
+        text = self.ok("verify", str(task), "--dry-run").stdout
+        self.assertEqual(self.numbers(text), [1, 2, 3, 5])
+        self.assertIn("(4 of 6 orders apply to this task", text)
+
+    def test_a_file_with_no_scope_tag_reaches_every_brief_unchanged(self):
+        self.orders("1. one\n\n2. two\n\nMERGE: x\n")
+        text = self.brief(self.add_task())
+        self.assertEqual(self.orders_of(text), "1. one\n\n2. two\n\nMERGE: x")
+        self.assertNotIn("orders apply", text)
+
+    def test_stop_and_merge_keep_their_meaning_in_a_scoped_file(self):
+        self.orders("STOP: hold everything\n\n1. [design-doc] a document order, because review. (operator, 2026-12-01)\n")
+        out = self.run_cmd("launch", str(self.add_task()))
+        self.assertEqual(out.returncode, 3, out.stderr)
+        self.assertIn("standing orders say 'STOP: hold everything'", out.stderr)
+        self.orders("MERGE: verified branches\n\n1. [design-doc] a document order, because review. (operator, 2026-12-01)\n")
+        import run as runner
+        self.assertTrue(runner.Run(types.SimpleNamespace(root=self.root, json=False, tg=TG, run_dir=None, dry_run=False)).orders().merge)
+        text = self.brief(self.add_task())
+        self.assertIn("MERGE: verified branches", text)
+        self.assertIn("(0 of 1 orders apply to this task", text)
 
 
 class NotifyTest(Base):

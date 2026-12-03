@@ -262,6 +262,12 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
         "page_url": ("str", ""),
         "redact": ("regexes", []),
     },
+    "compat": {"external_users": ("bool", False)},
+    "maintenance": {
+        "verify_skill_days": ("nonneg", 30),
+        "lessons_days": ("nonneg", 30),
+    },
+    "lessons": {"warn_days": ("nonneg", 14)},
 }
 
 TYPE_NAMES = {
@@ -506,6 +512,25 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "`project` is replaced) and `#/decisions/<id>` as its fragment. `\"\"`: no link."),
         "redact": ("Regular expressions that `run.py session` replaces with `[redacted:config]` in the transcript tails it "
          "shows, besides its built-in rules (tokens, keys, `.env` values). `[]` adds none."),
+    },
+    "compat": {
+        "external_users": ("Whether anyone outside the repository calls its interfaces (a published package, a CLI, file formats, "
+         "endpoints). Code briefs get a COMPAT line. `false`: no external users, apply the no-compat-layers principle "
+         "everywhere. `true`: the documented public interface keeps the old form for one release; everything else follows the "
+         "principle. Setup sets `true` when the repository shows a published package."),
+    },
+    "maintenance": {
+        "verify_skill_days": ("When `.claude/skills/verify/SKILL.md` exists and no task with meta `maintenance=verify-skill` was done "
+         "within this many days, `record` prints `maintenance-due verify-skill` with the `run.py add` command for the monthly "
+         "maintenance task. `0` is off."),
+        "lessons_days": ("`record` prints `retro-due` when `.agentic-team/last-retro` is older than this many days, or missing "
+         "in a project with finished tasks. `run.py lessons --mark` writes the file. `0` is off."),
+    },
+    "lessons": {
+        "warn_days": ("The warn period of a check that a retro adds: the retro task writes `Warn until` = the report date + "
+         "`warn_days` into `.claude/agentic-team/lessons.md`. During it a failure is a `lesson-warn:` follow-up and blocks "
+         "nothing. `0` writes `-`: the check blocks at once. Existing rows keep their date when the key changes. See "
+         "[Lessons retro](operations.md#lessons-retro)."),
     },
 }
 
@@ -1272,6 +1297,41 @@ def workflow_check(config, root):
     return run.workflow_problems(types.SimpleNamespace(root=os.path.abspath(root), config=config))
 
 
+def lessons_notes(config, root):
+    """Notes on `.claude/agentic-team/lessons.md`: a malformed row, and a `report.checks` row whose command is not in [report] (the
+    check does not run). Empty while the config itself is broken or there is no table."""
+    if getattr(config, "missing", False) or problems(config):
+        return []
+    import lessons  # noqa: PLC0415 - the module beside this one
+    table = lessons.load_table(root)
+    return list(table.warnings) + lessons.unregistered(table, {"checks": config["report"]["checks"],
+                                                               "checks_by_kind": config["report"]["checks_by_kind"]})
+
+
+def orders_warnings(root, run_dir=None):
+    """Warnings on the standing-orders file: orders with no scope tag or no source and date, orders over several lines, near-duplicates
+    of worker.md or a role, and a brief that would hold more than the budget (scripts/orders.py). Never an error."""
+    import glob  # noqa: PLC0415
+    import orders  # noqa: PLC0415 - the module beside this one
+    path = os.path.join(run_dir or os.path.join(root, ".agentic-team"), "standing-orders.md")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = re.sub(r"<!--.*?-->", "", fh.read(), flags=re.S)
+    except (OSError, UnicodeDecodeError):
+        return []
+    references = {}
+    for name, pattern in (("worker.md", os.path.join(PLUGIN_ROOT, "agents", "worker.md")),
+                          ("a shipped role", os.path.join(PLUGIN_ROOT, "templates", "roles", "*.md")),
+                          ("a project role", os.path.join(root, ".claude", "agentic-team", "roles", "*.md"))):
+        for number, file in enumerate(sorted(glob.glob(glob.escape(os.path.dirname(pattern)) + os.sep + os.path.basename(pattern)))):
+            try:
+                with open(file, encoding="utf-8") as fh:
+                    references[name if name == "worker.md" else f"{name} ({os.path.basename(file)})"] = fh.read()
+            except (OSError, UnicodeDecodeError):
+                pass
+    return orders.check(text, references)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".", help="repository root holding .agentic-team.toml (default: .)")
@@ -1292,7 +1352,10 @@ def main(argv=None):
             older = taskgraph_version_problems()  # an older Taskgraph says that, and nothing more
             found = problems(config) + older + ([] if older else taskgraph_app_problems())
             app_warnings, notes = taskgraph_app_notes(config)
+            notes = notes + lessons_notes(config, args.root)
             warnings = messaging_warnings(config) + taskgraph_warnings(config) + app_warnings
+            if not getattr(config, "missing", False):
+                warnings += orders_warnings(args.root)
             if config.get(PROFILES) and not getattr(config, "missing", False):
                 more, extra = plugin_problems(config)
                 found += more

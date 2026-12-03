@@ -69,6 +69,13 @@ every report, and on every wake (step 6).
      the next wake; the worker's new `PASS` hints `run.py verify <id>`, which resumes the same verifier on the new
      head. Only when the hint names `fix round: run.py launch <id>` (over the cap, a session gone, a CI or a Manager
      verdict) start a fix round. In a round the order is the same: `revise` before `round --cancel`.
+   - `premise-hint`: a task failed twice on one blocking category, or reported `ISSUES` twice. Apply attack-the-premise. Read the two
+     failing rows and the reports before them, write the shared premise in one sentence, and run the hinted command with
+     `--premise "<sentence>"`; `launch` and `revise` refuse without it (`--no-premise "<why>"` says that none applies). Do not test it
+     yourself. When the worker reports `premise: false`, re-plan first (rewrite ACCEPTANCE, move SCOPE, or escalate a spec stage).
+   - `lesson-warn`: a check that a retro added failed while it is warn-only. It blocks nothing and needs no triage and no action.
+     `lesson-armed`: a check left its warn period and blocks from now on; run its `next:` when the check belongs in CI.
+     `retro-due`: run the `retro` playbook. `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.
    - `verifier-leftovers`: the verifier changed files in the task worktree; `run` stashed them under the named
      message before the worker resumed. Read the stash only if the verdict depends on it; nothing to do otherwise.
    - `seat-fallback`: the verifier got a folder of its own (the line says why). Nothing to do.
@@ -184,7 +191,7 @@ every report, and on every wake (step 6).
      decision (see Escalation in the Manager index); it does not lower the verdict.
    - Before `close`, the operator must have confirmed every step that needs a
      person. A request a person must send is not done until they send it.
-   - Before you close a task, triage every `Follow-ups:` line of its reports, and every verifier `Issues:` line that no new attempt fixes: a new task, the tail of a later task's notes, or won't-fix with a one-line reason in the task's notes. Never leave one untriaged. Record each `Follow-ups:` line's outcome as a row: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" triage <id> --row <result id>#<line> --to task <id> | issue <n> | dismissed --why "<reason>"` (`<line>` counts the report's `Follow-ups:` lines from 1). A `flake:` line becomes a task to fix the flaky check, or won't-fix with a reason; it never opens a fix round of this task. A `nonblocking:` follow-up (a verifier's finding that does not block; the verifier reports `PASS` with it) is triaged the same way and never opens a fix round.
+   - Before you close a task, triage every `Follow-ups:` line of its reports, and every verifier `Issues:` line that no new attempt fixes: a new task, the tail of a later task's notes, or won't-fix with a one-line reason in the task's notes. Never leave one untriaged. Record each `Follow-ups:` line's outcome as a row: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" triage <id> --row <result id>#<line> --to task <id> | issue <n> | dismissed --why "<reason>"` (`<line>` counts the report's `Follow-ups:` lines from 1). A `flake:` line becomes a task to fix the flaky check, or won't-fix with a reason; it never opens a fix round of this task. A `nonblocking:` follow-up (a verifier's finding that does not block; the verifier reports `PASS` with it) is triaged the same way and never opens a fix round. A `lesson-warn:` line is not triaged: `record` counts it.
    - `close` accepts a rebased branch when the change is the same, records the
      verdict and tokens, and then follows `merge.mode`. The task is done only
      when its change is merged; until then it stays in progress with

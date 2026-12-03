@@ -34,6 +34,15 @@ Python 3.11 or later, or to set `AGENTIC_TEAM_PYTHON` to its path.
    - `constraints.forbidden`: suggest items from lockfiles and version files
      the repository already has ("do not change the pinned versions in ..."),
      then ask the user to confirm them.
+   - `compat.external_users`: the key names a fact, whether anyone outside the
+     repository calls its interfaces. Set it to `true` when the repository shows a
+     published package (a publish workflow, a `package.json` that is not
+     `"private": true`, a registry release script) or public API docs. Leave the
+     default `false` when it shows none, and ask the user only when the evidence
+     is mixed.
+   - `.claude/agentic-team/lessons.md`: when it is missing, copy
+     `${CLAUDE_PLUGIN_ROOT}/templates/lessons.md` to it. It is the rule to enforcer
+     table that the retro playbook fills; the repository tracks it, like project roles.
 4. **Ask how the repository merges.** Ask whether it merges only through
    pull or merge requests. If yes, set `[merge] mode = "pr"`. Set `host` only
    when the `origin` URL is a self-managed GitLab. Ask for `method` (`merge`,
@@ -98,6 +107,24 @@ Python 3.11 or later, or to set `AGENTIC_TEAM_PYTHON` to its path.
    the method step it could not carry out. When this skill runs inside a
    Manager session, the Manager does not write the file: it reports the gap
    to the operator.
+
+   After the `TODO`s are filled, and for a `code` skill, finish the skill in
+   two moves. First seed the feature map: create
+   `.claude/skills/verify/features/README.md` (an index with one line for each
+   feature file) and one file for each of the top 3 to 5 user-facing features
+   of the project, found from the README, the routes or commands, and the
+   tests. Each feature file has these sections: Sub-features, How to reach it,
+   Driving it, End state that proves it, Gotchas. Second, run the skill once,
+   from start to finish: Checks, Launch, Doctor, Drive one mapped feature,
+   Evidence, Cleanup. Confirm that the evidence survives Cleanup. Fix what
+   fails, and run Cleanup after each failed try. Report the result: a skill
+   that never ran is a draft. When this skill runs inside a Manager session,
+   the Manager neither writes nor runs it: it adds the task with
+   `run.py add "Maintain the project verify skill" --independent "first run" --notes-file
+   ${CLAUDE_PLUGIN_ROOT}/templates/maintenance-verify-skill.md --meta maintenance=verify-skill
+   role=software-engineer risk=low estimate=2 scope=".claude/skills/verify/" verify="the report says clean,
+   changed or blocked, and git diff --stat touches only .claude/skills/verify/"`; the notes tell the worker to
+   create a missing skill or map.
 10. **Check the result.** Run `"${CLAUDE_PLUGIN_ROOT}/scripts/config" check`. Setup is done only when it
    prints `ok`; otherwise fix each problem it lists and run it again. Make
    sure neither file holds a credential or secret. Show the user the final

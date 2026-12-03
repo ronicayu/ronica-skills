@@ -53,6 +53,7 @@ EVENTS: dict[str, str] = {
     "override": "The Manager changed a verifier's verdict with `close --override-verifier`.",
     "verdict": "`close` recorded a verdict that does not close the task.",
     "revised": "A revision started: the blocking findings went to the attempt's own worker session.",
+    "premise-hint": "A task failed twice on the same blocking category, or reported ISSUES twice: `launch` and `revise` refuse until the Manager writes the shared premise down (`--premise`) or says why none applies (`--no-premise`).",
     # session state seen by record
     "arrived": "A worker result arrived for the attempt.",
     "running": "A worker session is busy on the attempt.",
@@ -74,6 +75,10 @@ EVENTS: dict[str, str] = {
     "milestone-done": "`record` ran `tg settle`: a milestone or summary whose dependencies or children are all done was stored as done (on GitHub its issue closes, with a comment).",
     "milestone-reopened": "`record` ran `tg settle`: a milestone or summary that settle had stored as done has open work again and was reopened. One that a person closed is never reopened.",
     "tokens": "The tokens of the attempt's sessions, summed from the transcripts, or why none were found.",
+    "lesson-warn": "A warn-only check of the lessons table failed: a `lesson-warn:` follow-up arrived (its class, and how many hits since the row's `Since`), or `record` ran a warn-only report check that the worker had not run. It blocks nothing.",
+    "lesson-armed": "A check of the lessons table left its warn period and blocks from now on: its enforcer, the date, and how many warn hits passed review, failed review or are open. Printed once.",
+    "retro-due": "The last `run.py lessons --mark` is older than `[maintenance] lessons_days`, or there is none: the retro playbook is due.",
+    "maintenance-due": "A maintenance task of the project is due (the verify skill, `[maintenance] verify_skill_days`); the next step is the `run.py add` that creates it.",
     # queue overview
     "unmanaged": "Tasks in progress that run.py did not start.",
     "decision": "An open decision task: its title, decider, due date and what it blocks; or an answered one that waits for a re-plan (`needs re-plan since ...`), listed again at every drain.",

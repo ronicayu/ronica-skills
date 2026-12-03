@@ -64,6 +64,9 @@ Usage:
                    (ok, missing, not-checked) as a `check` row
     triage <id>    record where a Follow-ups line of a result went (a task, an
                    issue, or dismissed with a reason) as a `triage` row
+    lessons        group the recorded mistakes into classes (two cases make a
+                   class) with the status of each class's enforcer in
+                   .claude/agentic-team/lessons.md; read only, no model
 
 Run from the repository root. Taskgraph is the only source of task content;
 this script copies it and never invents it. Only `wait` and the host
@@ -149,6 +152,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import host as codehost  # noqa: E402
 import workflows as wfl  # noqa: E402
 import workflow_stats as wst  # noqa: E402
+import lessons as lsn  # noqa: E402
+import orders as ords  # noqa: E402
 import mailbox as mbx  # noqa: E402  (the plugin's own scripts/mailbox.py, found first on the path)
 import transcript_tail  # noqa: E402
 from events import EVENTS  # noqa: E402
@@ -230,11 +235,11 @@ verdict, nor what the coders who follow would build (for example a wrong number 
 diagram edge that no later task depends on). A finding that fits neither list is blocking. Report `ISSUES` only when at least one blocking finding exists; with only \
 non-blocking findings, report `PASS` and list them under `Follow-ups:`. `check-report --verifier` refuses an `ISSUES` \
 report whose `Issues:` lines do not all start with `blocking:`."""
-FOLLOW_UP_LABELS = ("caller", "doc", "test", "other", "found", "split", "flake", "decision", "nonblocking", "design")  # decision, nonblocking: a verifier's lines; design: a design question that an earlier stage should answer (a workflow stage: the escalation-hint)
+FOLLOW_UP_LABELS = ("caller", "doc", "test", "other", "found", "split", "flake", "decision", "nonblocking", "design", "lesson-warn")  # decision, nonblocking: a verifier's lines; design: a design question that an earlier stage should answer (a workflow stage: the escalation-hint); lesson-warn: a warn-only check of the lessons table failed (the Manager does not triage it)
 BLOCKING_CATEGORIES = ("stale-ref", "claim", "test", "scope", "shots", "behaviour", "design")  # the optional category of a `blocking[...]:` line
 BLOCKING_LINE = re.compile(r"blocking(?:\[(" + "|".join(BLOCKING_CATEGORIES) + r")\])?:")  # `blocking:` or `blocking[claim]:`, at the start of an Issues line
 FOLLOW_UP_BULLET = re.compile(r"^[-*]\s+")  # a list marker in front of a Follow-ups line
-FOLLOW_UP_LINE = re.compile(r"^([a-z]+):(?:\s|$)")  # the label of a Follow-ups line, after the list marker
+FOLLOW_UP_LINE = re.compile(r"^([a-z]+(?:-[a-z]+)*):(?:\s|$)")  # the label of a Follow-ups line, after the list marker
 ASKED_IDS = re.compile(r"#\d+(?:\s*,?\s*#\d+)*(?:\s*[(:\u2014-].*)?", re.S)  # ids, then an optional note
 ASKED_NONE = re.compile(r"none:\s*\S", re.I)
 ASKED_LOOSE = re.compile(r"(?m)^[ \t]*(?:[-*][ \t]*)?\**Asked\**:.*$")  # an Asked line that is not at column 0
@@ -1272,6 +1277,133 @@ def unclosed_next(task_id, verdict, attempt, kind="code", task=None, run=None):
     return f"run run.py close {task_id}"
 
 
+# ------------------------------------------------------------------ premise (attack-the-premise)
+# Two failures of one task on the same blocking category, or two ISSUES reports, make `record` print a premise-hint. While it is
+# open, `launch` and `revise` refuse unless the Manager writes down the premise both fixes took for granted (`--premise`), or says
+# why not (`--no-premise`). The premise is meta: `premise` and `premise_for` (the newest failing row at that time). A fresh attempt
+# gets it as a PREMISE line in its brief, a revision as the `P0:` line of its finding steer.
+
+NO_PREMISE = "none:"  # `premise` of a --no-premise: the words after it are the Manager's reason; no brief or steer carries it
+RECORD_FILED = "filed by run.py record, not by the worker"  # in the Asked: line of the ISSUES row that recheck_pass files
+
+
+def int_meta(meta, key):
+    try:
+        return int(meta.get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def timebox_stop(row):
+    return any(label == "split" and re.sub(r"^[-*]\s+", "", line).lower().startswith("split: timebox")
+               for label, line in follow_ups(row.get("body") or ""))
+
+
+def failure_rows(rows):
+    """[(row id, "verify" or "task", categories)], oldest first: the verify-failed rows of verifier sessions (the categories of
+    their blocking lines, `uncategorised` for none), and the ISSUES reports of workers, not a timebox stop and not the row that
+    `record` filed when a PASS failed the report checks."""
+    found = []
+    for r in sorted(rows, key=lambda r: r["id"]):
+        if r["kind"] == "verify" and r.get("author") not in ("manager", "ci") and verdict_of(r) == "verify-failed":
+            cats = {m.group(1) or "uncategorised" for line in issue_lines(r.get("body") or "") if (m := BLOCKING_LINE.match(line))}
+            found.append((r["id"], "verify", cats or {"uncategorised"}))
+        elif is_worker_result(r) and r["status"] == "ISSUES" and RECORD_FILED not in (r.get("body") or "") and not timebox_stop(r):
+            found.append((r["id"], "task", set()))
+    return found
+
+
+def premise_state(rows, meta):
+    """(newest failing row id, what repeated, the kind of the newest failing row: "verify" or "task") while a premise-hint is open, else None. Open: the newest verify-failed row shares a
+    category other than `uncategorised` with an earlier one, or the newest worker ISSUES row follows an earlier one, and the
+    newest such row is newer than `premise_for`."""
+    fails = failure_rows(rows)
+    verify = [f for f in fails if f[1] == "verify"]
+    work = [f for f in fails if f[1] == "task"]
+    found = []
+    if verify:
+        for earlier in reversed(verify[:-1]):
+            shared = sorted((earlier[2] & verify[-1][2]) - {"uncategorised"})
+            if shared:
+                found.append((verify[-1][0], f"blocking[{shared[0]}] failed twice (verify #{earlier[0]}, #{verify[-1][0]})"))
+                break
+    if len(work) >= 2:
+        found.append((work[-1][0], f"ISSUES reported twice (reports #{work[-2][0]}, #{work[-1][0]})"))
+    if not found:
+        return None
+    newest, text = max(found)
+    return (newest, text, fails[-1][1]) if newest > int_meta(meta, "premise_for") else None
+
+
+def premise_now(task, rows):
+    """The premise that the brief of the next attempt carries: the stored one, when it was written for the newest failing row."""
+    meta = task.get("meta") or {}
+    text = str(meta.get("premise") or "").strip()
+    if not text or text.startswith(NO_PREMISE):
+        return None
+    newest = max((f[0] for f in failure_rows(rows)), default=0)
+    return text if int_meta(meta, "premise_for") == newest else None
+
+
+def premise_line(task, rows):
+    text = premise_now(task, rows)
+    if not text:
+        return ""
+    path = os.path.join(PLUGIN_ROOT, "skills", "principle-attack-the-premise", "SKILL.md")
+    return (f"\n- PREMISE: Test this premise before any fix: {text} Make the one observation that would come out differently if "
+            f"it were false, before you change anything, and report `premise: held|false: <evidence>` under `Ran:` (`{path}`). "
+            "If it is false, do not fix on it: report ISSUES with the evidence.")
+
+
+def premise_next(run, task, attempt, rows, step):
+    """The command that a premise-hint names, with the flag added: `revise` when a revision is possible, else the fix-round
+    `launch` (`step` "closed": the verify-failed verdict is recorded; "retry": a worker ISSUES report; "open": not closed yet)."""
+    tid = task["id"]
+    flag = ' --premise "<one sentence>"'
+    if step == "closed" and revision_possible(run, task, rows)[0]:
+        return f"run.py revise {tid}{flag}"
+    if step == "open":
+        return f"run.py close {tid}, then run.py revise {tid}{flag} (run.py launch {tid}{flag} when no revision is possible)"
+    return retry_next(tid, attempt, lead="fix round: ", task=task).replace(f"run.py launch {tid}", f"run.py launch {tid}{flag}", 1)
+
+
+def premise_hint(run, task, attempt, rows):
+    """record: the hint after a task's verified, unclosed or arrived line while a premise-hint is open (premise_state)."""
+    state = premise_state(rows, task.get("meta") or {})
+    if state is None:
+        return
+    step = ("retry" if state[2] == "task" else "closed" if (task.get("meta") or {}).get("verdict") == "verify-failed" else "open")  # as the normal hint of the newest failure
+    run.emit("premise-hint", task["id"], attempt, None, state[1], premise_next(run, task, attempt, rows, step))
+
+
+def premise_gate(run, task, rows, args):
+    """The meta that `launch` or `revise` writes for the premise ({} when none was given). Refused (exit 2) while a premise-hint
+    is open and neither --premise nor --no-premise was given; a `--dry-run` is not refused (it writes nothing): it prints a `warn`
+    line that a real run would be."""
+    given, declined = getattr(args, "premise", None), getattr(args, "no_premise", None)
+    if given is not None and declined is not None:
+        raise Refused("--premise and --no-premise exclude each other: give the premise, or why there is none")
+    for flag, text in (("--premise", given), ("--no-premise", declined)):
+        if text is not None and not text.strip():
+            raise Refused(f'{flag} needs words: --premise "<the one sentence both failed fixes took for granted>", or --no-premise "<why none applies>"')
+    newest = max((f[0] for f in failure_rows(rows)), default=0)
+    if given is not None:
+        return {"premise": " ".join(given.split()), "premise_for": newest}
+    if declined is not None:
+        return {"premise": f"{NO_PREMISE} {' '.join(declined.split())}", "premise_for": newest}
+    state = premise_state(rows, task.get("meta") or {})
+    if state:
+        tid, command = task["id"], getattr(args, "command", "launch")
+        text = (f"#{tid} has an open premise-hint ({state[1]}): write the one sentence that both failed fixes took for granted and "
+                f'run `run.py {command} {tid} --premise "<sentence>"` (principle attack-the-premise), or say why there is none with '
+                f'`run.py {command} {tid} --no-premise "<why>"`')
+        if getattr(args, "dry_run", False):
+            run.emit("warn", tid, None, None, f"dry run: a real {command} is refused. {text}")
+            return {}
+        raise Refused(text)
+    return {}
+
+
 # ------------------------------------------------------------------ revisions (#127)
 # A verify-failed verdict of a verifier session, with `blocking:` lines, is fixed by the attempt's own worker session in its
 # own worktree, and judged again by the same verifier session: a revision. `run.py revise` files a `revise` row; the rows
@@ -1900,6 +2032,32 @@ def workflow_stats_command(run, args):
         run.text = wst.render(stats, proposals, label)
 
 
+def collect_lessons(run):
+    """The data of `lessons.compute`: every result row of the project, and every task and decision. Two `tg ls` calls and one
+    `tg result ls`, whatever the number of tasks."""
+    tasks = []
+    for kind in ("task", "decision"):
+        tasks += run.tg("ls", "--type", kind, "--status", *STAGE_STATUSES) or []
+    return {"rows": run.tg("result", "ls") or [], "tasks": tasks}
+
+
+def cmd_lessons(run, args):
+    """`lessons [--since 30d|4w|<date>] [--json] [--mark]`: the retro read of the recorded mistakes, grouped into classes. Read
+    only, deterministic, no model; `--mark` writes `.agentic-team/last-retro`."""
+    since = parse_since(args.since, run.run_dir) if args.since else None
+    result = lsn.compute(collect_lessons(run), lsn.load_table(run.root), lesson_today(run), since,
+                         {"checks": run.config["report"]["checks"], "checks_by_kind": run.config["report"]["checks_by_kind"]},
+                         ZoneInfo(run.config["sessions"]["timezone"]))
+    if run.json:
+        run.payload = result
+    else:
+        run.text = lsn.render(result)
+    if args.mark:
+        os.makedirs(run.run_dir, exist_ok=True)
+        with open(os.path.join(run.run_dir, LAST_RETRO), "w", encoding="utf-8") as fh:
+            fh.write(run.now() + "\n")
+
+
 def cmd_workflows(run, args):
     """List every workflow with its source, description and stages. Read only. Exits 1 when a file is broken. With --check
     only the problems are printed; with --pick-prompt, the pick prompt."""
@@ -2348,7 +2506,9 @@ def write_ctx(run, task, attempt, session, cap):
     """Write the attempt's context file for mailbox.py, and drop a socket address that an earlier session of the same
     attempt number left."""
     tid = task["id"]
+    armed, warn = ([], []) if in_round(task) else split_checks(run, verify_kind(run, task, strict=False))  # frozen with the brief
     ctx = {"python": sys.executable, "tg": run.tg_path, "db": run.db, "project": run.project, "task": tid,
+           "report_checks": {"armed": armed, "warn": [list(w) for w in warn]},
            "attempt": attempt, "by": session, "asks_cap": cap, "lock": lock_file(run, tid),
            "scope": str((task.get("meta") or {}).get("scope", "")).strip(),
            "inbox_dir": os.path.join(run.run_dir, INBOX_DIR)}
@@ -2465,7 +2625,9 @@ def mailbox_section(run, tid, attempt, session, cap, to, revisions=False):
         lines += ["",
                   "Revision. After your report and the notify line, end your turn as usual and stay idle. A later pointer "
                   "line can be a revision: the verifier found blocking issues in your PASS, and the inbox prints them in "
-                  "one steer of kind `finding`, as lines `F1: ...`, `F2: ...`. Then:",
+                  "one steer of kind `finding`, as lines `F1: ...`, `F2: ...`, after a line `P0: premise: ...` when the Manager wrote "
+                  "down a premise to test first (report `premise: held|false: <evidence>` under `Ran:`, and ack `P0` like "
+                  "each finding). Then:",
                   "1. Run the inbox command. Ack the `finding` steer once, with one `--action \"F<n>: <what you will "
                   "change>\"` per finding; the inbox prints the command. The report command refuses while the ack does "
                   "not name every finding.",
@@ -2557,6 +2719,16 @@ def task_own_base(run, task, base):
     return str((task.get("meta") or {}).get("base") or base or "")
 
 
+def brief_orders(text, vkind, scope, role):
+    """The STANDING ORDERS of one brief: every order that applies to the task's verify kind, its SCOPE paths and its role
+    (orders.filtered). An order with no scope tag always applies, so a file with no tag reads as before; with tags, a line says how many
+    of the orders the brief holds."""
+    if not ords.has_scopes(ords.parse(text)):
+        return text
+    kept, count, total = ords.filtered(text, vkind, sorted(write_paths(scope)), getattr(role, "name", None))
+    return f"({count} of {total} orders apply to this task: its verify kind, SCOPE paths and role)\n\n{kept}"
+
+
 def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, retry=False, cap=0, role=None, seat=None,
            tier=None):
     """The brief text. Taskgraph is the only source of task content. `role` is the task's role, or the round kind's role
@@ -2590,6 +2762,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
     in_task = kind == "verify" and seat == f"task-{tid}"
     report = report_path(run, (seat or session) if kind == "verify" else f"task-{tid}", session)
     scratch = os.path.join(run.run_dir, "scratch", session) if in_task else SCRATCH_DIR
+    worker_rows = run.results_for(tid) if kind != "verify" else []
     worker_args = (f" --mailbox {quote(attempt_file(run, tid, attempt, 'ctx.json'))} --acceptance {len(acceptance)}"
                    if kind != "verify" else "")
     verifier_arg = " --verifier" if kind == "verify" else ""
@@ -2597,9 +2770,14 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
     if kind != "verify":
         for prefix in ([] if in_round(task) else config["report"]["require_ran"].get(verify_kind(run, task, strict=False), [])):
             worker_args += f" --require-ran {quote(prefix)}"
-        checks = [] if in_round(task) else report_checks(config, verify_kind(run, task, strict=False))
-        for command in checks:
+        armed, warn = ([], []) if in_round(task) else split_checks(run, verify_kind(run, task, strict=False))
+        checks = armed + [c for c, _ in warn]
+        for command in armed:
             worker_args += f" --check={quote(command)}"
+        for command, key in warn:
+            worker_args += f" --warn-check={quote(command)} --warn-class={quote(key)}"
+        if premise_now(task, worker_rows) and not in_round(task):
+            worker_args += f" --require-ran {quote('premise:')}"
         if checks:
             limit = config['report']['check_timeout_seconds']
             worker_args += f" --check-timeout {limit}"
@@ -2609,7 +2787,9 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                            "seconds of margin), or in the background and watch it with Monitor"
                            + ("; Bash allows 600 seconds in the foreground at most, so use the background here" if wait > 600 else "")
                            + ". It also refuses a `PASS` while the worktree has uncommitted changes, before the checks "
-                           "run (commit first) and after them (a check left files behind).")
+                           "run (commit first) and after them (a check left files behind)."
+                           + (" A warn-only check (`--warn-check`) never refuses the `PASS`, but when it fails the report needs "
+                              "the `lesson-warn:` follow-up line that the command prints." if warn else ""))
         if own_base := task_own_base(run, task, base):
             worker_args += f" --base {own_base}"
             if target := check_target(run, task):
@@ -2621,12 +2801,12 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
         "TIMEZONE": config["sessions"]["timezone_label"] or config["sessions"]["timezone"],
         "TASKGRAPH_COMMAND": tg_cmd,
         "ACCEPTANCE": "\n".join(f"- {item}" for item in acceptance),
-        "VERIFY": str(meta["verify"]).strip(),
+        "VERIFY": str(meta["verify"]).strip() + retro_verify_text(run, verify_kind(run, task, strict=False)),
         "TIMEBOX": timebox,
         "FORBIDDEN": "\n".join(forbidden) or "None beyond the worker rules.",
         "ROLE": role_section(role, kind, {"TASK_ID": str(tid), "TASK_TITLE": task["title"], "PROJECT": run.project,
                                           **round_values(run, task)}),
-        "STANDING_ORDERS": orders.text,
+        "STANDING_ORDERS": brief_orders(orders.text, verify_kind(run, task, strict=False), meta.get("scope"), role),
         "REPORT_FILE": report,
         "CHECK_COMMAND": (f"{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'run.py'))} "
                           f"check-report {quote(report)}{worker_args}{verifier_arg}"),
@@ -2644,6 +2824,8 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                            mailbox_command(run, tid, attempt, "report", "--status", "<STATUS>", "--body-file", quote(report))),
         "NOTIFY": notify_step(notify_target(run), tid, kind, attempt),
         "WORKFLOW": workflow_context(run, task) if kind != "verify" else "",
+        "COMPAT": compat_line(run) if verify_kind(run, task, strict=False) == "code" else "",
+        "PREMISE": premise_line(task, worker_rows) if kind != "verify" and not in_round(task) else "",
         "MAILBOX": ("None. You file no question and take no message: judge the output and report." if kind == "verify"
                     else mailbox_section(run, tid, attempt, session, cap, notify_target(run), revision_cap(run, task) > 0)),
     }
@@ -2719,7 +2901,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                 [{"head": f"### Worker report ({describe_result(worker)})", "row": worker, "task": tid, "rank": 0,
                   "keep": ("Deviations",), "only": None, "always": True, "label": ""}],
                 config["brief"]["carried_report_bytes"], config["brief"]["carried_total_bytes"], tg_cmd)),
-            "VERIFY": values["VERIFY"] + "\n\n" + skill + "\n\n" + method + "\n\n" + VERIFIER_FINDINGS + (
+            "VERIFY": values["VERIFY"] + "\n\n" + skill + retro_skill_text(run) + "\n\n" + method + "\n\n" + VERIFIER_FINDINGS + (
                 f"\n\n### Adjacent changes\n\nThe project allows these changes outside SCOPE, nothing more: "
                 f"{adjacent_text(config)}. Check that each `adjacent: <kind>: <path>` line under the worker's "
                 "`Deviations:` is of an allowed kind and the change does only that. Any other change outside SCOPE "
@@ -2731,7 +2913,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                             "statistics). " + summary_language(run)),
         })
     else:
-        rows = run.results_for(tid)
+        rows = worker_rows
         rounding = in_round(task)
         previous = verified_report(rows, task) if rounding else latest_worker(rows)
         upstream, checkpoint = [], "None"
@@ -3299,6 +3481,9 @@ def cmd_launch(run, args):
     wt_head = (run.git("rev-parse", "HEAD", cwd=wt, check=False).stdout.strip()
                if wt_there and os.path.isdir(wt) else "")
     refuse_unmerged_deps(run, task, wt_head or given, "pass --base <its branch>")  # the commit the worker builds on
+    premise_meta = premise_gate(run, task, run.results_for(tid), args)  # before anything stops or starts
+    if premise_meta:
+        task["meta"] = {**meta, **premise_meta}
     live = [s for s in own_sessions(run, tid, "task") if s.live]
     if live and task["status"] == "open":
         # An earlier launch started the session but died before it recorded the start.
@@ -3466,6 +3651,7 @@ def cmd_launch(run, args):
     # (#119), and `rounds` stays.
     keep, drop = own_request_meta(task)
     keep += [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
+    keep += [meta_arg(k, v) for k, v in premise_meta.items()]
     if not meta.get("base") and mode in ("first", "base", "head"):
         keep.append(meta_arg("base", base))
     cause = args.cause or launch_cause(task, rows, current)
@@ -4901,6 +5087,7 @@ def cmd_revise(run, args):
         raise Refused(f"#{tid} attempt {attempt} cannot have a revision: {why}; the old path: "
                       + retry_next(tid, attempt, lead="fix round: ", task=task))
     verify_role(run, task)  # refused when the attempt's role file is missing or broken, as launch would be
+    premise_meta = premise_gate(run, task, rows, args)
     busy = busy_rows(run, tid, "verify", attempt, rows)
     if busy:
         raise Refused(f"the verifier session {busy[0].describe()} is still working in the attempt; run run.py record, and "
@@ -4918,8 +5105,10 @@ def cmd_revise(run, args):
     mark = run.add_result(tid, REVISE, attempt, "manager", "OPEN",
                           f"Revision: {number}\nFrom: verify #{row['id']}\nHead: {head}\n"
                           f"Verifier: {verifier.get('name') or verifier.get('id')}\nWorker: {worker.get('name') or worker.get('id')}\n")
-    transition(run, task, "revise", unset=("verdict", "verdict_ref"), revision=number)
-    filed = file_message(run, task, attempt, mbx.STEER, "manager", "SENT", finding_steer(row, lines, number))
+    transition(run, task, "revise", unset=("verdict", "verdict_ref"), revision=number, **premise_meta)
+    premise = premise_meta.get("premise")
+    filed = file_message(run, task, attempt, mbx.STEER, "manager", "SENT",
+                         finding_steer(row, lines, number, None if not premise or premise.startswith(NO_PREMISE) else premise))
     word = deliver(run, task, filed, name=f"{worker.get('name') or f'task-{tid}-{attempt}'}-r{number}")
     run.emit("revised", tid, attempt, None,
              f"revision {number} (row #{mark['id']}): {len(lines)} finding{'s' * (len(lines) != 1)} "
@@ -4927,12 +5116,14 @@ def cmd_revise(run, args):
              f"{DELIVERED[word]}", None if word == "died" else "run.py record")
 
 
-def finding_steer(row, lines, number):
+def finding_steer(row, lines, number, premise=None):
     """The body of a revision's one `finding` steer: a summary line, then each blocking line of the verifier's row as
-    `F<n>: <line>`. The worker's one ack names each F<n> (mailbox.finding_ack_body)."""
-    count = f"{len(lines)} blocking finding{'s' * (len(lines) != 1)}"
+    `F<n>: <line>`, after a `P0: premise: <sentence>` line when the Manager wrote a premise (the worker tests it before the fixes).
+    The worker's one ack names each F<n> and P0 (mailbox.finding_ack_body)."""
+    count = f"{len(lines)} blocking finding{'s' * (len(lines) != 1)}" + (" and the premise P0, to test first" if premise else "")
     return (f"Steer: {count} of verify #{row['id']}; fix each, and ack this steer once with one line per finding\n"
             f"Kind: finding\nRevision: {number} (verify #{row['id']})\n"
+            + (f"P0: premise: {premise}\n" if premise else "")
             + "".join(f"F{i}: {line}\n" for i, line in enumerate(lines, 1)))
 
 
@@ -5168,6 +5359,8 @@ def record_arrived(run, snap, task, attempt, result):
     run.emit("arrived", tid, attempt, None, detail, nxt)
     if is_worker_result(result):
         escalation_hint(run, task, attempt, result)
+    if status == "ISSUES":
+        premise_hint(run, task, attempt, snap.rows(tid))
 
 
 def design_lines(row):
@@ -5206,6 +5399,17 @@ def escalation_hint(run, task, attempt, row):
                  f"run.py stage {parent} escalate spec --before {meta['stage']} --from-row {ref} --why \"<one line>\" (the Manager runs it)")
 
 
+def frozen_checks(run, task, attempt):
+    """([armed commands], [(warn-only command, class)]) of the attempt as its brief froze them (the `report_checks` of its context
+    file), so a check that armed since the launch applies from the next launch only. Today's split when the file has none."""
+    try:
+        with open(attempt_file(run, task["id"], attempt, "ctx.json"), encoding="utf-8") as fh:
+            frozen = json.load(fh)["report_checks"]
+        return list(frozen["armed"]), [tuple(w) for w in frozen["warn"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return split_checks(run, verify_kind(run, task, strict=False))
+
+
 def recheck_pass(run, task, attempt, result):
     """record: a worker PASS is checked against the project's [report] checks, so that a worker that left out the
     check-report flags (or never ran it) does not get through. The checks run in the task worktree at the Head of the
@@ -5214,7 +5418,8 @@ def recheck_pass(run, task, attempt, result):
     a check that cannot run here returns None. Each PASS row is checked once: its id is kept in the attempt's
     `checked` file of the inbox folder."""
     tid = task["id"]
-    checks = [] if in_round(task) else report_checks(run.config, verify_kind(run, task, strict=False))
+    armed, warn = ([], []) if in_round(task) else frozen_checks(run, task, attempt)
+    checks = armed + [c for c, _ in warn]
     marker = attempt_file(run, tid, attempt, "checked")
     try:
         with open(marker, encoding="utf-8") as fh:
@@ -5236,8 +5441,15 @@ def recheck_pass(run, task, attempt, result):
     if reason:
         run.emit("checks-skipped", tid, attempt, None, f"result #{result['id']}: {reason}, so the report checks did not run")
         return None
-    problems = check_problems(checks, path, run.config["report"]["check_timeout_seconds"])
+    timeout = run.config["report"]["check_timeout_seconds"]
+    problems = check_problems(armed, path, timeout) if armed else []
     if not problems:
+        written = [re.sub(r"^[-*]\s+", "", line.strip()) for label, line in follow_ups(body) if label == lsn.WARN_LABEL]
+        for command, key in warn:  # a warn-only check never files ISSUES; a failure the worker did not report is a lesson-warn line
+            code, tail = run_check(command, path, timeout)
+            if code != 0 and not any(line.startswith(f"{lsn.WARN_LABEL}: {key}:") for line in written):
+                run.emit("lesson-warn", tid, attempt, None, f"{key}: warn-only report check failed at {str(head)[:7]}, and the "
+                         f"worker's report does not list it: `{command}`: {first_failing_line(code, tail, timeout)}")
         with contextlib.suppress(OSError):
             os.makedirs(os.path.dirname(marker), exist_ok=True)
             with open(marker, "w", encoding="utf-8") as fh:
@@ -5576,6 +5788,8 @@ def record_in_progress(run, snap, task, unmanaged):
     with_verdict = [r for r in verdicts if verdict_of(r) and r["id"] > newest_manager]
     if with_verdict and (not meta.get("verdict") or verdict_of(with_verdict[-1]) != meta.get("verdict")):
         emit_verified(run, tid, attempt, with_verdict[-1], verify_kind(run, task, strict=False), task)
+        if verdict_of(with_verdict[-1]) == "verify-failed":
+            premise_hint(run, task, attempt, rows)
         return
     if verdicts and not any(verdict_of(r) for r in verdicts) and not meta.get("verdict"):
         run.emit("verified", tid, attempt, None, f"no Verdict line (result #{verdicts[-1]['id']} by {verdicts[-1]['author']})",
@@ -5585,6 +5799,8 @@ def record_in_progress(run, snap, task, unmanaged):
         run.emit("unclosed", tid, attempt, None, f"verdict {meta['verdict']}", unclosed_next(tid, meta["verdict"], attempt, verify_kind(run, task, strict=False), task, run))
         if verdicts:
             escalation_hint(run, task, attempt, verdicts[-1])
+        if meta["verdict"] == "verify-failed":
+            premise_hint(run, task, attempt, rows)
         return
     results = task_rows(rows, attempt)
     if not results:
@@ -5914,6 +6130,137 @@ def cmd_record(run, args):
     run._sessions = None  # cleanup kept the list it read earlier; count live sessions as they are now
     run.emit("slots", None, None, None, f"{live_count(run)}/{run.config['sessions']['max_parallel']} live")
     ready_events(run, snap)
+    lesson_events(run, snap)
+    due_events(run, snap)
+
+
+LESSON_SEEN = "lessons-warn-seen"  # in the run directory: `<row id>:<line number>` of each lesson-warn follow-up that a record printed
+LESSON_ARMED = "lessons-armed"  # in the run directory: `<class>@<Warn until>` of each check whose `lesson-armed` line was printed
+LAST_RETRO = "last-retro"  # in the run directory: when `run.py lessons --mark` last ran (ISO time, UTC); the first `record` writes it
+LAST_MAINTENANCE = "last-maintenance-verify-skill"  # the same for the verify-skill maintenance: the first `record` with a skill writes it
+
+
+def read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return {line.strip() for line in fh if line.strip()}
+    except OSError:
+        return set()
+
+
+def append_lines(path, lines):
+    if lines:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("".join(f"{line}\n" for line in lines))
+
+
+def snapshot_rows(snap):
+    return sorted((r for rows in snap.results.values() for r in rows), key=lambda r: r["id"])
+
+
+def lesson_hits(snap, table):
+    """The `lesson-warn:` follow-ups of the worker and verifier rows, oldest first: [(row, line number among them, class key, hit
+    dict of lessons.outcome_of)]. A line whose class cannot be read is left out."""
+    found = []
+    for r in snapshot_rows(snap):
+        if r["kind"] not in ("task", "verify") or r.get("author") in ("manager", "ci"):
+            continue
+        number = 0
+        for label, line in lsn.follow_ups(r.get("body") or ""):
+            if label != lsn.WARN_LABEL:
+                continue
+            if key := lsn.hit_class(line, table.keys()):
+                found.append((r, number, key, {"task": r["task_id"], "attempt": r.get("attempt"), "row": r["id"], "at": r.get("at")}))
+            number += 1
+    return found
+
+
+def lesson_events(run, snap):
+    """record: one `lesson-warn` line for each new `lesson-warn:` follow-up (kept in LESSON_SEEN), and one `lesson-armed` line when
+    a check of lessons.md leaves its warn period (kept in LESSON_ARMED). Nothing here blocks."""
+    table = lsn.load_table(run.root)
+    seen_path, armed_path = os.path.join(run.run_dir, LESSON_SEEN), os.path.join(run.run_dir, LESSON_ARMED)
+    seen, counted, fresh = read_lines(seen_path), {}, []
+    for text in table.warnings:  # a malformed row is printed once, so that its warn-only check is not a silent surprise
+        if f"warn:{text}" not in seen:
+            fresh.append(f"warn:{text}")
+            run.emit("warn", None, None, None, text, "fix .claude/agentic-team/lessons.md")
+    if not table.rows and not any("lesson-warn" in (r.get("body") or "") for rows in snap.results.values() for r in rows):
+        append_lines(seen_path, fresh)
+        return
+    tz = ZoneInfo(run.config["sessions"]["timezone"])
+    found = lesson_hits(snap, table)
+    for r, number, key, _ in found:
+        row = table.row_of(key)
+        since = row["since"] if row else None
+        stamp = lsn.parse_time(r.get("at"))
+        if since is None or (stamp is not None and stamp >= lsn.day_start(since, tz)):
+            counted[key] = counted.get(key, 0) + 1
+        mark = f"{r['id']}:{number}"
+        if mark not in seen:
+            fresh.append(mark)
+            run.emit("lesson-warn", r["task_id"], r.get("attempt"), None,
+                     f"{key}: hit {counted.get(key, 0)} since {since.isoformat() if since else 'the start'}")
+    append_lines(seen_path, fresh)
+    today, done, marks = lesson_today(run), read_lines(armed_path), []
+    rows_by_task = {}
+    for r in snapshot_rows(snap):
+        rows_by_task.setdefault(r["task_id"], []).append(r)
+    for row in table.rows:
+        if row["level"] != "check" or row["warn_until"] is None or row["warn_until"] > today:
+            continue
+        mark = f"{row['class']}@{row['warn_until'].isoformat()}"
+        if mark in done:
+            continue
+        mine = [h for r, _, key, h in found if key == row["class"]]
+        outcomes = [lsn.outcome_of(rows_by_task, snap.by_id.get(h["task"]), h) for h in mine]
+        wired = row["kind"] in ("report.checks", "report.checks_by_kind")
+        run.emit("lesson-armed", None, None, None,
+                 f"{row['class']}: {row['enforcer'].strip('`')} blocks from {row['warn_until'].isoformat()} "
+                 f"({len(mine)} warn hits: {outcomes.count('passed review')} passed review, {outcomes.count('failed review')} failed review, "
+                 f"{outcomes.count('open')} open)",
+                 f'run.py add "lesson: wire {row["class"]} into CI" --meta lesson_class={row["class"]} --independent "retro lesson" '
+                 "(when the check is a test or lint that belongs in CI)" if wired else None)
+        marks.append(mark)
+    append_lines(armed_path, marks)
+
+
+def due_events(run, snap):
+    """record: `retro-due` when the last `lessons --mark` is older than `[maintenance] lessons_days`, and `maintenance-due
+    verify-skill` when the project has a verify skill and no task with meta `maintenance=verify-skill` is open or was done within
+    `[maintenance] verify_skill_days`. `0` turns each off. The first drain that finds no clock writes it (the interval starts then),
+    so an upgraded project is not told "never" at every drain."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    maintenance = run.config["maintenance"]
+    if maintenance["lessons_days"]:
+        path = os.path.join(run.run_dir, LAST_RETRO)
+        last = lsn.parse_time(next(iter(read_lines(path)), ""))
+        if last is None:
+            os.makedirs(run.run_dir, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(run.now() + "\n")
+        elif now - last >= datetime.timedelta(days=maintenance["lessons_days"]):
+            run.emit("retro-due", None, None, None, f"(last {last.date().isoformat()})",
+                     f"run the retro playbook ({os.path.join(PLUGIN_ROOT, 'playbooks', 'retro.md')})")
+    if maintenance["verify_skill_days"] and os.path.isfile(os.path.join(run.root, VERIFY_SKILL)):
+        mine = [t for t in snap.by_id.values() if (t.get("meta") or {}).get("maintenance") == "verify-skill"
+                and not (t.get("meta") or {}).get("abandoned")]
+        if any(t["status"] != "done" for t in mine):
+            return
+        path = os.path.join(run.run_dir, LAST_MAINTENANCE)
+        times = [m for t in mine if (m := lsn.parse_time(t.get("done_at")))] + [m for m in [lsn.parse_time(next(iter(read_lines(path)), ""))] if m]
+        last = max(times, default=None)
+        if last is None:
+            os.makedirs(run.run_dir, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(run.now() + "\n")
+        elif now - last >= datetime.timedelta(days=maintenance["verify_skill_days"]):
+            note = os.path.join(PLUGIN_ROOT, "templates", "maintenance-verify-skill.md")
+            run.emit("maintenance-due", None, None, None, f"verify-skill (last {last.date().isoformat()})",
+                     f'run.py add "Maintain the project verify skill" --independent "monthly maintenance" --notes-file {quote(note)} '
+                     '--meta maintenance=verify-skill role=software-engineer risk=low estimate=2 scope=".claude/skills/verify/" '
+                     'verify="the report says clean, changed or blocked, and git diff --stat touches only .claude/skills/verify/"')
 
 
 # -------------------------------------------------------------------- wait
@@ -9225,6 +9572,10 @@ def cmd_add(run, args):
 
     A workflow calls this for each task it creates, with the internal attributes `settled` (the gate ran once for the whole
     instance), `quiet` (no candidate lines) and `approval_for` (a decision that blocks nothing yet)."""
+    if getattr(args, "notes_file", None):
+        if args.notes:
+            raise Refused("give --notes or --notes-file, not both")
+        args.notes = read_text_file(args.notes_file)
     if getattr(args, "workflow", None) or getattr(args, "pick", None):
         return add_workflow(run, args)
     is_decision = args.type == "decision"
@@ -9530,14 +9881,15 @@ def create_stage(run, args, wf, stage, plan, instance, created, decisions, entri
     stage_verify = (fill_template(stage.verify_cmd, path=path, **values) if stage.verify_cmd else
                     f"The document {path} meets every ACCEPTANCE line." if design and path else verify)
     level, on_timeout = stage_approval(run, stage, rules, write_paths(scope), None)
-    lines = list(stage.acceptance) if design else []
+    own = stage.own_acceptance and bool(stage.acceptance)  # a code stage type flagged `own_acceptance` (`pin`) is judged by its lines, not the instance's
+    lines = list(stage.acceptance) if design or own else []
     if design:
         if not any("instance acceptance" in l.lower() for l in lines):
             lines.append("Covers every instance acceptance line.")
-    else:
+    elif not own:
         lines += acceptance
     goal = f"Why: {why} (stage {stage.id} of the {wf.name} workflow, instance #{instance})." + (f" {extra}" if extra else "")
-    if design:
+    if design or own:
         goal += " Instance acceptance: " + "; ".join(acceptance) + "."
     notes = goal + "\n" + "\n".join(f"- [ ] {l}" for l in lines)
     notes_text = wfl.stage_notes(wf.body, stage.id)
@@ -10971,6 +11323,10 @@ def cmd_check_report(args):
                             "path, or say on that line that it was deleted or removed")
     if args.check and not args.verifier and status and status.group(1) == "PASS" and not problems:
         problems += check_problems(args.check, os.getcwd(), args.check_timeout)
+    if len(args.warn_check) != len(args.warn_class):
+        problems.append("each --warn-check needs a --warn-class, in the same order")
+    elif args.warn_check and not args.verifier and status and status.group(1) == "PASS" and not problems:
+        problems += warn_problems(args.warn_check, args.warn_class, body, os.getcwd(), args.check_timeout)
     waiting, rows = unacked_steers_of(args.mailbox)
     for row in waiting:
         problems.append(f"{mbx.unacked_text(row, rows)}: run the inbox command in MAILBOX, act on it and ack it, "
@@ -10993,6 +11349,63 @@ def report_checks(config, kind):
     """The [report] commands that check-report runs before it accepts a PASS of a task of verify kind `kind`: checks,
     then checks_by_kind[kind]."""
     return list(config["report"]["checks"]) + list(config["report"]["checks_by_kind"].get(kind, []))
+
+
+def lesson_today(run):
+    """Today in `sessions.timezone`: the day that `Warn until` of lessons.md is compared with. From that date's 00:00 a check blocks."""
+    return datetime.datetime.now(ZoneInfo(run.config["sessions"]["timezone"])).date()
+
+
+def split_checks(run, kind):
+    """([armed commands], [(warn-only command, class key)]) of the [report] checks of verify kind `kind`. A command is warn-only
+    while lessons.md has a check-level row for it (report.checks or report.checks_by_kind.<kind>, the command text identical) whose
+    `Warn until` is after today; a `withdrawn` row, no row, and a date that has come all leave it armed. A command that only a
+    malformed row names (a bad cell count, an unknown Level) is warn-only too, until the row is fixed; `record` prints the warning."""
+    commands = report_checks(run.config, kind)
+    today, warn = lesson_today(run), {}
+    table = lsn.load_table(run.root)
+    for row in lsn.warn_rows(table, today, "report.checks", "report.checks_by_kind"):
+        if row["target"] in commands and row["arg"] in (None, kind):
+            warn.setdefault(row["target"], row["class"])
+    for command in commands:  # a row that cannot be read leaves its check warn-only (the owner chose warn first), not blocking
+        if command not in warn and not any(r["target"] == command for r in table.rows if r["level"] != "withdrawn") \
+                and (broken := table.broken_for(command)):
+            warn[command] = broken["class"]
+    return [c for c in commands if c not in warn], [(c, warn[c]) for c in commands if c in warn]
+
+
+def retro_verify_text(run, kind):
+    """The VERIFY lines that lessons.md adds for verify kind `kind` (`verify-line.<kind>` rows): each command, with the
+    warn-only note while the row's `Warn until` is ahead. "" when there is none."""
+    today, lines = lesson_today(run), []
+    for row in lsn.load_table(run.root).rows:
+        if row["level"] == "check" and row["kind"] == "verify-line" and row["arg"] == kind:
+            note = (f" (warn-only until {row['warn_until']}: a failure is a `lesson-warn:` follow-up, not `ISSUES`)"
+                    if lsn.warn_only(row, today) else "")
+            lines.append(f"- `{row['target']}`: class `{row['class']}`{note}")
+    return ("\n\n### Retro checks\n\nRun each of these as well, at the head commit:\n" + "\n".join(lines)) if lines else ""
+
+
+def retro_skill_text(run):
+    """The verifier brief's list of verify-skill Checks that only warn: a failure is a `lesson-warn:` follow-up, never `blocking:`."""
+    today = lesson_today(run)
+    rows = [r for r in lsn.warn_rows(lsn.load_table(run.root), today, "verify-skill")]
+    if not rows:
+        return ""
+    return ("\n\n### Warn-only Checks\n\nThese Checks of the project verify skill only warn for now. When one fails, add a "
+            "`lesson-warn: <class>: <Check name>: <first failing line>` follow-up; it is never a `blocking:` finding and never "
+            "changes the verdict:\n" + "\n".join(f"- `{r['target']}`: class `{r['class']}`, warn-only until {r['warn_until']}" for r in rows))
+
+
+COMPAT_TEXT = {False: "no external users: apply principle-no-compat-layers everywhere",
+               True: "the documented public interface keeps the old form for one release; everything else follows "
+                     "principle-no-compat-layers"}
+
+
+def compat_line(run):
+    """The COMPAT line of a code brief, from `[compat] external_users`."""
+    path = os.path.join(PLUGIN_ROOT, "skills", "principle-no-compat-layers", "SKILL.md")
+    return f"\n- COMPAT: {COMPAT_TEXT[bool(run.config['compat']['external_users'])]} (`{path}`)"
 
 
 CHECK_TAIL_LINES = 20
@@ -11094,6 +11507,33 @@ def check_problems(commands, cwd, timeout):
                     "change nothing that git does not ignore. Fix the check, or add the files to .gitignore, "
                     "then run check-report again"]
     return []
+
+
+def first_failing_line(code, tail, timeout):
+    """The line of a failed check's output that the `lesson-warn:` follow-up quotes: the first that names an error, else the first."""
+    if code is None:
+        return f"timed out after {timeout} seconds"
+    lines = [" ".join(line.split()) for line in tail.splitlines() if line.strip()]
+    named = [line for line in lines if re.search(r"(?i)\b(error|fail|failed|assert\w*|traceback|exception)\b", line)]
+    return ((named or lines or [f"exited {code}"])[0])[:LESSON_LINE_CUT]
+
+
+LESSON_LINE_CUT = 160
+
+
+def warn_problems(commands, classes, body, cwd, timeout):
+    """The warn-only checks of a worker PASS (`--warn-check`): each runs; a failure never refuses the PASS, but the report must
+    carry its `lesson-warn: <class>: <command>: <first failing line>` follow-up. One problem for each failed check whose line is
+    missing, naming the line to add. A passing check needs nothing."""
+    written = [re.sub(r"^[-*]\s+", "", line.strip()) for label, line in follow_ups(body) if label == lsn.WARN_LABEL]
+    found = []
+    for command, key in zip(commands, classes):
+        code, tail = run_check(command, cwd, timeout)
+        if code == 0 or any(line.startswith(f"{lsn.WARN_LABEL}: {key}:") for line in written):
+            continue
+        found.append(f"warn-only check `{command}` (class {key}) failed. It does not block the PASS, but report it: add the "
+                     f"line `{lsn.WARN_LABEL}: {key}: {command}: {first_failing_line(code, tail, timeout)}` under `Follow-ups:`")
+    return found
 
 
 SELF_REVIEW = {
@@ -12365,6 +12805,12 @@ def pickup_decisions(run, snap, answered):
         run.emit("decision-closed-unanswered", node["id"], None, None, f'"{node["title"]}" was closed with no answer row')
 
 
+def add_premise_flags(p):
+    p.add_argument("--premise", metavar="SENTENCE", help="the one sentence that every failed fix took for granted (principle "
+                   "attack-the-premise): the worker tests it first. Required while `record` shows an open premise-hint")
+    p.add_argument("--no-premise", metavar="WHY", help="instead of --premise: why no shared premise applies; the worker is told nothing")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="run.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -12372,7 +12818,7 @@ def build_parser():
     parser.add_argument("--tg", help="path to tg.py (default: $TASKGRAPH_TG, else scripts/tg-path.sh)")
     parser.add_argument("--run-dir", help="default: <root>/.agentic-team")
     parser.add_argument("--json", action="store_true", help="print events as one JSON array")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,repoint,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,triage,session,decide}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,repoint,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,triage,lessons,session,decide}")
 
     p = sub.add_parser("launch", help="start a worker for a task")
     p.add_argument("id", type=int, help="the task id")
@@ -12386,6 +12832,7 @@ def build_parser():
     p.add_argument("--base", help="start from this commit or branch instead of the default (a fix on an unmerged branch)")
     p.add_argument("--cause", choices=LAUNCH_CAUSES, help="why this attempt starts, recorded in its sessions entry "
                    "(default: derived from the state of the attempt before it)")
+    add_premise_flags(p)
 
     p = sub.add_parser("adopt", help="bring a branch started outside run.py under the Manager")
     p.add_argument("id", type=int, help="the task id")
@@ -12409,9 +12856,15 @@ def build_parser():
 
     sub.add_parser("record", help="read the queue and print one line per event")
 
+    p = sub.add_parser("lessons", help="the retro read: group the recorded mistakes into classes (two cases make a class) and "
+                                       "report their enforcers; read only, no model")
+    p.add_argument("--since", metavar="WHEN", help="7d, 4w or a date such as 2026-11-01 (default: every row)")
+    p.add_argument("--mark", action="store_true", help="write .agentic-team/last-retro, so that retro-due waits for the next interval")
+
     p = sub.add_parser("revise", help="after a verifier's verify-failed verdict, send its blocking findings to the same "
                                       "worker session, which fixes them in the same attempt (a revision)")
     p.add_argument("id", type=int, help="the task id")
+    add_premise_flags(p)
 
     p = sub.add_parser("close", help="record the verdict and tokens, merge or open a request; done once merged")
     p.add_argument("id", type=int, help="the task id")
@@ -12450,6 +12903,8 @@ def build_parser():
     p.add_argument("--blocks", type=int, nargs="+", action="extend", default=[], metavar="ID", help="tasks that need this one first")
     p.add_argument("--independent", metavar="REASON", help="no task is related; recorded as meta independent=<reason>")
     p.add_argument("--notes", default="", help="the task notes: purpose and acceptance criteria (passed to tg add)")
+    p.add_argument("--notes-file", metavar="FILE", help="read the task notes from this file instead of --notes (a template such as "
+                   "templates/maintenance-verify-skill.md)")
     p.add_argument("--meta", nargs="+", action="extend", default=[], metavar="KEY=VALUE",
                    help="meta pairs for the task, such as scope=, verify= and tier= (passed to tg add)")
     for flag in ("type", "parent", "start", "due", "promised", "priority"):
@@ -12576,6 +13031,11 @@ def build_parser():
                    "a `Ran:` line that starts with PREFIX (repeat it; the brief passes [report] require_ran)")
     p.add_argument("--check", action="append", default=[], metavar="COMMAND", help="a worker PASS report needs this "
                    "command to exit 0 in the worktree (repeat it; the brief passes [report] checks)")
+    p.add_argument("--warn-check", action="append", default=[], metavar="COMMAND", help="a warn-only check (a lessons.md row in its "
+                   "warn period): it runs after the --check commands; a failure does not refuse a PASS, but the report needs the "
+                   "`lesson-warn:` follow-up line that this command prints (repeat it, with one --warn-class each)")
+    p.add_argument("--warn-class", action="append", default=[], metavar="CLASS", help="the class key of the --warn-check before it "
+                   "in the same position")
     p.add_argument("--check-timeout", type=int, default=SCHEMA["report"]["check_timeout_seconds"][1], metavar="SECONDS",
                    help="the time each --check command may take (default: the [report] check_timeout_seconds default; "
                    "the brief passes the project's value)")
@@ -12636,7 +13096,7 @@ COMMANDS = {"launch": cmd_launch, "adopt": cmd_adopt, "verify": cmd_verify, "rec
             "round": cmd_round, "revise": cmd_revise,
             "merged": cmd_merged, "add": cmd_add, "repoint": cmd_repoint, "stop": cmd_stop, "abandon": cmd_abandon, "cleanup": cmd_cleanup, "status": cmd_status,
             "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox,
-            "session": cmd_session, "decide": cmd_decide}
+            "lessons": cmd_lessons, "session": cmd_session, "decide": cmd_decide}
 
 
 ADDR_COMMANDS = ("record", "launch", "round", "revise", "notify-to")  # the only commands that note the Manager's socket: the Manager runs them, and

@@ -572,7 +572,7 @@ class CommandTest(unittest.TestCase):
         out = self.run_py("workflows")
         self.assertEqual(out.returncode, 0, out.stderr)
         lines = out.stdout.splitlines()
-        self.assertEqual(len(lines), 5, out.stdout)
+        self.assertEqual(len(lines), 6, out.stdout)
         self.assertTrue(all(line.startswith("workflow: ") for line in lines))
         text = out.stdout
         self.assertIn("workflow: change (plugin); A change to existing behaviour", text)
@@ -581,13 +581,15 @@ class CommandTest(unittest.TestCase):
         self.assertIn("stages: prd → ux? → spec → impl* → test", text)
         self.assertIn("stages: spec? → impl → test", text)
         self.assertIn("stages: impl → test", text)
+        self.assertIn("workflow: refactor (plugin); Change structure, not behaviour", text)
+        self.assertIn("stages: spec? → pin → impl* → test", text)
         self.assertIn("stages: investigate", text)
 
     def test_json_lists_the_resolved_stages(self):
         out = self.run_py("workflows", pre=["--json"])
         self.assertEqual(out.returncode, 0, out.stderr)
         rows = {r["name"]: r for r in json.loads(out.stdout)}
-        self.assertEqual(sorted(rows), ["change", "feature", "figure-it-out", "fix", "hotfix"])
+        self.assertEqual(sorted(rows), ["change", "feature", "figure-it-out", "fix", "hotfix", "refactor"])
         stages = {s["id"]: s for s in rows["feature"]["stages"]}
         self.assertEqual((stages["impl"]["role"], stages["impl"]["verify"], stages["impl"]["split"], stages["impl"]["after"]),
                          ("software-engineer", "code", True, ["spec"]))
@@ -620,7 +622,7 @@ class CommandTest(unittest.TestCase):
 
     def test_check_prints_only_problems_and_exits_non_zero_on_one(self):
         out = self.run_py("workflows", "--check")
-        self.assertEqual((out.returncode, out.stdout.strip()), (0, "workflows-checked: 5 workflows and 6 stage types: ok"))
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "workflows-checked: 6 workflows and 7 stage types: ok"))
         path = self.project_file("broken.md", "no frontmatter\n")
         out = self.run_py("workflows", "--check")
         self.assertEqual(out.returncode, 1)
@@ -655,7 +657,7 @@ class CommandTest(unittest.TestCase):
         self.assertTrue(any(self.run_py(*args, "--seed", str(n)).stdout != first.stdout for n in range(2, 6)))
         as_json = json.loads(self.run_py(*args, "--seed", "1", pre=["--json"]).stdout)
         self.assertEqual((as_json["seed"], as_json["prompt"]), (1, first.stdout))
-        self.assertEqual(sorted(as_json["options"]), ["change", "feature", "figure-it-out", "fix", "hotfix", "unsure"])
+        self.assertEqual(sorted(as_json["options"]), ["change", "feature", "figure-it-out", "fix", "hotfix", "refactor", "unsure"])
 
     def test_the_pick_prompt_leaves_a_broken_workflow_out_with_a_warning(self):
         path = self.project_file("broken.md", "no frontmatter\n")
@@ -723,7 +725,7 @@ class ShippedTest(unittest.TestCase):
         folder = os.path.join(PLUGIN, "templates", "workflows")
         shipped = sorted(n[:-3] for n in os.listdir(folder) if n.endswith(".md"))
         self.assertEqual(sorted(self.catalog.workflows), shipped)
-        for name in ("hotfix", "fix", "change", "feature", "figure-it-out"):
+        for name in ("hotfix", "fix", "change", "feature", "figure-it-out", "refactor"):
             self.assertIn(name, shipped)
 
     def test_every_shipped_workflow_has_the_body_sections_and_stays_short(self):
@@ -743,17 +745,22 @@ class ShippedTest(unittest.TestCase):
             "change": "prd → impl → test",
             "feature": "prd → ux? → spec → impl* → test",
             "figure-it-out": "investigate",
+            "refactor": "spec? → pin → impl* → test",
         })
 
-    def test_the_library_has_the_six_types_with_the_spec_values(self):
+    def test_the_library_has_the_seven_types_with_the_spec_values(self):
         types = self.catalog.library.types
-        self.assertEqual(sorted(types), ["impl", "investigate", "prd", "spec", "test", "ux"])
+        self.assertEqual(sorted(types), ["impl", "investigate", "pin", "prd", "spec", "test", "ux"])
         for kind, role in (("investigate", "architect"), ("prd", "product-manager"), ("ux", "ux-designer"), ("spec", "architect")):
             self.assertEqual((types[kind]["role"], types[kind]["verify"], types[kind]["approval"]), (role, "design-doc", "manager"))
         for kind in ("impl", "test"):
             self.assertEqual((types[kind]["role"], types[kind]["verify"], types[kind]["approval"], types[kind]["scope"]),
                              ("software-engineer", "code", "auto", "instance"))
         self.assertTrue(types["spec"]["acceptance"])
+        self.assertEqual((types["pin"]["role"], types["pin"]["verify"], types["pin"]["approval"], types["pin"]["scope"]),
+                         ("software-engineer", "code", "manager", "instance"))
+        self.assertEqual(len(types["pin"]["acceptance"]), 4)
+        self.assertEqual((types["pin"]["own_acceptance"], "own_acceptance" in types["impl"]), (True, False))
 
 
 if __name__ == "__main__":

@@ -110,6 +110,9 @@ F1: blocking: src/a.py:12: the parser drops the last line
 F2: blocking: tests/test_a.py: no test covers an empty file
 ```
 
+When the Manager wrote a premise (`revise --premise`, see [Lessons retro](operations.md#lessons-retro)), the body has a line
+`P0: premise: <sentence>` before `F1`; the worker tests it first, and its ack names `P0` like each `F<n>`.
+
 The worker answers with one ack, `mailbox.py ack <id> --action "F1: <what I will change>" --action "F2: ..."`,
 whose body is `Re: #<id>`, `Action: one line per finding: F1, F2` and one `F<n>: <action>` line per finding. `ack`
 refuses an ack that leaves out a finding, names one twice, or names one the steer does not hold. The steer counts as

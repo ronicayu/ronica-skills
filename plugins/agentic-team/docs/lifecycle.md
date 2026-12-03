@@ -32,7 +32,10 @@ over both.
 ### Retries and fix rounds
 
 A retry or fix round is a fresh session with a fresh brief, in the same
-worktree, on top of the commits of the earlier attempts. The attempt is only a
+worktree, on top of the commits of the earlier attempts. After two failures of one task on the same blocking
+category, or two `ISSUES` reports, `launch` (and `revise`) refuse until the Manager writes down the premise both fixes took
+for granted (`--premise`), or says why there is none (`--no-premise`); the fresh brief then carries it as a PREMISE line (see
+[Lessons retro](operations.md#lessons-retro)). The attempt is only a
 number: it caps retries at 3 and labels result rows, session names, and brief
 files. The retry starts at the worktree's `HEAD`, and its brief says so and pastes
 the previous report. `launch --base` on a retry is refused while the worktree

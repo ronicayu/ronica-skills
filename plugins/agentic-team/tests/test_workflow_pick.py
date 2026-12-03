@@ -189,6 +189,27 @@ class PickAddTest(Base):
         self.assertEqual(self.stage_ids(inst), ["impl", "test"])
         self.assertEqual(self.record(inst)["pick"]["rule"], "fewer-stages")
 
+    def test_the_refactor_workflow_pins_before_impl_and_asks_the_manager_to_approve_the_pin(self):
+        inst = self.instance(self.add_named("refactor"))
+        self.assertEqual(self.stage_ids(inst), ["pin", "impl", "test"])
+        stages = {e["id"]: e for e in self.record(inst)["stages"]}
+        self.assertEqual((stages["pin"]["approval"], stages["impl"]["after"], stages["pin"]["after"]), ("manager", ["pin"], []))
+        self.assertTrue(stages["pin"]["approval_id"])
+        node = self.tg("show", str(stages["pin"]["task"]))
+        self.assertEqual((node["meta"]["role"], node["meta"]["verify_kind"]), ("software-engineer", "code"))
+        self.assertIn("- [ ] Adds a characterization test, snapshot or equivalence harness", node["notes"])
+        self.assertIn("- [ ] Commits a census script that lists every caller", node["notes"])
+        self.assertEqual(node["notes"].count("- [ ]"), 4)  # its own four lines; the instance acceptance is in the goal
+        self.assertIn("Instance acceptance: first behaviour; second behaviour.", node["notes"])
+        impl = self.tg("show", str(stages["impl"]["task"]))
+        self.assertIn("- [ ] first behaviour", impl["notes"])  # a stage type with no lines of its own carries the instance's
+        with_spec = self.instance(self.add_named("refactor", "--with", "spec", title="Other"))
+        self.assertEqual(self.stage_ids(with_spec), ["spec", "pin", "impl", "test"])
+
+    def test_a_refactor_pick_resolves_to_refactor(self):
+        self.assertIn("resolve to refactor by agree", self.resolve("refactor,refactor"))
+        self.assertEqual(self.record(self.instance(self.add_pick("refactor,change")))["workflow"], "change")  # fewer stages wins
+
     def test_pick_needs_a_seed_and_excludes_workflow(self):
         base = ["add", "T", "--pick", "fix,fix", "--notes", NOTES, "--meta", "scope=src/", "verify=x", "--independent", "a"]
         self.assertIn("--seed", self.refused(*base))

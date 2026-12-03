@@ -989,6 +989,18 @@ class Compact(unittest.TestCase):
                          ["steer #31:\nF1: the tax is added twice\nF2: no zero test"])
         self.assertEqual(compact.finding_lines(os.path.join(self.dir, "missing.json")), [])
 
+    def test_the_premise_line_of_a_finding_steer_is_pinned_with_the_findings(self):
+        rows = [{"id": 31, "kind": "steer", "author": "manager", "attempt": 2,
+                 "body": "Steer: 1 finding and P0\nKind: finding\nP0: premise: the cache is stale\nF1: the tax is added twice\n"}]
+        meta = {"mailbox": {"31": {"kind": "steer"}}}
+        tg = os.path.join(self.dir, "tg.py")
+        with open(tg, "w") as fh:
+            fh.write("import json, sys\nsys.stdout.write(json.dumps(%r if 'result' in sys.argv else {'meta': %r}))\n" % (rows, meta))
+        ctx = os.path.join(self.dir, "ctx.json")
+        with open(ctx, "w") as fh:
+            json.dump({"python": sys.executable, "tg": tg, "db": "x", "project": "p", "task": 7, "attempt": 2, "by": "w"}, fh)
+        self.assertEqual(compact.finding_lines(ctx), ["steer #31:\nP0: premise: the cache is stale\nF1: the tax is added twice"])
+
     def test_a_large_brief_stays_under_the_cap_and_keeps_every_section(self):
         big = BRIEF.replace("make test", "make test\n" + "line of verify text\n" * 800).replace(
             "- [ ] a test covers it", "\n".join(f"- [ ] criterion {i} " + "x" * 80 for i in range(300)))
