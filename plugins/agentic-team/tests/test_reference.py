@@ -116,6 +116,33 @@ class ReferenceTest(unittest.TestCase):
         for keys, _ in reference_data.META_WHY:
             gen_reference.meta_class(keys)  # one class per row
 
+    def test_the_lesson_warn_label_and_the_new_meta_keys_are_in_the_tables(self):
+        text = " ".join(" ".join(row) for row in reference_data.RESULT_KINDS)
+        self.assertIn("`lesson-warn`", text)
+        self.assertEqual(text.count("`lesson-warn` (`lesson-warn: <class>"), 1)
+        keys = {k for keys, _, _ in reference_data.META_KEYS for k in keys}
+        self.assertLessEqual({"premise", "premise_for", "lesson_class", "maintenance"}, keys)
+        import run
+        self.assertIn("lesson-warn", run.FOLLOW_UP_LABELS)
+        for event in ("premise-hint", "lesson-warn", "lesson-armed", "retro-due", "maintenance-due"):
+            self.assertIn(event, events.EVENTS)
+            self.assertIn(f"| `{event}` |", read("docs/reference.md"))
+        self.assertIn("#### `run.py lessons`", read("docs/reference.md"))
+
+    def test_every_principle_and_method_skill_has_its_own_name_a_description_and_is_hidden(self):
+        folder = os.path.join(PLUGIN, "skills")
+        names = sorted(n for n in os.listdir(folder) if os.path.isdir(os.path.join(folder, n)) and n not in ("manager", "setup"))
+        self.assertLessEqual({"why", "how", "principle-encode-lessons-in-structure", "principle-attack-the-premise",
+                              "principle-no-compat-layers"}, set(names))
+        for name in names:
+            with self.subTest(name):
+                text = read(os.path.join("skills", name, "SKILL.md"))
+                self.assertTrue(text.startswith("---\n"))
+                front = dict(line.split(": ", 1) for line in text.split("---\n")[1].splitlines() if ": " in line)
+                self.assertEqual(front["name"], name)
+                self.assertTrue(front["description"].strip('"').strip())
+                self.assertEqual(front["disable-model-invocation"], "true")
+
     def test_the_readme_is_a_quickstart(self):
         self.assertLessEqual(len(read("README.md").splitlines()), README_LINES_MAX)
 

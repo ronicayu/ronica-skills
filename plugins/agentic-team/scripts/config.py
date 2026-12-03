@@ -1304,16 +1304,8 @@ def lessons_notes(config, root):
         return []
     import lessons  # noqa: PLC0415 - the module beside this one
     table = lessons.load_table(root)
-    notes = list(table.warnings)
-    for row in table.rows:
-        if row["level"] != "check" or row["kind"] not in ("report.checks", "report.checks_by_kind"):
-            continue
-        where = "[report] checks" if row["kind"] == "report.checks" else f"[report.checks_by_kind] {row['arg']}"
-        pool = config["report"]["checks"] if row["kind"] == "report.checks" else config["report"]["checks_by_kind"].get(row["arg"], [])
-        if row["target"] not in pool:
-            notes.append(f"lessons.md line {row['line']}: the row for {row['class']!r} names `{row['target']}`, which is not in {where}; "
-                         "the check does not run")
-    return notes
+    return list(table.warnings) + lessons.unregistered(table, {"checks": config["report"]["checks"],
+                                                               "checks_by_kind": config["report"]["checks_by_kind"]})
 
 
 def main(argv=None):

@@ -1570,7 +1570,7 @@ ROLE_SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-
 ROLE_NAME = re.compile(r"[a-z0-9-]+")
 ROLE_ITEM = re.compile(r"([1-9][0-9]*)\. ")  # a numbered item of Method or Review starts at column 0
 CHECK_WAIT_MARGIN = 60  # seconds added to the sum of the check timeouts in the worker brief
-ROLE_WORDS_MAX = 600  # Method plus Review; a longer role gets a warning, never a refusal
+ROLE_WORDS_MAX = 700  # Method plus Review; a longer role gets a warning, never a refusal
 STORED = ("role", "tier", "verify_kind")  # what launch and adopt store in the attempt's `sessions` entry
 
 
@@ -2039,7 +2039,8 @@ def cmd_lessons(run, args):
     """`lessons [--since 30d|4w|<date>] [--json] [--mark]`: the retro read of the recorded mistakes, grouped into classes. Read
     only, deterministic, no model; `--mark` writes `.agentic-team/last-retro`."""
     since = parse_since(args.since, run.run_dir) if args.since else None
-    result = lsn.compute(collect_lessons(run), lsn.load_table(run.root), lesson_today(run), since)
+    result = lsn.compute(collect_lessons(run), lsn.load_table(run.root), lesson_today(run), since,
+                         {"checks": run.config["report"]["checks"], "checks_by_kind": run.config["report"]["checks_by_kind"]})
     if run.json:
         run.payload = result
     else:
@@ -2757,7 +2758,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
         for command, key in warn:
             worker_args += f" --warn-check={quote(command)} --warn-class={quote(key)}"
         if premise_now(task, worker_rows) and not in_round(task):
-            worker_args += " --require-ran premise:"
+            worker_args += f" --require-ran {quote('premise:')}"
         if checks:
             limit = config['report']['check_timeout_seconds']
             worker_args += f" --check-timeout {limit}"
@@ -9832,14 +9833,15 @@ def create_stage(run, args, wf, stage, plan, instance, created, decisions, entri
     stage_verify = (fill_template(stage.verify_cmd, path=path, **values) if stage.verify_cmd else
                     f"The document {path} meets every ACCEPTANCE line." if design and path else verify)
     level, on_timeout = stage_approval(run, stage, rules, write_paths(scope), None)
-    lines = list(stage.acceptance) if design else []
+    own = bool(stage.acceptance)  # a code stage type that has its own lines (`pin`) is judged by them, not by the instance's
+    lines = list(stage.acceptance) if design or own else []
     if design:
         if not any("instance acceptance" in l.lower() for l in lines):
             lines.append("Covers every instance acceptance line.")
-    else:
+    elif not own:
         lines += acceptance
     goal = f"Why: {why} (stage {stage.id} of the {wf.name} workflow, instance #{instance})." + (f" {extra}" if extra else "")
-    if design:
+    if design or own:
         goal += " Instance acceptance: " + "; ".join(acceptance) + "."
     notes = goal + "\n" + "\n".join(f"- [ ] {l}" for l in lines)
     notes_text = wfl.stage_notes(wf.body, stage.id)

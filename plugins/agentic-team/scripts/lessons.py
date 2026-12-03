@@ -158,6 +158,28 @@ def warn_only(row: dict[str, Any], today: datetime.date) -> bool:
     return row["level"] == "check" and row["warn_until"] is not None and today < row["warn_until"]
 
 
+def unregistered(table: Table, checks: dict[str, Any]) -> list[str]:
+    """One line for each active `report.checks` or `report.checks_by_kind.<kind>` row whose command is not in the project's [report]
+    config (`checks`: {"checks": [...], "checks_by_kind": {kind: [...]}}): the check does not run, so the row proves nothing."""
+    found = []
+    for row in table.rows:
+        if row["level"] != "check" or row["kind"] not in ("report.checks", "report.checks_by_kind"):
+            continue
+        if row["kind"] == "report.checks":
+            where, pool = "[report] checks", checks.get("checks") or []
+        else:
+            where, pool = f"[report.checks_by_kind] {row['arg']}", (checks.get("checks_by_kind") or {}).get(row["arg"], [])
+        if row["target"] not in pool:
+            found.append(f"lessons.md line {row['line']}: the row for {row['class']!r} names `{row['target']}`, which is not in {where}; "
+                         "the check does not run")
+    return found
+
+
+def warn_until_text(report_date: datetime.date, warn_days: int) -> str:
+    """The `Warn until` cell that a retro task writes: the report date + `[lessons] warn_days`, or `-` (blocking at once) for 0."""
+    return "-" if warn_days <= 0 else (report_date + datetime.timedelta(days=warn_days)).isoformat()
+
+
 def warn_rows(table: Table, today: datetime.date, *kinds: str) -> list[dict[str, Any]]:
     return [r for r in table.rows if warn_only(r, today) and (not kinds or r["kind"] in kinds)]
 
@@ -393,7 +415,8 @@ def class_status(key: str, cases: list[dict[str, Any]], row: dict[str, Any] | No
     return "new"
 
 
-def compute(data: dict[str, Any], table: Table, today: datetime.date, since: datetime.datetime | None = None) -> dict[str, Any]:
+def compute(data: dict[str, Any], table: Table, today: datetime.date, since: datetime.datetime | None = None,
+            checks: dict[str, Any] | None = None) -> dict[str, Any]:
     """The classes of the recorded mistakes. `data` is {"rows": [result rows of the project], "tasks": [every task of the
     project, any type]}; see the module doc for the rules."""
     tasks = data["tasks"]
@@ -408,7 +431,7 @@ def compute(data: dict[str, Any], table: Table, today: datetime.date, since: dat
     grouped: dict[str, list[dict[str, Any]]] = {}
     for case in cases:
         grouped.setdefault(case["key"], []).append(case)
-    warnings = list(table.warnings)
+    warnings = list(table.warnings) + (unregistered(table, checks) if checks is not None else [])
     classes, singles = [], 0
     keys = sorted(set(grouped) | {r["class"] for r in table.rows if warn_only(r, today)})
     for key in keys:

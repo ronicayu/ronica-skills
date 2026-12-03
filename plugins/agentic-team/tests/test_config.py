@@ -366,6 +366,50 @@ class ConfigTest(unittest.TestCase):
         self.write(MINIMAL + '[report]\nsummary_lang = "fr"\n')
         self.assertIn('summary_lang must be one of "en", "zh"', " ".join(config.problems(config.load(self.root))))
 
+    def test_the_compat_maintenance_and_lessons_keys(self):
+        self.write(MINIMAL)
+        loaded = config.load(self.root)
+        self.assertEqual((loaded["compat"], loaded["maintenance"], loaded["lessons"]),
+                         ({"external_users": False}, {"verify_skill_days": 30, "lessons_days": 30}, {"warn_days": 14}))
+        self.write(MINIMAL + '[compat]\nexternal_users = true\n[maintenance]\nverify_skill_days = 0\nlessons_days = 7\n[lessons]\nwarn_days = 0\n')
+        loaded = config.load(self.root)
+        self.assertEqual(config.problems(loaded), [])
+        self.assertEqual((loaded["compat"]["external_users"], loaded["maintenance"]["verify_skill_days"], loaded["lessons"]["warn_days"]),
+                         (True, 0, 0))
+        self.assertEqual(self.run_cli("get", "lessons.warn_days")[:2], (0, "0\n"))
+        for text, wanted in (('[lessons]\nwarn_days = -1\n', "lessons.warn_days must be an integer that is 0 or more, not -1"),
+                             ('[maintenance]\nlessons_days = -3\n', "maintenance.lessons_days must be an integer that is 0 or more"),
+                             ('[maintenance]\nverify_skill_days = "monthly"\n', "maintenance.verify_skill_days must be an integer"),
+                             ('[compat]\nexternal_users = "no"\n', "compat.external_users must be true or false"),
+                             ('[compat]\nexternal = true\n', "external")):
+            with self.subTest(text=text):
+                self.write(MINIMAL + text)
+                code, out, _ = self.run_cli("check")
+                self.assertEqual(code, 2)
+                self.assertIn(wanted, out)
+
+    def test_check_notes_a_lessons_row_whose_command_is_not_in_report_checks_and_a_malformed_row(self):
+        self.write(MINIMAL + '[report]\nchecks = ["make lint"]\n[report.checks_by_kind]\ndesign-doc = ["python d.py"]\n')
+        folder = os.path.join(self.root, ".claude", "agentic-team")
+        os.makedirs(folder)
+        header = "| Class | Rule | Level | Enforcer | Proof | Since | Warn until |\n|---|---|---|---|---|---|---|\n"
+        rows = ("| a:1 | r | check | report.checks: make lint | p | 2026-12-01 | 2026-12-20 |\n"
+                "| a:2 | r | check | report.checks: make other | p | 2026-12-01 | 2026-12-20 |\n"
+                "| a:3 | r | check | report.checks_by_kind.design-doc: python d.py | p | 2026-12-01 | - |\n"
+                "| a:4 | r | check | report.checks_by_kind.code: python c.py | p | 2026-12-01 | - |\n"
+                "| a:5 | r | withdrawn | report.checks: make gone | p | 2026-12-01 | - |\n"
+                "| a:6 | r | magic | x | p | - | - |\n")
+        with open(os.path.join(folder, "lessons.md"), "w") as fh:
+            fh.write(header + rows)
+        code, out, err = self.run_cli("check")
+        self.assertEqual((code, out), (0, "ok\n"))  # a note never fails the check
+        self.assertIn("note: lessons.md line 4: the row for 'a:2' names `make other`, which is not in [report] checks; the check does not run", err)
+        self.assertIn("note: lessons.md line 6: the row for 'a:4' names `python c.py`, which is not in [report.checks_by_kind] code", err)
+        self.assertIn("note: lessons.md line 8: Level 'magic' is not one of", err)
+        self.assertNotIn("a:1", err)
+        self.assertNotIn("a:3", err)
+        self.assertNotIn("a:5", err)
+
     def test_verifier_by_tier_maps_tiers_and_override_keys_to_models(self):
         self.write(MINIMAL)
         self.assertEqual(config.load(self.root)["models"]["verifier_by_tier"], {})
