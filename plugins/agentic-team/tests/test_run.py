@@ -6548,11 +6548,11 @@ class RoleTest(Base):
         role = self.section(self.brief(self.add_task(role="software-engineer")), "ROLE")
         self.assertIn(f"Role: software-engineer ({path}, extends {plugin}).", role)
         self.assertIn("1. Read the code you will change", role)
-        self.assertIn("13. Commit in logical steps.", role)
-        self.assertTrue(role.endswith("its rerun finds nothing left.\n\n15. Paste the red line at base.\n16. Deflake: reproduce first."), role)
+        self.assertIn("13. Atomic commits;", role)
+        self.assertTrue(role.endswith("a rerun finds nothing left.\n\n15. Paste the red line at base.\n16. Deflake: reproduce first."), role)
         review = self.section(self.verify_text(self.running_task(role="software-engineer")), "ROLE")
         self.assertIn("5. Leftovers: no debug output", review)
-        self.assertTrue(review.endswith("8. Sweep: a sweep diff with no script or codemod is a miss.\n\n9. Mutation check: delete each new guard."), review)
+        self.assertTrue(review.endswith("8. Sweep: a sweep diff without its script or codemod is a miss.\n\n9. Mutation check: delete each new guard."), review)
         row = next(r for r in json.loads(self.ok("roles", pre=["--json"]).stdout) if r["name"] == "software-engineer")
         self.assertEqual((row["source"], row["tier"], row["verify_kind"], row["error"]),
                          ("project, extends plugin:software-engineer", "implementation", "code", None))
@@ -6627,7 +6627,7 @@ class RoleTest(Base):
         self.assertTrue(rows)
         for row in rows:
             self.assertIsNone(row["error"], row["name"])
-            self.assertLessEqual(row["words"], 695, f"{row['name']} leaves no room under the 700 word limit")
+            self.assertLessEqual(row["words"], 595, f"{row['name']} leaves no room under the 600 word limit")
 
     def test_09c_the_architect_role_has_the_lifecycle_rule_in_its_method_and_review(self):
         folder = os.path.join(os.path.dirname(HERE), "templates", "roles")
@@ -6653,13 +6653,13 @@ class RoleTest(Base):
 
     def test_09_a_long_project_role_warns_and_the_shipped_roles_do_not(self):
         words = lambda n: " ".join(["word"] * n)  # noqa: E731
-        self.role_file("long", method=words(400), review=words(301))
-        self.role_file("edge", method=words(400), review=words(300))
+        self.role_file("long", method=words(400), review=words(201))
+        self.role_file("edge", method=words(400), review=words(200))
         task = self.add_task(role="long")
         events = self.events("launch", str(task), "--dry-run")
         (warn,) = self.named(events, "warn")
         self.assertIn("role long", warn["detail"])
-        self.assertIn("is 701 words; over 700 words", warn["detail"])
+        self.assertIn("is 601 words; over 600 words", warn["detail"])
         self.assertEqual(self.named(self.events("launch", str(self.add_task(role="edge")), "--dry-run"), "warn"), [])
         events = self.events("launch", str(task))  # a real launch continues
         self.assertEqual(len(self.named(events, "warn")), 1)
@@ -6686,7 +6686,7 @@ class RoleTest(Base):
                 self.assertTrue(role.fits)
                 self.assertTrue(role.method)
                 self.assertTrue(role.review)
-                self.assertLess(role.words, 700)
+                self.assertLess(role.words, 600)
         self.assertEqual(json.loads(self.ok("roles", pre=["--json"]).stdout)[0]["error"], None)
 
     # --- the ask cap

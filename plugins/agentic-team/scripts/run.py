@@ -1570,7 +1570,7 @@ ROLE_SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-
 ROLE_NAME = re.compile(r"[a-z0-9-]+")
 ROLE_ITEM = re.compile(r"([1-9][0-9]*)\. ")  # a numbered item of Method or Review starts at column 0
 CHECK_WAIT_MARGIN = 60  # seconds added to the sum of the check timeouts in the worker brief
-ROLE_WORDS_MAX = 700  # Method plus Review; a longer role gets a warning, never a refusal
+ROLE_WORDS_MAX = 600  # Method plus Review; a longer role gets a warning, never a refusal
 STORED = ("role", "tier", "verify_kind")  # what launch and adopt store in the attempt's `sessions` entry
 
 
