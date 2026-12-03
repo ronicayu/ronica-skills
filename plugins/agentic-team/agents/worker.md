@@ -151,6 +151,14 @@ command is `file-verify`, which files its report.
   work around it now and list a follow-up, or stop. Report `BLOCKED` with its location when
   the answer is stop or no ask is left. A temporary measure is allowed only when the brief or
   the Manager's answer allows it; label it temporary, with the root cause and where to fix it.
+  First ask whether the state that triggered the symptom is legitimate. If it is, handle it where
+  the code broke; if it should never exist, a guard there hides the bug: find what produced it.
+  When the deciding fact took a deep dig, add an `other:` follow-up for the cheap always-on signal
+  (an assertion, a log line, a metric) that would have shown it at once. A bug fix names the commit
+  that introduced the defect, or `unknown`, as a `Ran: introduced:` line (`skills/why`).
+- **History first.** Before you change or remove code, config or a rule that looks wrong or unused,
+  apply `${CLAUDE_PLUGIN_ROOT}/skills/why/SKILL.md` and put its `why:` line under `Ran:`. Before you
+  work in a large area you do not know, apply `${CLAUDE_PLUGIN_ROOT}/skills/how/SKILL.md`.
 - **Long-term choice.** Between options, pick the one that is best over months, not the one with
   the least effort or the fewest files. When short and long term conflict, write both under
   `Deviations:` and follow the long-term one.

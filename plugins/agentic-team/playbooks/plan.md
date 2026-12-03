@@ -12,6 +12,8 @@ adds what Taskgraph cannot decide.
    - notes: a sentence on why the task is needed, then its acceptance
      criteria as `- [ ]` items or an `Exit test:` line, one checkable
      criterion per item;
+     a sweep task names its codemod or script in ACCEPTANCE, with a rerun that finds
+     nothing left;
    - `--meta scope="<paths it may write; paths it may not>"`;
    - `--meta verify="<exact commands or checks>"`;
    - `--meta estimate=<hours>`. The worker's timebox is twice the estimate;

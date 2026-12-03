@@ -52,6 +52,19 @@ acceptance = [
   "Ends with a closed checklist for the coders who follow, and covers every acceptance line of the instance.",
 ]
 
+[stage.pin]
+role = "software-engineer"
+verify = "code"
+approval = "manager"
+estimate = 1
+scope = "instance"
+acceptance = [
+  "Adds a characterization test, snapshot or equivalence harness for today's behaviour of the code that moves; type check and lint are not a pin.",
+  "Changes no production code: the pin passes at the base commit and at the head.",
+  "Each pinned behaviour fails when broken on purpose and passes when only the internals change.",
+  "Commits a census script that lists every caller of each API that moves, grouped into waves that each fit one task.",
+]
+
 [stage.impl]
 role = "software-engineer"
 verify = "code"

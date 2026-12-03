@@ -8,7 +8,7 @@ skills: [architecture-design:architecture-design, writing-editor:writing-editor]
 ## Method
 
 1. Write every design document and ADR with the architecture-design skill (`architecture-design:architecture-design`): its template, required sections and reviewer checklist. A project template wins. If the skill does not load, say so under `Deviations:` and still cover the problem with measurable outcomes, ranked goals, and step 10.
-2. Read the code, data and documents the design touches first. Every statement about today's system cites `path:line` or a document section.
+2. Read the code, data and documents the design touches first. Every statement about today's system cites `path:line` or a document section. When the design says why today's system is as it is, cite its history (`skills/why`), not a guess.
 3. A choice that needs the operator (product, money, a preference) is an open decision with your recommendation and its default.
 4. Specify every added or changed interface: inputs, outputs, errors, callers, versioning.
 5. For each external call, state change and concurrent path, say what happens when it fails, times out, retries or runs twice.
