@@ -326,7 +326,7 @@ def row_cases(row: dict[str, Any], roles: dict[int, str]) -> list[tuple[str, str
         ups = follow_ups(body)
         if kind == "task" and status == "ISSUES" and not any(label == "split" and line.lower().startswith("split: timebox") for label, line in ups):
             first = (lines_of(body, "Issues") or [field_line(body, "Summary") or "ISSUES"])[0]
-            found.append((f"issues:{roles.get(row.get('task_id'), 'none')}", first))
+            found.append((f"issues:{roles.get(row.get('task_id') or 0, 'none')}", first))
         for label, line in ups:
             if label == "flake":
                 found.append((flake_key(line), line))
@@ -498,7 +498,7 @@ def compute(data: dict[str, Any], table: Table, today: datetime.date, since: dat
         }
         if row is not None and row["level"] not in ("withdrawn",) and row["since"] is not None:
             entry["after"] = len(after(group, enforced_from(row), tz))
-        if in_warn:
+        if in_warn and row is not None:
             mine = [h for h in hits if hit_class(h["line"], table.keys()) == key]
             marked = [{**h, "outcome": outcome_of(rows_by_task, by_task.get(h["task"]), h)} for h in mine]
             entry["warn"] = {"until": row["warn_until"].isoformat(), "hits": marked,
