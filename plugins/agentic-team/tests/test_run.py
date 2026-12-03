@@ -16304,6 +16304,11 @@ class LessonsTest(Base):
         self.ok("add", "From file", "--notes-file", path, "--independent", "alone", "--meta", "scope=src/", "verify=make test")
         (task,) = [t for t in self.tg("ls") if t["title"] == "From file"]
         self.assertEqual(task["notes"], "Why: a reason.\n- [ ] one\n")
+        self.write_config("[workflow_policy]\nenabled = true\n")
+        self.ok("add", "Hot", "--workflow", "hotfix", "--notes-file", path, "--independent", "alone", "--meta", "scope=src/", "verify=make test")
+        (stage,) = [t for t in self.tg("ls") if t["title"] == "Hot — impl"]
+        self.assertIn("Why: a reason.", stage["notes"])
+        self.assertIn("- [ ] one", stage["notes"])
         out = self.run_cmd("add", "Both", "--notes", "x", "--notes-file", path, "--independent", "alone")
         self.assertEqual(out.returncode, 2)
         self.assertIn("--notes or --notes-file, not both", out.stderr)

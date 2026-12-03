@@ -8,8 +8,8 @@ it when `record` prints `retro-due`, or when the operator asks. The model of the
 
 1. **Drain.** Run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" record`.
 2. **Read the classes.** Run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" lessons --json --mark`. Skip the classes that are `enforced`,
-   `declined` or `withdrawn`. Read each `warn:` line: a table row that matches no recorded case, or is malformed, is a task
-   for a `mechanical` task that fixes the row.
+   `declined` or `withdrawn`. Read each `warn:` line: a malformed row, or a check whose command is missing from
+   `[report]`, becomes a `mechanical` task (`risk=low`) that fixes the row; a row that matches no recorded case yet needs nothing.
 3. **Propose**, top classes first, at most 5 for one retro. Read the case rows of each class (`tg result ls <task>`). Pick the
    strongest level that works: a check (a test, a lint whose message names the fix, a `[report] checks` or `checks_by_kind`
    command, a Check in the verify skill), else a project role line (`extends:`), else a standing order. A `recurred` class goes one

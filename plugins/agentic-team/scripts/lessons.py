@@ -400,6 +400,13 @@ def after(cases: list[dict[str, Any]], moment: datetime.date | datetime.datetime
     return out
 
 
+def enforced_from(row: dict[str, Any]) -> datetime.date | None:
+    """The day an enforcer started to count: its `Since`; for a check that had a warn period, the day it armed (a case recorded
+    while it only warned is no recurrence)."""
+    since, until = row["since"], row["warn_until"] if row["level"] == "check" else None
+    return max(since, until) if since and until else since
+
+
 def class_status(key: str, cases: list[dict[str, Any]], row: dict[str, Any] | None, card: dict[str, Any] | None,
                  today: datetime.date) -> str:
     if row is not None and row["level"] == "withdrawn":
@@ -407,7 +414,8 @@ def class_status(key: str, cases: list[dict[str, Any]], row: dict[str, Any] | No
     if row is not None:
         if warn_only(row, today):
             return "warn-period"
-        return "recurred" if row["since"] is not None and after(cases, row["since"]) else "enforced"
+        start = enforced_from(row)
+        return "recurred" if start is not None and after(cases, start) else "enforced"
     if card is not None and (card.get("meta") or {}).get("decided_choice") == "C":
         moment = parse_time((card.get("meta") or {}).get("decided_at"))
         if len(after(cases, moment)) < MIN_NEW:
@@ -458,7 +466,7 @@ def compute(data: dict[str, Any], table: Table, today: datetime.date, since: dat
             "decision": card_view(card),
         }
         if row is not None and row["level"] not in ("withdrawn",) and row["since"] is not None:
-            entry["after"] = len(after(group, row["since"]))
+            entry["after"] = len(after(group, enforced_from(row)))
         if in_warn:
             mine = [h for h in hits if hit_class(h["line"], table.keys()) == key]
             marked = [{**h, "outcome": outcome_of(rows_by_task, by_task.get(h["task"]), h)} for h in mine]
@@ -505,7 +513,7 @@ def render(result: dict[str, Any]) -> str:
         roles = ", ".join(f"{role} {n}" for role, n in entry["roles"].items())
         shown = status
         if status == "recurred":
-            shown = f"recurred ({'check' if row['level'] == 'check' else row['level']} since {row['since']}; {entry.get('after', 0)} after)"
+            shown = f"recurred ({row['level']} since {enforced_from(row)}; {entry.get('after', 0)} after)"
         elif status == "warn-period":
             warn = entry["warn"]
             shown = (f"warn-period (until {warn['until']}; {len(warn['hits'])} hits: {warn['false_positives']} likely false positives, "

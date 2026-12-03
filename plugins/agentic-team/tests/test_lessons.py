@@ -217,6 +217,16 @@ class ClassTest(unittest.TestCase):
         answered_a = task(20, "decision", {"lesson_class": "finding:stale-ref", "decided_choice": "A", "decided_at": "2026-12-03T00:00:00Z"})
         self.assertEqual(by_key(compute(rows, [answered_a]))["finding:stale-ref"]["status"], "new")
 
+    def test_a_case_recorded_while_a_check_only_warned_is_no_recurrence(self):
+        tbl = table("| finding:stale-ref | r | check | report.checks: x | p | 2026-11-20 | 2026-12-05 |")
+        rows = self.two(at="2026-12-01T10:00:00Z")  # between Since and the day it armed
+        found = by_key(compute(rows, tbl=tbl))["finding:stale-ref"]
+        self.assertEqual((found["status"], found["after"]), ("enforced", 0))
+        later = rows + [verify_failed(9, 3, "blocking[stale-ref]: z", at="2026-12-06T10:00:00Z")]
+        found = by_key(compute(later, tbl=tbl))["finding:stale-ref"]
+        self.assertEqual((found["status"], found["after"]), ("recurred", 1))
+        self.assertIn("recurred (check since 2026-12-05; 1 after)", lsn.render(compute(later, tbl=tbl)))
+
     def test_the_newest_card_decides_declined(self):
         rows = self.two()
         old = task(20, "decision", {"lesson_class": "finding:stale-ref", "decided_choice": "C", "decided_at": "2026-12-03T00:00:00Z"})

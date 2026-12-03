@@ -9524,12 +9524,12 @@ def cmd_add(run, args):
 
     A workflow calls this for each task it creates, with the internal attributes `settled` (the gate ran once for the whole
     instance), `quiet` (no candidate lines) and `approval_for` (a decision that blocks nothing yet)."""
-    if getattr(args, "workflow", None) or getattr(args, "pick", None):
-        return add_workflow(run, args)
     if getattr(args, "notes_file", None):
         if args.notes:
             raise Refused("give --notes or --notes-file, not both")
         args.notes = read_text_file(args.notes_file)
+    if getattr(args, "workflow", None) or getattr(args, "pick", None):
+        return add_workflow(run, args)
     is_decision = args.type == "decision"
     if is_decision and not args.blocks and not getattr(args, "approval_for", None):
         raise Refused('a decision needs --blocks <ids>, the tasks that wait for the answer: run.py add "<question>" '

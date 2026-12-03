@@ -260,7 +260,7 @@ A **class** is a key with 2 or more cases from 2 or more distinct tasks (a decis
 |---|---|
 | `new` | no row in the table |
 | `enforced` | a row, and no case after its `Since` date |
-| `recurred` | a row, and a case after its `Since` date: propose one level higher |
+| `recurred` | a row, and a case after its `Since` date (for a check with a warn period: after the day it armed): propose one level higher |
 | `declined` | the newest card of the class was answered `C`, and fewer than 2 cases came since |
 | `withdrawn` | the row's Level; proposed again only after 2 new cases |
 | `warn-period` | a check whose `Warn until` is ahead: its `lesson-warn:` hits, as likely false positives (the attempt was later closed `test-verified` or `artifact-verified`), confirmed (it failed review or was abandoned) and open. A class with a likely false positive gets the proposal to adjust or withdraw the check. |
