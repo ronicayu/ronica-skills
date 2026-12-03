@@ -40,9 +40,18 @@ def parse_time(value: Any) -> datetime.datetime | None:
     return stamp if stamp.tzinfo else stamp.replace(tzinfo=datetime.timezone.utc)
 
 
-def date_of(value: Any) -> datetime.date | None:
+UTC = datetime.timezone.utc
+
+
+def date_of(value: Any, tz: datetime.tzinfo = UTC) -> datetime.date | None:
+    """The calendar day of a stored time in `tz` (the project's `sessions.timezone`)."""
     stamp = parse_time(value)
-    return stamp.astimezone(datetime.timezone.utc).date() if stamp else None
+    return stamp.astimezone(tz).date() if stamp else None
+
+
+def day_start(day: datetime.date, tz: datetime.tzinfo = UTC) -> datetime.datetime:
+    """00:00 of `day` in `tz`: the moment a `Since` or `Warn until` date begins. Every comparison with those dates is `stamp >= day_start`."""
+    return datetime.datetime.combine(day, datetime.time(), tzinfo=tz)
 
 
 # ------------------------------------------------------------------ the table
@@ -89,8 +98,13 @@ def enforcer_parts(text: str) -> tuple[str | None, str | None, str]:
 class Table:
     """The parsed `lessons.md`: `rows` (one dict each, in file order) and `warnings` (a line each, for a malformed row)."""
 
-    def __init__(self, rows: list[dict[str, Any]], warnings: list[str]):
+    def __init__(self, rows: list[dict[str, Any]], warnings: list[str], broken: list[dict[str, Any]] | None = None):
         self.rows, self.warnings = rows, warnings
+        self.broken = broken or []  # the rows that were left out as malformed: {line, class, raw}
+
+    def broken_for(self, command: str) -> dict[str, Any] | None:
+        """The malformed row whose text holds `command` (a check whose row cannot be read stays warn-only until the row is fixed)."""
+        return next((b for b in self.broken if command in b["raw"] or command in b["raw"].replace("\\|", "|")), None)
 
     def row_of(self, key: str) -> dict[str, Any] | None:
         found = [r for r in self.rows if r["class"] == key]
@@ -105,6 +119,7 @@ def parse_table(text: str) -> Table:
     is a warning and is left out; a bad date is a warning and reads as `-` (a bad `Warn until` means: blocking)."""
     rows: list[dict[str, Any]] = []
     warnings: list[str] = []
+    broken: list[dict[str, Any]] = []
     header = False
     for number, line in enumerate((text or "").splitlines(), 1):
         if not line.lstrip().startswith("|"):
@@ -119,14 +134,17 @@ def parse_table(text: str) -> Table:
             continue
         where = f"lessons.md line {number}"
         if len(cells) != len(COLUMNS):
-            warnings.append(f"{where}: expected {len(COLUMNS)} cells, found {len(cells)}")
+            warnings.append(f"{where}: expected {len(COLUMNS)} cells, found {len(cells)}; write a `|` inside a cell as `\\|`. "
+                            "A check on this row stays warn-only until the row is fixed")
+            broken.append({"line": number, "class": cells[0] or f"lessons.md:{number}", "raw": line})
             continue
         key, rule, level, enforcer, proof, since, until = cells
         if not key:
             warnings.append(f"{where}: the Class cell is empty")
             continue
         if level not in LEVELS:
-            warnings.append(f"{where}: Level {level!r} is not one of {', '.join(LEVELS)}")
+            warnings.append(f"{where}: Level {level!r} is not one of {', '.join(LEVELS)}. A check on this row stays warn-only until the row is fixed")
+            broken.append({"line": number, "class": key, "raw": line})
             continue
         kind, arg, target = enforcer_parts(enforcer)
         row = {"class": key, "rule": rule, "level": level, "enforcer": enforcer, "proof": proof, "line": number,
@@ -140,7 +158,7 @@ def parse_table(text: str) -> Table:
         rows.append(row)
     if not header and any(line.lstrip().startswith("|") for line in (text or "").splitlines()):
         warnings.append(f"lessons.md: no table header row ({' | '.join(COLUMNS)})")
-    return Table(rows, warnings)
+    return Table(rows, warnings, broken)
 
 
 def load_table(root: str) -> Table:
@@ -182,12 +200,6 @@ def warn_until_text(report_date: datetime.date, warn_days: int) -> str:
 
 def warn_rows(table: Table, today: datetime.date, *kinds: str) -> list[dict[str, Any]]:
     return [r for r in table.rows if warn_only(r, today) and (not kinds or r["kind"] in kinds)]
-
-
-def armed_today(table: Table, key: str, today: datetime.date) -> dict[str, Any] | None:
-    """The row of `key` when it is an active check whose warn period ends on or before `today`, else None."""
-    row = table.row_of(key)
-    return row if row and row["level"] == "check" and row["warn_until"] is not None and row["warn_until"] <= today else None
 
 
 def hit_class(line: str, keys: list[str]) -> str | None:
@@ -371,21 +383,22 @@ def collect(rows: list[dict[str, Any]], tasks: list[dict[str, Any]]) -> tuple[li
 # ------------------------------------------------------------------ the read
 
 def outcome_of(rows_by_task: dict[int, list[dict[str, Any]]], task: dict[str, Any] | None, hit: dict[str, Any]) -> str:
-    """`likely false positive` (the attempt of a warn hit was closed test-verified or artifact-verified: the work passed
-    review), `confirmed` (it failed review or was abandoned), or `open`."""
+    """How the attempt of a warn hit ended: `passed review` (it was closed test-verified or artifact-verified), `failed review`
+    (verify-failed, or abandoned), or `open`. Nothing blocks during the warn period, so `passed review` does not say the warning was
+    wrong: the Manager judges each hit."""
     rows = rows_by_task.get(hit["task"], [])
     attempt = hit["attempt"]
     if any(r.get("kind") == "task" and r.get("status") == "ABANDONED" and r.get("attempt") == attempt for r in rows):
-        return "confirmed"
-    judged = [v for r in rows if r.get("kind") == "verify" and r.get("attempt") == attempt and (v := verdict_of(r)) and r["id"] > hit["row"]]
+        return "failed review"
+    judged = [v for r in rows if r.get("kind") == "verify" and r.get("attempt") == attempt and (v := verdict_of(r)) and r["id"] >= hit["row"]]
     if judged:
-        return "likely false positive" if judged[-1] in CLOSING else "confirmed" if judged[-1] == "verify-failed" else "open"
+        return "passed review" if judged[-1] in CLOSING else "failed review" if judged[-1] == "verify-failed" else "open"
     meta = (task or {}).get("meta") or {}
     if str(meta.get("attempt")) == str(attempt):
         if meta.get("verdict") in CLOSING:
-            return "likely false positive"
+            return "passed review"
         if meta.get("verdict") == "verify-failed":
-            return "confirmed"
+            return "failed review"
     return "open"
 
 
@@ -401,8 +414,9 @@ def card_view(card: dict[str, Any] | None) -> dict[str, Any] | None:
     return {"id": card["id"], "choice": meta.get("decided_choice"), "status": card.get("status"), "decided_at": meta.get("decided_at")}
 
 
-def after(cases: list[dict[str, Any]], moment: datetime.date | datetime.datetime | None) -> list[dict[str, Any]]:
-    """The cases recorded after `moment`: a date means after that day; a time means after that time."""
+def after(cases: list[dict[str, Any]], moment: datetime.date | datetime.datetime | None, tz: datetime.tzinfo = UTC) -> list[dict[str, Any]]:
+    """The cases recorded from `moment` on. A date is its 00:00 in `tz` and counts itself (`stamp >= 00:00`): a case recorded on
+    the `Since` day is already after the enforcer landed. A time (a card's `decided_at`) counts what is later than it."""
     if moment is None:
         return list(cases)
     out = []
@@ -410,10 +424,7 @@ def after(cases: list[dict[str, Any]], moment: datetime.date | datetime.datetime
         stamp = parse_time(c["at"])
         if stamp is None:
             continue
-        if isinstance(moment, datetime.datetime):
-            keep = stamp > moment
-        else:
-            keep = stamp.astimezone(datetime.timezone.utc).date() > moment
+        keep = stamp > moment if isinstance(moment, datetime.datetime) else stamp >= day_start(moment, tz)
         if keep:
             out.append(c)
     return out
@@ -427,23 +438,23 @@ def enforced_from(row: dict[str, Any]) -> datetime.date | None:
 
 
 def class_status(key: str, cases: list[dict[str, Any]], row: dict[str, Any] | None, card: dict[str, Any] | None,
-                 today: datetime.date) -> str:
+                 today: datetime.date, tz: datetime.tzinfo = UTC) -> str:
     if row is not None and row["level"] == "withdrawn":
-        return "new" if len(after(cases, row["since"])) >= MIN_NEW else "withdrawn"
+        return "new" if len(after(cases, row["since"], tz)) >= MIN_NEW else "withdrawn"
     if row is not None:
         if warn_only(row, today):
             return "warn-period"
         start = enforced_from(row)
-        return "recurred" if start is not None and after(cases, start) else "enforced"
+        return "recurred" if start is not None and after(cases, start, tz) else "enforced"
     if card is not None and (card.get("meta") or {}).get("decided_choice") == "C":
         moment = parse_time((card.get("meta") or {}).get("decided_at"))
-        if len(after(cases, moment)) < MIN_NEW:
+        if len(after(cases, moment, tz)) < MIN_NEW:
             return "declined"
     return "new"
 
 
 def compute(data: dict[str, Any], table: Table, today: datetime.date, since: datetime.datetime | None = None,
-            checks: dict[str, Any] | None = None) -> dict[str, Any]:
+            checks: dict[str, Any] | None = None, tz: datetime.tzinfo = UTC) -> dict[str, Any]:
     """The classes of the recorded mistakes. `data` is {"rows": [result rows of the project], "tasks": [every task of the
     project, any type]}; see the module doc for the rules."""
     tasks = data["tasks"]
@@ -477,7 +488,8 @@ def compute(data: dict[str, Any], table: Table, today: datetime.date, since: dat
             if role != "none":
                 roles[role] = roles.get(role, 0) + 1
         entry: dict[str, Any] = {
-            "key": key, "signal": key.split(":", 1)[0], "status": class_status(key, group, row, card, today),
+            "key": key, "signal": key.split(":", 1)[0], "status": class_status(key, group, row, card, today, tz),
+            "last": max((str(d) for d in (date_of(c["at"], tz) for c in group) if d), default=None),
             "cases": [{k: v for k, v in c.items() if k != "key"} for c in group], "tasks": len(distinct),
             "roles": dict(sorted(roles.items(), key=lambda kv: (-kv[1], kv[0]))),
             "enforcer": ({"level": row["level"], "enforcer": row["enforcer"], "since": row["since"].isoformat() if row["since"] else None,
@@ -485,32 +497,25 @@ def compute(data: dict[str, Any], table: Table, today: datetime.date, since: dat
             "decision": card_view(card),
         }
         if row is not None and row["level"] not in ("withdrawn",) and row["since"] is not None:
-            entry["after"] = len(after(group, enforced_from(row)))
+            entry["after"] = len(after(group, enforced_from(row), tz))
         if in_warn:
             mine = [h for h in hits if hit_class(h["line"], table.keys()) == key]
             marked = [{**h, "outcome": outcome_of(rows_by_task, by_task.get(h["task"]), h)} for h in mine]
             entry["warn"] = {"until": row["warn_until"].isoformat(), "hits": marked,
-                             "false_positives": sum(1 for h in marked if h["outcome"] == "likely false positive"),
-                             "confirmed": sum(1 for h in marked if h["outcome"] == "confirmed"),
+                             "passed": sum(1 for h in marked if h["outcome"] == "passed review"),
+                             "failed": sum(1 for h in marked if h["outcome"] == "failed review"),
                              "open": sum(1 for h in marked if h["outcome"] == "open")}
-            if entry["warn"]["false_positives"]:
-                entry["proposal"] = "adjust or withdraw the check"
         classes.append(entry)
     classes.sort(key=lambda c: (-c["tasks"], -len(c["cases"]), c["key"]))
     seen = set(grouped) | {hit_class(h["line"], table.keys()) for h in hits}
     for row in table.rows:
-        if row["class"] not in seen:
+        if since is None and row["level"] not in ("withdrawn", "plugin") and row["class"] not in seen:
             warnings.append(f"lessons.md line {row['line']}: the row for {row['class']!r} matches no recorded case")
-    return {"since": since.date().isoformat() if since else None, "rows": len(rows),
+    return {"since": since.astimezone(tz).date().isoformat() if since else None, "rows": len(rows),
             "tasks": len({r["task_id"] for r in rows}), "classes": classes, "singles": singles, "warnings": warnings}
 
 
 # ------------------------------------------------------------------ output
-
-def last_date(entry: dict[str, Any]) -> str:
-    dates = [d for d in (date_of(c["at"]) for c in entry["cases"]) if d]
-    return max(dates).isoformat() if dates else "-"
-
 
 def since_text(entry: dict[str, Any]) -> str:
     row = entry["enforcer"]
@@ -535,11 +540,11 @@ def render(result: dict[str, Any]) -> str:
             shown = f"recurred ({row['level']} since {enforced_from(row)}; {entry.get('after', 0)} after)"
         elif status == "warn-period":
             warn = entry["warn"]
-            shown = (f"warn-period (until {warn['until']}; {len(warn['hits'])} hits: {warn['false_positives']} likely false positives, "
-                     f"{warn['confirmed']} confirmed, {warn['open']} open)")
+            shown = (f"warn-period (until {warn['until']}; {len(warn['hits'])} hits: {warn['passed']} passed review, "
+                     f"{warn['failed']} failed review, {warn['open']} open)")
         card = entry["decision"]
         out.append(f"class {entry['key']}  {shown}  {len(entry['cases'])} cases, {entry['tasks']} tasks"
-                   + (f"  roles: {roles}" if roles else "") + (f"  last {last_date(entry)}" if entry["cases"] else "")
+                   + (f"  roles: {roles}" if roles else "") + (f"  last {entry['last']}" if entry["last"] else "")
                    + (f"  card #{card['id']} {card['choice'] or card['status']}" if card else ""))
         shown_cases = entry["cases"][-CASES_SHOWN:]
         for case in shown_cases:
@@ -550,8 +555,6 @@ def render(result: dict[str, Any]) -> str:
             out.append(f"  ...and {len(entry['cases']) - len(shown_cases)} earlier (run.py lessons --json lists them)")
         for hit in entry.get("warn", {}).get("hits", []):
             out.append(f"  warn #{hit['task']} a{hit['attempt']} row #{hit['row']} ({hit['outcome']}): {hit['line']}")
-        if entry.get("proposal"):
-            out.append(f"  proposal: {entry['proposal']} ({entry['warn']['false_positives']} likely false positives)")
     out += quiet
     out += [f"warn: {w}" for w in result["warnings"]]
     return "\n".join(out) + "\n"

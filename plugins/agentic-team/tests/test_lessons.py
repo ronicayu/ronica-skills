@@ -8,6 +8,7 @@ fails when anything calls it. Nothing here starts a Claude session or reaches th
 """
 
 import datetime
+import zoneinfo
 import json
 import os
 import subprocess
@@ -45,8 +46,8 @@ def table(*lines):
     return lsn.parse_table(HEADER + "\n".join(lines) + "\n")
 
 
-def compute(rows, tasks=(), tbl=None, since=None, today=TODAY):
-    return lsn.compute({"rows": rows, "tasks": list(tasks)}, tbl or table(), today, since)
+def compute(rows, tasks=(), tbl=None, since=None, today=TODAY, tz=lsn.UTC):
+    return lsn.compute({"rows": rows, "tasks": list(tasks)}, tbl or table(), today, since, None, tz)
 
 
 def by_key(result):
@@ -218,8 +219,10 @@ class ClassTest(unittest.TestCase):
         recurred = rows + [verify_failed(9, 3, "blocking[stale-ref]: z", at="2026-12-08T10:00:00Z")]
         found = by_key(compute(recurred, tbl=enforced))["finding:stale-ref"]
         self.assertEqual((found["status"], found["after"]), ("recurred", 1))
-        same_day = rows + [verify_failed(9, 3, "blocking[stale-ref]: z", at="2026-12-05T23:00:00Z")]
-        self.assertEqual(by_key(compute(same_day, tbl=enforced))["finding:stale-ref"]["status"], "enforced")  # not after the day
+        same_day = rows + [verify_failed(9, 3, "blocking[stale-ref]: z", at="2026-12-05T00:00:00Z")]
+        self.assertEqual(by_key(compute(same_day, tbl=enforced))["finding:stale-ref"]["status"], "recurred")  # Since is inclusive
+        before = rows + [verify_failed(9, 3, "blocking[stale-ref]: z", at="2026-12-04T23:59:59Z")]
+        self.assertEqual(by_key(compute(before, tbl=enforced))["finding:stale-ref"]["status"], "enforced")
         card = task(20, "decision", {"lesson_class": "finding:stale-ref", "decided_choice": "C", "decided_at": "2026-12-03T00:00:00Z"})
         self.assertEqual(by_key(compute(rows, [card]))["finding:stale-ref"]["status"], "declined")
         one_new = rows + [verify_failed(9, 3, "blocking[stale-ref]: z", at="2026-12-08T10:00:00Z")]
@@ -228,6 +231,20 @@ class ClassTest(unittest.TestCase):
         self.assertEqual(by_key(compute(two_new, [card]))["finding:stale-ref"]["status"], "new")
         answered_a = task(20, "decision", {"lesson_class": "finding:stale-ref", "decided_choice": "A", "decided_at": "2026-12-03T00:00:00Z"})
         self.assertEqual(by_key(compute(rows, [answered_a]))["finding:stale-ref"]["status"], "new")
+
+    def test_the_boundary_day_is_00_00_in_the_project_zone(self):
+        zone = zoneinfo.ZoneInfo("Asia/Singapore")  # UTC+8
+        tbl = table("| finding:stale-ref | r | role | roles/x.md | p | 2026-12-05 | - |")
+        for at, status in (("2026-12-04T15:59:59Z", "enforced"), ("2026-12-04T16:00:00Z", "recurred"),
+                           ("2026-12-04T23:00:00Z", "recurred")):  # 23:00Z is already 07:00 on the 5th in Singapore
+            with self.subTest(at=at):
+                rows = self.two(at="2026-12-01T10:00:00Z") + [verify_failed(9, 3, "blocking[stale-ref]: z", at=at)]
+                self.assertEqual(by_key(compute(rows, tbl=tbl, tz=zone))["finding:stale-ref"]["status"], status)
+        utc = self.two(at="2026-12-01T10:00:00Z") + [verify_failed(9, 3, "blocking[stale-ref]: z", at="2026-12-04T23:00:00Z")]
+        self.assertEqual(by_key(compute(utc, tbl=tbl))["finding:stale-ref"]["status"], "enforced")  # the same row in UTC: still the 4th
+        found = by_key(compute(utc, tbl=tbl, tz=zone))["finding:stale-ref"]
+        self.assertEqual(found["last"], "2026-12-05")  # the day of the newest case is the local day
+        self.assertIn("last 2026-12-05", lsn.render(compute(utc, tbl=tbl, tz=zone)))
 
     def test_a_case_recorded_while_a_check_only_warned_is_no_recurrence(self):
         tbl = table("| finding:stale-ref | r | check | report.checks: x | p | 2026-11-20 | 2026-12-05 |")
@@ -280,7 +297,7 @@ class ClassTest(unittest.TestCase):
         result = compute(rows, tasks, since=datetime.datetime(2026, 11, 1, tzinfo=datetime.timezone.utc))
         self.assertEqual(sorted(result), ["classes", "rows", "since", "singles", "tasks", "warnings"])
         (entry,) = result["classes"]
-        self.assertEqual(sorted(entry), ["cases", "decision", "enforcer", "key", "roles", "signal", "status", "tasks"])
+        self.assertEqual(sorted(entry), ["cases", "decision", "enforcer", "key", "last", "roles", "signal", "status", "tasks"])
         self.assertEqual(sorted(entry["cases"][0]), ["at", "attempt", "line", "revised", "row", "source", "task"])
         self.assertEqual(entry["roles"], {"architect": 1, "software-engineer": 1})
         json.dumps(result)
@@ -306,7 +323,7 @@ class WarnPeriodTest(unittest.TestCase):
         body = f"Follow-ups: lesson-warn: {key}: python scripts/check_refs.py: docs/a.md:1 is stale\n"
         return row(rid, tid, kind, "PASS", body, author, attempt, at)
 
-    def test_a_class_in_its_warn_period_counts_hits_by_how_the_attempt_ended(self):
+    def test_a_class_in_its_warn_period_lists_each_hit_with_how_its_attempt_ended(self):
         rows = [self.hit(1, 1), row(2, 1, "verify", "PASS", "Verdict: test-verified\n", "verifier"),            # passed review
                 self.hit(3, 2), verify_failed(4, 2, "blocking[test]: x"),                                     # failed review
                 self.hit(5, 3), row(6, 3, "task", "ABANDONED", "Abandoned: failed\n", "manager"),            # abandoned
@@ -315,24 +332,20 @@ class WarnPeriodTest(unittest.TestCase):
         found = by_key(compute(rows, tasks, table(self.CHECK)))["finding:stale-ref"]
         self.assertEqual(found["status"], "warn-period")
         warn = found["warn"]
-        self.assertEqual((warn["until"], len(warn["hits"]), warn["false_positives"], warn["confirmed"], warn["open"]), ("2026-12-20", 4, 1, 2, 1))
-        self.assertEqual([h["outcome"] for h in warn["hits"]], ["likely false positive", "confirmed", "confirmed", "open"])
-        self.assertEqual(found["proposal"], "adjust or withdraw the check")
+        self.assertEqual((warn["until"], len(warn["hits"]), warn["passed"], warn["failed"], warn["open"]), ("2026-12-20", 4, 1, 2, 1))
+        self.assertEqual([h["outcome"] for h in warn["hits"]], ["passed review", "failed review", "failed review", "open"])
+        self.assertNotIn("proposal", found)  # nothing blocked, so no hit is called a false positive: the Manager judges
 
-    def test_a_task_closed_with_a_passing_verdict_without_a_verify_row_is_a_false_positive(self):
+    def test_a_task_closed_with_a_passing_verdict_without_a_verify_row_passed_review(self):
         tasks = [task(1, meta={"attempt": 1, "verdict": "test-verified"}), task(2, meta={"attempt": 1, "verdict": "verify-failed"})]
         found = by_key(compute([self.hit(1, 1), self.hit(2, 2)], tasks, table(self.CHECK)))["finding:stale-ref"]["warn"]
-        self.assertEqual([h["outcome"] for h in found["hits"]], ["likely false positive", "confirmed"])
+        self.assertEqual([h["outcome"] for h in found["hits"]], ["passed review", "failed review"])
 
-    def test_only_confirmed_hits_give_no_proposal(self):
-        rows = [self.hit(1, 1), verify_failed(2, 1, "blocking[test]: x")]
-        found = by_key(compute(rows, [task(1)], table(self.CHECK)))["finding:stale-ref"]
-        self.assertEqual((found["warn"]["false_positives"], "proposal" in found), (0, False))
-
-    def test_a_verifier_hit_is_judged_by_the_rows_after_it(self):
-        rows = [self.hit(1, 1, kind="verify", author="verifier"), row(2, 1, "verify", "PASS", "Verdict: artifact-verified\nOverrides: none\n", "manager")]
+    def test_the_verdict_row_of_the_hit_row_itself_counts(self):
+        rows = [self.hit(1, 1, kind="verify", author="verifier")]
+        rows[0]["body"] = "Verdict: test-verified\n" + rows[0]["body"]
         found = by_key(compute(rows, [task(1)], table(self.CHECK)))["finding:stale-ref"]["warn"]
-        self.assertEqual([h["outcome"] for h in found["hits"]], ["likely false positive"])
+        self.assertEqual([h["outcome"] for h in found["hits"]], ["passed review"])
 
     def test_after_the_date_the_check_is_no_longer_in_the_warn_period(self):
         rows = [self.hit(1, 1)]
@@ -344,18 +357,36 @@ class WarnPeriodTest(unittest.TestCase):
     def test_a_warn_period_row_with_no_case_and_no_hit_still_shows(self):
         found = compute([], [], table(self.CHECK))
         self.assertEqual([(c["key"], c["status"], c["cases"]) for c in found["classes"]], [("finding:stale-ref", "warn-period", [])])
+        self.assertEqual(found["warnings"], ["lessons.md line 3: the row for 'finding:stale-ref' matches no recorded case"])
         text = lsn.render(found)
-        self.assertIn("class finding:stale-ref  warn-period (until 2026-12-20; 0 hits: 0 likely false positives, 0 confirmed, 0 open)", text)
+        self.assertIn("class finding:stale-ref  warn-period (until 2026-12-20; 0 hits: 0 passed review, 0 failed review, 0 open)", text)
 
-    def test_the_text_lists_the_hits_and_the_proposal(self):
+    def test_no_match_warning_is_skipped_inside_a_since_window_and_for_withdrawn_and_plugin_rows(self):
+        tbl = table("| a:1 | r | role | x | p | 2026-12-01 | - |", "| a:2 | r | withdrawn | x | p | 2026-12-01 | - |",
+                    "| a:3 | r | plugin | plugin: gate | p | 2026-12-01 | - |")
+        warnings = compute([], [], tbl)["warnings"]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("'a:1' matches no recorded case", warnings[0])
+        self.assertEqual(compute([], [], tbl, since=datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc))["warnings"], [])
+
+    def test_the_text_lists_the_hits(self):
         rows = [self.hit(1, 1), row(2, 1, "verify", "PASS", "Verdict: test-verified\n", "verifier")]
         text = lsn.render(compute(rows, [task(1)], table(self.CHECK)))
-        self.assertIn("warn #1 a1 row #1 (likely false positive): lesson-warn: finding:stale-ref:", text)
-        self.assertIn("proposal: adjust or withdraw the check (1 likely false positives)", text)
+        self.assertIn("warn #1 a1 row #1 (passed review): lesson-warn: finding:stale-ref:", text)
+        self.assertNotIn("proposal", text)
 
     def test_the_date_a_retro_task_writes(self):
         self.assertEqual(lsn.warn_until_text(datetime.date(2026, 12, 10), 14), "2026-12-24")
         self.assertEqual(lsn.warn_until_text(datetime.date(2026, 12, 10), 0), "-")
+
+    def test_a_row_that_cannot_be_read_names_the_pipe_escape_and_finds_its_command(self):
+        tbl = table("| finding:pipe | r | check | report.checks: grep a | wc -l | p | 2026-12-01 | 2026-12-20 |")
+        self.assertEqual(tbl.rows, [])
+        self.assertIn("write a `|` inside a cell as `\\|`", tbl.warnings[0])
+        self.assertEqual(tbl.broken_for("grep a | wc -l")["class"], "finding:pipe")
+        self.assertIsNone(tbl.broken_for("make other"))
+        escaped = table(r"| finding:pipe | r | check | report.checks: grep a \| wc -l | p | 2026-12-01 | 2026-12-20 |")
+        self.assertEqual((escaped.warnings, escaped.rows[0]["target"]), ([], "grep a | wc -l"))
 
 
 class CommandTest(unittest.TestCase):
@@ -462,9 +493,8 @@ class CommandTest(unittest.TestCase):
         self.result(tid, "PASS", "Task: 1\nStatus: PASS\nFollow-ups: lesson-warn: finding:stale-ref: python x.py: line one\n")
         data = json.loads(self.lessons("--json", "lessons"))
         (entry,) = data["classes"]
-        self.assertEqual((entry["status"], entry["warn"]["until"], entry["warn"]["false_positives"]), ("warn-period", until, 1))
-        self.assertEqual(entry["proposal"], "adjust or withdraw the check")
-        self.assertIn("proposal: adjust or withdraw the check", self.lessons("lessons"))
+        self.assertEqual((entry["status"], entry["warn"]["until"], entry["warn"]["passed"]), ("warn-period", until, 1))
+        self.assertNotIn("proposal", entry)
 
 
 if __name__ == "__main__":

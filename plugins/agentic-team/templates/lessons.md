@@ -12,7 +12,7 @@ Columns: `Class` is the key that `run.py lessons` prints (`finding:stale-ref`). 
 levels. `Proof` names the past case where it fails (a row, a commit, a fixture). `Since` is the date it
 landed. `Warn until` is an ISO date, or `-`: a check only warns before that date (a failure is a
 `lesson-warn:` follow-up) and blocks from it; `-` or an empty cell blocks at once. To withdraw a row,
-remove its registration and set `Level` to `withdrawn`, with the reason in `Rule`.
+remove its registration and set `Level` to `withdrawn` and `Since` to the withdrawal date, with the reason in `Rule`. Write a `|` inside a cell as `\|` (a command with a pipe: `grep a \| wc -l`); a row with the wrong number of cells is left out, `record` prints a warning, and a check on it stays warn-only until the row is fixed.
 
 | Class | Rule | Level | Enforcer | Proof | Since | Warn until |
 |---|---|---|---|---|---|---|

@@ -214,7 +214,7 @@ The project folder is the one that holds the project's roles. The workflows a pr
 
 ### The stage library
 
-`stages.toml` has one table per stage type, `[stage.<type>]`, read with `tomllib`. Keys: `role`, `verify` (`code`, `schema` or `design-doc`), `approval` (`auto`, `manager` or `human`), `estimate` (hours), `scope` (`"instance"`, or a path template with `{design_dir}` and `{slug}`), `verify_cmd` and `acceptance` (a list of lines). A new type needs `role`, `verify` and `approval`. The shipped types are `investigate`, `prd`, `ux`, `spec`, `pin`, `impl` and `test`; `{design_dir}` is `[workflow_policy] design_dir`.
+`stages.toml` has one table per stage type, `[stage.<type>]`, read with `tomllib`. Keys: `role`, `verify` (`code`, `schema` or `design-doc`), `approval` (`auto`, `manager` or `human`), `estimate` (hours), `scope` (`"instance"`, or a path template with `{design_dir}` and `{slug}`), `verify_cmd`, `acceptance` (a list of lines) and `own_acceptance` (`true`: a code stage is judged by its own `acceptance` lines, not the instance's; `pin` sets it; a design stage always uses its own). A new type needs `role`, `verify` and `approval`. The shipped types are `investigate`, `prd`, `ux`, `spec`, `pin`, `impl` and `test`; `{design_dir}` is `[workflow_policy] design_dir`.
 
 ### The file format
 

@@ -346,7 +346,7 @@ COMMAND_DOCS: dict[str, str] = {
      "from 2 or more distinct tasks (a decision counts as its own task). Statuses, from `.claude/agentic-team/lessons.md` and the retro "
      "cards: `new` (no row), `enforced` (a row and no case after its `Since`), `recurred` (a case after it; for a check, after the day it armed), `declined` (the newest card "
      "was answered `C`, fewer than 2 cases since), `withdrawn` (the row's Level), and `warn-period` (a check whose `Warn until` is ahead: "
-     "its `lesson-warn:` hits, split into likely false positives, confirmed and open). The default is every row; `--json` prints "
+     "its `lesson-warn:` hits, each with how its attempt ended: passed review, failed review or open; the Manager judges each hit). The default is every row; `--json` prints "
      "`{since, rows, tasks, classes, singles, warnings}`. See [Lessons retro](operations.md#lessons-retro)."),
     "record": ("Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, "
      "verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, "

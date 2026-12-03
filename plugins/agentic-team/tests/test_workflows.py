@@ -760,6 +760,7 @@ class ShippedTest(unittest.TestCase):
         self.assertEqual((types["pin"]["role"], types["pin"]["verify"], types["pin"]["approval"], types["pin"]["scope"]),
                          ("software-engineer", "code", "manager", "instance"))
         self.assertEqual(len(types["pin"]["acceptance"]), 4)
+        self.assertEqual((types["pin"]["own_acceptance"], "own_acceptance" in types["impl"]), (True, False))
 
 
 if __name__ == "__main__":

@@ -76,7 +76,7 @@ EVENTS: dict[str, str] = {
     "milestone-reopened": "`record` ran `tg settle`: a milestone or summary that settle had stored as done has open work again and was reopened. One that a person closed is never reopened.",
     "tokens": "The tokens of the attempt's sessions, summed from the transcripts, or why none were found.",
     "lesson-warn": "A warn-only check of the lessons table failed: a `lesson-warn:` follow-up arrived (its class, and how many hits since the row's `Since`), or `record` ran a warn-only report check that the worker had not run. It blocks nothing.",
-    "lesson-armed": "A check of the lessons table left its warn period and blocks from now on: its enforcer, the date, the warn hits and the likely false positives. Printed once.",
+    "lesson-armed": "A check of the lessons table left its warn period and blocks from now on: its enforcer, the date, and how many warn hits passed review, failed review or are open. Printed once.",
     "retro-due": "The last `run.py lessons --mark` is older than `[maintenance] lessons_days`, or there is none: the retro playbook is due.",
     "maintenance-due": "A maintenance task of the project is due (the verify skill, `[maintenance] verify_skill_days`); the next step is the `run.py add` that creates it.",
     # queue overview

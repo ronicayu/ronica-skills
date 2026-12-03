@@ -147,8 +147,8 @@ Under the table: "Method skill `why`: when a worker asks why a rule, standing or
 |---|---|
 | `verify` by a verifier, `Verdict: verify-failed`, each `blocking[...]:` line | `finding:<category>` or `finding:uncategorised`; flagged `revised` when a `revise` row names that verify row |
 | `task` `ISSUES` by the worker, no `split: timebox` follow-up | `issues:<role>` |
-| `Follow-ups:` `flake: <check>` / `found: <path>` | `flake:<check>` (lowercased, digits → `#`, 60 chars) / `found:<first path segment>` |
-| `Deviations:` lines | `deviation:<leading label>` (`adjacent`, `scope`, `long-term right`, else `other`); `finding F<n>` and steer lines skipped |
+| `Follow-ups:` `flake: <check>` / `found: <path>` | `flake:<check>` (lowercased, digits → `#`, 60 chars) / `found:<directory>` (the first two segments of the path's directory; a first word that is no path is skipped) |
+| `Deviations:` lines | `deviation:<leading label>` (`adjacent`, `scope`, `long-term right`); free prose, `finding F<n>` and steer lines skipped; a wrapped item counts once |
 | `triage` `DISMISSED` | `dismissed:<follow-up label>` |
 | `steer` or `answer` with author `operator` | `operator:steer-<kind>`, `operator:answer` |
 | `decision` row `OVERRIDE` or `Choice: custom`; manager `verify` row with `Overrides:`; `workflow_record.overrides` | `override:decision`, `override:custom`, `override:verdict-<verdict>`, `override:workflow-<from>-<to>` |
@@ -157,7 +157,7 @@ Under the table: "Method skill `why`: when a worker asks why a rule, standing or
 
 Deviations group by leading label only; `lessons` reads no meaning, and the Manager reads each class's cases.
 
-**Class rule.** A class is a key with 2 or more cases from 2 or more distinct tasks (a decision counts as its own task). Two failures of one task are a premise question (section 8). Sort: distinct tasks, cases (descending), key; cases by row id. **Status** from the table and earlier cards: `new` (no row), `enforced` (row, no case after its `Since`; one line, no proposal), `recurred` (row, a case after `Since`; propose one level higher), `declined` (newest card with meta `lesson_class=<key>` answered `C`, fewer than 2 cases since). `warn-period` (a check-level row whose `Warn until` is in the future): the class shows its warn hits, split into **likely false positives** (the hit's task attempt was later closed `test-verified` or `artifact-verified`, so the work passed review) and **confirmed** (the attempt failed review or was abandoned). A class with 1 or more likely false positives gets a proposal to adjust or withdraw the check (section 5.1). A table row that matches no key, or is malformed, gives a `warn:` line.
+**Class rule.** A class is a key with 2 or more cases from 2 or more distinct tasks (a decision counts as its own task). Two failures of one task are a premise question (section 8). Sort: distinct tasks, cases (descending), key; cases by row id. **Status** from the table and earlier cards: `new` (no row), `enforced` (row, no case from its `Since` on; one line, no proposal), `recurred` (row, a case from `Since` on, for a check from the day it armed; propose one level higher), `declined` (newest card with meta `lesson_class=<key>` answered `C`, fewer than 2 cases since). `warn-period` (a check-level row whose `Warn until` is in the future): the class lists each warn hit with how its attempt ended: `passed review` (closed `test-verified` or `artifact-verified`), `failed review` (`verify-failed`, or abandoned) or `open`. Nothing blocks during the warn period, so `passed review` does not make a hit a false positive: the Manager judges each hit (section 5.1). A table row that matches no key, or is malformed, gives a `warn:` line.
 
 **Output.**
 
@@ -211,7 +211,7 @@ Every check-level enforcer from a retro runs **warn-only** for `[lessons] warn_d
 | `report.checks: <cmd>`, `report.checks_by_kind.<kind>: <cmd>` | `[report] checks` / `checks_by_kind`, command text identical | brief rendering (`launch`, `revise`) and `recheck_pass` in `record` | passed to `check-report` as `--warn-check "<cmd>" --warn-class <key>` instead of `--check`; a failure prints the `lesson-warn:` line to add, and does not refuse the `PASS` |
 | `verify-line.<kind>: <cmd>` | only in `lessons.md` | brief rendering: appended to VERIFY of every brief of that verify kind | the VERIFY line carries "(warn-only until <date>: a failure is a `lesson-warn:` follow-up, not `ISSUES`)" |
 | `verify-skill: <Check name>` | a Check in `.claude/skills/verify/SKILL.md` | verifier brief rendering (`verify`) | the brief lists the Check as warn-only: a failure is a `lesson-warn:` follow-up, never `blocking:` |
-| `plugin: <refusal id>` | `run.py` itself, in a plugin release | a `LESSON_WARN_UNTIL` date constant beside the refusal | the refusal prints `lesson-warn` and goes on instead of exit 2 |
+| `plugin: <refusal id>` | `run.py` itself, in a plugin release | a date constant beside the refusal, added with the refusal and a test (none ships in 0.37.0) | the refusal prints `lesson-warn` and goes on instead of exit 2 |
 
 A repo test or CI job is not a kind of its own: during the warn period it runs as a `report.checks` command, and wiring it into CI is the task that the `lesson-armed` line offers. `Warn until` on a `role`, `worker` or `standing-order` row gives a `warn:` line in `lessons`; a `report.checks` row whose command is not in the config gives a `warn:` line in `lessons` and a note in `config.py check`. Briefs are frozen at launch: a flip during an attempt applies from its next launch or revision.
 
@@ -221,7 +221,7 @@ A repo test or CI job is not a kind of its own: during the warn period it runs a
 
 **Extend or withdraw.** The owner may edit the `Warn until` cell directly. The Manager extends or withdraws through the retro (a card) or through a `mechanical` task, `risk=low`, that changes the cell; it does not edit the file itself. Withdrawing is a task like any other: it removes the registration (the config command, the VERIFY row, the Check) and sets the row's `Level` to `withdrawn` with the reason in `Rule`. `lessons` treats a `withdrawn` class like `declined`: proposed again only after 2 new cases.
 
-**Retro input.** The next retro reads the `warn-period` classes from `lessons` (section 4). For a check with likely false positives, step 3 proposes on the card: A adjust the check (a task that narrows it and restarts the warn period), B withdraw it, C keep it and let it arm; the default is A. Hits with no false positive need no card.
+**Retro input.** The next retro reads the `warn-period` classes from `lessons` (section 4). The Manager reads each hit and judges it: was the warning right or wrong? Only when it judges hits wrong, step 3 proposes on the card: A adjust the check (a task that narrows it and restarts the warn period), B withdraw it, C keep it and let it arm; the default is A. Hits judged right need no card.
 
 ## 6. Refactor workflow
 
@@ -293,8 +293,8 @@ result.
 | Key | Type | Default | Effect |
 |---|---|---|---|
 | `[compat] external_users` | `bool` | `false` | Code briefs get a COMPAT line: `false` → "no external users: apply principle-no-compat-layers everywhere"; `true` → "the documented public interface keeps the old form for one release; everything else follows principle-no-compat-layers". |
-| `[maintenance] verify_skill_days` | `nonneg` | `30` | When `.claude/skills/verify/SKILL.md` exists and no task with meta `maintenance=verify-skill` was done within that many days, `record` prints `maintenance-due verify-skill (last <date or never>)` with `next: run.py add ... --notes-file ${CLAUDE_PLUGIN_ROOT}/templates/maintenance-verify-skill.md --meta maintenance=verify-skill`. `0` is off. |
-| `[maintenance] lessons_days` | `nonneg` | `30` | `record` prints `retro-due (last <date or never>)` when `.agentic-team/last-retro` is older. `0` is off. |
+| `[maintenance] verify_skill_days` | `nonneg` | `30` | When `.claude/skills/verify/SKILL.md` exists and no task with meta `maintenance=verify-skill` was done within that many days, `record` prints `maintenance-due verify-skill (last <date>)` (the first drain with a skill writes the clock, so the interval starts then) with `next: run.py add ... --notes-file ${CLAUDE_PLUGIN_ROOT}/templates/maintenance-verify-skill.md --meta maintenance=verify-skill`. `0` is off. |
+| `[maintenance] lessons_days` | `nonneg` | `30` | `record` prints `retro-due (last <date>)` when `.agentic-team/last-retro` is older; the first `record` that finds none writes it. `0` is off. |
 | `[lessons] warn_days` | `nonneg` | `14` | The warn period a retro task writes into `Warn until` (report date + `warn_days`). `0` writes `-`: the check blocks at once. Existing rows keep their date when the key changes. |
 
 **Why `external_users = false`.** The key names a fact (does anyone outside the repository call these interfaces), not a policy, so setup can infer it. `false` is the default because the observed failure is workers adding shims by default, and a missing answer must not produce them; the owner's projects are pre-launch. Setup step 3 sets `true` when the repository shows a published package (a publish workflow, a non-private `package.json`) or public API docs, and asks only when the evidence is mixed.
@@ -331,7 +331,7 @@ The `next:` names the command the normal hint names (`revise` or the fix-round `
   - `check-report`: a failing warn check does not refuse the `PASS`, prints the `lesson-warn:` line, refuses only while that line is missing; a passing warn check needs no line; `--verifier` accepts the label; an armed failing check refuses as today.
   - `record`: one `lesson-warn` line per new follow-up, none twice; one `lesson-armed` line on the first drain on or after the date, never again; triage does not ask for the label.
   - Extend: a later `Warn until` in the working tree (uncommitted) turns an armed check back to warn-only on the next brief. Withdraw: a `withdrawn` row stops the reader using it and `lessons` shows `withdrawn`, proposed again only after 2 new cases.
-  - `lessons`: a hit on an attempt later closed `test-verified`/`artifact-verified` counts as a likely false positive and produces the adjust/withdraw proposal; a hit on a failed or abandoned attempt counts as confirmed.
+  - `lessons`: a hit is listed with `passed review`, `failed review` or `open`, and never as a false positive or with an automatic proposal.
   - `[lessons] warn_days = 0` gives `-`; a negative value fails `config.py check`.
 - **`test_config.py`**: the keys' types and defaults; the COMPAT line for `false`/`true` in a code brief, absent from a design-doc brief.
 - **`test_workflows.py`, `test_workflow_pick.py`**: `--check` passes with `refactor` and `pin`; the pick prompt lists six workflows.
@@ -365,3 +365,4 @@ The `next:` names the command the normal hint names (`revise` or the fix-round `
 ## 12. Owner decisions recorded
 
 - 2026-12-03: retro cards keep default A (approve the proposed enforcer), a 3-day deadline and at most 5 cards per retro. Safeguard: every new check-level enforcer from a retro is warn-only for `[lessons] warn_days` (14) days, then blocks by itself (section 5.1).
+- 2026-12-03, after the PR review (changed by the orchestrator, not by the owner): `lessons` no longer labels a warn hit a likely false positive, because nothing blocks during the warn period and almost every hit passes review; the Manager judges each hit. A check that has a warn period recurs from the day it armed; `Since` is inclusive and every date is 00:00 in `sessions.timezone`; the armed or warn split is frozen with the brief; a check whose row is malformed stays warn-only; `found:` groups by directory and free-prose deviations are no cases; the first `record` starts the retro and maintenance clocks; no `plugin_refusal` ships without a caller.

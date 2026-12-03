@@ -1313,7 +1313,7 @@ def failure_rows(rows):
 
 
 def premise_state(rows, meta):
-    """(newest failing row id, what repeated) while a premise-hint is open, else None. Open: the newest verify-failed row shares a
+    """(newest failing row id, what repeated, the kind of the newest failing row: "verify" or "task") while a premise-hint is open, else None. Open: the newest verify-failed row shares a
     category other than `uncategorised` with an earlier one, or the newest worker ISSUES row follows an earlier one, and the
     newest such row is newer than `premise_for`."""
     fails = failure_rows(rows)
@@ -1331,7 +1331,7 @@ def premise_state(rows, meta):
     if not found:
         return None
     newest, text = max(found)
-    return (newest, text) if newest > int_meta(meta, "premise_for") else None
+    return (newest, text, fails[-1][1]) if newest > int_meta(meta, "premise_for") else None
 
 
 def premise_now(task, rows):
@@ -1371,13 +1371,14 @@ def premise_hint(run, task, attempt, rows):
     state = premise_state(rows, task.get("meta") or {})
     if state is None:
         return
-    step = "retry" if state[1].startswith("ISSUES") else "closed" if (task.get("meta") or {}).get("verdict") == "verify-failed" else "open"
+    step = ("retry" if state[2] == "task" else "closed" if (task.get("meta") or {}).get("verdict") == "verify-failed" else "open")  # as the normal hint of the newest failure
     run.emit("premise-hint", task["id"], attempt, None, state[1], premise_next(run, task, attempt, rows, step))
 
 
 def premise_gate(run, task, rows, args):
     """The meta that `launch` or `revise` writes for the premise ({} when none was given). Refused (exit 2) while a premise-hint
-    is open and neither --premise nor --no-premise was given."""
+    is open and neither --premise nor --no-premise was given; a `--dry-run` is not refused (it writes nothing): it prints a `warn`
+    line that a real run would be."""
     given, declined = getattr(args, "premise", None), getattr(args, "no_premise", None)
     if given is not None and declined is not None:
         raise Refused("--premise and --no-premise exclude each other: give the premise, or why there is none")
@@ -1391,10 +1392,14 @@ def premise_gate(run, task, rows, args):
         return {"premise": f"{NO_PREMISE} {' '.join(declined.split())}", "premise_for": newest}
     state = premise_state(rows, task.get("meta") or {})
     if state:
-        tid = task["id"]
-        raise Refused(f"#{tid} has an open premise-hint ({state[1]}): write the one sentence that both failed fixes took for granted "
-                      f'and pass it as --premise "<sentence>" (principle attack-the-premise), or say why there is none with '
-                      f'--no-premise "<why>"')
+        tid, command = task["id"], getattr(args, "command", "launch")
+        text = (f"#{tid} has an open premise-hint ({state[1]}): write the one sentence that both failed fixes took for granted and "
+                f'run `run.py {command} {tid} --premise "<sentence>"` (principle attack-the-premise), or say why there is none with '
+                f'`run.py {command} {tid} --no-premise "<why>"`')
+        if getattr(args, "dry_run", False):
+            run.emit("warn", tid, None, None, f"dry run: a real {command} is refused. {text}")
+            return {}
+        raise Refused(text)
     return {}
 
 
@@ -2040,7 +2045,8 @@ def cmd_lessons(run, args):
     only, deterministic, no model; `--mark` writes `.agentic-team/last-retro`."""
     since = parse_since(args.since, run.run_dir) if args.since else None
     result = lsn.compute(collect_lessons(run), lsn.load_table(run.root), lesson_today(run), since,
-                         {"checks": run.config["report"]["checks"], "checks_by_kind": run.config["report"]["checks_by_kind"]})
+                         {"checks": run.config["report"]["checks"], "checks_by_kind": run.config["report"]["checks_by_kind"]},
+                         ZoneInfo(run.config["sessions"]["timezone"]))
     if run.json:
         run.payload = result
     else:
@@ -2499,7 +2505,9 @@ def write_ctx(run, task, attempt, session, cap):
     """Write the attempt's context file for mailbox.py, and drop a socket address that an earlier session of the same
     attempt number left."""
     tid = task["id"]
+    armed, warn = ([], []) if in_round(task) else split_checks(run, verify_kind(run, task, strict=False))  # frozen with the brief
     ctx = {"python": sys.executable, "tg": run.tg_path, "db": run.db, "project": run.project, "task": tid,
+           "report_checks": {"armed": armed, "warn": [list(w) for w in warn]},
            "attempt": attempt, "by": session, "asks_cap": cap, "lock": lock_file(run, tid),
            "scope": str((task.get("meta") or {}).get("scope", "")).strip(),
            "inbox_dir": os.path.join(run.run_dir, INBOX_DIR)}
@@ -2805,7 +2813,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                            mailbox_command(run, tid, attempt, "report", "--status", "<STATUS>", "--body-file", quote(report))),
         "NOTIFY": notify_step(notify_target(run), tid, kind, attempt),
         "WORKFLOW": workflow_context(run, task) if kind != "verify" else "",
-        "COMPAT": compat_line(run) if kind != "verify" and verify_kind(run, task, strict=False) == "code" else "",
+        "COMPAT": compat_line(run) if verify_kind(run, task, strict=False) == "code" else "",
         "PREMISE": premise_line(task, worker_rows) if kind != "verify" and not in_round(task) else "",
         "MAILBOX": ("None. You file no question and take no message: judge the output and report." if kind == "verify"
                     else mailbox_section(run, tid, attempt, session, cap, notify_target(run), revision_cap(run, task) > 0)),
@@ -5380,6 +5388,17 @@ def escalation_hint(run, task, attempt, row):
                  f"run.py stage {parent} escalate spec --before {meta['stage']} --from-row {ref} --why \"<one line>\" (the Manager runs it)")
 
 
+def frozen_checks(run, task, attempt):
+    """([armed commands], [(warn-only command, class)]) of the attempt as its brief froze them (the `report_checks` of its context
+    file), so a check that armed since the launch applies from the next launch only. Today's split when the file has none."""
+    try:
+        with open(attempt_file(run, task["id"], attempt, "ctx.json"), encoding="utf-8") as fh:
+            frozen = json.load(fh)["report_checks"]
+        return list(frozen["armed"]), [tuple(w) for w in frozen["warn"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return split_checks(run, verify_kind(run, task, strict=False))
+
+
 def recheck_pass(run, task, attempt, result):
     """record: a worker PASS is checked against the project's [report] checks, so that a worker that left out the
     check-report flags (or never ran it) does not get through. The checks run in the task worktree at the Head of the
@@ -5388,7 +5407,7 @@ def recheck_pass(run, task, attempt, result):
     a check that cannot run here returns None. Each PASS row is checked once: its id is kept in the attempt's
     `checked` file of the inbox folder."""
     tid = task["id"]
-    armed, warn = ([], []) if in_round(task) else split_checks(run, verify_kind(run, task, strict=False))
+    armed, warn = ([], []) if in_round(task) else frozen_checks(run, task, attempt)
     checks = armed + [c for c, _ in warn]
     marker = attempt_file(run, tid, attempt, "checked")
     try:
@@ -6106,7 +6125,8 @@ def cmd_record(run, args):
 
 LESSON_SEEN = "lessons-warn-seen"  # in the run directory: `<row id>:<line number>` of each lesson-warn follow-up that a record printed
 LESSON_ARMED = "lessons-armed"  # in the run directory: `<class>@<Warn until>` of each check whose `lesson-armed` line was printed
-LAST_RETRO = "last-retro"  # in the run directory: when `run.py lessons --mark` last ran (ISO time, UTC)
+LAST_RETRO = "last-retro"  # in the run directory: when `run.py lessons --mark` last ran (ISO time, UTC); the first `record` writes it
+LAST_MAINTENANCE = "last-maintenance-verify-skill"  # the same for the verify-skill maintenance: the first `record` with a skill writes it
 
 
 def read_lines(path):
@@ -6149,16 +6169,22 @@ def lesson_events(run, snap):
     """record: one `lesson-warn` line for each new `lesson-warn:` follow-up (kept in LESSON_SEEN), and one `lesson-armed` line when
     a check of lessons.md leaves its warn period (kept in LESSON_ARMED). Nothing here blocks."""
     table = lsn.load_table(run.root)
-    if not table.rows and not any("lesson-warn" in (r.get("body") or "") for rows in snap.results.values() for r in rows):
-        return
     seen_path, armed_path = os.path.join(run.run_dir, LESSON_SEEN), os.path.join(run.run_dir, LESSON_ARMED)
     seen, counted, fresh = read_lines(seen_path), {}, []
+    for text in table.warnings:  # a malformed row is printed once, so that its warn-only check is not a silent surprise
+        if f"warn:{text}" not in seen:
+            fresh.append(f"warn:{text}")
+            run.emit("warn", None, None, None, text, "fix .claude/agentic-team/lessons.md")
+    if not table.rows and not any("lesson-warn" in (r.get("body") or "") for rows in snap.results.values() for r in rows):
+        append_lines(seen_path, fresh)
+        return
+    tz = ZoneInfo(run.config["sessions"]["timezone"])
     found = lesson_hits(snap, table)
     for r, number, key, _ in found:
         row = table.row_of(key)
         since = row["since"] if row else None
-        moment = lsn.date_of(r.get("at"))
-        if since is None or (moment is not None and moment >= since):
+        stamp = lsn.parse_time(r.get("at"))
+        if since is None or (stamp is not None and stamp >= lsn.day_start(since, tz)):
             counted[key] = counted.get(key, 0) + 1
         mark = f"{r['id']}:{number}"
         if mark not in seen:
@@ -6181,7 +6207,8 @@ def lesson_events(run, snap):
         wired = row["kind"] in ("report.checks", "report.checks_by_kind")
         run.emit("lesson-armed", None, None, None,
                  f"{row['class']}: {row['enforcer'].strip('`')} blocks from {row['warn_until'].isoformat()} "
-                 f"({len(mine)} warn hits, {outcomes.count('likely false positive')} likely false positives)",
+                 f"({len(mine)} warn hits: {outcomes.count('passed review')} passed review, {outcomes.count('failed review')} failed review, "
+                 f"{outcomes.count('open')} open)",
                  f'run.py add "lesson: wire {row["class"]} into CI" --meta lesson_class={row["class"]} --independent "retro lesson" '
                  "(when the check is a test or lint that belongs in CI)" if wired else None)
         marks.append(mark)
@@ -6189,27 +6216,37 @@ def lesson_events(run, snap):
 
 
 def due_events(run, snap):
-    """record: `retro-due` when the last `lessons --mark` is older than `[maintenance] lessons_days` (or there is none and the
-    project has finished tasks), and `maintenance-due verify-skill` when the project has a verify skill and no task with meta
-    `maintenance=verify-skill` is open or was done within `[maintenance] verify_skill_days`. `0` turns each off."""
+    """record: `retro-due` when the last `lessons --mark` is older than `[maintenance] lessons_days`, and `maintenance-due
+    verify-skill` when the project has a verify skill and no task with meta `maintenance=verify-skill` is open or was done within
+    `[maintenance] verify_skill_days`. `0` turns each off. The first drain that finds no clock writes it (the interval starts then),
+    so an upgraded project is not told "never" at every drain."""
     now = datetime.datetime.now(datetime.timezone.utc)
     maintenance = run.config["maintenance"]
     if maintenance["lessons_days"]:
-        stamps = read_lines(os.path.join(run.run_dir, LAST_RETRO))
-        last = lsn.parse_time(next(iter(stamps), ""))
-        if (last is None and snap.done) or (last is not None and now - last >= datetime.timedelta(days=maintenance["lessons_days"])):
-            run.emit("retro-due", None, None, None, f"(last {last.date().isoformat() if last else 'never'})",
+        path = os.path.join(run.run_dir, LAST_RETRO)
+        last = lsn.parse_time(next(iter(read_lines(path)), ""))
+        if last is None:
+            os.makedirs(run.run_dir, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(run.now() + "\n")
+        elif now - last >= datetime.timedelta(days=maintenance["lessons_days"]):
+            run.emit("retro-due", None, None, None, f"(last {last.date().isoformat()})",
                      f"run the retro playbook ({os.path.join(PLUGIN_ROOT, 'playbooks', 'retro.md')})")
     if maintenance["verify_skill_days"] and os.path.isfile(os.path.join(run.root, VERIFY_SKILL)):
         mine = [t for t in snap.by_id.values() if (t.get("meta") or {}).get("maintenance") == "verify-skill"
                 and not (t.get("meta") or {}).get("abandoned")]
         if any(t["status"] != "done" for t in mine):
             return
-        times = [m for t in mine if (m := lsn.parse_time(t.get("done_at")))]
+        path = os.path.join(run.run_dir, LAST_MAINTENANCE)
+        times = [m for t in mine if (m := lsn.parse_time(t.get("done_at")))] + [m for m in [lsn.parse_time(next(iter(read_lines(path)), ""))] if m]
         last = max(times, default=None)
-        if last is None or now - last >= datetime.timedelta(days=maintenance["verify_skill_days"]):
+        if last is None:
+            os.makedirs(run.run_dir, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(run.now() + "\n")
+        elif now - last >= datetime.timedelta(days=maintenance["verify_skill_days"]):
             note = os.path.join(PLUGIN_ROOT, "templates", "maintenance-verify-skill.md")
-            run.emit("maintenance-due", None, None, None, f"verify-skill (last {last.date().isoformat() if last else 'never'})",
+            run.emit("maintenance-due", None, None, None, f"verify-skill (last {last.date().isoformat()})",
                      f'run.py add "Maintain the project verify skill" --independent "monthly maintenance" --notes-file {quote(note)} '
                      '--meta maintenance=verify-skill role=software-engineer risk=low estimate=2 scope=".claude/skills/verify/" '
                      'verify="the report says clean, changed or blocked, and git diff --stat touches only .claude/skills/verify/"')
@@ -9833,7 +9870,7 @@ def create_stage(run, args, wf, stage, plan, instance, created, decisions, entri
     stage_verify = (fill_template(stage.verify_cmd, path=path, **values) if stage.verify_cmd else
                     f"The document {path} meets every ACCEPTANCE line." if design and path else verify)
     level, on_timeout = stage_approval(run, stage, rules, write_paths(scope), None)
-    own = bool(stage.acceptance)  # a code stage type that has its own lines (`pin`) is judged by them, not by the instance's
+    own = stage.own_acceptance and bool(stage.acceptance)  # a code stage type flagged `own_acceptance` (`pin`) is judged by its lines, not the instance's
     lines = list(stage.acceptance) if design or own else []
     if design:
         if not any("instance acceptance" in l.lower() for l in lines):
@@ -11308,29 +11345,21 @@ def lesson_today(run):
     return datetime.datetime.now(ZoneInfo(run.config["sessions"]["timezone"])).date()
 
 
-LESSON_WARN_UNTIL: dict[str, datetime.date] = {}  # refusal id -> the day a refusal that a retro added starts to refuse; before it, it only warns
-
-
-def plugin_refusal(run, refusal_id, message, task=None, code=2):
-    """A refusal that a retro added to run.py (the lessons.md Enforcer `plugin: <refusal id>`). Before the date that
-    LESSON_WARN_UNTIL holds for `refusal_id` it prints a `lesson-warn` line and returns, so the command goes on; from that date
-    (or with no date) it raises Refused."""
-    until = LESSON_WARN_UNTIL.get(refusal_id)
-    if until is not None and lesson_today(run) < until:
-        run.emit("lesson-warn", task, None, None, f"{refusal_id}: {message}")
-        return
-    raise Refused(message, code)
-
-
 def split_checks(run, kind):
     """([armed commands], [(warn-only command, class key)]) of the [report] checks of verify kind `kind`. A command is warn-only
     while lessons.md has a check-level row for it (report.checks or report.checks_by_kind.<kind>, the command text identical) whose
-    `Warn until` is after today; a `withdrawn` row, no row, and a date that has come all leave it armed."""
+    `Warn until` is after today; a `withdrawn` row, no row, and a date that has come all leave it armed. A command that only a
+    malformed row names (a bad cell count, an unknown Level) is warn-only too, until the row is fixed; `record` prints the warning."""
     commands = report_checks(run.config, kind)
     today, warn = lesson_today(run), {}
-    for row in lsn.warn_rows(lsn.load_table(run.root), today, "report.checks", "report.checks_by_kind"):
+    table = lsn.load_table(run.root)
+    for row in lsn.warn_rows(table, today, "report.checks", "report.checks_by_kind"):
         if row["target"] in commands and row["arg"] in (None, kind):
             warn.setdefault(row["target"], row["class"])
+    for command in commands:  # a row that cannot be read leaves its check warn-only (the owner chose warn first), not blocking
+        if command not in warn and not any(r["target"] == command for r in table.rows if r["level"] != "withdrawn") \
+                and (broken := table.broken_for(command)):
+            warn[command] = broken["class"]
     return [c for c in commands if c not in warn], [(c, warn[c]) for c in commands if c in warn]
 
 

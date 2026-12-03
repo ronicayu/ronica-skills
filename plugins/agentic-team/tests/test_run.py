@@ -15859,13 +15859,31 @@ class PremiseTest(Base):
         self.add_result(task, "ISSUES", "Status: ISSUES\nAsked: none: filed by run.py record, not by the worker\n", attempt=1, by="manager")
         self.assertEqual(self.hints(), [])
 
+    def test_a_dry_run_is_not_refused_and_says_what_a_real_launch_would_do(self):
+        task, newest = self.two_issues()
+        out = self.run_cmd("launch", str(task), "--dry-run")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("# Task 1", out.stdout)
+        self.assertIn('dry run: a real launch is refused. #1 has an open premise-hint (ISSUES reported twice', out.stdout)
+        self.assertNotIn("premise", self.meta(task))
+        self.assertEqual(len(self.calls("--bg")), 2)
+
+    def test_the_hint_names_the_command_of_the_newest_failing_row(self):
+        task = self.passed_task()
+        self.failed_verify(task, "test")
+        self.failed_verify(task, "test")
+        self.issues(task, 1)  # the newest failure is a worker report: the normal next line is a fix round
+        (hint,) = self.hints()
+        self.assertTrue(hint["detail"].startswith("blocking[test] failed twice"))
+        self.assertEqual(hint["next"], f'fix round: run.py launch {task} --premise "<one sentence>"')
+
     def test_launch_refuses_while_the_hint_is_open_and_takes_either_flag(self):
         task, newest = self.two_issues()
         out = self.run_cmd("launch", str(task))
         self.assertEqual(out.returncode, 2, out.stderr)
         self.assertIn("open premise-hint (ISSUES reported twice", out.stderr)
-        self.assertIn('--premise "<sentence>"', out.stderr)
-        self.assertIn('--no-premise "<why>"', out.stderr)
+        self.assertIn(f'`run.py launch {task} --premise "<sentence>"`', out.stderr)
+        self.assertIn(f'`run.py launch {task} --no-premise "<why>"`', out.stderr)
         self.assertEqual(len(self.calls("--bg")), 2)  # nothing started
         for flags in (("--premise", ""), ("--premise", "a", "--no-premise", "b")):
             self.assertEqual(self.run_cmd("launch", str(task), *flags).returncode, 2)
@@ -15937,6 +15955,10 @@ class PremiseTest(Base):
         with self.assertRaises(mbx.Fail) as caught:
             mbx.finding_ack_body(message, ["F1: fix a", "F2: fix b"])
         self.assertIn("missing P0", str(caught.exception))
+        self.assertIn('--action "P0: <how you will test the premise>"', str(caught.exception))
+        self.assertNotIn('P0: <what you will change>', str(caught.exception))
+        self.assertEqual(mbx.ack_action("Re: #9\nAction: one line per finding: P0, F1\nP0: tested on the base\nF1: fix a\n"),
+                         "one line per finding: P0, F1; P0: tested on the base; F1: fix a")
         self.assertEqual(mbx.missing_findings(message, {"body": "Re: #9\nF1: a\nF2: b\n"}), ["P0"])
 
     def test_the_compaction_hook_pins_the_premise_line_too(self):
@@ -16017,6 +16039,52 @@ class LessonsTest(Base):
         self.assertIn(f' --warn-check="{self.LINT}"', self.report_section())
         self.table(self.check_row(until=self.day(-1)))
         self.assertIn(f' --check="{self.LINT}"', self.report_section())
+
+    def test_a_row_that_cannot_be_read_leaves_its_check_warn_only_and_record_says_why_once(self):
+        self.write_config('[report]\nchecks = ["grep a | wc -l", "make test", "make other"]\n')
+        self.table(self.check_row("finding:pipe", enforcer="report.checks: grep a | wc -l", until=self.day(5)),  # an unescaped pipe: 8 cells
+                   "finding:level | a rule | magic | report.checks: make test | p | 2026-12-01 | 2026-12-30")
+        section = self.report_section()
+        self.assertIn(' --warn-check="grep a | wc -l" --warn-class="finding:pipe"', section)
+        self.assertIn(' --warn-check="make test" --warn-class="finding:level"', section)
+        self.assertIn(' --check="make other"', section)  # no row names it: armed as before
+        events = self.named(self.events("record"), "warn")
+        details = " ".join(e["detail"] for e in events)
+        self.assertIn("expected 7 cells, found 8; write a `|` inside a cell as `\\|`", details)
+        self.assertIn("Level 'magic' is not one of", details)
+        self.assertIn("stays warn-only until the row is fixed", details)
+        self.assertEqual(self.named(self.events("record"), "warn"), [])  # each is printed once
+        self.table(self.check_row("finding:pipe", enforcer="report.checks: grep a \\| wc -l", until=self.day(5)))  # fixed with the escape
+        section = self.report_section()
+        self.assertIn(' --warn-check="grep a | wc -l" --warn-class="finding:pipe"', section)
+        self.assertEqual(self.named(self.events("record"), "warn"), [])
+        self.table(self.check_row("finding:pipe", enforcer="report.checks: grep a \\| wc -l", until=self.day(0)))
+        self.assertIn(' --check="grep a | wc -l"', self.report_section())
+
+    def test_a_check_that_arms_between_launch_and_record_is_judged_as_its_brief_froze_it(self):
+        self.write_config('[report]\nchecks = ["grep -q nope out.txt"]\n')
+        self.table(self.check_row("finding:a", enforcer="report.checks: grep -q nope out.txt", until=self.day(1)))
+        task = self.add_task()
+        self.ok("launch", str(task))
+        self.assertIn('--warn-check="grep -q nope out.txt"', self.calls("--bg")[-1][-1])
+        self.table(self.check_row("finding:a", enforcer="report.checks: grep -q nope out.txt", until=self.day(0)))  # it arms the day after
+        self.pass_report(task)
+        events = self.events("record")
+        self.assertEqual(self.named(events, "checks-failed"), [])  # the attempt launched with a warn-only check
+        self.assertEqual(len(self.named(events, "lesson-warn")), 1)
+        self.assertEqual([r["status"] for r in self.results(task)], ["PASS"])
+
+    def test_a_check_that_was_armed_at_launch_stays_armed_when_it_is_extended_mid_attempt(self):
+        self.write_config('[report]\nchecks = ["grep -q nope out.txt"]\n')
+        self.table(self.check_row("finding:a", enforcer="report.checks: grep -q nope out.txt", until=self.day(0)))
+        task = self.add_task()
+        self.ok("launch", str(task))
+        self.assertIn('--check="grep -q nope out.txt"', self.calls("--bg")[-1][-1])
+        self.table(self.check_row("finding:a", enforcer="report.checks: grep -q nope out.txt", until=self.day(5)))
+        self.pass_report(task)
+        events = self.events("record")
+        self.assertEqual(len(self.named(events, "checks-failed")), 1)
+        self.assertEqual([r["status"] for r in self.results(task)], ["PASS", "ISSUES"])
 
     def test_a_check_row_for_another_command_or_another_verify_kind_changes_nothing(self):
         self.write_config(f'[report]\nchecks = ["{self.LINT}"]\n[report.checks_by_kind]\ndesign-doc = ["python doc.py"]\n')
@@ -16154,7 +16222,7 @@ class LessonsTest(Base):
         armed = self.named(events, "lesson-armed")
         self.assertEqual(sorted(e["detail"][:9] for e in armed), ["finding:b", "finding:d"])
         b = next(e for e in armed if e["detail"].startswith("finding:b"))
-        self.assertEqual(b["detail"], f"finding:b: report.checks: python b.py blocks from {self.day(0)} (1 warn hits, 1 likely false positives)")
+        self.assertEqual(b["detail"], f"finding:b: report.checks: python b.py blocks from {self.day(0)} (1 warn hits: 1 passed review, 0 failed review, 0 open)")
         self.assertIn('run.py add "lesson: wire finding:b into CI"', b["next"])
         d = next(e for e in armed if e["detail"].startswith("finding:d"))
         self.assertIsNone(d["next"])  # a Check of the verify skill is not wired into CI
@@ -16198,23 +16266,6 @@ class LessonsTest(Base):
         events = self.events("record")
         self.assertEqual([e["detail"] for e in self.named(events, "lesson-warn")], [f"finding:a: hit 1 since {self.day(-30)}"])
 
-    # --- the plugin refusal
-
-    def test_a_plugin_refusal_warns_before_its_date_and_refuses_from_it(self):
-        import run as runner
-        fake = types.SimpleNamespace(events=[], config={"sessions": {"timezone": "UTC"}})
-        fake.emit = lambda *a, **k: fake.events.append((a, k))
-        with unittest.mock.patch.dict(runner.LESSON_WARN_UNTIL, {"gate": self.today() + datetime.timedelta(days=1)}):
-            runner.plugin_refusal(fake, "gate", "x is not allowed", task=7)
-            self.assertEqual(fake.events[0][0][:2], ("lesson-warn", 7))
-            self.assertEqual(fake.events[0][0][4], "gate: x is not allowed")
-        with unittest.mock.patch.dict(runner.LESSON_WARN_UNTIL, {"gate": self.today()}):
-            with self.assertRaises(runner.Refused) as caught:
-                runner.plugin_refusal(fake, "gate", "x is not allowed")
-            self.assertEqual((str(caught.exception), caught.exception.code), ("x is not allowed", 2))
-        with self.assertRaises(runner.Refused):
-            runner.plugin_refusal(fake, "unknown-id", "no date: refuses")
-
     # --- retro-due and maintenance-due
 
     def mark(self, days_ago, hours=0):
@@ -16242,11 +16293,15 @@ class LessonsTest(Base):
         self.write_config("[maintenance]\nlessons_days = 0\n")
         self.assertEqual(self.named(self.events("record"), "retro-due"), [])
 
-    def test_retro_due_says_never_for_a_project_with_finished_tasks_and_is_silent_for_an_empty_one(self):
-        self.assertEqual(self.named(self.events("record"), "retro-due"), [])
+    def test_the_first_drain_starts_the_retro_clock_instead_of_saying_never(self):
         self.done_task()
-        (due,) = self.named(self.events("record"), "retro-due")
-        self.assertEqual(due["detail"], "(last never)")
+        path = os.path.join(self.root, ".agentic-team", "last-retro")
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(self.named(self.events("record"), "retro-due"), [])
+        self.assertTrue(os.path.exists(path))  # the interval starts at the first drain
+        self.assertEqual(self.named(self.events("record"), "retro-due"), [])
+        self.mark(31)
+        self.assertEqual(len(self.named(self.events("record"), "retro-due")), 1)
         self.ok("lessons", "--mark")
         self.assertEqual(self.named(self.events("record"), "retro-due"), [])
 
@@ -16259,8 +16314,14 @@ class LessonsTest(Base):
     def test_maintenance_due_needs_the_skill_and_no_open_or_recent_maintenance_task(self):
         self.assertEqual(self.named(self.events("record"), "maintenance-due"), [])  # no verify skill
         self.skill()
+        clock = os.path.join(self.root, ".agentic-team", "last-maintenance-verify-skill")
+        self.assertEqual(self.named(self.events("record"), "maintenance-due"), [])  # the first drain starts the clock
+        self.assertTrue(os.path.exists(clock))
+        stamp = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(clock, "w") as fh:
+            fh.write(stamp + "\n")
         (due,) = self.named(self.events("record"), "maintenance-due")
-        self.assertEqual(due["detail"], "verify-skill (last never)")
+        self.assertEqual(due["detail"], f"verify-skill (last {self.day(-31)})")
         self.assertIn("--notes-file", due["next"])
         self.assertIn("templates/maintenance-verify-skill.md", due["next"])
         self.assertIn("--meta maintenance=verify-skill role=software-engineer risk=low", due["next"])
@@ -16284,6 +16345,9 @@ class LessonsTest(Base):
 
     def test_the_maintenance_hint_creates_a_launchable_task(self):
         self.skill()
+        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
+        with open(os.path.join(self.root, ".agentic-team", "last-maintenance-verify-skill"), "w") as fh:
+            fh.write("2020-01-01T00:00:00Z\n")
         (due,) = self.named(self.events("record"), "maintenance-due")
         argv = shlex.split(due["next"])
         self.assertEqual(argv[:2], ["run.py", "add"])
@@ -16324,7 +16388,8 @@ class LessonsTest(Base):
                       "principle-no-compat-layers (`", text)
         self.assertNotIn("no external users", text)
         self.assertNotIn("COMPAT", self.brief(self.add_task(verify_kind="design-doc")))
-        self.assertNotIn("COMPAT", self.verify_text(self.running_task()))
+        self.assertIn("- COMPAT: the documented public interface keeps the old form", self.verify_text(self.running_task()))
+        self.assertNotIn("COMPAT", self.verify_text(self.running_task(verify_kind="design-doc")))
 
 
 class NotifyTest(Base):

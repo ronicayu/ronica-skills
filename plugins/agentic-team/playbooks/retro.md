@@ -15,9 +15,10 @@ it when `record` prints `retro-due`, or when the operator asks. The model of the
    command, a Check in the verify skill), else a project role line (`extends:`), else a standing order. A `recurred` class goes one
    level above its row. Write one line on why each higher level fails. A fix that belongs in the plugin (a `run.py` refusal, a
    worker rule) becomes a task that drafts an agentic-team issue, plus the best project-level enforcer meanwhile: you never edit the
-   plugin from a project. For a class in `warn-period` with likely false positives, the proposal is on the card: A adjust the
-   check (a task that narrows it and restarts its warn period), B withdraw it, C keep it and let it arm; the default is A. Hits
-   with no false positive need no card.
+   plugin from a project. For a class in `warn-period`, read each listed hit
+   (`tg result ls <task>`) and judge it: was the warning right or wrong? `passed review` does not decide it, since nothing blocked.
+   Only when you judge hits wrong, propose on the card: A adjust the check (a task that narrows it and restarts its warn period),
+   B withdraw it, C keep it and let it arm; the default is A. Hits you judge right need no card.
 4. **Cards, one batch.** For each class run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" add "<the question, in Chinese>" --type decision
    --meta decider=operator --meta lesson_class=<key> --option A="<level>: <enforcer>" --option B="standing order only"
    --option C="decline" --recommend A --default A --long-term "A, because a check fails every time; a standing order works only when
@@ -29,5 +30,6 @@ it when `record` prints `retro-due`, or when the operator asks. The model of the
    <row> (a fixture, an old commit or recorded text) and passes at the head", under `Evidence:`; a row in
    `.claude/agentic-team/lessons.md`, with `Warn until` = the report date + `[lessons] warn_days` for a check-level enforcer (`-`
    when `warn_days` is 0). For answer B the task writes only the row, and you add the standing order when it merges. For answer C
-   nothing is built: the class stays `declined` until it has 2 new cases.
+   nothing is built: the class stays `declined` until it has 2 new cases. A withdrawal task removes the registration, sets `Level` to
+   `withdrawn` and `Since` to the withdrawal date, so that the class comes back only after 2 new cases from that date.
 6. **Report** the classes, the levels and the card outcomes in the next report.

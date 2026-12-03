@@ -58,6 +58,7 @@ verify = "code"
 approval = "manager"
 estimate = 1
 scope = "instance"
+own_acceptance = true   # a code stage whose lines below replace the instance's acceptance lines
 acceptance = [
   "Adds a characterization test, snapshot or equivalence harness for today's behaviour of the code that moves; type check and lint are not a pin.",
   "Changes no production code: the pin passes at the base commit and at the head.",

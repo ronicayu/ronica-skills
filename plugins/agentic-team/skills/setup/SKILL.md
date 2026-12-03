@@ -119,8 +119,12 @@ Python 3.11 or later, or to set `AGENTIC_TEAM_PYTHON` to its path.
    Evidence, Cleanup. Confirm that the evidence survives Cleanup. Fix what
    fails, and run Cleanup after each failed try. Report the result: a skill
    that never ran is a draft. When this skill runs inside a Manager session,
-   the Manager neither writes nor runs it: it adds the maintenance task that
-   `record` offers (`maintenance-due`), with the note "first run: create".
+   the Manager neither writes nor runs it: it adds the task with
+   `run.py add "Maintain the project verify skill" --independent "first run" --notes-file
+   ${CLAUDE_PLUGIN_ROOT}/templates/maintenance-verify-skill.md --meta maintenance=verify-skill
+   role=software-engineer risk=low estimate=2 scope=".claude/skills/verify/" verify="the report says clean,
+   changed or blocked, and git diff --stat touches only .claude/skills/verify/"`; the notes tell the worker to
+   create a missing skill or map.
 10. **Check the result.** Run `"${CLAUDE_PLUGIN_ROOT}/scripts/config" check`. Setup is done only when it
    prints `ok`; otherwise fix each problem it lists and run it again. Make
    sure neither file holds a credential or secret. Show the user the final
