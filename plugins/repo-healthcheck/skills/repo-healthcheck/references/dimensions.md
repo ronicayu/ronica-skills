@@ -10,7 +10,7 @@ Each rule has an id (`tests.2`, `ci.3a`). `score.json` names the rule that set e
 - **The subproject's languages**: rows count only when their `language` is one of the subproject's languages, or `shared`.
 - **Partial**: the guardrail covers some of what it should (some test suites, some languages, some ecosystems). A partial guardrail gets the lower level and a `partial: {covered, total, missing}` field; the report says "CI runs 2 of 4 test suites".
 - **Unknown**: the fact that decides the level is not visible (a GitHub setting without admin access, a tier 1 count that did not run). Status `unknown`, level null, `needs`: what would decide it. Unknown is never scored as 0.
-- **Profile** (from detect, hotspots, ghfacts): `solo` (one active author in 12 months), `team`; `public`, `private`, `unknown`; `application` or `library` (a library publishes a package and has no deploy target; a repo of standard-library scripts is `scripts`).
+- **Profile** (from detect, hotspots, ghfacts): `solo` (one active author in 12 months), `team`; `public`, `private`, `unknown`; `application` or `library` (a library publishes a package and has no deploy target; a repo of standard-library scripts is `scripts`); `documents` when `detect.py` says so (`documents.profile`): the repository holds 5 or more document files, under 300 lines of code, and nothing that makes it a code project. A documents repository has its own rules: see "Guardrails of a documents repository".
 
 ## Guardrails (levels 0–3)
 
@@ -83,6 +83,21 @@ Each rule has an id (`tests.2`, `ci.3a`). `score.json` names the rule that set e
 - `docs.2`: the README gives commands to install, run and test, and every checkable command exists.
 - `docs.3`: `docs.2` and a CONTRIBUTING file or a development section that also gives the lint command.
 
+### agents (agent instructions state the stack and point to the decisions)
+- Facts: `agent_docs`. The agent instructions are `AGENTS.md`, `CLAUDE.md` and `.claude/CLAUDE.md` at the root (these exact names; in a scan of a subfolder also `AGENTS.md` and `CLAUDE.md` of the folders above it), and the repository files these import with `@path`, one level deep; each has `last_commit`. Fenced code blocks, HTML comments and lines of more than 2,000 characters are not read. Scored once for the repository.
+- Stack heading (`stack.heading`): a heading of at most 60 characters (`# Title`, a line over `===` or `---`, or a line that is one bold phrase) that says "Tech stack", "Technology stack", "Technical stack", "技术栈" or "技术选型", or starts with "Stack" or "Technologies" followed by nothing, "and", "&", ",", "/" or ":" ("Stack and tools", not "Stack traces").
+- Languages (`stack.languages_named`, `languages_missing`): the primary languages (20% or more of the source lines) that the prose names or does not name. Prose only: a name in a code block, in inline code (`python -m pytest`) or in a comment does not count. Names: Python, TypeScript, JavaScript or Node.js, Rust, Java, Kotlin, golang, and "Go" with a capital where it is not the verb ("Go to docs/") and not part of "No-Go" or "No/Go".
+- Decisions pointer (`decisions.pointers[]`): a path written as inline code, a Markdown link target, an `@import` or in plain prose that names a place for architecture decisions: a folder or document named `adr`, `adrs`, `decisions`, `architecture-decisions` or `architecture` at any depth (also `ARCHITECTURE.md`, `docs/architecture*`), or `design` at the top level or directly under `docs/` or `doc/` (`design/…`, `docs/design/…`, `DESIGN.md`, `docs/design.md`; not `src/design/tokens.ts`). A file counts only as a document (`.md`, `.mdx`, `.rst`, `.adoc`, `.txt` or no extension): `app/decisions/models.py` and `design/logo.svg` are not pointers. Nothing in a skipped folder (`node_modules`, `.repo-healthcheck`) and no URL is a pointer.
+- `exists`: the target is a file or folder of the repository (a folder on disk counts, also when it is empty or git-ignored); the comparison is exact. A target that does not exist is a wrong pointer only when it is written as inline code, a link target or an `@import`, and its first folder exists in the repository or it is a bare file name such as `ARCHITECTURE.md` (`feature/architecture`, a branch name, is not a pointer when there is no `feature/` folder). A path in plain prose (a word with a `/` in it, without the punctuation around it) counts only when it exists, so it is never a wrong pointer.
+- Known false alarm: an instruction that names a place in order to forbid it ("Do not create `ARCHITECTURE.md`") reads as a wrong pointer. Dismiss the gap `agents:.:dangling-pointer:<target>` with `score.py decide`.
+- `agents.na`: the subprojects hold under 300 lines of code in the supported languages, source and test lines together (a subproject beyond detect's cap counts with its source lines only): status `not_applicable`, summary says why, no gap. A documents repository (it may hold a helper script) needs no tech stack or decisions pointer; with the `documents` profile the summary is "Documents repository.". A code repository under the 3,000 lines of `arch.na` is still scored. Checked first, before unknown.
+- Unknown: a `detect.json` without `agent_docs`.
+- `agents.0`: no `AGENTS.md` or `CLAUDE.md`. Gap `agents:.:agents.0`.
+- `agents.1`: instructions exist, but the tech stack is not stated (stated: a stack heading, or every primary language named in prose, at least one; gap `agents:.:agents.1:stack`), or no pointer to the architecture decisions (gap `agents:.:agents.1:decisions`; its text says to create an ADR folder when the repository has neither one nor an architecture doc), or one or more pointers whose target does not exist (one gap `agents:.:dangling-pointer:<target>` per target; a target over 60 characters is cut and ends in a hash). A wrong pointer ranks above a missing one: list each.
+- `agents.2`: the stack is stated, at least one decisions pointer exists, and every pointer's target exists.
+- `agents.3`: `agents.2`, every primary language is named, and an instruction file changed in the last 12 months (365 days). When no file is that recent: if a file has no commit date (no git, not committed), level 2 with `needs` naming it and no gap; if every file has a date, level 2 and the gap `agents:.:agents.2`.
+- `agents:.:unnamed-languages`: a stack heading exists and a primary language is not named (one gap, listing them; at level 1 or 2).
+
 ### arch (architecture written down and enforced)
 - Facts: `architecture_docs[]` (`ARCHITECTURE.md` at the root or in `docs/`, `docs/architecture*`, and a README section headed "Architecture"), each with `last_commit`. ADRs and C4 models do not count; and rule tools in the `arch` category (ArchUnit, Spring Modulith, Konsist, import-linter, tach, pytestarch, dependency-cruiser, eslint-plugin-boundaries, Nx module boundaries, depguard, go-arch-lint).
 - `arch.na`: profile `scripts`, or a subproject under 3,000 source lines: status `not_applicable`, summary says why.
@@ -90,6 +105,64 @@ Each rule has an id (`tests.2`, `ci.3a`). `score.json` names the rule that set e
 - `arch.1`: an architecture doc exists, or a rule tool is configured but not run by blocking CI.
 - `arch.2`: architecture rules run in blocking CI. A CLI tool (`lint-imports`, `tach check`, `depcruise`, `go-arch-lint`) needs its own blocking row. A tool that runs inside the tests (ArchUnit, Spring Modulith, Konsist, pytestarch) counts when CI runs the suite that holds its tests. A linter plugin (eslint-plugin-boundaries, Nx module boundaries, depguard) counts when its host linter has a blocking row. Rust: a Cargo workspace of two or more member crates counts, because the compiler rejects a dependency the manifest does not declare.
 - `arch.3`: `arch.2`, and an architecture doc changed in the last 12 months.
+
+## Guardrails of a documents repository
+
+A PRD repository or a handbook is not asked for unit tests or a tech stack. It is asked for a Markdown or prose linter and for links that work. These rules apply when the profile is `documents`; the rule ids and the gap ids keep their scheme. The rows of the documents tools carry the language `markdown` in `detect.json` (config rows in every subproject's `categories`, pre-commit rows, CI rows). In a code repository they are recorded as facts only: no rule reads them, a link checker is not security analysis, and nothing in a code repository's levels, gaps or report changes.
+
+### The profile
+`detect.py` decides once and `score.py` reads the decision (`detect.json` `documents`: `{files, code_lines, profile, why_not[]}`). `profile` is true when all of these hold; `why_not` lists the ones that do not:
+- **5 or more document files** (`files`): `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, skipped folders left out. Not counted, because every code repository has them: anything under `.github/`, and `CHANGELOG`, `CHANGES`, `HISTORY`, `LICENSE` (also `LICENCE`, `LICENSE-MIT`), `COPYING`, `NOTICE`, `CONTRIBUTING`, `SECURITY` and `CODE_OF_CONDUCT` files.
+- **Under 300 lines of code** (`code_lines`), in any language: the six supported languages with their tests, and the files of every other source extension (Terraform `.tf` `.tfvars` `.hcl`, shell `.sh` `.bash` `.zsh`, `.ps1`, `.sql`, `.lua`, `.dart`, `.r`, `.m`, `.pl`, `.ex` `.exs`, `.erl`, `.hs`, `.clj`, `.groovy`, `.scala`, `.swift`, `.php`, `.rb`, `.cs`, `.c` `.h` `.cc` `.cpp` `.cxx` `.hpp`, `.vue`, `.svelte`), plus `Dockerfile` and `Makefile` by name. Generated and vendored files are left out. YAML, JSON, TOML and XML are data and are not counted. Counting stops at 300, so `code_lines` of 300 means "300 or more".
+- **No test files** of a supported language.
+- **No manifest of a code project**: one that publishes a package (detect's `publishable`: a `package.json` with a name and no `"private": true`, a `pyproject.toml` with `[project]` and `[build-system]`), one of a compiled language (`Cargo.toml`, `go.mod`, `go.work`, `pom.xml`, `build.gradle`), or one that declares a command (`bin` in `package.json`, `[project.scripts]` in `pyproject.toml`). A private `package.json` of a docs site and a `requirements.txt` for MkDocs are not such manifests.
+- **No tool for code**: no config, hook or CI row of a tool of a supported language (ruff, ESLint, `tsc`, pytest, `go vet`). Prettier does not count: it formats Markdown. Shared tools (semgrep, gitleaks, pre-commit) do not count.
+
+A repository that fails one of these keeps the rules of a code repository, exactly as before this profile existed.
+
+On the first run after the profile became `documents` or stopped being it, `changes` compares nothing: every row is `new`, no gap is listed as closed or still open, and `changes.profile_changed` holds `{before, after}`. The rows and gap ids of the two profiles mean different things.
+
+### lint (Markdown and prose)
+- One row for the repository (subproject `.`). Tools: markdownlint (markdownlint-cli, markdownlint-cli2), remark-lint, Vale, textlint, doc8 and rstcheck for reStructuredText; the spelling tools cspell, typos and codespell; and the formatters mdformat and Prettier, where a CI run counts as blocking only as a check (`mdformat --check`, `prettier --check`), not when it rewrites.
+- What does not count: a remark config that names no lint plugin (one with only `remark-validate-links` is a link check); `vale sync` and the `vale-sync` hook (they download style packages); a run that rewrites files (`typos -w`, `codespell -w`, `mdformat` without `--check`, `prettier --write`) is recorded with `writes` and is not blocking.
+- `lint.0`: none of them has a config, a package script, a hook or a CI row. Gap `lint:.:lint.0:markdown`.
+- `lint.1`: configured or run, but no blocking CI row (`remark` without `--frail` or `-f` never fails: not blocking). Gap `lint:.:lint.1:markdown`.
+- `lint.2`: a blocking CI row runs one of them. Gap `lint:.:lint.2:markdown` until the tier 1 count is zero.
+- `lint.3`: `lint.2` and the tier 1 count `lint:.` is zero errors. Without the count: level 2, `needs: tier 1 lint count`. The formatter and suppression conditions of a code repository do not apply.
+
+### static (links inside the repository)
+- Scope: references to files inside the repository. External URLs are out of scope and not scored.
+- Facts: `doc_links` `{files_scanned, files_skipped, links_checked, lines_skipped, broken_count, broken[], truncated}`, which `detect.py` makes at tier 0 without the network. It reads the `.md`, `.mdx` and `.markdown` files, the housekeeping files included (reStructuredText and AsciiDoc links are not scanned).
+- A link is an inline link or image target (`[text](target)`) or a reference definition (`[id]: target`, alone on its line or followed by a quoted title; `[note]: see below` is none), outside fenced code, indented code, inline code and HTML comments. The `[` starts the line or follows a character that is not an ASCII letter, digit or `_`: `array[i](x)` is no link. A target outside `<>` holds no space: `[a](my file.md)` is no link. Indented code is a line indented by four spaces or a tab after a blank line and outside a list; the continuation of a list item is indented the same way and is read as prose.
+- In scope: relative targets and targets that start with `/` (from the top of the repository), after `#fragment`, `?query` and the title are cut and the path is percent-decoded. Not counted: a URL scheme (`http:`, `mailto:`, `tel:`), `//host`, a bare `#fragment`, a template placeholder (`{{ }}`, `{% %}`, `${ }`, `< >`).
+- Broken: the target is not a file or a folder of the repository, with the exact spelling. A folder counts as existing; a target that ends in `/` must be a folder. A target whose last part has no extension also exists when `<target>.md` or `<target>.mdx` does (the route of a docs site; `<target>/index.md` is covered by the folder). A listed file reached through a symlinked folder inside the repository exists; a symlink that leaves the repository is not followed; a path that climbs out of the repository, or has more than 64 parts, is broken and never looked up. A git-ignored file is no file of the repository. Fragments are not checked: heading slugs differ by renderer.
+- Not read, and then `truncated` is true so the scan does not count as complete: a line of more than 2,000 characters that holds `](` or starts a reference definition (`lines_skipped`), and a file that is not UTF-8 text, such as UTF-16 (`files_skipped`). Caps, which also set `truncated`: 2,000 files, 1 MB of one file, 16 MB in all, 100,000 links, 50 listed entries.
+- Limits: links written as HTML (`<a href>`, `<img src>`) are not read. A backslash is not a path separator. A root-relative link is read from the top of the repository, also when a site serves the files from a subfolder: such a link can be right and still be listed (dismiss `static:.:broken-links` then, or write the link relative).
+- Tools: a link checker that covers references inside the repository: lychee (`lychee --offline` is enough; also as `docker run lycheeverse/lychee`; `lychee --dump` only prints the links and does not count), markdown-link-check, remark-validate-links (a remark plugin: it counts as blocking when a blocking CI row runs `remark --frail`), linkinator, linkcheckmd, htmltest, muffet, `sphinx-build -W` or `sphinx-build -b linkcheck`, `mkdocs build --strict` or `-s` (or a top-level `strict: true` line in `mkdocs.yml`; the words in a comment or under another key do not count).
+- `static.0`: no link checker. Gap `static:.:static.0:links`.
+- `static.1`: configured or run, but no blocking CI row. Gap `static:.:static.1:links`.
+- `static.2`: a blocking CI row runs it.
+- `static.3`: `static.2`, and `doc_links` scanned at least one file, found no broken link and is not `truncated`. Without that fact (an older `detect.json`, no Markdown file, a cap, a skipped line or file): level 2 with `needs`, and no gap.
+- Broken links raise their own gap at any level: `static:.:broken-links` (no count in the id), with the count in its text and the first five as facts (`path:line (target does not exist)`; a path or target with characters beyond letters, digits and `._/-~#?%=&+@:,` and the space is written as a JSON string, and cut at 80 characters). It is a quick fix (effort `enforce`), so it ranks above the gap that adds the tool, as a wrong README command ranks above a missing one. No file scanned or no `doc_links`: no such gap.
+
+### ci
+- `ci.0` and `ci.1` (nothing runs on pull requests) as in a code repository.
+- `ci.1`: CI runs on pull requests, but the Markdown lint is not blocking there (`lint` under 2). The Markdown lint stands where the tests stand in a code repository. Gap `ci:.:ci.1:markdown-lint`.
+- `ci.2`: the Markdown lint blocks on pull requests; the link check does not (`static` under 2; gap `ci:.:ci.2:links`), or it does and the checks are not required (gap `ci:.:ci.2`, as in a code repository).
+- `ci.3`: both block, and ghfacts shows required status checks (`ci.3a`), or the repository is `solo` and the default branch pass rate is 90% or more (`ci.3s`). Protection not visible → level 2, `needs`.
+
+### tests, coverage, types, arch, agents
+- Not applicable: rule `<dimension>.na`, summary "Documents repository.", no gap. A helper script in the repository changes nothing. No hotspot gap asks for tests.
+
+### setup, deps, docs
+- Without a manifest (no subproject manifest and no requirements file: nothing is installed or built): not applicable, rule `<dimension>.na`, summary "Documents repository without a manifest.", no gap. `docs` still asks for a README (`docs.0`): the gap `docs:.:docs.0:documents` asks for one that says what the documents are and where to start, not for install, run and test commands.
+- With a manifest (`package.json` of a Docusaurus site, MkDocs with a requirements file): the rules of a code repository.
+
+### Gap ids
+A gap whose rule means something else in a documents repository carries a detail in its id (`:markdown`, `:links`, `:markdown-lint`, `:documents`, as listed above), so a dismissal made under one profile does not silence a different piece of advice under the other.
+
+### secrets, hotspots, ci_health
+- As in a code repository. Security analysis (semgrep, CodeQL) is not scored in a documents repository: `static` is the link check there.
 
 ## Signals (no level)
 
@@ -113,9 +186,9 @@ Each finding cites `path:line`. See `tier2-prompts.md`.
 
 `score.py` turns every level under 3, every partial and every hotspot gap into a gap with a stable `id` (`<dimension>:<subproject>:<rule or slug>`), the facts that caused it, and a `priority`:
 
-1. Weight by dimension: tests 10, ci 9, lint 7, types 6, secrets 6 (public) or 3 (private), coverage 4, setup 4, deps 4, static 3, docs 3, arch 3.
+1. Weight by dimension: tests 10, ci 9, lint 7, types 6, secrets 6 (public) or 3 (private), coverage 4, setup 4, deps 4, static 3, docs 3, agents 3, arch 3.
 2. Times the hotspot factor: 2 when the gap covers one of the top 5 hotspots (a missing suite that holds a hotspot, a hotspot's language without a linter), 1.5 for the top 15, 1 otherwise.
-3. Times the effort factor: 1.5 when an existing tool only needs to move into CI or block (enforce, not add), 1 otherwise, 0.7 for a large change.
+3. Times the effort factor: 1.5 when an existing tool only needs to move into CI or block (enforce, not add) or a written command, pointer or link only needs correcting, 1 otherwise, 0.7 for a large change.
 4. Times 0 when the profile makes the advice moot (required reviews in a `solo` repo, a lockfile for a `library`), and the gap is listed under "Not applicable" instead.
 5. A gap whose id is `dismissed` in `.repo-healthcheck/decisions.json` drops out of the ranking and appears once, collapsed, with its reason.
 

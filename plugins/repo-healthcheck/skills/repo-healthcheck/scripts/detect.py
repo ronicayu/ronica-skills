@@ -53,6 +53,11 @@ Top-level keys
                                    suites too. publishable is {kind, file} when a
                                    manifest makes the project a published package
                                    (npm, pypi, crate, maven), else null.
+                                   categories also hold, for every subproject, the rows of
+                                   the documents tools (language "markdown" in TOOLS:
+                                   Markdown and prose linters, spelling, link checkers,
+                                   and Prettier): score.py reads them for a documents
+                                   repository only.
     more_subprojects[]             {path, manifest, languages, loc} beyond the cap
     shared[]                       tool rows found at the repo root
     ci                             see below
@@ -90,6 +95,13 @@ Top-level keys
     docs                           readme, headings[], install/run/test ({found, via,
                                    line}), contributing, adr_dirs, architecture_docs,
                                    docs_dir, and commands[] (below)
+    agent_docs                     what the agent instruction files say: {files[], stack,
+                                   decisions}, see "agent_docs" below
+    documents                      {files, code_lines, profile, why_not[]}: whether this is
+                                   a documents repository, decided here once (score.py
+                                   reads `profile`): see "documents" below
+    doc_links                      the links between the files of a documents repository
+                                   (documents.profile is true), else null: see "doc_links"
     suppressions                   per language {total, markers, top_files[]}
     excluded                       {skipped_dirs: [{path, files}], generated, vendored,
                                    migrations (each {count, examples[5]}), symlinks_outside[]}
@@ -166,6 +178,141 @@ docs.commands[]
      repository paths a command names exist, python -m names a module of the repository,
      and the cargo, go, mvn or gradle sub-command is real. unknown means the check needs a
      run or a download.
+
+documents
+    files is the number of document files (.md, .mdx, .markdown, .rst, .adoc; skipped folders
+    left out). The housekeeping files of a code repository are not documents: anything under
+    .github/, and CHANGELOG, CHANGES, HISTORY, LICENSE, LICENCE, COPYING, NOTICE, CONTRIBUTING,
+    SECURITY and CODE_OF_CONDUCT files (any case, any document extension; also LICENSE-MIT and
+    the like).
+    code_lines is the number of code lines: the supported languages with their tests, then the
+    files of every other source extension (CODE_EXT: Terraform, shell, SQL, C, C#, Ruby, PHP,
+    Swift, Vue and so on) and Dockerfiles and Makefiles by name. Generated and vendored files
+    are left out. YAML, JSON, TOML and XML are data: not counted. Counting the other files stops
+    once the total reaches DOCUMENTS_MAX_LOC (300), so a larger number is a lower bound.
+    profile is true when files is DOCUMENTS_MIN_FILES (5) or more, code_lines is under
+    DOCUMENTS_MAX_LOC, and nothing makes the repository a code project. why_not[] lists what
+    does (empty when profile is true): too few documents, too many code lines, test files of a
+    supported language, a manifest that publishes a package, a manifest of a compiled language
+    (Cargo.toml, go.mod, go.work, pom.xml, build.gradle) or one that declares a command (`bin`
+    in package.json, [project.scripts] in pyproject.toml), and a config, hook or CI row of a
+    tool of a supported language (Prettier is not one: it formats Markdown).
+
+doc_links
+    {files_scanned, files_skipped, links_checked, lines_skipped, broken_count, broken[],
+    truncated}; broken[] is {path, line, target}: the file, the line and the target as written
+    (200 characters at most). Read-only and without the network: only references to files of
+    the repository are checked. Scanned: the .md, .mdx and .markdown files, in path order
+    (reStructuredText and AsciiDoc links are not scanned). A link is the target of a Markdown
+    inline link or image (`[text](target)`, `[text](<target> "title")`) or of a reference
+    definition (`[id]: target`, alone on its line or followed by a quoted title), outside
+    fenced code, indented code, inline code and HTML comments. The "[" of an inline link starts
+    the line or follows a character that is not an ASCII letter, digit or "_", so `array[i](x)`
+    is no link. A target that is not in "<>" ends at white space, and ")" or a title must
+    follow: `[a](my file.md)` is no link. Indented code is a line indented by four spaces or a
+    tab after a blank line, outside a list (a list item's continuation is indented the same
+    way; it is read).
+    In scope: a relative target (from the folder of the file) and a target that starts with
+    "/" (from the top of the repository). "#fragment", "?query" and the title are cut, then
+    the path is percent-decoded. Out of scope, not counted: a target with a URL scheme (http:,
+    https:, mailto:, tel:, ...), "//host", a bare "#fragment" or "?query", and a target with
+    a template placeholder ("{{", "{%", "${", "<" or ">"; `](<name>)` without "/" or "." is
+    one too).
+    Broken: the target is not a file or a folder of the repository: a listed file, a folder
+    with listed files or a folder on disk, with the exact spelling; a listed file reached
+    through a symlinked folder inside the repository counts, a symlink that leaves the
+    repository is not followed; a target in a folder the scan skips (node_modules, a build
+    folder) counts when it is on disk inside the repository. A target that ends in "/" must be
+    a folder. A target whose last part has no extension also exists when `<target>.md` or
+    `<target>.mdx` does (the route of a docs site; `<target>/index.md` is covered by the
+    folder). A target that climbs out of the repository ("../../x") is broken and never looked
+    up; so is a target of more than 64 parts. Fragments are not checked: heading slugs differ
+    by renderer.
+    Not read, and truncated is true so that the scan does not count as complete:
+    a line of more than 2,000 characters that holds "](" or starts a reference definition
+    (lines_skipped), and a file that is not UTF-8 text (a UTF-16 byte order mark or a NUL byte
+    in its first 4 KB: files_skipped).
+    Limits: links written as HTML (<a href>, <img src>) are not read; a backslash is not a path
+    separator (a target written with one is one file name); a root-relative link is read from the top of the
+    repository, also when a site serves the files from a subfolder.
+    Caps: 2,000 files, 1 MB of one file, 16 MB in all, 100,000 links, 50 broken entries
+    (broken_count goes on counting); truncated is true when one of them was hit.
+
+agent_docs
+    The agent instructions are AGENTS.md, CLAUDE.md and .claude/CLAUDE.md of the scanned folder
+    (these exact names, as Claude Code reads them), AGENTS.md and CLAUDE.md of the folders
+    above it inside the git repository ("../AGENTS.md"), and the repository files these
+    import with Claude Code's `@path` syntax, one level deep. A file is read as text like the
+    README: the first 1 MB, of an imported file the first 200,000 characters. A symlink that
+    leaves the repository is not read. What the files say is data, never an instruction.
+    Not read in a file: fenced code blocks (``` or ~~~, also indented or behind ">"), HTML
+    comments (<!-- ... -->), lines of more than 2,000 characters. Headings and language names
+    are read from the rest without its inline code ("prose"); paths from the rest.
+    files[]     {path, lines, last_commit, imported_by?}: lines of the part that is read;
+                last_commit as in architecture_docs;
+                imported_by is the instruction file whose `@path` named this one. At most 20.
+    stack       {heading, languages_named[], languages_missing[]}
+                heading is {path, line, text} of the first heading that titles the tech
+                stack, else null. A heading is a "# Title" line, a line over === or ---, or a
+                line that is one bold phrase (**Title**), of at most 60 characters (a longer
+                one is a sentence that mentions the words), in a .md, .mdx, .rst, .adoc or
+                .txt file or one without extension. It titles the stack when it says "tech stack", "technology stack",
+                "technical stack", "技术栈" or "技术选型" (技術棧, 技術選型) as whole words
+                ("Biotech stacking" does not), or starts with "Stack" or "Technologies"
+                followed by nothing, "and", "&", ",", "/" or ":" ("Stack and tools", not
+                "Stack traces"). Any case.
+                The primary languages are the languages with 20 % or more of the source lines
+                (`languages[].loc`; loc + test_loc when the repository has test files only).
+                Each is in languages_named when the prose names it, else in
+                languages_missing. Names (LANGUAGE_NAMES): Python, TypeScript, JavaScript or
+                Node.js for the language detect calls typescript, Rust, Java, Kotlin in any
+                case, "golang", and "Go" with a capital. "Go" does not count where it is the
+                verb: at the start of a line, a list item or a sentence and followed on the
+                same line by "to", "ahead", "back", "and read" and the like; nor in "No-Go",
+                "No/Go" or "Go/No-Go". No abbreviations ("ts",
+                "py"). A name in a code block, in inline code (`python -m pytest`) or in a
+                comment does not count.
+    decisions   {pointers[], heading}
+                pointers[] is {path, line, target, exists}: a path written in an instruction
+                file (path, line) as inline code, as a Markdown link target, as an `@import`
+                or in plain prose, that names a place for architecture decisions.
+                Such a place (decision_target): a folder or a document named adr, adrs,
+                decisions, architecture-decisions or architecture at any depth
+                (ARCHITECTURE.md, docs/adr/0001.md), anything that starts with
+                docs/architecture, or design at the top level or directly under docs/ or
+                doc/ (design/, docs/design/overview.md, DESIGN.md; not src/design/tokens.ts).
+                Names match in any case. A file counts only as a document: extension .md,
+                .mdx, .rst, .adoc, .txt or none; app/decisions/models.py, design/logo.svg and
+                models/architecture.py are not pointers. Nothing in a folder the scan skips
+                (node_modules, vendor, .repo-healthcheck, build output) is a pointer.
+                How a path is read: inline code and prose from the scanned folder first,
+                then from the folder of the instruction file; a link target, an `@import`,
+                a path that starts with "./" and any path in an instruction file above the
+                scanned folder the other way round; "../x" from the folder of the file only;
+                a link target that starts with "/" from the top of the git repository (in
+                inline code and prose a path that starts with "/" is no pointer); in a scan
+                of a subfolder also from the top of the git repository, last. The first
+                reading that exists counts. A path that leaves the repository is no pointer. A pattern (docs/adr/NNNN-title.md,
+                docs/adr/*.md, docs/adr/<n>.md) points at the folder before it.
+                target is relative to the scanned folder ("../docs/adr" above it). exists:
+                the target is a listed file, a folder with listed files, or a folder on disk
+                inside the repository (git lists no empty or ignored folder); the comparison
+                is exact, so Docs/ADR is not docs/adr. A target that does not exist is a
+                pointer (exists false) only when written as inline code, a link target or an
+                `@import`, and only when its first folder exists in the repository or it is
+                a bare file name such as ARCHITECTURE.md (`feature/architecture`, a branch,
+                is none without a feature/ folder); it needs a "/" or a document extension,
+                an `@import` the extension. A path in plain prose (a word with a "/" in it, without the
+                punctuation around it; in a word with non-ASCII text the ASCII path inside
+                it) is a pointer only when it exists. Not pointers: URLs, absolute and home
+                paths, text with spaces.
+                One entry per file and target (the first line). Of one file the first 500
+                imports and paths with "adr", "decisions", "architecture" or "design" in them
+                are read. At most 20 pointers are kept: those that do not exist first, then
+                those that exist; they are listed in the order of the files and lines.
+                heading is {path, line, text} of the first heading about architecture
+                decisions ("Architecture decisions", "Design decisions", "Decision records",
+                "ADRs", "架构决策", "设计决策", "决策记录"), else null; it sets no level.
 """
 
 import argparse
@@ -177,6 +324,7 @@ import posixpath
 import re
 import subprocess
 import sys
+import urllib.parse
 from collections import defaultdict
 
 if sys.version_info >= (3, 11):
@@ -200,13 +348,22 @@ else:  # pragma: no cover - depends on the interpreter
 #                                 no closing bracket ("[tool.pylint") is a prefix
 #   "package.json::eslintConfig"  key in package.json
 #   ".editorconfig::~ktlint_"     file that contains the text
+#   "mkdocs.yml::=strict: true"   file with this top-level `key: value` line (the key at
+#                                 column 0; spaces after the colon and a trailing comment
+#                                 are allowed, the value in any case)
 #   "build::checkstyle"           word in pom.xml, build.gradle(.kts),
 #                                 settings.gradle(.kts), gradle/libs.versions.toml
 # CI words name the program of a command ("ruff", "cargo fmt"), an action in a
 # `uses:` line or a pre-commit hook id. They are matched case-insensitively and
 # never against the arguments of a command. Some programs (ruff, biome, cargo,
-# go, mvn, gradle, pytest, jest, vitest, coverage) are read by CommandReader.
+# go, mvn, gradle, pytest, jest, vitest, coverage, remark, sphinx-build, mkdocs, lychee,
+# typos, codespell, vale) are read by CommandReader.
 # Words in WHOLE_WORD match as whole words only, so "toxic" is not "tox".
+#
+# The rows of the language "markdown" are the tools of a documents repository: Markdown
+# and prose linters and spelling (lint), mdformat (format), link checkers (static). It is
+# not one of LANGUAGES: every subproject is asked for these rows, and score.py reads them
+# for a documents repository only.
 
 # Commands that run the tests of a Java or Kotlin build.
 JVM_TEST_CI = [
@@ -218,7 +375,21 @@ JVM_TEST_CI = [
 # A Kotlin project also gets these rows of the java language.
 KOTLIN_FROM_JAVA = ("junit", "jacoco", "spotless", "dependency-check", "archunit")
 
-WHOLE_WORD = {"tsc", "pmd", "nox", "tox", "c8", "nyc", "jest", "black", "ruff", "knip"}
+# The label of the documents tools in TOOLS, and the rows of the typescript language that
+# a documents repository also gets (Prettier formats Markdown).
+DOCUMENT_LANGUAGE = "markdown"
+MARKDOWN_FROM_TYPESCRIPT = ("prettier",)
+
+WHOLE_WORD = {"tsc", "pmd", "nox", "tox", "c8", "nyc", "jest", "black", "ruff", "knip", "vale", "typos", "remark"}
+
+# Rows with neither config evidence nor CI words: only CommandReader finds them, by the flags of a run.
+COMMAND_ONLY = ("sphinx-build",)
+
+# Container images that are one tool: `docker run <image> <args>` is read as `<tool> <args>`.
+DOCKER_IMAGES = {"lycheeverse/lychee": "lychee"}
+
+# pre-commit hook ids that name a tool and check nothing (vale-sync downloads Vale's style packages).
+HOOKS_THAT_CHECK_NOTHING = ("vale-sync",)
 
 CATEGORIES = ("lint", "format", "types", "static", "secrets", "tests",
               "coverage", "deps_audit", "deps_bot", "deadcode", "arch", "hooks")
@@ -312,6 +483,26 @@ TOOLS = [
     ("kotlin",     "kotest",             "tests",      ["build::kotest"],                                                                                               JVM_TEST_CI),
     ("kotlin",     "kover",              "coverage",   ["build::kover"],                                                                                                ["kover"]),
     ("kotlin",   "konsist",              "arch",       ["build::konsist"],                                         []),
+
+    ("markdown",   "markdownlint",       "lint",       [".markdownlint.{json,jsonc,yaml,yml,cjs,mjs}", ".markdownlint-cli2.{jsonc,yaml,cjs,mjs}", ".markdownlintignore"], ["markdownlint"]),
+    ("markdown",   "remark-lint",        "lint",       [".remarkrc::~lint", ".remarkrc.{cjs,json,js,mjs,yaml,yml}::~lint", "package.json::~remark-lint", "package.json::~remark-preset-lint"], ["remark"]),
+    ("markdown",   "vale",               "lint",       [".vale.ini"],                                                                                                   ["vale"]),
+    ("markdown",   "textlint",           "lint",       [".textlintrc", ".textlintrc.{js,json,yml,yaml}", "package.json::textlint"],                                     ["textlint"]),
+    ("markdown",   "doc8",               "lint",       ["doc8.ini", ".config/doc8.ini", "tox.ini::[doc8]", "pep8.ini::[doc8]", "setup.cfg::[doc8]", "pyproject.toml::[tool.doc8]"], ["doc8"]),
+    ("markdown",   "rstcheck",           "lint",       [".rstcheck.cfg", "setup.cfg::[rstcheck]", "pyproject.toml::[tool.rstcheck]"],                                   ["rstcheck"]),
+    ("markdown",   "cspell",             "lint",       ["cspell.json", ".cspell.json", "cSpell.json", ".cSpell.json", "cspell.jsonc", ".cspell.jsonc", "cspell.config.*", ".cspell.config.*", "cspell.{yaml,yml}", ".cspell.yaml", "package.json::cspell"], ["cspell"]),
+    ("markdown",   "typos",              "lint",       ["typos.toml", "_typos.toml", ".typos.toml", "pyproject.toml::[tool.typos]", "Cargo.toml::[workspace.metadata.typos]", "Cargo.toml::[package.metadata.typos]"], ["typos"]),
+    ("markdown",   "codespell",          "lint",       [".codespellrc", "setup.cfg::[codespell]", "pyproject.toml::[tool.codespell]"],                                  ["codespell"]),
+    ("markdown",   "mdformat",           "format",     [".mdformat.toml"],                                                                                              ["mdformat"]),
+    ("markdown",   "lychee",             "static",     ["lychee.toml", ".lycheeignore"],                                                                                ["lychee"]),
+    ("markdown",   "markdown-link-check", "static",    ["mlc_config.json"],                                                                                             ["markdown-link-check"]),
+    ("markdown",   "remark-validate-links", "static",  [".remarkrc::~validate-links", ".remarkrc.{cjs,json,js,mjs,yaml,yml}::~validate-links", "package.json::~remark-validate-links"], []),
+    ("markdown",   "linkinator",         "static",     ["linkinator.config.json"],                                                                                      ["linkinator"]),
+    ("markdown",   "linkcheckmd",        "static",     [],                                                                                                              ["linkcheckmd"]),
+    ("markdown",   "htmltest",           "static",     [".htmltest.yml"],                                                                                               ["htmltest"]),
+    ("markdown",   "muffet",             "static",     [],                                                                                                              ["muffet"]),
+    ("markdown",   "sphinx-build",       "static",     [],                                                                                                              []),
+    ("markdown",   "mkdocs-strict",      "static",     ["mkdocs.yml::=strict: true"],                                                                                   []),
 
     ("shared",     "semgrep",            "static",     [".semgrep.yml", ".semgrep.yaml", ".semgrep/"],                                                                  ["semgrep"]),
     ("shared",     "codeql",             "static",     [".github/workflows/*codeql*"],                                                                                  ["codeql-action", "codeql"]),
@@ -488,7 +679,8 @@ TEST_SCRIPT_TOOL = Tool(("shared", "test-script", "tests", [], []))
 # Architecture tools that run inside another tool; rows carry rides_on so score.py can
 # ask whether the host runs in blocking CI.
 RIDES_ON = {"pytestarch": "tests", "archunit": "tests", "spring-modulith": "tests", "konsist": "tests",
-            "eslint-plugin-boundaries": "eslint", "nx-module-boundaries": "eslint", "depguard": "golangci-lint"}
+            "eslint-plugin-boundaries": "eslint", "nx-module-boundaries": "eslint", "depguard": "golangci-lint",
+            "remark-validate-links": "remark-lint"}
 
 
 def tools_for_language(language):
@@ -498,6 +690,8 @@ def tools_for_language(language):
         if tool.language == language:
             out.append(tool)
         elif language == "kotlin" and tool.language == "java" and tool.name in KOTLIN_FROM_JAVA:
+            out.append(tool)
+        elif language == DOCUMENT_LANGUAGE and tool.language == "typescript" and tool.name in MARKDOWN_FROM_TYPESCRIPT:
             out.append(tool)
     return out
 
@@ -861,6 +1055,8 @@ class Repo(object):
                 return self._match_section(rel, rest)
             if rest.startswith("~"):
                 return self._match_contains(rel, rest[1:])
+            if rest.startswith("="):
+                return self._match_top_line(rel, rest[1:])
             return self._match_json_key(rel, rest)
         if spec.endswith("/"):
             target = join(d, spec.rstrip("/"))
@@ -892,6 +1088,17 @@ class Repo(object):
         for number, line in enumerate(self.text(rel).splitlines(), 1):
             if needle in line:
                 return (rel, number)
+        return None
+
+    def _match_top_line(self, rel, wanted):
+        """A top-level `key: value` line of a YAML file (see the spec forms above TOOLS)."""
+        key, _colon, value = wanted.partition(":")
+        value = value.strip().lower()
+        for number, line in enumerate(self.text(rel).splitlines(), 1):
+            if line.startswith(key + ":"):
+                found = line[len(key) + 1:]
+                if found[:1] in ("", " ", "\t") and found.split(" #", 1)[0].strip().lower() == value:
+                    return (rel, number)
         return None
 
     def _match_json_key(self, rel, key):
@@ -1605,6 +1812,7 @@ FORMAT_CHECK_FLAGS = {
     "gofmt": {"-l", "-d"}, "goimports": {"-l", "-d"}, "gofumpt": {"-l", "-d"},
     "rustfmt": {"--check"}, "ktfmt": {"--dry-run", "--set-exit-if-changed"},
     "google-java-format": {"--dry-run", "-n", "--set-exit-if-changed"},
+    "mdformat": {"--check"},
 }
 
 INSTALL_SUBS = {"install", "i", "ci", "add", "isntall", "it", "install-test", "install-ci-test", "cit"}
@@ -1811,6 +2019,7 @@ class CommandReader(object):
         self.repo = detector.repo
         self.tools = {tool.name: tool for tool in ALL_TOOLS}
         self.tools[TEST_SCRIPT_TOOL.name] = TEST_SCRIPT_TOOL
+        self._remark_config = None
 
     # -- entry points ----------------------------------------------------
 
@@ -1978,6 +2187,83 @@ class CommandReader(object):
         elif sub == "ci":
             self.hit(out, "biome", line, ctx, args)
             self.hit(out, "biome-format", line, ctx, args, writes=False)
+
+    def remark(self, out, args, line, ctx):
+        """remark-cli. It runs the plugins that --use names, else those of its config: lint plugins
+        make it a linter, remark-validate-links a link check. Only --frail (-f, also inside a
+        bundle such as -qf) makes a warning fail the run, so a run without it enforces nothing."""
+        if has_flag(args, "--version", "--help", "-h"):
+            return
+        used = []
+        for index, arg in enumerate(args):
+            name, eq, value = arg.partition("=")
+            if name in ("--use", "-u"):
+                used.append(value if eq else (args[index + 1] if index + 1 < len(args) else ""))
+        frail = has_flag(args, "--frail", "-f") or any(
+            len(a) <= 12 and re.match(r"^-[A-Za-z]{2,}$", a) and "f" in a for a in args)
+        here = ctx if frail else ctx.but(nb=True)
+        if used:
+            links, lint = any("validate-links" in name for name in used), any("lint" in name for name in used)
+        else:
+            links, lint = self.remark_config()
+        if links:
+            self.hit(out, "remark-validate-links", line, here, args)
+        if lint:
+            self.hit(out, "remark-lint", line, here, args)
+
+    def remark_config(self):
+        """(the remark configs of the repository name remark-validate-links, they name a lint plugin).
+        With no config that names either, the plugins are not known: remark counts as the linter."""
+        if self._remark_config is None:
+            folders = sorted({dir_of(rel) for name, rels in self.repo.by_name.items()
+                              if name.startswith(".remarkrc") or name == "package.json" for rel in rels})[:200]
+            found = [any(self.repo.match_spec(spec, folder) for folder in folders for spec in self.tools[name].specs)
+                     for name in ("remark-validate-links", "remark-lint")]
+            self._remark_config = (found[0], found[1] or not found[0])
+        return self._remark_config
+
+    def sphinx(self, out, args, line, ctx):
+        """sphinx-build as a link check: the linkcheck builder, or a build that fails on a warning
+        (a reference to a document that does not exist is one)."""
+        if flag_value(args, "-b", "--builder", "-M") == "linkcheck" or has_flag(args, "-W", "--fail-on-warning"):
+            self.hit(out, "sphinx-build", line, ctx, args)
+
+    def mkdocs(self, out, args, line, ctx):
+        """mkdocs build --strict (-s), or mkdocs build where a mkdocs.yml sets `strict: true`: a link
+        to a page that does not exist stops the build."""
+        if first_positional(args, ("-f", "--config-file", "-d", "--site-dir", "-t", "--theme")) != "build":
+            return
+        strict = has_flag(args, "--strict", "-s") or any(
+            self.repo.match_spec(spec, dir_of(rel)) for rel in self.repo.by_name.get("mkdocs.yml", [])
+            for spec in self.tools["mkdocs-strict"].specs)
+        if strict:
+            self.hit(out, "mkdocs-strict", line, ctx, args)
+
+    def lychee(self, out, args, line, ctx):
+        """lychee checks links, unless the run only prints them (--dump), its version or its help."""
+        if not has_flag(args, "--dump", "--version", "--help"):
+            self.hit(out, "lychee", line, ctx, args)
+
+    def spelling(self, out, name, args, line, ctx):
+        """typos and codespell check, unless -w (--write-changes) makes the run rewrite the files."""
+        if not has_flag(args, "--version", "--help"):
+            self.hit(out, name, line, ctx, args, writes=True if has_flag(args, "-w", "--write-changes") else None)
+
+    def vale(self, out, args, line, ctx):
+        """vale lints prose; `vale sync` only downloads the style packages."""
+        if first_positional(args, ("--config", "--glob", "--output", "--minAlertLevel", "--ext", "--filter")) != "sync" \
+                and not has_flag(args, "--version", "--help"):
+            self.hit(out, "vale", line, ctx, args)
+
+    def docker(self, out, args, line, ctx):
+        """docker run <image> <args>: an image of DOCKER_IMAGES is the tool it holds."""
+        if first_positional(args) == "run":
+            for index, arg in enumerate(args[:40]):
+                image = arg.split("@", 1)[0].split(":", 1)[0].lower()
+                for name, prog in DOCKER_IMAGES.items():
+                    if image == name or image.endswith("/" + name):
+                        return self.command(out, [prog] + args[index + 1:], line, ctx)
+        self.tool_command(out, "docker", args, line, ctx)
 
     def pytest(self, out, args, line, ctx):
         self.hit(out, "pytest", line, ctx, args)
@@ -2624,6 +2910,11 @@ CommandReader.HANDLERS.update({
     "jest": CommandReader.jest, "vitest": CommandReader.vitest, "c8": CommandReader.c8, "nyc": CommandReader.nyc,
     "java": CommandReader.java, "export": CommandReader.export,
     "pre-commit": CommandReader.precommit, "prek": CommandReader.precommit,
+    "remark": CommandReader.remark, "remark-cli": CommandReader.remark,
+    "sphinx-build": CommandReader.sphinx, "sphinx": CommandReader.sphinx, "mkdocs": CommandReader.mkdocs,
+    "lychee": CommandReader.lychee, "vale": CommandReader.vale, "docker": CommandReader.docker,
+    "typos": lambda self, out, args, line, ctx: self.spelling(out, "typos", args, line, ctx),
+    "codespell": lambda self, out, args, line, ctx: self.spelling(out, "codespell", args, line, ctx),
 })
 for _shell in SHELLS:
     CommandReader.HANDLERS[_shell] = CommandReader.shell
@@ -3541,6 +3832,415 @@ def tsconfig_info(repo, rel):
         return info
 
 
+# --------------------------------------------------------------------------
+# Documents: the document files of a repository and the links between them (doc_links)
+# --------------------------------------------------------------------------
+
+DOCUMENT_EXTENSIONS = (".md", ".mdx", ".markdown", ".rst", ".adoc")
+LINKED_EXTENSIONS = (".md", ".mdx", ".markdown")   # the files whose links are read
+ROUTE_EXTENSIONS = (".md", ".mdx")                 # `guide` also names guide.md: the route of a docs site
+# Files of these names (any case, any extension) and everything under .github/ are the
+# housekeeping of a code repository, not documents.
+HOUSEKEEPING_NAMES = ("changelog", "changes", "history", "license", "licence", "copying", "notice",
+                      "contributing", "security", "code_of_conduct")
+DOCUMENTS_MIN_FILES = 5         # fewer document files: not a documents repository
+DOCUMENTS_MAX_LOC = 300         # this many code lines or more: a code repository
+# Source files beyond the six languages: code for the documents rule. Data and config formats
+# (YAML, JSON, TOML, XML) are not here.
+CODE_EXT = frozenset(OTHER_EXT) | frozenset((
+    ".tf", ".tfvars", ".hcl", ".sh", ".bash", ".zsh", ".ps1", ".sql", ".lua", ".dart", ".r", ".m", ".pl", ".ex",
+    ".exs", ".erl", ".hs", ".clj", ".groovy", ".scala", ".swift", ".php", ".rb", ".cs", ".c", ".h", ".cc", ".cpp",
+    ".hpp", ".vue", ".svelte"))
+CODE_NAMES = ("Dockerfile", "Makefile", "GNUmakefile", "makefile")
+COMPILED_MANIFESTS = ("Cargo.toml", "go.mod", "go.work", "pom.xml", "build.gradle", "build.gradle.kts")
+COMMAND_SPECS = ("package.json::bin", "pyproject.toml::[project.scripts]")
+WHY_NOT_CAP = 10
+DOC_LINK_FILES = 2000
+DOC_LINK_FILE_BYTES = 1024 * 1024
+DOC_LINK_BYTES = 16 * 1024 * 1024
+DOC_LINK_MAX = 100000
+DOC_LINK_BROKEN_CAP = 50
+DOC_LINK_TARGET_CHARS = 200
+DOC_LINK_PARTS = 64             # a target of more parts is not looked up
+SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+
+
+def is_document(rel):
+    """rel is a document file: by extension, and not the housekeeping of a code repository."""
+    stem, ext = posixpath.splitext(posixpath.basename(rel))
+    if ext.lower() not in DOCUMENT_EXTENSIONS:
+        return False
+    stem = stem.lower().replace("-", "_")
+    return not (rel.startswith(".github/") or stem in HOUSEKEEPING_NAMES or stem.startswith(("license", "licence")))
+
+
+def is_code_file(rel):
+    """rel is a source file for the documents rule, in a language beyond the six."""
+    base = posixpath.basename(rel)
+    return posixpath.splitext(base)[1].lower() in CODE_EXT or base in CODE_NAMES or base.startswith("Dockerfile.")
+
+
+def link_destination(line, start, closes, inline=True):
+    """(target or None, the position after it, whether a ">" may still follow) for a link
+    destination that starts at `start`.
+
+    `<target>` may hold spaces; it is a destination only when it has a "/" or a "." (else it is
+    a placeholder such as <url>). Any other target ends at white space or at the ")" that
+    closes the link; "(" and ")" inside it pair up. After the destination comes the ")" of an
+    inline link or a title in quotes or brackets; a reference definition (inline false) may
+    also end with its line. Anything else, `[a](my file.md)` or `[note]: see below`, is no link.
+    """
+    size = len(line)
+    while start < size and line[start] in " \t":
+        start += 1
+    if start >= size:
+        return None, size, closes
+    if line[start] == "<":
+        end = line.find(">", start + 1) if closes else -1
+        if end < 0:
+            return None, start + 1, False
+        inner = line[start + 1:end]
+        end += 1
+        if "/" not in inner and "." not in inner:
+            return None, end, closes
+    else:
+        depth = 0
+        end = start
+        while end < size:
+            ch = line[end]
+            if ch in " \t":
+                break
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            end += 1
+        inner = line[start:end]
+    after = end
+    while after < size and line[after] in " \t":
+        after += 1
+    if inline:
+        follows = after < size and (line[after] == ")" or (after > end and line[after] in "\"'("))
+    else:
+        follows = after >= size or (after > end and line[after] in "\"'(")
+    return (inner or None) if follows else None, end, closes
+
+
+def markdown_link_targets(prose):
+    """The link targets of one prose line of markdown_prose, as written: of the inline links and
+    images (`[text](target)`), or of a reference definition (`[id]: target`; `[^1]:` is a footnote).
+
+    One pass over the line, no regular expression: linear in the line. The brackets are paired
+    with a stack, so the "[" of each "](" is known: a "[" straight after an ASCII letter, a digit
+    or "_" (`array[i](x)`) opens no link, and neither does "](" with no "[" before it.
+    """
+    lead = len(prose) - len(prose.lstrip(" "))
+    if lead <= 3 and prose.startswith("[", lead) and not prose.startswith("[^", lead):
+        close = prose.find("]", lead)
+        if close > lead + 1 and prose.startswith("]:", close):
+            target = link_destination(prose, close + 2, True, inline=False)[0]
+            return [target] if target else []
+    out = []
+    stack = []
+    closes = True
+    opens = prose.find("[")
+    at = prose.find("]")
+    while at >= 0:
+        if 0 <= opens < at:
+            stack.append(opens)
+            opens = prose.find("[", opens + 1)
+            continue
+        opener = stack.pop() if stack else -1
+        if opener >= 0 and prose.startswith("(", at + 1):
+            before = opener - 1 if opener > 0 and prose[opener - 1] == "!" else opener
+            if before == 0 or prose[before - 1] not in WORD_CHARS:
+                target, _end, closes = link_destination(prose, at + 2, closes)
+                if target:
+                    out.append(target)
+        at = prose.find("]", at + 1)
+    return out
+
+
+def indented_code_lines(lines):
+    """The numbers (from 1) of the lines that are indented code: indented by four spaces or a tab,
+    after a blank line (or after another such line), outside a list. A list starts at a line
+    with a list marker and ends at a line that is indented less than two spaces after a blank
+    line. Linear; an approximation of CommonMark that reads a list item's continuation as prose."""
+    out = set()
+    in_list = False
+    in_code = False
+    blank = True
+    for number, raw in enumerate(lines, 1):
+        text = raw.lstrip(" \t")
+        if not text:
+            blank = True
+            continue
+        lead = raw[:len(raw) - len(text)]
+        indent = 4 if "\t" in lead else len(lead)
+        if indent >= 4 and not in_list and (blank or in_code):
+            out.add(number)
+            in_code = True
+        else:
+            in_code = False
+            marker = text[:2] in ("- ", "* ", "+ ")
+            if not marker and text[0].isdigit():
+                digits = len(text[:10]) - len(text[:10].lstrip("0123456789"))
+                marker = text[digits:digits + 2] in (". ", ") ")
+            if marker:
+                in_list = True
+            elif blank and indent < 2:
+                in_list = False
+        blank = False
+    return out
+
+
+def link_path(target):
+    """The path that a link target names inside the repository, or None when it is out of scope.
+
+    Out of scope: a URL scheme (http:, mailto:, tel:), "//host", a bare "#fragment" or "?query"
+    and a template placeholder ("{{", "{%", "${", "<", ">"). The fragment and the query are cut,
+    then the path is percent-decoded.
+    """
+    if target.startswith(("#", "//")) or any(mark in target for mark in ("{{", "{%", "${", "<", ">")):
+        return None
+    colon = target.find(":")
+    if colon > 0 and target[0].isalpha() and all(ch in SCHEME_CHARS for ch in target[:colon]):
+        return None
+    cut = len(target)
+    for mark in "#?":
+        at = target.find(mark)
+        if 0 <= at < cut:
+            cut = at
+    return urllib.parse.unquote(target[:cut]) or None
+
+
+# --------------------------------------------------------------------------
+# Agent instructions (agent_docs): Markdown as text, language names, decision targets
+# --------------------------------------------------------------------------
+
+AGENT_LINE_MAX = 2000           # a longer line is not prose; it is not read
+AGENT_HEADING_MAX = 60          # a longer heading is a sentence, not a section title
+AGENT_LIST_CAP = 20             # files, and pointers
+AGENT_PATHS_PER_FILE = 500      # imports and candidate pointers read from one file
+AGENT_IMPORT_CHARS = 200000     # of an imported file; the other files as far as Repo.text reads (1 MB)
+DOC_EXTENSIONS = ("", ".md", ".mdx", ".rst", ".adoc", ".txt")
+FENCE_RE = re.compile(r"^[ \t>]*(`{3,}|~{3,})")
+
+
+def split_inline_code(line):
+    """(the line with each inline code span replaced by a space, [the code texts]).
+
+    Backtick runs pair with the next run of the same length, as in CommonMark. One pass over
+    the runs: linear in the line.
+    """
+    if "`" not in line:
+        return line, []
+    runs = [(m.start(), m.end()) for m in re.finditer(r"`+", line)]
+    closer = [None] * len(runs)
+    later = {}
+    for index in range(len(runs) - 1, -1, -1):
+        length = runs[index][1] - runs[index][0]
+        closer[index] = later.get(length)
+        later[length] = index
+    prose, code, pos, index = [], [], 0, 0
+    while index < len(runs):
+        end = closer[index]
+        if end is None:
+            index += 1
+            continue
+        prose.append(line[pos:runs[index][0]])
+        code.append(line[runs[index][1]:runs[end][0]].strip())
+        pos = runs[end][1]
+        index = end + 1
+    prose.append(line[pos:])
+    return " ".join(prose), code
+
+
+def markdown_prose(text, skipped=None):
+    """[(line number, line, prose, [inline code])] for the lines of a Markdown text that are read.
+    The lines that are too long are appended to `skipped` when it is a list.
+
+    Left out: fenced code blocks (``` or ~~~, also indented or behind ">"; an unclosed fence
+    runs to the end), HTML comments (<!-- ... -->, over several lines too; an unclosed one runs
+    to the end) and lines longer than AGENT_LINE_MAX. line is the text without comments, prose
+    is line without its inline code. Linear in the text.
+    """
+    out = []
+    fence = None
+    in_comment = False
+    if text.startswith("﻿"):
+        text = text[1:]
+    for number, raw in enumerate(text.splitlines(), 1):
+        if not raw or raw.isspace():
+            continue
+        if in_comment:
+            end = raw.find("-->")
+            if end < 0:
+                continue
+            raw = raw[end + 3:]
+            in_comment = False
+        else:
+            m = FENCE_RE.match(raw)
+            if fence is not None:
+                if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not raw[m.end():].strip():
+                    fence = None
+                continue
+            if m:
+                fence = m.group(1)
+                continue
+        if "<!--" in raw:
+            kept = []
+            pos = 0
+            while True:
+                start = raw.find("<!--", pos)
+                if start < 0:
+                    kept.append(raw[pos:])
+                    break
+                kept.append(raw[pos:start])
+                end = raw.find("-->", start + 4)
+                if end < 0:
+                    in_comment = True
+                    break
+                pos = end + 3
+            raw = " ".join(kept)
+        if len(raw) > AGENT_LINE_MAX:
+            if skipped is not None:
+                skipped.append(raw)
+            continue
+        prose, code = split_inline_code(raw)
+        out.append((number, raw, prose, code))
+    return out
+
+
+def markdown_headings(lines):
+    """[{line, text}] from markdown_prose lines: ATX headings (# Title), setext headings (a line
+    over === or ---) and a line that is one bold phrase (**Title**), each at most
+    AGENT_HEADING_MAX characters."""
+    out = []
+    for index, (number, raw, _prose, _code) in enumerate(lines):
+        text = None
+        m = re.match(r"^ {0,3}#{1,6}\s+(.*)$", raw)
+        stripped = raw.strip()
+        if m:
+            text = m.group(1).rstrip().rstrip("#").rstrip()
+        elif stripped and index + 1 < len(lines) and lines[index + 1][0] == number + 1 and \
+                re.match(r"^ {0,3}(={3,}|-{3,})[ \t]*$", lines[index + 1][1]) and \
+                not re.match(r"^(={3,}|-{3,})$", stripped):
+            text = stripped
+        else:
+            bold = stripped.rstrip(":：")
+            for mark in ("**", "__"):
+                if len(bold) > 4 and bold.startswith(mark) and bold.endswith(mark) and mark not in bold[2:-2]:
+                    text = bold[2:-2].rstrip(":：").strip()
+        if text and len(text) <= AGENT_HEADING_MAX:
+            out.append({"line": number, "text": text})
+    return out
+
+
+STACK_HEAD = re.compile(r"(?<![A-Za-z])tech(?:nology|nical)?[ -]?stacks?(?![A-Za-z])|技术栈|技術棧|技术选型|技術選型", re.I)
+STACK_HEAD_START = re.compile(r"^(?:stack|technologies)(?:$|\s*(?:and(?![A-Za-z])|[&,/:：]|与|和|及))", re.I)
+DECISIONS_HEAD = re.compile(
+    r"architectur(?:e|al) decisions?|design decisions?|decision (?:records?|log)|"
+    r"(?<![A-Za-z0-9])adrs?(?![A-Za-z0-9])|架构决策|架構決策|设计决策|設計決策|决策记录|決策記錄", re.I)
+
+
+def stack_heading(text):
+    """A heading text that titles the tech stack: says "tech stack" (technology, technical, 技术栈,
+    技术选型), or starts with "Stack" or "Technologies" and goes on with nothing, "and", "&", ",", "/" or ":"."""
+    plain = re.sub(r"^[\W\d_]+|[\W_]+$", "", text[:AGENT_HEADING_MAX])
+    return bool(STACK_HEAD.search(plain) or STACK_HEAD_START.match(plain))
+
+
+# How the prose of an agent instruction file names a language. The names are whole ASCII words, so
+# they also count next to Chinese text. No abbreviations (ts, js, py). "go" is an English verb:
+# see go_named.
+LANGUAGE_NAMES = {
+    "python": r"(?i:python)[\d.]*",
+    "typescript": r"(?i:typescript|javascript|node\.?js)",
+    "rust": r"(?i:rust)",
+    "java": r"(?i:java)[\d.]*",
+    "go": r"(?i:golang)",
+    "kotlin": r"(?i:kotlin)",
+}
+LANGUAGE_NAME_RES = {lang: re.compile(r"(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_])" % names)
+                     for lang, names in LANGUAGE_NAMES.items()}
+GO_WORD = re.compile(r"(?<![A-Za-z0-9_\-])Go(?![A-Za-z0-9_])")
+NO_SLASH = re.compile(r"(?<![A-Za-z])[Nn][Oo]/$")
+GO_VERB = re.compile(r"[ \t]+(?:to|ahead|back|through|into|over|straight|read|check|see|look|find|ask|"
+                     r"and[ \t]+(?:read|check|see|look|find|ask|run|open|get|then))(?![A-Za-z0-9_])")
+SENTENCE_END = ".!?:;。！？：；"
+PRIMARY_LANGUAGE_SHARE = 0.2
+
+
+def go_named(text):
+    """The text names Go the language: "Go" with a capital as a word.
+
+    Not the verb: "Go" that opens a line, a list item or a sentence and is followed on the same
+    line by "to", "ahead", "back", "and read" and the like. Not in "No-Go", "No/Go" or
+    "Go/No-Go"; "Python/Go" and "Go/Python" name it.
+    """
+    for line in text.splitlines():
+        for found in GO_WORD.finditer(line):
+            before = line[:found.start()].rstrip(" \t")
+            after = line[found.end():]
+            if after[:3].lower() == "/no" or NO_SLASH.search(line[:found.start()]):
+                continue
+            opens = not before or before[-1] in SENTENCE_END or \
+                bool(re.match(r"^[ \t>]*(?:[-*+]|\d{1,3}[.)])?$", before))
+            if opens and GO_VERB.match(after):
+                continue
+            return True
+    return False
+
+
+def primary_languages(languages):
+    """The languages with PRIMARY_LANGUAGE_SHARE or more of the source lines (of all lines when only tests exist)."""
+    for keys in (("loc",), ("loc", "test_loc")):
+        lines = {lang: sum((languages.get(lang) or {}).get(key, 0) for key in keys) for lang in LANGUAGES}
+        total = sum(lines.values())
+        if total:
+            return [lang for lang in LANGUAGES if lines[lang] and lines[lang] >= PRIMARY_LANGUAGE_SHARE * total]
+    return []
+
+
+def languages_named(text, languages):
+    """[(language, True when the text names it)] for the given languages. text is prose: no code."""
+    return [(lang, bool(LANGUAGE_NAME_RES[lang].search(text)) or (lang == "go" and go_named(text)))
+            for lang in languages]
+
+
+# Where architecture decisions are recorded, by name (agent_docs.decisions.pointers). "design" is
+# also the name of UI code (src/design/tokens.ts): it counts only at the top level and directly
+# under a docs folder.
+DECISION_SEGMENTS = ("adr", "adrs", "decisions", "architecture-decisions", "architecture")
+DECISION_WORDS = ("adr", "decisions", "architecture", "design")     # one is in every such path
+DESIGN_PARENTS = ("docs", "doc")
+
+
+def decision_target(target, folder=False):
+    """The path is named like the place where architecture decisions are recorded.
+
+    A folder or file named adr, adrs, decisions, architecture-decisions or architecture at any
+    depth, docs/architecture*, or design at the top level or directly under docs/ or doc/. A file
+    counts by its name without the extension, and only as a document (DOC_EXTENSIONS or no
+    extension): app/decisions/models.py and design/logo.svg are not such places. folder says
+    that the path is a folder, whatever its name ends with.
+    """
+    low = target.lower().strip("/")
+    parts = low.split("/")
+    stem, extension = (parts[-1], "") if folder else posixpath.splitext(parts[-1])
+    if extension not in DOC_EXTENSIONS:
+        return False
+    names = parts[:-1] + [stem]
+    if low.startswith("docs/architecture") or any(name in DECISION_SEGMENTS for name in names):
+        return True
+    below = names[1:] if names[0] in DESIGN_PARENTS else names
+    return bool(below) and below[0] == "design"
+
+
 class Detector(object):
     def __init__(self, root, max_subprojects):
         self.repo = Repo(root)
@@ -3555,6 +4255,15 @@ class Detector(object):
         self.script_facts = []
         self.suites = {}
         self._gradle_verification = None
+        self._agent_lines = {}
+        self._agent_imported = set()
+        self._in_repository = {}
+        self._listings = {}
+        self._fenced_listings = {}
+        self._link_steps = {}
+        self._link_exists = {}
+        self.real_root = os.path.realpath(self.repo.root)
+        self.code_files = []            # source files beyond the six languages (CODE_EXT, CODE_NAMES)
         self.reader = CommandReader(self)
 
     # ---- languages, suppressions, per-subproject stats ----------------
@@ -3578,6 +4287,8 @@ class Detector(object):
             if lang is None:
                 if ext in OTHER_EXT:
                     other[OTHER_EXT[ext]] += 1
+                if is_code_file(rel):
+                    self.code_files.append(rel)
                 continue
             path = os.path.join(repo.root, rel)
             try:
@@ -3627,6 +4338,17 @@ class Detector(object):
                 "top_files": [{"file": f, "count": c} for f, c in top],
             }
         return languages, dict(other), suppressions, per_sub, excluded, suites
+
+    def other_lines(self, rel):
+        """The code lines of a source file beyond the six languages (0 when generated or vendored)."""
+        path = os.path.join(self.repo.root, rel)
+        try:
+            size = os.path.getsize(path)
+            with open(path, "rb") as handle:
+                data = handle.read(READ_LIMIT)
+        except OSError:
+            return 0
+        return 0 if self.repo.exclusion_kind(rel, data[:2048]) else count_loc(data, size)
 
     @staticmethod
     def owner(d, subproject_dirs, cache):
@@ -3984,7 +4706,8 @@ class Detector(object):
                     hooks.append({"id": m.group(1), "repo": repo_url, "rev": rev, "line": number})
                     current = {"id": m.group(1), "file": rel, "line": number, "tools": []}
                     self.hook_defs.append(current)
-                    matched = self.match_tools(m.group(1), ALL_TOOLS)
+                    matched = [] if m.group(1).strip("'\"") in HOOKS_THAT_CHECK_NOTHING else \
+                        self.match_tools(m.group(1), ALL_TOOLS)
                     for tool in matched:
                         rows.setdefault((tool.name, rel), self.precommit_row(tool, rel, number))
                         if not (tool.name == "ruff" and any(t.name == "ruff-format" for t in matched)):
@@ -4415,6 +5138,252 @@ class Detector(object):
                 row["last_commit"] = out.decode("utf-8", "replace").strip() or None
         return rows
 
+    # ---- agent instructions (AGENTS.md, CLAUDE.md) --------------------------
+
+    AGENT_FILES = ("AGENTS.md", "CLAUDE.md")
+    PATH_PLACEHOLDER = re.compile(r"[*?<>{}\[\]$|]|(?<![A-Za-z])(N{3,}|X{3,}|Y{4})(?![A-Za-z])")
+    PATH_CHARS = re.compile(r"^[\w.@+~\-/*?<>{}\[\]$|]+$")
+    IMPORT_RE = re.compile(r"(?<![\w@/.\-])@((?:\.{1,2}/)?[\w.\-]+(?:/[\w.\-]+)*/?)")
+    LINK_RE = re.compile(r"\]\(\s*<?([^)\s>]+)|^\s{0,3}\[[^\]]+\]:\s*<?([^\s>]+)")
+    PROSE_OPEN = "([{<*\"'（【《“‘"
+    PROSE_CLOSE = ".,;:!?)]}>*\"'。，；：！？）】》”’、"
+
+    def commit_date(self, rel):
+        """The committer date of the newest commit of a path, ISO 8601; None when not committed or no git."""
+        repo = self.repo
+        if not repo.is_git:
+            return None
+        out = run_git(repo.git_root, ["log", "-1", "--no-show-signature", "--format=%cI", "--", repo.top_rel(rel)])
+        return (out.decode("utf-8", "replace").strip() or None) if out else None
+
+    def agent_text(self, rel):
+        """The text of an instruction file: the first 1 MB, of an imported file the first AGENT_IMPORT_CHARS."""
+        text = self.repo.text(rel)
+        return text[:AGENT_IMPORT_CHARS] if rel in self._agent_imported else text
+
+    def agent_lines(self, rel):
+        """markdown_prose of an instruction file, made once."""
+        if rel not in self._agent_lines:
+            self._agent_lines[rel] = markdown_prose(self.agent_text(rel))
+        return self._agent_lines[rel]
+
+    def in_repository(self, rel):
+        """rel names a file or a folder of the repository.
+
+        A listed file, a folder with listed files, or a folder on disk (git does not list an
+        empty or ignored folder). Above the scanned folder, where files are not listed: what is
+        on disk. Nothing whose real path leaves the repository counts.
+        """
+        if rel not in self._in_repository:
+            repo = self.repo
+            found = rel in repo.file_set or rel in repo.dirs
+            if not found:
+                real = os.path.realpath(os.path.join(repo.root, rel))
+                if inside(real, repo.fence) and self.spelled_on_disk(rel):
+                    found = os.path.exists(real) if rel.startswith("../") else os.path.isdir(real)
+            self._in_repository[rel] = found
+        return self._in_repository[rel]
+
+    def spelled_on_disk(self, rel):
+        """Every part of rel is a directory entry with exactly this spelling (a file system that
+        ignores case would take any)."""
+        here = self.repo.root
+        for part in rel.split("/"):
+            if part != "..":
+                if here not in self._listings:
+                    try:
+                        self._listings[here] = set(os.listdir(here))
+                    except OSError:
+                        self._listings[here] = set()
+                if part not in self._listings[here]:
+                    return False
+            here = os.path.join(here, part)
+        return True
+
+    def is_folder(self, rel):
+        return rel not in self.repo.file_set and os.path.isdir(os.path.join(self.repo.root, rel))
+
+    def readable(self, rel):
+        """rel is a listed file that may be read: above the scanned folder only when its real path stays inside."""
+        repo = self.repo
+        if rel not in repo.file_set:
+            return False
+        if not rel.startswith("../"):
+            return True
+        real = os.path.realpath(os.path.join(repo.root, rel))
+        return inside(real, repo.fence) and os.path.isfile(real)
+
+    def skipped_target(self, rel):
+        """rel is in a folder the scan leaves out (node_modules, .repo-healthcheck, a build folder)."""
+        parts = [p for p in rel.split("/") if p != ".."]
+        return any(p in SKIP_DIRS or p.endswith(".egg-info") for p in parts) or \
+            any(rel == s or rel.startswith(s + "/") for s in self.repo.skipped)
+
+    def scanned_path(self, path):
+        """A path relative to the scanned folder, normalised; None when it leaves the repository or is its root."""
+        repo = self.repo
+        top = posixpath.normpath(posixpath.join(repo.subpath, path))
+        if top in (".", repo.subpath) or top.startswith(".."):
+            return None
+        return self.repo_path(top)
+
+    def written_path(self, source, raw, how):
+        """A path written in an instruction file as (repository path, exists), or None when it is not one.
+
+        how is code or prose (inline code, plain text: read from the repository root first), link
+        or import (read from the folder of the file first). A link target that starts with "/"
+        is read from the top of the git repository. A pattern points at the folder before it.
+        Only a target named like a decisions place (decision_target) outside the skipped folders
+        is returned. A target that does not exist is returned for code, link and import when its
+        first folder exists (or it is a file name at the root); a prose path only when it exists.
+        """
+        repo = self.repo
+        raw = raw.strip().strip("<>")
+        if how == "link":
+            cut = min([i for i in (raw.find("#"), raw.find("?")) if i >= 0] or [len(raw)])
+            raw = raw[:cut]
+        raw = re.sub(r":\d+(-\d+)?$", "", raw).rstrip(".,;:!")
+        if not raw or "://" in raw or raw.startswith(("~", "#", "mailto:", "//", "@")) or not self.PATH_CHARS.match(raw):
+            return None
+        rooted = raw.startswith("/")
+        if rooted and how != "link":
+            return None
+        folder = raw.endswith("/")
+        parts = [p for p in raw.strip("/").split("/") if p]
+        for index, part in enumerate(parts):
+            if self.PATH_PLACEHOLDER.search(part):
+                parts = parts[:index]
+                folder = True
+                break
+        if not parts:
+            return None
+        dotted = parts[0] == "."
+        written = posixpath.normpath("/".join(parts))
+        parts = written.split("/")
+        named = [p for p in parts if p != ".."]             # the path as written, without the way up
+        low = written.lower()
+        if not named or written == "." or not any(word in low for word in DECISION_WORDS):
+            return None
+        from_file = self.scanned_path(posixpath.join(dir_of(source), written))
+        from_root = self.scanned_path(written)
+        from_top = self.repo_path(posixpath.normpath(written)) if repo.subpath != "." else None
+        if rooted:
+            options = [from_top if repo.subpath != "." else from_root]
+        elif parts[0] == "..":
+            options = [from_file]
+        elif dotted or how in ("link", "import") or source.startswith("../"):
+            options = [from_file, from_root, from_top]
+        else:
+            options = [from_root, from_file, from_top]
+        options = [o for i, o in enumerate(options) if o and o not in options[:i] and not self.skipped_target(o)]
+        for option in options:
+            if self.in_repository(option) and decision_target(
+                    repo.top_rel(option) if option.startswith("../") else option, self.is_folder(option)):
+                return option, True
+        if how == "prose":
+            return None
+        has_extension = bool(re.search(r"\.[A-Za-z0-9]{1,8}$", named[-1])) and not folder
+        if not has_extension and (how == "import" or len(named) == 1):
+            return None
+        for option in options:
+            segments = option.split("/")
+            first = "/".join(segments[:len(segments) - len(named) + 1])
+            if len(named) > 1 and not self.in_repository(first):
+                continue                                    # `feature/architecture`: a branch, not a path
+            if not self.in_repository(option) and decision_target(
+                    repo.top_rel(option) if option.startswith("../") else option, folder or not has_extension):
+                return option, False
+        return None
+
+    def written_paths(self, rel):
+        """(line, raw text, how) of what an instruction file writes that may be an import or a pointer.
+
+        how is code (inline code), link (a link target), import (`@path`) or prose (a word of
+        the plain text with a "/" in it; from a word with non-ASCII text also the ASCII paths
+        inside it). Every `@path`, and of the others those with one of DECISION_WORDS in them;
+        the first AGENT_PATHS_PER_FILE of a file.
+        """
+        left = AGENT_PATHS_PER_FILE
+        for number, _raw, prose, code in self.agent_lines(rel):
+            found = [(text, "code") for text in code]
+            found += [(m.group(1) or m.group(2), "link") for m in self.LINK_RE.finditer(prose)]
+            found += [(m.group(1), "import") for m in self.IMPORT_RE.finditer(prose)]
+            for word in prose.split():
+                word = word.lstrip(self.PROSE_OPEN).rstrip(self.PROSE_CLOSE)
+                if "/" not in word or "://" in word or word.startswith("@"):
+                    continue
+                found.append((word, "prose"))
+                if not word.isascii():
+                    found += [(inner.rstrip(self.PROSE_CLOSE), "prose")
+                              for inner in re.findall(r"[A-Za-z0-9_.\-/]+", word) if "/" in inner]
+            for text, how in found:
+                low = text.lower()
+                if how != "import" and not any(word in low for word in DECISION_WORDS):
+                    continue
+                if left <= 0:
+                    return
+                left -= 1
+                yield number, text, how
+
+    def agent_files(self):
+        """The instruction files: AGENTS.md, CLAUDE.md and .claude/CLAUDE.md of the scanned folder, the same two
+        names in the folders above it (inside the git repository), then what these import, one level deep."""
+        repo = self.repo
+        files = [{"path": name} for name in self.AGENT_FILES if name in repo.by_dir.get(".", ())]
+        if "CLAUDE.md" in repo.by_dir.get(".claude", ()):
+            files.append({"path": ".claude/CLAUDE.md"})
+        for up in repo.up_dirs():
+            files += [{"path": up + "/" + name} for name in self.AGENT_FILES if self.readable(up + "/" + name)]
+        seen = {entry["path"] for entry in files}
+        for entry in list(files):
+            for _number, raw, how in self.written_paths(entry["path"]):
+                if how != "import" or len(files) >= AGENT_LIST_CAP:
+                    continue
+                raw = raw.rstrip(".,;:!")
+                for rel in (self.scanned_path(posixpath.join(dir_of(entry["path"]), raw)), self.scanned_path(raw)):
+                    if rel and self.readable(rel):
+                        if rel not in seen:
+                            seen.add(rel)
+                            self._agent_imported.add(rel)
+                            files.append({"path": rel, "imported_by": entry["path"]})
+                        break
+        return files
+
+    def agent_docs(self, languages):
+        """agent_docs: {files, stack, decisions}; the module docstring has the shape and the rules."""
+        files = self.agent_files()
+        heads = {"stack": None, "decisions": None}
+        seen = set()
+        kept = {True: [], False: []}
+        prose = []
+        for order, entry in enumerate(files):
+            rel = entry["path"]
+            lines = self.agent_lines(rel)
+            prose.extend(line[2] for line in lines)
+            entry["lines"] = len(self.agent_text(rel).splitlines())
+            entry["last_commit"] = self.commit_date(rel)
+            if posixpath.splitext(rel)[1].lower() in DOC_EXTENSIONS:
+                for heading in markdown_headings(lines):
+                    where = {"path": rel, "line": heading["line"], "text": heading["text"]}
+                    if heads["stack"] is None and stack_heading(heading["text"]):
+                        heads["stack"] = where
+                    if heads["decisions"] is None and DECISIONS_HEAD.search(heading["text"]):
+                        heads["decisions"] = where
+            for number, raw, how in self.written_paths(rel):
+                found = self.written_path(rel, raw, how)
+                if not found or (rel, found[0]) in seen:
+                    continue
+                seen.add((rel, found[0]))
+                if len(kept[found[1]]) < AGENT_LIST_CAP:
+                    kept[found[1]].append((order, number, len(seen),
+                                           {"path": rel, "line": number, "target": found[0], "exists": found[1]}))
+        pointers = sorted(kept[False] + kept[True][:AGENT_LIST_CAP - len(kept[False])], key=lambda p: p[:3])
+        named = languages_named("\n".join(prose), primary_languages(languages))
+        return {"files": files,
+                "stack": {"heading": heads["stack"], "languages_named": [lang for lang, ok in named if ok],
+                          "languages_missing": [lang for lang, ok in named if not ok]},
+                "decisions": {"pointers": [p[3] for p in pointers], "heading": heads["decisions"]}}
+
     @staticmethod
     def headings(text, rel):
         out = []
@@ -4426,9 +5395,10 @@ class Detector(object):
                 continue
             if in_fence:
                 continue
-            m = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", line)
+            m = re.match(r"^(#{1,6})\s+(.*)$", line)
             if m:
-                out.append({"level": len(m.group(1)), "text": m.group(2), "line": number})
+                out.append({"level": len(m.group(1)), "text": m.group(2).rstrip().rstrip("#").rstrip(),
+                            "line": number})
             elif rel.lower().endswith(".rst") and number < len(lines) and line.strip() \
                     and re.match(r"^([=\-~^])\1{2,}\s*$", lines[number]):
                 out.append({"level": 1, "text": line.strip(), "line": number})
@@ -4786,6 +5756,203 @@ class Detector(object):
 
     # ---- assembly -------------------------------------------------------
 
+    # ---- documents ------------------------------------------------------
+
+    def documents(self, languages, records, subprojects, ci, precommit):
+        """(the `documents` fact, the files whose links are read). The module docstring has the rule."""
+        repo = self.repo
+        files = [rel for rel in repo.files if is_document(rel)]
+        lines = sum(stats["loc"] + stats["test_loc"] for stats in languages.values())
+        for rel in self.code_files:
+            if lines >= DOCUMENTS_MAX_LOC:
+                break                                           # enough to decide: the rest is not read
+            lines += self.other_lines(rel)
+        why = []
+        if len(files) < DOCUMENTS_MIN_FILES:
+            why.append("%d document files, under %d" % (len(files), DOCUMENTS_MIN_FILES))
+        if lines >= DOCUMENTS_MAX_LOC:
+            why.append("%d or more code lines" % DOCUMENTS_MAX_LOC)
+        tests = sum(stats["test_files"] for stats in languages.values())
+        if tests:
+            why.append("%d test files" % tests)
+        rows = list(precommit.get("tools") or [])
+        for folder, entry, _langs, _stats, _loc in records:
+            found = self.publishable(entry["manifests"])
+            if found:
+                why.append("%s publishes a package" % found["file"])
+            for rel in entry["manifests"]:
+                if posixpath.basename(rel) in COMPILED_MANIFESTS:
+                    why.append("%s is the manifest of a compiled language" % rel)
+            for spec in COMMAND_SPECS:
+                hit = repo.match_spec(spec, folder)
+                if hit:
+                    why.append("%s declares a command" % hit[0])
+        for record in subprojects:
+            rows += [row for group in record["categories"].values() for row in group]
+        for item in ci.get("files") or []:
+            rows += [dict(row, file=item["file"]) for row in item.get("tools") or []]
+        language = {tool.name: tool.language for tool in ALL_TOOLS}
+        tools = sorted({(row["tool"], row.get("file"), row.get("line")) for row in rows
+                        if language.get(row["tool"]) in LANGUAGES and row["tool"] not in MARKDOWN_FROM_TYPESCRIPT},
+                       key=lambda t: (t[0], str(t[1]), t[2] or 0))
+        why += ["%s is a tool for code (%s:%s)" % tool for tool in tools]
+        fact = {"files": len(files), "code_lines": lines, "profile": not why, "why_not": why[:WHY_NOT_CAP]}
+        linked = sorted(rel for rel in repo.files if posixpath.splitext(rel)[1].lower() in LINKED_EXTENSIONS)
+        return fact, linked
+
+    def link_exists(self, source, path, route=True):
+        """A link path written in the file `source` names a file or a folder of the repository.
+
+        A path that leaves the repository is not looked up, and nothing outside the repository
+        is listed or followed. The module docstring ("doc_links") has the rule.
+        """
+        repo = self.repo
+        if any(ord(ch) < 32 for ch in path):
+            return False
+        if path.startswith("/"):
+            top = posixpath.normpath(path.lstrip("/") or ".")
+        else:
+            top = posixpath.normpath(posixpath.join(repo.subpath, dir_of(source), path))
+        if top == ".." or top.startswith("../"):
+            return False
+        if top in (".", repo.subpath):
+            return True
+        if repo.subpath == ".":
+            rel = top
+        elif top.startswith(repo.subpath + "/"):
+            rel = top[len(repo.subpath) + 1:]
+        else:
+            rel = repo._relative_above(top)
+        key = (rel, path.endswith("/"))
+        if key not in self._link_exists:
+            self._link_exists[key] = self.target_exists(rel, key[1])
+        if self._link_exists[key]:
+            return True
+        bare = path.rstrip("/")
+        if route and bare and "." not in posixpath.basename(bare):
+            return any(self.link_exists(source, bare + ext, False) for ext in ROUTE_EXTENSIONS)
+        return False
+
+    def target_exists(self, rel, folder_only):
+        """rel (normalised, relative to the scanned folder) is a folder, or a file unless folder_only."""
+        repo = self.repo
+        if rel in repo.dirs or (rel in repo.file_set and not folder_only):
+            return True
+        real = self.on_disk(rel)
+        if real is None:
+            return False
+        if os.path.isdir(real):                 # git lists no empty or ignored folder; a symlinked folder
+            return True
+        if folder_only:
+            return False
+        # A file that is not listed under this name: one in a folder the scan skips, one above the
+        # scanned folder, or a listed file reached through a symlinked folder. An ignored file is
+        # no file of the repository.
+        if rel.startswith("../") or self.skipped_target(rel):
+            return True
+        return inside(real, self.real_root) and \
+            os.path.relpath(real, self.real_root).replace(os.sep, "/") in repo.file_set
+
+    def fenced_listing(self, folder):
+        """The names in a real folder inside the repository (nothing for a file). One listing is
+        kept per real folder, so a symlink loop adds none."""
+        if folder not in self._fenced_listings:
+            names = frozenset()
+            try:
+                names = frozenset(os.listdir(folder))
+            except OSError:
+                pass
+            self._fenced_listings[folder] = names
+        return self._fenced_listings[folder]
+
+    def on_disk(self, rel):
+        """The real path of rel when it is on disk inside the repository with exactly this spelling, else None.
+
+        The walk goes from real folder to real folder and ends at the first part that is not
+        there, so a long path that does not exist costs one lookup. Every step stays inside the
+        repository; a step through a symlink is resolved once and remembered. A path of more than
+        DOC_LINK_PARTS parts is not walked.
+        """
+        parts = rel.split("/")
+        if len(parts) > DOC_LINK_PARTS:
+            return None
+        fence = self.repo.fence
+        here = self.real_root
+        for part in parts:
+            if part == "..":
+                here = os.path.dirname(here)
+                if not inside(here, fence):
+                    return None
+                continue
+            if part not in self.fenced_listing(here):
+                return None
+            key = (here, part)
+            if key not in self._link_steps:
+                real = os.path.realpath(os.path.join(here, part))
+                self._link_steps[key] = real if inside(real, fence) and os.path.exists(real) else None
+            here = self._link_steps[key]
+            if here is None:
+                return None
+        return here
+
+    def doc_links(self, documents):
+        """doc_links: the references between the files of a documents repository; the module
+        docstring has the shape and the rules. Linear in what is read; the caps bound that."""
+        repo = self.repo
+        out = {"files_scanned": 0, "files_skipped": 0, "links_checked": 0, "lines_skipped": 0, "broken_count": 0,
+               "broken": [], "truncated": False}
+        budget = DOC_LINK_BYTES
+        for rel in documents:
+            if posixpath.splitext(rel)[1].lower() not in LINKED_EXTENSIONS:
+                continue
+            if out["files_scanned"] >= DOC_LINK_FILES or budget <= 0 or out["links_checked"] >= DOC_LINK_MAX:
+                out["truncated"] = True
+                break
+            limit = min(DOC_LINK_FILE_BYTES, budget)
+            try:
+                with open(os.path.join(repo.root, rel), "rb") as handle:
+                    data = handle.read(limit + 1)
+            except OSError:
+                continue
+            budget -= min(len(data), limit)
+            if len(data) > limit:
+                data = data[:limit]
+                data = data[:data.rfind(b"\n") + 1]             # a cut line could hold half a link
+                out["truncated"] = True
+            if data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in data[:4096]:
+                out["files_skipped"] += 1               # UTF-16 or binary: not Markdown text that can be read
+                out["truncated"] = True
+                continue
+            out["files_scanned"] += 1
+            text = data.decode("utf-8", "replace")
+            long_lines = []
+            lines = markdown_prose(text, long_lines)
+            for raw in long_lines:
+                if "](" in raw or (raw.lstrip(" ").startswith("[") and "]:" in raw):
+                    out["lines_skipped"] += 1
+                    out["truncated"] = True
+            code = indented_code_lines(text[1:].splitlines() if text.startswith("\ufeff") else text.splitlines()) \
+                if "\n    " in text or "\n\t" in text or text.startswith(("    ", "\t")) else ()
+            for number, _raw, prose, _code in lines:
+                if ("](" not in prose and "]:" not in prose) or number in code:
+                    continue
+                for target in markdown_link_targets(prose):
+                    path = link_path(target)
+                    if path is None:
+                        continue
+                    if out["links_checked"] >= DOC_LINK_MAX:
+                        out["truncated"] = True
+                        break
+                    out["links_checked"] += 1
+                    if self.link_exists(rel, path):
+                        continue
+                    out["broken_count"] += 1
+                    if len(out["broken"]) < DOC_LINK_BROKEN_CAP:
+                        out["broken"].append({"path": rel, "line": number, "target": target[:DOC_LINK_TARGET_CHARS]})
+                    else:
+                        out["truncated"] = True
+        return out
+
     def run(self):
         repo = self.repo
         subs, workspaces = find_subprojects(repo)
@@ -4881,6 +6048,7 @@ class Detector(object):
                         break
         strictness, thresholds = self.detect_facts(subproject_dirs)
         docs = self.detect_docs()
+        documents, linked = self.documents(languages, records, subprojects, ci, precommit)
         return {
             "repo": repo.root,
             "git": has_git,
@@ -4898,6 +6066,9 @@ class Detector(object):
             "setup": self.detect_setup(subproject_dirs),
             "docs": docs,
             "architecture_docs": self.architecture_docs(docs),
+            "agent_docs": self.agent_docs(languages),
+            "documents": documents,
+            "doc_links": self.doc_links(linked) if documents["profile"] else None,
             "suppressions": suppressions,
             "strictness": strictness,
             "coverage_thresholds": thresholds,
@@ -4945,7 +6116,7 @@ class Detector(object):
         categories = {c: [] for c in CATEGORIES if c != "hooks"}
         tool_rows = []
         seen = set()
-        for lang in langs:
+        for lang in list(langs) + [DOCUMENT_LANGUAGE]:
             for tool in tools_for_language(lang):
                 if tool.name in seen:
                     continue

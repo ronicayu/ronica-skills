@@ -1,13 +1,15 @@
 """The tool names in the skill's reference files and in detect.py must not drift.
 
 Rule, per language file `references/<language>.md` (python, typescript, rust,
-java, go, kotlin):
+java, go, kotlin) and for `references/markdown.md`, the file of the documents tools
+(detect.py's language "markdown"):
 
 * The file has a `## Tools` section. In its tables, the first column holds the
   tool name in backticks.
 * Every tool that detect.py's TOOLS table has for that language is listed, and
   every listed tool is in detect.py: for that language, or a `shared` tool, or
-  (for kotlin) one of the java rows in KOTLIN_FROM_JAVA.
+  (for kotlin) one of the java rows in KOTLIN_FROM_JAVA, or (for markdown) one of
+  the typescript rows in MARKDOWN_FROM_TYPESCRIPT.
 * A tool is listed once per file.
 * `references/shared.md`, if it exists, must list the `shared` tools exactly.
 * Any other reference file with a `## Tools` section may list only tools that
@@ -31,6 +33,7 @@ SKILL = os.path.join(PLUGIN, "skills", "repo-healthcheck")
 REFERENCES = os.path.join(SKILL, "references")
 DETECT = os.path.join(SKILL, "scripts", "detect.py")
 LANGUAGES = ("python", "typescript", "rust", "java", "go", "kotlin")
+REFERENCE_FILES = LANGUAGES + ("markdown",)
 
 _spec = importlib.util.spec_from_file_location("repo_healthcheck_detect_for_consistency", DETECT)
 detect = importlib.util.module_from_spec(_spec)
@@ -81,6 +84,8 @@ def compare(language, listed, table=None):
     allowed = set(table.get("shared", set()))
     if language == "kotlin":
         allowed |= set(detect.KOTLIN_FROM_JAVA)
+    if language == detect.DOCUMENT_LANGUAGE:
+        allowed |= set(detect.MARKDOWN_FROM_TYPESCRIPT)
     known = set().union(*table.values()) if table else set()
     problems = []
     seen = set()
@@ -116,7 +121,7 @@ def check_references(directory):
             problems.append("references/%s has no `## Tools` section" % name)
         return listed
 
-    for language in LANGUAGES:
+    for language in REFERENCE_FILES:
         listed = listed_in(language + ".md")
         if listed is not None:
             problems.extend("references/%s.md: %s" % (language, p) for p in compare(language, listed, table))
@@ -126,7 +131,7 @@ def check_references(directory):
             problems.append("references/shared.md must list exactly the shared tools: %s" % sorted(table["shared"]))
     for name in sorted(os.listdir(directory)):
         stem, ext = os.path.splitext(name)
-        if ext != ".md" or stem in LANGUAGES or stem == "shared":
+        if ext != ".md" or stem in REFERENCE_FILES or stem == "shared":
             continue
         for tool in parse_tools_file(os.path.join(directory, name)) or []:
             if tool not in known:
@@ -207,10 +212,12 @@ class TableParser(unittest.TestCase):
         folder = os.path.join(self.dir, "references")
         os.makedirs(folder)
         table = tools_by_language()
-        for language in LANGUAGES:
+        for language in REFERENCE_FILES:
             names = sorted(table[language])
             if language == "kotlin":
                 names += sorted(detect.KOTLIN_FROM_JAVA)
+            if language == "markdown":
+                names += sorted(detect.MARKDOWN_FROM_TYPESCRIPT)
             rows = "".join("| `%s` | lint | none |\n" % name for name in names)
             with open(os.path.join(folder, language + ".md"), "w") as handle:
                 handle.write("# %s\n\n## Tools\n\n| Tool | Category | Config |\n| --- | --- | --- |\n%s" % (language, rows))
@@ -229,6 +236,22 @@ class TableParser(unittest.TestCase):
     def test_a_missing_language_file_is_a_problem_not_a_skip(self):
         problems = check_references(self.make_references(**{"go.md": None}))
         self.assertEqual(problems, ["references/go.md is missing"])
+
+    def test_a_missing_documents_file_is_a_problem(self):
+        self.assertEqual(check_references(self.make_references(**{"markdown.md": None})),
+                         ["references/markdown.md is missing"])
+
+    def test_the_documents_file_is_checked_like_a_language_file(self):
+        folder = self.make_references()
+        path = os.path.join(folder, "markdown.md")
+        with open(path) as handle:
+            text = handle.read().replace("| `lychee` | lint | none |\n", "") + "| `ruff` | lint | none |\n"
+        with open(path, "w") as handle:
+            handle.write(text)
+        problems = check_references(folder)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(any("`ruff` is not a markdown tool in detect.py" in p for p in problems))
+        self.assertTrue(any("does not list" in p and "`lychee`" in p for p in problems))
 
     def test_a_missing_directory_is_a_problem(self):
         self.assertEqual(len(check_references(os.path.join(self.dir, "nope"))), 1)

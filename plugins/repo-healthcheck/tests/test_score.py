@@ -81,10 +81,7 @@ def hfile(path, language="python", score_=0.9, commits=10, share=0.5):
 
 def run(detect_json=None, hotspots=None, gh=None, t1=None, **kw):
     kw.setdefault("now", NOW)
-    result = score.build(detect_json or det(), hotspots or hot(), gh, t1, **kw)
-    for item in result["dimensions"]:
-        assert re.search("[\u4e00-\u9fff]", item["summary_zh"]), "no Chinese summary for: " + item["summary"]
-    return result
+    return score.build(detect_json or det(), hotspots or hot(), gh, t1, **kw)
 
 
 def dim(result, dim_id, path="."):
@@ -300,12 +297,6 @@ class JavaScriptOnly(unittest.TestCase):
 
     def test_lint_still_applies_to_javascript(self):
         self.assertEqual(dim(run(det([self.js_only(sub(langs=("typescript",)))])), "lint")["rule"], "lint.0")
-
-
-class ChineseLists(unittest.TestCase):
-    def test_list_items_are_joined_with_the_enumeration_comma(self):
-        self.assertEqual(score.zh_summary("Missing: lockfile, toolchain pin."), "缺少：锁文件、工具链版本固定。")
-        self.assertEqual(score.zh_summary("No linter for python, typescript."), "没有 python、typescript 的 linter。")
 
 
 class Static(unittest.TestCase):
@@ -1013,7 +1004,7 @@ class Output(unittest.TestCase):
     def test_row_shape(self):
         for row in run()["dimensions"]:
             self.assertEqual(sorted(row), ["facts", "id", "level", "needs", "partial", "rule", "status", "subproject",
-                                           "summary", "summary_zh"])
+                                           "summary"])
         for gap in run()["gaps"]:
             self.assertEqual(sorted(gap), ["dimension", "effort", "facts", "hotspot_files", "id", "priority", "rule",
                                            "subproject", "what"])

@@ -1,6 +1,7 @@
 # repo-healthcheck
 
-Points at an existing code repository and answers "how do we make this better?".
+Points at an existing repository (code, or documents such as PRDs or a handbook) and answers
+"how do we make this better?".
 It measures the repository's engineering guardrails and code health, then writes
 a Markdown report with ranked recommendations and prints a short summary.
 It reports and recommends; it changes no project file.
@@ -11,6 +12,27 @@ never starts on its own: Claude does not invoke it from a plain question.
 Renamed from `repo-health` in 0.2.0: uninstall `repo-health@ronica-skills`, install
 `repo-healthcheck@ronica-skills`, and rename an existing `.repo-health/` output folder to
 `.repo-healthcheck/` to keep its decisions and history.
+
+0.3.0 adds the `agents` dimension. A `score-*.json` written by 0.2.0 has no `agents` row, so the
+first rerun shows the row as new.
+
+0.3.0 also adds the `documents` profile. A repository with 5 or more document files (`.md`,
+`.mdx`, `.markdown`, `.rst`, `.adoc`), under 300 lines of code in any language and no sign of a
+code project (tests, a published or compiled package, a tool for code), such as a PRD repository
+or a handbook, is no longer asked for unit tests, a type checker or a tech stack. It is asked for
+a Markdown or prose linter (`lint`) and for links between its files that work (`static`):
+`detect.py` checks the in-repository links itself, without the network, and lists the broken
+ones. See "A documents repository" below. On the first rerun of a repository whose profile
+changed to `documents`, the report says so, marks every row as new and lists no gap as closed:
+the old rows and gaps meant other things.
+
+0.3.0 removes the translations from the scripts. `score.json` has no `summary_zh` any more, and
+`render.py` holds English only. A report in another language is produced by the model: it sets
+`lang` in the findings file, asks `render.py <findings> --strings` for the English strings the
+report will print (headings, labels, dimension names, the summaries of `score.json`), and puts
+its translations into the findings file as `"text": {"<English string>": "<translation>"}`.
+`render.py` uses a translation when there is one and English otherwise; an unknown key or a
+translation that drops a `%s` is a warning, never an error. This works for any language.
 
 ## Levels per dimension
 
@@ -59,11 +81,40 @@ or has no visible run date, the skill says so and runs them only if the user agr
 | `ci` | CI | 0 |
 | `setup` | Setup and reproducibility | 0 |
 | `docs` | Docs (README commands are checked to exist) | 0 |
+| `agents` | Agent instructions: `AGENTS.md` or `CLAUDE.md` states the tech stack and points to the architecture decisions (n/a under 300 lines of code) | 0 |
 | `deps` | Dependencies (update bot per ecosystem, audit, lockfile age) | 0, 1 |
 | `arch` | Architecture written down and enforced | 0 |
 
 Hotspots (churn x indentation), CI health and the two tier 2 reviews give
 signals and findings, not levels.
+
+## A documents repository
+
+When the profile is `documents`, the same ids mean what fits such a repository:
+
+| id | In a documents repository |
+| --- | --- |
+| `lint` | A Markdown or prose linter: markdownlint, remark-lint, Vale, textlint, doc8, rstcheck, a spelling tool (cspell, typos, codespell), or a formatter run as a check (mdformat, Prettier). Levels 0 to 3 as for code; level 3 needs a tier 1 count of zero. |
+| `static` | Links inside the repository. 0: no link checker; 1: configured, not blocking; 2: blocking in CI; 3: blocking, and `detect.py` found no broken in-repository link. Broken links are a gap of their own (`static:.:broken-links`) with the first five listed. External URLs are not checked and not scored. |
+| `ci` | The Markdown lint stands where the tests stand, the link check where lint stands. |
+| `tests`, `coverage`, `types`, `arch`, `agents` | n/a |
+| `setup`, `deps`, `docs` | n/a without a manifest (`docs` still asks for a README); with one (`package.json` of a docs site, MkDocs with a requirements file) the rules for code apply. |
+| `secrets` | As for code. |
+
+`detect.py` decides the profile and says why not in `documents.why_not`: fewer than 5
+document files (`CHANGELOG`, `LICENSE`, `CONTRIBUTING`, `SECURITY`, `CODE_OF_CONDUCT` and
+`.github/` files are not counted), 300 or more lines of code (Terraform, shell, SQL, C#, Ruby
+and every other source extension count, as do Dockerfiles and Makefiles; YAML, JSON, TOML and
+XML do not), test files, a manifest that publishes a package, belongs to a compiled language or
+declares a command, or a config, hook or CI row of a tool for code. Such a repository keeps the
+rules for code.
+
+Link checkers that count: lychee (`lychee --offline` is enough), markdown-link-check,
+remark-validate-links, linkinator, linkcheckmd, htmltest, muffet, `sphinx-build -W` or
+`-b linkcheck`, `mkdocs build --strict`. The first steps (a starting `.markdownlint-cli2.jsonc`,
+the offline lychee command, a CI workflow) are in `skills/repo-healthcheck/references/markdown.md`.
+Tier 2 code reading is not offered. In a code repository these tools are recorded as facts and
+change no level.
 
 ## Output
 
@@ -104,7 +155,7 @@ The scripts also run by hand:
 
 ```sh
 S=skills/repo-healthcheck/scripts
-$S/detect.py REPO > detect.json                  # languages, tools, CI, setup, docs (JSON)
+$S/detect.py REPO > detect.json                  # languages, tools, CI, setup, docs, agent instructions (JSON)
 $S/hotspots.py REPO > hotspots.json              # hotspots, largest files, co-change (JSON)
 $S/ghfacts.py REPO > ghfacts.json                # CI outcomes and repository settings (needs gh)
 $S/score.py --detect detect.json --hotspots hotspots.json [--ghfacts ghfacts.json] [--tier1 t1.json] \
@@ -125,7 +176,8 @@ $S/render.py findings.json [-o report.md] [--share share.md]
 
 Python, TypeScript/JavaScript, Rust, Java, Go and Kotlin. Other languages (C#,
 C/C++, Ruby, PHP, Swift, Scala) are counted by extension and listed under
-"Not checked". Monorepos are split into subprojects by manifest, up to 10.
+"Not checked". The scripts and the report's fixed wording are English; a report in another
+language takes its wording from the `text` object of the findings file (see the 0.3.0 note). Monorepos are split into subprojects by manifest, up to 10.
 
 ## Tests
 
