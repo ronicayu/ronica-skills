@@ -181,6 +181,33 @@ CASES = {
         runs="the company's cloud account; there is no operations person, and the two developers do not want to patch or watch machines", team="two developers",
         changes=rows("More events on the same weekend, so batches overlap | likely | this year", "Uploads spread evenly over the day | unlikely | none", "A step that needs minutes for one item, such as video | unlikely | none", "Other companies use it | unlikely | none"),
         term="batch | all photos one photographer uploads after one event")),
+    "cov-plugin": ("plug-in core", dict(
+        name="Paylark", goal="accounting firms run payroll for every country we support, and a new country arrives without a new release of the product", outcome="Countries added faster | weeks from a signed partner to a country in use | about 20 | under 4",
+        users=rows("Payroll clerks at accounting firms | 2,000 | no | a web page", "Partner firms that write a country's rules | 25 firms | yes | a published contract for country rules, and a test kit"),
+        flows=flows("**Run a payroll**: a clerk picks the employees and the month; the product runs the same steps for every country: gather hours, compute gross pay, apply the country's deductions, produce payslips and the filing. Only the deductions and the filing differ by country. Unhappy paths: a country's rules fail on one employee; a country changes its rules in the middle of a year."),
+        does="the payroll run, and the way a country's rules are added to it", notdoing="writing the countries' rules ourselves, beyond the first two",
+        data=rows("Employees, hours and payslips | this system | 400,000 payslips a month | 10 years | the employee's accounting firm"),
+        goals=nums("A country's rules are added, changed or removed without a change to the product's own code and without a release of it", "A fault in one country's rules does not stop or corrupt the payroll of another country", "The steps of the payroll run stay the same for all countries"),
+        defends="faulty rules written by a partner; one accounting firm seeing another firm's employees", exposed="the web page, on the internet; the contract for country rules, to partner firms",
+        external="none", runs="the company's cloud account; two people operate it",
+        team="one team of eight developers; partner firms write the rules for their countries and do not get the product's source code",
+        changes=rows("More countries: 6 today, about 30 wanted | likely | 5 to 10 a year", "A country changes its rules | likely | several times a year", "A firm uses only some of the countries | likely | already true",
+                     "A second product team with its own release days | unlikely | none", "Load that one server cannot carry | unlikely | none"),
+        term="country rules | the deductions and the filing format of one country")),
+    "cov-servicebased": ("service-based", dict(
+        name="Granary", goal="each of the three teams releases its own area without waiting for the other two, and the month-end close stays correct", outcome="Releases not held up | releases a month delayed by another team's change | about 12 | under 2",
+        users=rows("Our own staff: order desk, delivery planners, billing clerks | 180 | no | internal web pages"),
+        flows=flows("**Order to invoice**: the order desk takes an order; the planners plan its delivery; billing invoices it. Unhappy paths: a delivery is replanned after the invoice went out.",
+                    "**Month-end close**: one step of the billing area reads the month's orders and writes the invoices and the ledger lines; it must succeed or fail as a whole. Unhappy paths: the close fails half-way."),
+        does="splitting the existing application into its three areas, step by step", notdoing="new features during the change; a rewrite",
+        data=rows("Orders, deliveries, invoices and ledger lines | one database of 400 tables; about 250 reports and the month-end close join tables of all three areas | 2 million orders a year | 10 years | all staff"),
+        goals=nums("Each of the three teams releases its own area on its own day", "The reports keep joining tables of all three areas, and the month-end close stays one transaction that cannot leave the figures half-written",
+                   "The change goes in small steps while the application stays in use; no step takes longer than a quarter"),
+        defends="mistakes by our own staff", exposed="internal web pages, on the company network only", external="the accounting package, by a nightly file",
+        runs="the company's own servers; two operations people who deploy by script, and nothing that provisions or monitors many services automatically", team="three teams of six developers, one for each area",
+        changes=rows("Where a rule belongs moves between orders and deliveries | likely | this year", "A fourth team | possible | in two years",
+                     "The database is split by area | unlikely | none: the reports and the close would have to be rebuilt first", "Customers or suppliers get access | unlikely | none"),
+        term="close | the month-end step that reads the orders and writes invoices and ledger lines")),
 }
 # Cases that are not judged by the structure pattern: the line of the RESULT block to read, and the class it must have.
 JUDGED_BY = {"cov-serverless": {"read_line": "copies", "expect_class": "on-demand"}}
@@ -188,6 +215,10 @@ CASES["cov-microservices"][1].update(stage="live for five years as one large app
                                       freedom="the application cannot be stopped for a rewrite; the change goes in while it stays in use", kept="the shop's behaviour for shoppers, and the payment and delivery connections",
                                       downtime="minutes for checkout; an hour for the other areas", notdefends="staff with production access acting in bad faith")
 CASES["cov-eventdriven"][1].update(downtime="an hour")
+CASES["cov-plugin"][1].update(notdefends="partners acting in bad faith; outsiders breaking in")
+CASES["cov-servicebased"][1].update(stage="live for nine years as one application that the three teams change and release together every two weeks; it must keep working during the change",
+                                   freedom="the application cannot be stopped for a rewrite, and the database cannot be split now; the change goes in while it stays in use",
+                                   kept="the database, the reports and the month-end close", downtime="an hour; none during the month-end close")
 
 
 def main(root: pathlib.Path) -> None:

@@ -56,7 +56,7 @@ A goal such as "easy to change" or "reliable" cannot be compared against: every 
 
 - Use the inputs' own numbers. Where the inputs give none, write the scenario without a measure and mark it `no measure`. Do not invent one: a missing measure is a question for the owner.
 - One scenario for each of the top two goals at least; three to six in all. Keep the rank order: S1 is the top goal's scenario.
-- A scenario is one or two lines. Example: "S2: two staff confirm the same specification within a second (source of stimulus, stimulus) during normal work (environment); the approval record (artifact) keeps one confirmation and tells the second person the version is already confirmed (response); no duplicate records, checked by a test (response measure)."
+- A scenario is one or two lines of plain words. The six parts are your checklist, not labels for the reader. Example: "S2: two staff confirm the same specification within a second, during normal work; the approval record keeps one confirmation and tells the second person the version is already confirmed; no duplicate records, checked by a test." Here the staff are the source, the two confirmations the stimulus, normal work the environment, the approval record the artifact, keeping one confirmation the response, and the test the measure.
 
 ## Step 4: Knock out, then compare
 
@@ -77,7 +77,7 @@ A goal such as "easy to change" or "reliable" cannot be compared against: every 
 
 ## Step 5: Check that the choices combine
 
-Patterns compose, one per question, but not every set fits together. Before you recommend, check the set you are about to recommend against `patterns/combinations.md`. A set that breaks a rule there is not a recommendation: change the lower-ranked choice, and say which rule decided it.
+Patterns compose, one per question, but not every set fits together. Before you recommend, check the set you are about to recommend against `patterns/combinations.md`. A set that breaks a rule there is not a recommendation: change the lower-ranked choice, and say what the rule requires. The reader does not have the rules, so a rule's number alone tells them nothing.
 
 ## Step 6: Recommend
 
@@ -88,20 +88,21 @@ State with the recommendation:
 - **Why it wins**, in one sentence that names the goal and the input.
 - **What it loses**: the lower goal or the change it makes harder.
 - **Considered and rejected**: every other candidate on the shortlist, the knocked-out ones included, closest first. Give each one line: the scenario or the constraint it lost on, and the input behind it. "Rejected: microservices, because one team of three cannot run five deployables (inputs, team)." The reader must be able to see what was weighed without reading the table.
-- **Sensitivity points**: the one or two properties of the recommended shape that a scenario's result depends on, for example "the version check and the approval share one transaction". If the design later changes such a property, walk that scenario again.
-- **Trade-off points**: a property that helps one scenario and hurts another. Name both scenarios and say which the ranking lets win.
-- **What would change the answer**: the input that, if it moved, would make another candidate win. Write it as a fitness function, a check that can run and fail: what is measured, the threshold, and where it runs (a build rule, a test, a monitor, a count taken each quarter). "When the team grows" is not a check. "Releases blocked by another team's change, counted each month: more than zero for two months" is. This becomes the decision's "Revisit when".
+- **What the result depends on** (sensitivity points): the one or two properties of the recommended shape that a scenario's result depends on, for example "the version check and the approval share one transaction". If the design later changes such a property, walk that scenario again.
+- **Where two goals pull apart** (trade-off points): a property that helps one scenario and hurts another. Name both scenarios and say which the ranking lets win.
+- **What would change the answer**: the input that, if it moved, would make another candidate win. Write it as a check that can run and fail (a fitness function): what is measured, the threshold, and where it runs (a build rule, a test, a monitor, a count taken each quarter). "When the team grows" is not a check. "Releases blocked by another team's change, counted each month: more than zero for two months" is. This becomes the decision's "Revisit when".
 - **Start with**: the smallest version that still has the shape.
 
 ## Step 7: Hand the choice to the user
 
-Show the scenarios, the candidates, the tables and the recommendation, and stop. The user chooses. In draft mode this is the stop after Fundamental options: write nothing that depends on the choice until they agree. Record the choice as a key decision. Its alternatives are the rejected candidates, each with the reason it was rejected.
+Open the reply with the answer in a few lines: for each open question the recommended shape in plain words, with its name; whether the recommendation is firm; and what the user must do now, which is to choose, or to answer the input that decides. When an input is missing or guessed, those lines say so before they name a shape. Then show the scenarios, the candidates, the tables and the full recommendation, end with the next step, and stop. The user chooses. In draft mode this is the stop after Fundamental options: write nothing that depends on the choice until they agree. Record the choice as a key decision. Its alternatives are the rejected candidates, each with the reason it was rejected. Outside draft mode, offer to write that record once the user has chosen, as one page from `adr-template.md`: the options compared, why the choice wins, what it loses, and the check that would reopen it. A recommendation that lives only in the chat cannot be handed on.
 
 ## Rules
 
 - **No technology.** Name the shape. A product name appears only when the inputs already fix it.
 - **No pattern for its own sake.** If the simplest shape meets the goals, recommend it, and say what the heavier shapes would have bought and why the inputs do not ask for it.
 - **Say when the inputs are thin.** A recommendation that rests on a `default` line says which line.
+- **Written for the person who chooses.** They may never have chosen a pattern: follow "Write for the person who decides" in `SKILL.md`. Give each candidate's shape in plain words with its name, in the tables too. Say what a combination rule requires, never its number alone.
 - **In review mode**, use the catalogue to check the document's options: a realistic shape it left out, the simpler one above all, is your challenge.
 
 ## Sources of the method's terms

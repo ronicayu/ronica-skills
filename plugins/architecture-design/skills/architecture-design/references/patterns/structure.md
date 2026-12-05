@@ -2,7 +2,7 @@
 
 Read `../pattern-selection.md` first. Each entry gives the shape, the inputs it fits, what it costs, how it usually fails, and the smallest version. Ordered from fewest moving parts to most.
 
-Contents: layered single deployable · modular monolith · ports and adapters · pipeline · microservices · event-driven
+Contents: layered single deployable · modular monolith · ports and adapters · plug-in core · pipeline · service-based · microservices · event-driven
 
 ## Layered single deployable
 
@@ -28,12 +28,28 @@ Contents: layered single deployable · modular monolith · ports and adapters ·
 - **Goes wrong when:** edges get adapters for changes nobody expects. Only an edge with several inputs or outputs, or one likely to change, earns one.
 - **Start with:** one port for the edge the inputs call likely to change.
 
+## Plug-in core
+
+- **Shape:** a small core that holds the general flow, and independent plug-ins that add features or variants through a contract the core defines. Also called microkernel.
+- **Fits when:** the system is a product, or is released like one, and gains features over time that not every user gets; one core flow has variants, such as rules that differ by region, that are added, removed and changed with little effect on the core; people outside the core team write the additions, without the core's source code.
+- **Costs:** the contract needs careful design, governance and a versioning scheme from the start; once others build on it, it must keep working for them, and keeping old plug-ins working while the core changes is costly; a faulty plug-in can damage the whole product, so the core has to guard against it.
+- **Goes wrong when:** plug-ins get access to the core's internals, so the core can no longer change freely; variants are built into the core, so their authors wait for the core's release, their faults become its faults, and the core keeps growing; plug-ins require each other in particular versions, and a set from unrelated authors has likely never been tested together.
+- **Start with:** one extension point for a variant that already exists more than once, used first by the core team's own plug-ins. Open the contract to others only after it has survived a change.
+
 ## Pipeline
 
 - **Shape:** a fixed chain of stages; each takes the previous stage's output and produces the next input. Also called pipes and filters.
 - **Fits when:** the work is a one-way transformation that splits into steps, each with its own task and a defined input and output.
 - **Costs:** poor fit for interactive work.
 - **Start with:** stages as plain functions with a recorded input and output, in one process.
+
+## Service-based
+
+- **Shape:** a small number of coarse services, around ten rather than hundreds, each a business area, deployed separately; they may keep one shared database.
+- **Fits when:** a single deployable is being split, and a full move to small services is too much change at once, or its database cannot be split; the data is still joined across the areas, and a shared database keeps it consistent; boundaries are still settling, and coarse services need less reworking between services.
+- **Costs:** calls between services cross the network and each adds delay, though there are fewer than between small services; a coarse service is harder to develop and test than a small one, and its release needs more planning; a shared database couples the services through its schema, so schema changes must be coordinated across them, and one service's long operations slow the others.
+- **Goes wrong when:** with many services on the shared database, it becomes a bottleneck, and a fault in it can bring down every service that uses it; services write each other's tables, or read them without the owner knowing, so no service can change its own safely.
+- **Start with:** the one business area whose releases are held up most, split off as its own service on the same database. Give each service its own tables and let no service write another's.
 
 ## Microservices
 

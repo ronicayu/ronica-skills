@@ -182,6 +182,30 @@ class Labels(unittest.TestCase):
             self.assertEqual(codes(page), [], sep)
 
 
+class ReaderAids(unittest.TestCase):
+    LEGEND = (
+        "Each line ends with its source, in square brackets. `said`: the owner said it, on that date. `found`: read in that file. "
+        "`default`: an assumption nobody has confirmed, with what it costs the design. `gap`: nobody knows yet. Under Decided, `fixed` "
+        "means the design must keep the decision, `open` means the design may change it, and `not asked` means it waits for the owner's answer.\n\n"
+    )
+
+    def test_the_legend_of_the_template_is_not_a_fact_line(self):
+        page = READY.replace("## 1 Goal and outcomes", self.LEGEND + "## 1 Goal and outcomes")
+        self.assertEqual([f[:2] for f in cip.check(page)], [f[:2] for f in cip.check(READY)])
+
+    def test_the_legend_in_the_template_matches_the_tested_one(self):
+        with open(os.path.join(SCRIPTS, "..", "references", "inputs-template.md"), encoding="utf-8") as handle:
+            self.assertIn(self.LEGEND.strip(), handle.read())
+
+    def test_open_decision_without_source(self):
+        page = READY.replace("## Defaults in force", "**Open:**\n\n| Decision | Options already named | Blocks | Source |\n| --- | --- | --- | --- |\n| Which store | A; B | the data model | |\n\n## Defaults in force")
+        self.assertIn("L2", codes(page))
+
+    def test_open_decision_with_source(self):
+        page = READY.replace("## Defaults in force", "**Open:**\n\n| Decision | Options already named | Blocks | Source |\n| --- | --- | --- | --- |\n| Which store | A; B | the data model | [found docs/x.md] |\n\n## Defaults in force")
+        self.assertEqual(codes(page), [])
+
+
 class Gate(unittest.TestCase):
     def test_ready_with_default_adversary(self):
         text = READY.replace(

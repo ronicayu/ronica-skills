@@ -1,6 +1,6 @@
 ---
 name: architecture-design
-description: "Draft and review architecture design documents and ADRs that go to a design review. Critiques the design itself (is it solving the right problem, does each mechanism meet its goal, contradictions, structure, failure behaviour, decisions, whether the team can run it) and checks the content a prose editor cannot: problem and measurable outcomes, ranked quality goals, trade-offs that name the losing goal, options including doing nothing, decisions with the alternative they rejected, failure modes, migration, blocking requirements, and the review record. Also compares architecture patterns against the context and recommends one, from a bundled catalogue. Use to write a system or module architecture document, a high-level design (HLD), a target architecture, an RFC or an ADR, or to review one before a design review, wherever it lives (file, page or shared document). Also for 架构设计, 高层设计, 目标架构, 架构模式, 架构选型. Works best with the writing-editor skill, which handles the prose."
+description: "Draft and review architecture design documents and ADRs that go to a design review. Critiques the design itself (is it solving the right problem, does each mechanism meet its goal, contradictions, structure, failure behaviour, decisions, whether the team can run it) and checks the content a prose editor cannot: problem and measurable outcomes, ranked quality goals, trade-offs that name the losing goal, options including doing nothing, decisions with the alternative they rejected, failure modes, migration, blocking requirements, and the review record. Also compares architecture patterns against the context and recommends one, from a bundled catalogue. Use to write a system or module architecture document, a high-level design (HLD), a target architecture, an RFC or an ADR, or to review one before a design review, wherever it lives (file, page or shared document). Also for 架构设计, 高层设计, 目标架构, 架构模式, 架构选型. Not for the spec of one feature or change. Works best with the writing-editor skill for the prose."
 ---
 
 # Architecture Design
@@ -13,9 +13,20 @@ The reader of an architecture document is evaluating a design. They must be able
 
 - **Draft**: the user is writing a new design document, RFC or ADR, or rebuilding one from its structure up.
 - **Review**: the user wants a critique of an existing one. Report findings. Change nothing.
-- **Choose a pattern**: the user asks which architecture pattern or style fits, wants options compared, or wants a recommendation before any document exists. Follow `references/pattern-selection.md`. Report the comparison and the recommendation, and let the user choose. Write no design document unless asked.
+- **Choose a pattern**: the user asks which architecture pattern or style fits, wants options compared, or wants a recommendation before any document exists. Follow `references/pattern-selection.md`. Report the comparison and the recommendation, and let the user choose. Write no design document unless asked. Once they have chosen, offer to record the choice as an ADR, so that it can be handed to a manager or a reviewer.
 
 If the request is ambiguous, ask.
+
+## Write for the person who decides
+
+The person you answer may be a tech lead who knows the product and has never chosen an architecture. This holds for every reply in every mode, and for a pattern comparison. A design document keeps the project's terms and its template.
+
+- **Answer first.** Open with the result in a few plain lines: the recommendation, the verdict, or the questions you need answered. The evidence follows.
+- **Plain words first, the term after.** The first time you use a pattern's name, a term of this method or a status word of a template, say what it is in plain words and give the term in brackets: "a check that can run and fail (a fitness function)", "customer organisations that share one system (tenants)". This covers every pattern name, and words such as scenario, sensitivity point, trade-off point, NFR, ADR, RTO, idempotent, Blocking and Committed. Keep the term: reviewers search for it.
+- **Nothing the reader cannot open.** Do not point at a part of this skill by a bare number or name: "rule 11", "the checklist", "the template's required fields". Say what the rule or the item requires. Name a file only when the reader has it, by its path.
+- **An option comes with its meaning.** When you offer a choice, such as three ways to stop a double assignment, give each one a line: what it is, and when it fits. A list of names is not a choice for this reader.
+- **A question comes with a default and its effect.** Ask about the product, not about the method: "Would half a day of downtime be acceptable?", not "What is the availability target?". Give your default, and say what each answer changes in the design. Accept "not known yet", and record it with who could answer.
+- **End with the next step.** One to three lines: what the reader must decide, answer or fix first, who else must be asked, and what to ask you for after that.
 
 ## Pick the template
 
@@ -63,6 +74,9 @@ Items 4, 8, 9 and 10 must come from the user, not from you. If one is unanswered
 Two more checks before you hand over:
 
 - **Everyone who builds from it can read it.** The people and agents who will implement or review the design must be able to open the document and every source it cites. An agent that cannot open the basis of a design fills the gaps with its own assumptions. A source they cannot open is a gap to close first.
+- **A reader outside engineering can read it.** When the purpose and readers of stage 1 include someone who is not an engineer, such as the manager who approves it, every term of the template or of this method that the document keeps goes into its glossary in plain words: ADR, NFR, the status words Committed, Provisional and Blocking, trust boundary, idempotent, and each pattern's name.
+- **The questions leave as one list.** The hand-over reply gives every question that is still open once, grouped by the person to ask, numbered, each with its date and with what it blocks. A count that points into the document ("the nine questions") is not a list the reader can send.
+- **Report the result, not the method.** The hand-over reply says what the document decides, what is still open and what to do next. It leaves out which checklists and scripts you ran and what you were permitted to run, unless the reader must act on one.
 - **Test what a short test can settle.** For each assumption that a test of under an hour would settle (does the client preview this file type, does the job give the same result twice), run the test, or list the assumption with the test named.
 
 ## Review mode
@@ -75,7 +89,7 @@ Two lenses, substance first. Substance is whether the design is right; completen
    - **Blocks the review**: the reviewers cannot judge the design until this is fixed.
    - **Weakens the design case**: the design can be judged, but a reviewer will challenge this.
 4. Report in the order `references/design-critique.md` gives.
-5. Each finding quotes or points to the text, names the problem in one line, and says what would close it.
+5. Each finding quotes or points to the text, names the problem in one line, and says what would close it. A completeness finding also says what a reviewer cannot judge while the part is missing. When the document follows no template of its own, say that you compared it with this skill's template and give that template's path: its fields are not the team's rule.
 6. Offer a `writing-editor` review of the prose, if it is installed.
 
 ## Key decisions
@@ -96,8 +110,12 @@ The "Decisions inside this design" table is an index: one row and a section link
 
 Write a separate ADR when a decision is contested, hard to reverse, or shared with other teams. Use `references/adr-template.md`, or the project's own. The design document keeps the decision's fields in short form and links the ADR.
 
+## A spec is not a design document
+
+Do not run this skill to write the spec of one feature or change: its stages are sized for a design that goes to a review. How a spec records its architecture decisions is a convention of the project, kept in its instruction file or its spec template. Take a decision from a spec into this skill only when it is hard to reverse, binds code outside the change, or contradicts a recorded decision: then write it as an ADR, and let the spec link it.
+
 ## Restraint
 
-- **Invent nothing in the document.** No figures, owners, failure modes or alternatives the sources do not give. Mark gaps as gaps. In a review you may raise risks, alternatives and simpler designs, labelled as your challenge; never present them as the document's facts.
+- **Invent nothing, in the document or in a reply.** No figures, owners, failure modes or alternatives the sources do not give. Mark gaps as gaps. In a reply, a property of the product that neither the files nor the user stated is a question, or a guess labelled as yours with what it rests on. In a review you may raise risks, alternatives and simpler designs, labelled as your challenge; never present them as the document's facts.
 - **Keep the project's terms and template.** House style wins over this skill's defaults.
 - **History stays in its sections.** The review record and the decisions table are history by design. The rest of the body states the current design.

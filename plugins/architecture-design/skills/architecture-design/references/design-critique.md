@@ -31,7 +31,7 @@ Compare the problem statement with the request and the sources: the requirements
 
 **If it holds**, say so in one line and continue.
 
-**Then check the inputs the design is sized to.** Five inputs decide how heavy a design gets: the ranking of the quality goals; the product stage (live or not, and what must stay compatible); who uses it and through which entry points; who it must defend against; and the changes it expects, with how likely each is. For each, find the owner's own statement in the sources or in the architecture inputs page. An input that only the author states is an assumption. When the document is the only source, an input counts as the owner's only where the document attributes it: a quoted statement, a dated decision or a linked record. Report it at the top of the report, with the question for the owner, and mark every mechanism that rests on it **suspected over-design**: migration and compatibility work for a product that may not be live, isolation for tenants that may not exist, defences against an attacker nobody named, boundaries for a change nobody expects. This is not the security review. It asks only whether the design is sized to the owner's situation or to the author's guess.
+**Then check the inputs the design is sized to.** Five inputs decide how heavy a design gets: the ranking of the quality goals; the product stage (live or not, and what must stay compatible); who uses it and through which entry points; who it must defend against; and the changes it expects, with how likely each is. For each, find the owner's own statement in the sources or in the architecture inputs page. An input that only the author states is an assumption. When the document is the only source, an input counts as the owner's only where the document attributes it: a quoted statement, a dated decision or a linked record. Report it at the top of the report, with the question for the owner, and mark every mechanism that rests on it **suspected over-design**: migration and compatibility work for a product that may not be live, isolation for tenants that may not exist, defences against an attacker nobody named, boundaries for a change nobody expects. This is not the security review. It asks only whether the design is sized to the owner's situation or to the author's guess. Do not trace such a mechanism through the later steps: one line each is enough until the owner answers. When most of the design's weight rests on inputs nobody confirmed, say so in the first lines of the report, with the questions, and keep the later steps to what holds whatever the answers are.
 
 ## Step 1: Trace each goal to its mechanism
 
@@ -98,8 +98,9 @@ Compare the design with the team's stated size, skills and timeline, and with wh
 
 ## The report
 
-1. **Step 0 verdict**, in one line, or the stop and the question.
+1. **Step 0 verdict**, in one line, or the stop and the question. Then one line that says whether the document can go to its review as it is, with the two or three findings that decide that.
 2. **The goal trace table.**
 3. **Substance findings**, grouped by step, design fails before risky, each with its scenario, verified or suspected, and the fix or the evidence needed. A step with no finding gets one line naming what was walked.
 4. **Completeness findings** from the review checklist.
 5. **Polish**, handed to `writing-editor`.
+6. **What to do next**: the fixes in the order to make them, five at most, and the questions to take to the owner. Say who acts on each: the author, or the owner.

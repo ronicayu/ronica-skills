@@ -100,7 +100,10 @@ def kind(raw: str) -> str:
     """Every structure pattern the answer names, joined with '+', in catalogue order."""
     t = NEG.sub(" ", raw.lower())
     found = [name for name, words in (("layered", ("layer",)), ("modular monolith", ("modul",)), ("ports and adapters", (" ports", "hexagon", "adapter")),
-                                      ("pipeline", ("pipeline", "pipes", "filters", "stages")), ("microservices", ("microservice", "service per", "services", "service-based")),
+                                      ("plug-in core", ("plug-in", "plugin", "plug in", "microkernel", "extension point")),
+                                      ("pipeline", ("pipeline", "pipes", "filters", "stages")),
+                                      ("service-based", ("service-based", "service based", "coarse service", "coarse-grained service", "macroservice")),
+                                      ("microservices", ("microservice", "service per", "services", "service-based")),
                                       ("event-driven", ("event",))) if _any(t, words)]
     return "+".join(found) or "?"
 
