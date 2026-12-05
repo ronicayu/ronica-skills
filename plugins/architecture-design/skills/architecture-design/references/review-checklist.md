@@ -17,6 +17,8 @@ The reviewers cannot judge the design until these are fixed.
 - [ ] Migration and cutover are present, or greenfield is shown with evidence.
 - [ ] Every compliance control the design cannot meet alone has an owner.
 - [ ] Every review log entry has a response. Everyone asked appears in the log or in the declined list.
+- [ ] After a revision, the body states only the current design. Search it for the terms the revision retired: outside the review record and the decisions table none remain, and no section tells the reader to reinterpret an older one.
+- [ ] The reviewers and the implementers, agents included, can open the document and every source it cites.
 
 ## Weakens the design case
 
@@ -33,6 +35,8 @@ The design can be judged, but a reviewer will challenge these.
 - [ ] Every boundary-crossing arrow has a trust entry.
 - [ ] Every workload number and NFR names its source and its workload assumption.
 - [ ] Assumptions are listed, each with who can confirm it.
+- [ ] The goal ranking, the product stage, the users and who the system defends against each cite the owner's statement, or are listed as assumptions.
+- [ ] Every earlier decision the design relies on still has its premise. One that a newer fact contradicts is listed for the owner to confirm or reopen.
 - [ ] The decisions table, summary and glossary agree with the body: counts, statuses, scopes and names.
 - [ ] A decision that contradicts an accepted ADR says so and supersedes it.
 - [ ] Build detail is linked from a one-line summary, not inlined.

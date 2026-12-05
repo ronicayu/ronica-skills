@@ -2,7 +2,7 @@
 
 Whether the design is right, not whether the document is complete. Run the steps in order. Each step produces an output the reader can check. Think inside each step; do not turn it into a list of boxes ticked.
 
-Security is out of scope here. It has its own review.
+Security is out of scope here. It has its own review. One question stays in: whether the design says who it defends against (step 0).
 
 ## Rules for every step
 
@@ -30,6 +30,8 @@ Compare the problem statement with the request and the sources: the requirements
 **If the problem is unclear but plausible** (no source contradicts it, but none states it), state the problem you assume at the top of the report, ask the user to confirm it, and continue.
 
 **If it holds**, say so in one line and continue.
+
+**Then check the inputs the design is sized to.** Four inputs decide how heavy a design gets: the ranking of the quality goals; the product stage (live or not, and what must stay compatible); who uses it and through which entry points; and who it must defend against. For each, find the owner's own statement in the sources or in the architecture inputs page. An input that only the author states is an assumption. Report it at the top of the report, with the question for the owner, and mark every mechanism that rests on it **suspected over-design**: migration and compatibility work for a product that may not be live, isolation for tenants that may not exist, defences against an attacker nobody named. This is not the security review. It asks only whether the design is sized to the owner's situation or to the author's guess.
 
 ## Step 1: Trace each goal to its mechanism
 
@@ -87,6 +89,12 @@ For each main flow, and for each dependency it calls:
 ## Step 6: Can this team deliver and run it?
 
 Compare the design with the team's stated size, skills and timeline, and with who will run it. Count the moving parts to build, operate and be on call for. A design that only a larger or more experienced team could run is risky, whatever its other merits. If the team is not stated, the output is can't tell, and the evidence needed is the team.
+
+**Walk the plan to the first usable state.** Name the first state in which a user can complete the main flow, and list what must be finished before it. Each of these is a finding:
+
+- Work that the stated stage does not need: migration, compatibility or transition steps for a product that is not live.
+- Two plans for the same work, in this document and a related one, with no single order between them.
+- A plan written before a decision changed the entry points or the scope, and not re-cut since.
 
 ## The report
 

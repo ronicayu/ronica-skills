@@ -1,6 +1,6 @@
 ---
 name: architecture-design
-description: "Draft and review architecture design documents and ADRs that go to a design review. Critiques the design itself (is it solving the right problem, does each mechanism meet its goal, contradictions, structure, failure behaviour, decisions, whether the team can run it) and checks the content a prose editor cannot: problem and measurable outcomes, ranked quality goals, trade-offs that name the losing goal, options including doing nothing, decisions with the alternative they rejected, failure modes, migration, blocking requirements, and the review record. Use to write a system or module architecture document, an RFC or an ADR, or to review one before a design review. Works best with the writing-editor skill, which handles the prose."
+description: "Draft and review architecture design documents and ADRs that go to a design review. Critiques the design itself (is it solving the right problem, does each mechanism meet its goal, contradictions, structure, failure behaviour, decisions, whether the team can run it) and checks the content a prose editor cannot: problem and measurable outcomes, ranked quality goals, trade-offs that name the losing goal, options including doing nothing, decisions with the alternative they rejected, failure modes, migration, blocking requirements, and the review record. Use to write a system or module architecture document, a high-level design (HLD), a target architecture, an RFC or an ADR, or to review one before a design review, wherever it lives: a file, a page or a shared document. Also for 架构设计, 高层设计, 目标架构, 设计评审. Works best with the writing-editor skill, which handles the prose."
 ---
 
 # Architecture Design
@@ -26,13 +26,17 @@ If the request is ambiguous, ask.
 
 Search the repository for earlier ADRs, RFCs and design documents on the same system. List them as sources. A new design that contradicts an accepted ADR must say so and supersede it. If a knowledge-base connector is available, search it too.
 
+For each earlier decision the design relies on, check that its reason still holds against the owner's newest statements. A decision outlives its premise: a tenant model chosen for a product that has since become internal stays on the books. List such a decision for the owner to confirm or reopen. Do not build on it silently, and do not drop it yourself.
+
 ## Draft mode
 
 **The gate comes first.** Your first reply in draft mode asks the stage 1 questions. It is never a document, an outline or a design. Write no body prose until the user approves the outline. A request to "write the design doc" asks for the stages, not for a skipped outline. If the user explicitly says to skip the outline, say once what it costs, then comply. This holds in a non-interactive session too: ask, then stop.
 
 **Stages.** After you have found the template and prior decisions, which feed stages 1 and 2: if the `writing-editor` skill is in your skill list, invoke it and follow its Draft mode (its `references/drafting.md` stages and outline gate), with the additions below. Without it, run the same four stages: purpose and readers, sources, an outline the user approves, then content.
 
-**Stage 1 interview.** Ask these after writing-editor's own stage 1 items. Skip any that the request or the repository already answers, and read that answer back instead. Ask 1 to 3 together. Ask 4 to 7 one at a time, each with your recommended answer. In this order:
+**Inputs page first.** Look for an architecture inputs page (`**/architecture-inputs*.md`; the `architecture-inputs` skill writes one). If it exists, read the answers from it and ask only what it leaves open. If it does not and the scope is System, offer to run `architecture-inputs` first: it collects what several designs share and keeps it where other agents can read it.
+
+**Stage 1 interview.** Ask these after writing-editor's own stage 1 items. Skip any that the request, the inputs page or the repository already answers, and read that answer back instead. Ask 1 to 3 together. Ask 4 to 10 one at a time, each with your recommended answer. In this order:
 
 1. Functional requirements: what the system must do.
 2. Non-functional requirements: scale, latency, availability, cost, retention, compliance.
@@ -41,6 +45,11 @@ Search the repository for earlier ADRs, RFCs and design documents on the same sy
 5. The outcomes: what will be better, and how it will be measured.
 6. The options the user already has in mind. Ask them to name each one, even if they lean one way.
 7. Assumptions nobody has confirmed, and who could confirm each.
+8. Who the system must defend against, and what is exposed, in one line. It sizes every security mechanism. A design without it defends against everyone.
+9. The product stage and the design freedom: whether it is live, what must stay compatible, and whether the design may replace the existing structure.
+10. What is expected to change, and how likely each change is. Boundaries go where change is likely.
+
+Items 4, 8, 9 and 10 must come from the user, not from you. If one is unanswered when you reach the outline, write your assumption in Assumptions with what it adds to the design, and ask again at the outline gate.
 
 **Stage 3 outline.** The template replaces steps 3 to 5 of writing-editor's outline build; the other steps and the interview still run, and the Summary carries the governing thought. Use the template's section list, with a `msg:` comment below each heading's guidance comment. Delete both comments in stage 4. Propose removing template sections that do not fit the subject, with one line of reason. Do not keep them as placeholders. The template's section names stand. Each message becomes its section's first sentence. The message under Fundamental options names the options, not the choice.
 
@@ -48,11 +57,16 @@ Search the repository for earlier ADRs, RFCs and design documents on the same sy
 
 **Before handover.** Run `references/design-critique.md` on the draft. Fix what it finds, or bring a finding to the user when the fix changes a decision they agreed. A challenge that proposes a new option goes to the user, not into the draft. Then run `references/review-checklist.md` and fix what it finds. Then, if `writing-editor` is installed, invoke it and run its passes 2 to 6.
 
+Two more checks before you hand over:
+
+- **Everyone who builds from it can read it.** The people and agents who will implement or review the design must be able to open the document and every source it cites. An agent that cannot open the basis of a design fills the gaps with its own assumptions. A source they cannot open is a gap to close first.
+- **Test what a short test can settle.** For each assumption that a test of under an hour would settle (does the client preview this file type, does the job give the same result twice), run the test, or list the assumption with the test named.
+
 ## Review mode
 
 Two lenses, substance first. Substance is whether the design is right; completeness is whether the document lets reviewers judge it.
 
-1. Read the whole document and its sources. Identify the template it follows, or should follow.
+1. Read the whole document and its sources. Identify the template it follows, or should follow. First check that you hold the current revision: compare the copy's revision record or date with the place where the owner keeps the document. If you cannot reach the current one, say so before any finding and mark the review provisional. A review of a stale copy reports problems that are already fixed.
 2. **Substance.** Run `references/design-critique.md`, steps 0 to 6, in order. Step 0 asks whether the design solves the right problem. If it does not, stop there: report the evidence and ask the user to confirm the problem. Run nothing else.
 3. **Completeness.** Run `references/review-checklist.md`. Report its findings in two groups:
    - **Blocks the review**: the reviewers cannot judge the design until this is fixed.
