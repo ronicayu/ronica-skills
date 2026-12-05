@@ -735,7 +735,6 @@ class Levels(unittest.TestCase):
         item = dim(result, "agents")
         self.assertEqual((item["level"], item["rule"], item["summary"]),     # two targets, one of them written twice
                          (1, "agents.1", "2 decision pointers in the agent instructions do not exist."))
-        self.assertEqual(item["summary_zh"], "智能体指令中有 2 个架构决策指引指向不存在的路径。")
         self.assertEqual(agent_gaps(result), ["agents:.:dangling-pointer:ARCHITECTURE.md",
                                               "agents:.:dangling-pointer:docs/decisions/0001-db.md"])
         gap = [g for g in result["gaps"] if g["id"] == "agents:.:dangling-pointer:docs/decisions/0001-db.md"][0]
@@ -749,7 +748,6 @@ class Levels(unittest.TestCase):
                                   pointer("docs/adr/gone.md", False, 3, "CLAUDE.md")])
         item = dim(result, "agents")
         self.assertEqual(item["summary"], "1 decision pointer in the agent instructions does not exist.")
-        self.assertEqual(item["summary_zh"], "智能体指令中有 1 个架构决策指引指向不存在的路径。")
         self.assertEqual(agent_gaps(result), ["agents:.:dangling-pointer:docs/adr/gone.md"])
 
     def test_two_long_targets_get_two_gap_ids(self):
@@ -846,7 +844,6 @@ class NotApplicableAndUnknown(unittest.TestCase):
             self.assertEqual((item["level"], item["status"], item["rule"]), (None, "not_applicable", "agents.na"))
             self.assertEqual(item["summary"], "No code in supported languages: a documents repository needs no "
                                               "tech stack or decisions pointer.")
-            self.assertEqual(item["summary_zh"], "没有受支持语言的代码：文档类仓库不需要技术栈和架构决策指引，不适用。")
             self.assertEqual(agent_gaps(result), [])
             self.assertEqual([n for n in result["not_applicable"] if n["dimension"] == "agents"], [])
 
@@ -867,14 +864,14 @@ class NotApplicableAndUnknown(unittest.TestCase):
             self.assertEqual(dim(result, "agents")["rule"], rule, info)
 
     def test_a_trace_of_code_is_not_applicable(self):
-        result = run(det([sub(loc=score.AGENTS_MIN_LOC - 11, direct=0)], agent_docs=agent_docs(files=())))
+        result = run(det([sub(loc=score.DOCUMENTS_MAX_LOC - 11, direct=0)], agent_docs=agent_docs(files=())))
         item = dim(result, "agents")
         self.assertEqual((item["rule"], item["summary"]), (
             "agents.na", "Under 300 code lines: a documents repository needs no tech stack or decisions pointer."))
         self.assertEqual(agent_gaps(result), [])
 
     def test_300_lines_and_no_agent_file_is_agents_0(self):
-        self.assertEqual(score.AGENTS_MIN_LOC, 300)
+        self.assertEqual(score.DOCUMENTS_MAX_LOC, 300)
         result = scored([sub(loc=290)], files=())                      # the helper adds 10 test lines
         self.assertEqual(dim(result, "agents")["rule"], "agents.0")
         self.assertEqual(agent_gaps(result), ["agents:.:agents.0"])
@@ -949,12 +946,13 @@ class Render(unittest.TestCase):
         self.assertIn("| Agent instructions | n/a | No source code. |", text)
         self.assertNotIn("**Agent instructions**", text)
 
-    def test_chinese_name(self):
+    def test_translated_name(self):
         findings = sample_findings()
-        findings["lang"] = "zh"
+        findings["text"] = {"Agent instructions": "Consignes", "No AGENTS.md or CLAUDE.md.": "Aucune consigne.",
+                            "absent": "absent (fr)", "Searched: %s": "Cherché : %s"}
         text = render.render(findings, self.score(row("agents", 0, "No AGENTS.md or CLAUDE.md.", facts=[])))
-        self.assertIn("| 智能体指令 | 0 没有 | 中文摘要：agents |", text)
-        self.assertIn("已查找：AGENTS.md、CLAUDE.md", text)
+        self.assertIn("| Consignes | 0 absent (fr) | Aucune consigne. |", text)
+        self.assertIn("Cherché : AGENTS.md, CLAUDE.md", text)
 
     def test_a_recommendation_for_an_agents_gap_validates_and_renders(self):
         data = self.score(row("agents", 0, "No AGENTS.md or CLAUDE.md.", facts=[]))

@@ -180,7 +180,7 @@
     {
       "name": "repo-healthcheck",
       "source": "repo-healthcheck",
-      "description": "Measure how well an existing code repository is guarded and where it needs work, then write a short ranked Markdown report: what to do first, a ready-to-paste first step and a command that proves it worked. Levels for lint, types, static analysis, secrets, tests, coverage, CI, setup, dependencies, docs, agent instructions (AGENTS.md or CLAUDE.md states the tech stack and points to the architecture decisions) and architecture rules are set by script and joined with git hotspots and CI health, for Python, TypeScript/JavaScript, Rust, Java, Go and Kotlin. Reruns show what changed; dismissed advice stays dismissed. Reports only.",
+      "description": "Measure how well an existing repository is guarded and where it needs work, then write a short ranked Markdown report: what to do first, a ready-to-paste first step and a command that proves it worked. Levels for lint, types, static analysis, secrets, tests, coverage, CI, setup, dependencies, docs, agent instructions (AGENTS.md or CLAUDE.md states the tech stack and points to the architecture decisions) and architecture rules are set by script and joined with git hotspots and CI health, for Python, TypeScript/JavaScript, Rust, Java, Go and Kotlin. A documents repository (PRDs, a handbook) gets a Markdown lint and a check of its in-repository links instead of tests. Reruns show what changed; dismissed advice stays dismissed. Reports only.",
       "version": "0.3.0",
       "author": {
         "name": "Yu Rong",

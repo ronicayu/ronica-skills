@@ -17,7 +17,7 @@ findings.json, schema 2 (an error names the field):
 
     schema 2, repo, stamp (YYYY-MM-DDTHHMM, local time), headline, score (file name),
     recommendations[], not_checked[]
-    optional: lang (zh or en), commit, inputs {detect, hotspots, ghfacts: file names},
+    optional: lang (the report's language, e.g. en or zh), text {English string: translation}, commit, inputs {detect, hotspots, ghfacts: file names},
               overrides[] {dimension, subproject, level 0-3, reason}, reviews {}
     recommendations[]  {gap, title, why, impact high|medium|low, effort small|medium|large,
                         first_step {file, snippet, command, verify}, reorder_reason}
@@ -38,8 +38,20 @@ findings-YYYY-MM-DD.json counts; schema 1 files give level changes only, no gap 
 The score.json `changes` block (made with score.py --previous) wins when present.
 A "Security data" section after the scorecard lists score.json's security_freshness (tools, last
 data and source, age, fresh or stale, and the counts of a tier 1 security run). share.md gets one
-line only when an entry is stale. In a zh report the scorecard uses summary_zh of score.json. The Change column is left out
-on a first run (no previous run).
+line only when an entry is stale. The Change column is left out on a first run (no previous run).
+
+Language. The scripts hold English only. For a report in another language the model writes the
+fixed wording itself: findings["text"] maps each English string this report prints to its
+translation (class Text has the rules), and
+
+    render.py findings.json --strings
+
+prints exactly those strings, one JSON string per line, and writes no file. A string without a
+translation stays English; a key the report does not print, or a translation that drops a %s or
+%d, is ignored with a warning on stderr and is never an error.
+For a documents repository (score.json profile.kind is documents) the line under the title says so,
+and the lint and static rows are named for what they check there: Markdown and prose lint, links
+inside the repository. The report of a code repository does not change.
 """
 
 import argparse
@@ -59,85 +71,54 @@ DIMENSION_ORDER = {key: i for i, (key, _n) in enumerate(DIMENSIONS)}
 NAMES = dict(DIMENSIONS)
 LEVEL_NAMES = {0: "absent", 1: "present", 2: "enforced", 3: "effective"}
 
-TEXT = {
-    "en": {
-        "title": "# Repo healthcheck report: %s", "commit": "Commit: `%s`", "date": "Date: %s",
-        "compared": "compared with %s", "first": "## Do these first", "no_recs": "No recommendations.",
-        "why": "Why: %s", "verify": "Verify: `%s`", "touches": "Touches hotspots: %s",
-        "since": "## Since last run", "closed": "Closed gaps (%d)", "new": "New gaps (%d)",
-        "regressed": "Regressions: marked done, detected again (%d)", "levels_changed": "Level changes (%d)",
-        "nothing": "none", "scorecard": "## Scorecard", "table": "| Dimension | Level | Summary | Change |",
-        "legend": "Levels: 0 absent, 1 present, 2 enforced, 3 effective. unknown: a fact is not visible, "
-                  "the level is not guessed. n/a: does not apply to this repository.",
-        "more": "## More recommendations", "hotspots": "## Hotspots",
-        "hot_table": "| File | Commits | LOC | Tests in CI | Top author |", "evidence": "## Evidence",
-        "override": "Override to level %s: %s", "not_checked": "## Not checked", "to_run": " To run it: `%s`",
-        "none_skipped": "Nothing was skipped.", "dismissed": "Dismissed", "reason": "reason",
-        "levels": LEVEL_NAMES, "unknown": "unknown (needs: %s)", "na": "n/a", "partial": "partial: %d of %d %s",
-        "searched": "Searched: %s",
-        "searched_in": {"lint": "linter configs, package scripts, hooks, CI steps",
-                        "types": "type checker configs, package scripts, CI steps",
-                        "static": "security analysis configs, CI steps, GitHub settings",
-                        "secrets": "scanner configs, CI steps, GitHub settings",
-                        "tests": "test files and CI steps", "coverage": "coverage configs and CI steps",
-                        "ci": "CI workflow files", "setup": "lockfiles, toolchain pins, task runners",
-                        "docs": "README and CONTRIBUTING",
-                        "agents": "AGENTS.md, CLAUDE.md, .claude/CLAUDE.md and the files they import",
-                        "deps": "lockfiles, update bot configs, CI audits",
-                        "arch": "architecture docs and rule tool configs"},
-        "units": {}, "yes": "yes", "no": "no", "unk": "unknown", "new_row": "new", "names": {},
-        "summary_first": "Do these first:", "summary_cmd": "   first step: %s", "report": "Report: %s",
-        "summary_since": "Since last run: %d closed, %d new, %d regressed.", "share_first": "Do first:",
-        "share_card": "Scorecard: %s",
-        "security": "## Security data",
-        "security_table": "| Check | Tools | Last data | Age | State |",
-        "security_note": "Security tools are checked by config, CI rows and GitHub settings. Data older than %d days, "
-                         "or with no visible run date, is stale: the skill runs the tools only if you agree.",
-        "age": "%d days", "fresh": "fresh", "stale": "stale", "continuous": "continuous",
-        "why_old": "older than %d days", "why_none": "no run date visible",
-        "security_run": "%s ran %s: %d high, %d critical, %d findings (%s)",
-        "share_stale": "Security data is %d days old: rerun with consent",
-        "share_no_date": "Security data has no visible run date: rerun with consent",
-        "no_gaps_note": "Gap changes are not available: the previous run has no score file.",
-    },
-    "zh": {
-        "title": "# 仓库健康报告：%s", "commit": "提交：`%s`", "date": "日期：%s", "compared": "对比 %s",
-        "first": "## 优先行动", "no_recs": "没有建议。", "why": "原因：%s", "verify": "验证：`%s`",
-        "touches": "涉及热点：%s", "since": "## 自上次运行", "closed": "已关闭的缺口（%d）",
-        "new": "新增缺口（%d）", "regressed": "回退：标记为完成但再次检出（%d）", "levels_changed": "等级变化（%d）",
-        "nothing": "无", "scorecard": "## 计分表", "table": "| 维度 | 等级 | 摘要 | 变化 |",
-        "legend": "等级：0 没有，1 有配置，2 强制，3 有效。未知：看不到判定所需的事实，不猜等级。n/a：不适用于本仓库。",
-        "more": "## 更多建议", "hotspots": "## 热点", "hot_table": "| 文件 | 提交数 | 行数 | CI 跑测试 | 最大作者占比 |",
-        "evidence": "## 证据", "override": "改为等级 %s：%s", "not_checked": "## 未检查", "to_run": " 运行方法：`%s`",
-        "none_skipped": "没有跳过任何项。", "dismissed": "已忽略", "reason": "原因",
-        "levels": {0: "没有", 1: "有配置", 2: "强制", 3: "有效"}, "unknown": "未知（需要：%s）", "na": "不适用",
-        "partial": "部分：%d/%d %s", "units": {"test suites": "个测试套件", "languages": "种语言", "ecosystems": "个生态"},
-        "searched": "已查找：%s",
-        "searched_in": {"lint": "linter 配置、包脚本、钩子、CI 步骤", "types": "类型检查配置、包脚本、CI 步骤",
-                        "static": "安全分析配置、CI 步骤、GitHub 设置", "secrets": "扫描器配置、CI 步骤、GitHub 设置",
-                        "tests": "测试文件和 CI 步骤", "coverage": "覆盖率配置和 CI 步骤", "ci": "CI 工作流文件",
-                        "setup": "锁文件、工具链版本固定、任务运行器", "docs": "README 和 CONTRIBUTING",
-                        "agents": "AGENTS.md、CLAUDE.md、.claude/CLAUDE.md 及其导入的文件",
-                        "deps": "锁文件、更新机器人配置、CI 审计", "arch": "架构文档和规则工具配置"},
-        "yes": "是", "no": "否", "unk": "未知", "new_row": "新",
-        "names": {"lint": "Lint 与格式化", "types": "类型检查", "static": "静态分析与安全", "secrets": "密钥扫描",
-                  "tests": "测试", "coverage": "覆盖率", "ci": "CI", "setup": "环境搭建与可复现", "docs": "文档",
-                  "agents": "智能体指令", "deps": "依赖", "arch": "架构"},
-        "summary_first": "优先行动：", "summary_cmd": "   第一步：%s", "report": "报告：%s",
-        "summary_since": "自上次运行：关闭 %d，新增 %d，回退 %d。", "share_first": "先做：",
-        "share_card": "计分：%s",
-        "security": "## 安全数据",
-        "security_table": "| 检查 | 工具 | 最近数据 | 距今 | 状态 |",
-        "security_note": "安全工具只按配置、CI 行和 GitHub 设置检查。数据超过 %d 天，或看不到运行日期，即为过期："
-                         "只有你同意，才会运行这些工具。",
-        "age": "%d 天", "fresh": "新", "stale": "过期", "continuous": "持续扫描",
-        "why_old": "超过 %d 天", "why_none": "看不到运行日期",
-        "security_run": "%s 于 %s 运行：高危 %d，严重 %d，共 %d 条（%s）",
-        "share_stale": "安全数据已过期 %d 天：征得同意后重新运行",
-        "share_no_date": "安全数据看不到运行日期：征得同意后重新运行",
-        "no_gaps_note": "无法比较缺口：上次运行没有 score 文件。",
-    },
+# Every fixed string of a report, in English. A report in another language gets them from
+# findings["text"] (English string -> translation); see Text.
+STRINGS = {
+    "title": "Repo healthcheck report: %s", "commit": "Commit: %s", "date": "Date: %s",
+    "compared": "compared with %s", "first": "Do these first", "no_recs": "No recommendations.",
+    "why": "Why: %s", "verify": "Verify: %s", "touches": "Touches hotspots: %s",
+    "since": "Since last run", "closed": "Closed gaps (%d)", "new": "New gaps (%d)",
+    "regressed": "Regressions: marked done, detected again (%d)", "levels_changed": "Level changes (%d)",
+    "nothing": "none", "scorecard": "Scorecard", "columns": ["Dimension", "Level", "Summary", "Change"],
+    "legend": "Levels: 0 absent, 1 present, 2 enforced, 3 effective. unknown: a fact is not visible, "
+              "the level is not guessed. n/a: does not apply to this repository.",
+    "more": "More recommendations", "hotspots": "Hotspots",
+    "hot_columns": ["File", "Commits", "LOC", "Tests in CI", "Top author"], "evidence": "Evidence",
+    "override": "Override to level %s: %s", "not_checked": "Not checked", "to_run": "To run it: %s",
+    "none_skipped": "Nothing was skipped.", "dismissed": "Dismissed", "reason": "reason",
+    "levels": LEVEL_NAMES, "unknown": "unknown (needs: %s)", "na": "n/a", "partial": "partial: %d of %d %s",
+    "searched": "Searched: %s",
+    "searched_in": {"lint": "linter configs, package scripts, hooks, CI steps",
+                    "types": "type checker configs, package scripts, CI steps",
+                    "static": "security analysis configs, CI steps, GitHub settings",
+                    "secrets": "scanner configs, CI steps, GitHub settings",
+                    "tests": "test files and CI steps", "coverage": "coverage configs and CI steps",
+                    "ci": "CI workflow files", "setup": "lockfiles, toolchain pins, task runners",
+                    "docs": "README and CONTRIBUTING",
+                    "agents": "AGENTS.md, CLAUDE.md, .claude/CLAUDE.md and the files they import",
+                    "deps": "lockfiles, update bot configs, CI audits",
+                    "arch": "architecture docs and rule tool configs"},
+    "yes": "yes", "no": "no", "unk": "unknown", "new_row": "new", "names": NAMES,
+    "documents": "Profile: documents repository",
+    "profile_changed": "The profile changed from %s to %s: the rows are new and the gaps are not compared.",
+    "doc_names": {"lint": "Markdown and prose lint", "static": "Links inside the repository"},
+    "doc_searched_in": {"lint": "Markdown, prose and spelling tool configs, package scripts, hooks, CI steps",
+                        "static": "link checker configs, hooks, CI steps, the links between the Markdown files"},
+    "summary_first": "Do these first:", "summary_cmd": "first step: %s", "report": "Report: %s",
+    "summary_since": "Since last run: %d closed, %d new, %d regressed.", "share_first": "Do first:",
+    "share_card": "Scorecard: %s",
+    "security": "Security data",
+    "security_columns": ["Check", "Tools", "Last data", "Age", "State"],
+    "security_note": "Security tools are checked by config, CI rows and GitHub settings. Data older than %d days, "
+                     "or with no visible run date, is stale: the skill runs the tools only if you agree.",
+    "age": "%d days", "fresh": "fresh", "stale": "stale", "continuous": "continuous",
+    "why_old": "older than %d days", "why_none": "no run date visible",
+    "security_run": "%s ran %s: %d high, %d critical, %d findings (%s)",
+    "share_stale": "Security data is %d days old: rerun with consent",
+    "share_no_date": "Security data has no visible run date: rerun with consent",
+    "no_gaps_note": "Gap changes are not available: the previous run has no score file.",
 }
+PLACEHOLDER = re.compile(r"%[sd]")
 
 STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{4}$")
 FINDINGS_NAME = re.compile(r"^findings-(\d{4}-\d{2}-\d{2}(?:T\d{4})?).*\.json$")
@@ -154,9 +135,80 @@ class FindingsError(ValueError):
     """The findings file is not valid; the message names the field."""
 
 
+class Text:
+    """The wording of one report: STRINGS, each string replaced by its translation in findings["text"].
+
+    findings["text"] maps an English string to the same string in the report's language. The keys
+    are the English strings themselves, exactly as `render.py --strings` prints them: the fixed
+    strings of STRINGS that this report uses (with their %s and %d), the dimension names, and the
+    English texts that come from score.json (each row's summary and `needs`, the unit of a partial
+    row, the `what` of a gap in "Since last run"). A string without an entry stays English. An
+    entry that is not text, is empty, or does not keep the %s and %d of its key in the same order
+    is not used. Nothing here is an error: warnings() lists what was ignored.
+    """
+
+    def __init__(self, findings, source=None, parent=None):
+        table = findings.get("text") if isinstance(findings, dict) else None
+        self.table = table if isinstance(table, dict) else {}
+        self.source = STRINGS if source is None else source
+        self.root = parent or self
+        if parent is None:
+            self.used = {}              # English string -> True, in the order of first use
+            self.bad = {}               # key -> why its translation was not used
+            self.not_an_object = table is not None and not isinstance(table, dict)
+
+    def __getitem__(self, key):
+        value = self.source[key]
+        if isinstance(value, dict):
+            return Text({"text": self.table}, value, self.root)
+        if isinstance(value, (list, tuple)):
+            return [self.say(item) for item in value]
+        return self.say(value)
+
+    def __contains__(self, key):
+        return key in self.source
+
+    def say(self, english):
+        """The translation of an English string, or the string itself."""
+        if not isinstance(english, str) or not english:
+            return english
+        root = self.root
+        root.used[english] = True
+        if english not in self.table:
+            return english
+        other = self.table[english]
+        if not isinstance(other, str) or not other.strip():
+            root.bad[english] = "the translation is not text"
+        elif PLACEHOLDER.findall(other) != PLACEHOLDER.findall(english):
+            root.bad[english] = "the translation does not keep the %s and %d of the English string"
+        elif "\n" in other:
+            root.bad[english] = "the translation has a line break"
+        else:
+            return other
+        return english
+
+    def warnings(self, findings):
+        """What of findings["text"] was not used, as lines for stderr (call after rendering)."""
+        out = []
+        if self.not_an_object:
+            out.append("text must be an object of English string -> translation: ignored")
+        for key in sorted(self.bad):
+            out.append("text[%s] is not used: %s" % (json.dumps(key, ensure_ascii=False)[:80], self.bad[key]))
+        unknown = sorted(key for key in self.table if key not in self.used)
+        if unknown:
+            shown = ", ".join(json.dumps(key, ensure_ascii=False)[:60] for key in unknown[:5])
+            out.append("text has %d key(s) that this report does not print (see --strings): %s%s" % (
+                len(unknown), shown, ", ..." if len(unknown) > 5 else ""))
+        lang = findings.get("lang") if isinstance(findings, dict) else None
+        missing = [key for key in self.used if key not in self.table or key in self.bad]
+        if isinstance(lang, str) and lang.strip() and not lang.lower().startswith("en") and missing:
+            out.append("lang is %s and %d of the %d strings of this report have no translation in text: they "
+                       "stay English (render.py --strings lists them)" % (lang.strip()[:20], len(missing), len(self.used)))
+        return out
+
+
 def text_for(findings):
-    lang = findings.get("lang") if isinstance(findings, dict) else None
-    return TEXT["zh"] if isinstance(lang, str) and lang.lower().startswith("zh") else TEXT["en"]
+    return Text(findings)
 
 
 # --------------------------------------------------------------------------
@@ -256,8 +308,20 @@ def fence(text):
     return "%s\n%s\n%s" % (ticks, text.strip("\n"), ticks)
 
 
-def dimension_name(dim_id, t):
-    return t["names"].get(dim_id) or NAMES.get(dim_id, dim_id)
+def is_documents(score):
+    profile = score.get("profile")
+    return isinstance(profile, dict) and profile.get("kind") == "documents"
+
+
+def dimension_name(dim_id, t, documents=False):
+    """The name of a dimension; in a documents repository lint and static are named for what they check there."""
+    if documents and dim_id in t["doc_names"]:
+        return t["doc_names"][dim_id]
+    return t["names"][dim_id] if dim_id in t["names"] else dim_id
+
+
+def table_head(columns):
+    return ["| %s |" % " | ".join(cell(c) for c in columns), "|%s" % (" --- |" * len(columns))]
 
 
 def first_command(rec):
@@ -294,12 +358,11 @@ def level_text(row, level, t):
     if row["status"] == "not_applicable":
         return t["na"]
     if level is None:
-        return t["unknown"] % (row.get("needs") or "?")
+        return t["unknown"] % (t.say(row.get("needs")) or "?")
     text = "%d %s" % (level, t["levels"][level])
     partial = row.get("partial")
     if partial and level == row["level"]:
-        text += " (%s)" % (t["partial"] % (partial["covered"], partial["total"],
-                                           t["units"].get(partial.get("unit"), partial.get("unit", ""))))
+        text += " (%s)" % (t["partial"] % (partial["covered"], partial["total"], t.say(partial.get("unit", ""))))
     return text
 
 
@@ -314,8 +377,8 @@ def security_section(score, t):
     entries = score.get("security_freshness") or []
     if not entries:
         return []
-    out = [t["security"], "", t["security_note"] % scoring.SECURITY_STALE_DAYS, "", t["security_table"],
-           "| --- | --- | --- | --- | --- |"]
+    out = ["## " + t["security"], "", t["security_note"] % scoring.SECURITY_STALE_DAYS, ""]
+    out += table_head(t["security_columns"])
     for entry in entries:
         last = "%s (%s)" % (entry["last_data"], entry["source"]) if entry.get("last_data") else "—"
         age = t["age"] % entry["age_days"] if entry.get("age_days") is not None else "—"
@@ -350,7 +413,7 @@ def rec_block(number, rec, gaps, t):
         out += [fence(step["snippet"]), ""]
     if (step.get("command") or "").strip():
         out += [fence(step["command"]), ""]
-    out += [t["verify"] % step["verify"].strip().replace("`", "'"), ""]
+    out += [t["verify"] % ("`%s`" % step["verify"].strip().replace("`", "'")), ""]
     files = (gap or {}).get("hotspot_files") or []
     if files:
         out += [t["touches"] % ", ".join("`%s`" % f for f in files[:3]), ""]
@@ -359,15 +422,19 @@ def rec_block(number, rec, gaps, t):
 
 def since_section(changes, score, t):
     gaps_now = {g["id"]: g for g in score["gaps"]}
-    out = [t["since"], ""]
+    out = ["## " + t["since"], ""]
+    flip = changes.get("profile_changed")
+    if isinstance(flip, dict):
+        out += ["- " + t["profile_changed"] % (flip.get("before"), flip.get("after")), ""]
+        return out
     if changes.get("gaps") is not None:
         gaps = changes["gaps"]
         for label, items in ((t["closed"], [(g["id"], g["what"]) for g in gaps["closed"]]),
                              (t["new"], [(i, gaps_now[i]["what"]) for i in gaps["new"] if i in gaps_now])):
             out.append("- %s: %s" % (label % len(items), "" if items else t["nothing"]))
-            out += ["  - `%s` %s" % (i, w) for i, w in items]
+            out += ["  - `%s` %s" % (i, t.say(w)) for i, w in items]
         out.append("- %s: %s" % (t["regressed"] % len(score["regressed"]), "" if score["regressed"] else t["nothing"]))
-        out += ["  - `%s` %s" % (g["id"], g["what"]) for g in score["regressed"]]
+        out += ["  - `%s` %s" % (g["id"], t.say(g["what"])) for g in score["regressed"]]
     else:
         out.append("- %s" % t["no_gaps_note"])
     moved = [c for c in changes["dimensions"] if c["change"] in ("up", "down")]
@@ -377,11 +444,11 @@ def since_section(changes, score, t):
     return out + [""]
 
 
-def render(findings, score, previous_changes=None, compared=None):
+def render(findings, score, previous_changes=None, compared=None, t=None):
     """The report, as Markdown. previous_changes overrides score["changes"] when given."""
     gap_order = {g["id"]: i for i, g in enumerate(score["gaps"])}
     validate(findings, gap_order)
-    t = text_for(findings)
+    t = t or text_for(findings)
     names = pointer_names(findings)
     gaps = {g["id"]: g for g in score["gaps"]}
     changes = score.get("changes") or previous_changes
@@ -390,13 +457,16 @@ def render(findings, score, previous_changes=None, compared=None):
     stamp = findings["stamp"]
     meta = []
     if findings.get("commit"):
-        meta.append(t["commit"] % str(findings["commit"])[:12])
+        meta.append(t["commit"] % ("`%s`" % str(findings["commit"])[:12]))
     meta.append(t["date"] % stamp[:10])
     if changes and compared:
         meta.append(t["compared"] % compared)
-    out = [t["title"] % findings["repo"], "", " · ".join(meta), "", "**%s**" % findings["headline"].strip(), ""]
+    documents = is_documents(score)
+    if documents:
+        meta.append(t["documents"])
+    out = ["# " + t["title"] % findings["repo"], "", " · ".join(meta), "", "**%s**" % findings["headline"].strip(), ""]
     recs = findings["recommendations"]
-    out += [t["first"], ""]
+    out += ["## " + t["first"], ""]
     if recs:
         for number, rec in enumerate(recs[:TOP], 1):
             out += rec_block(number, rec, gaps, t)
@@ -408,14 +478,14 @@ def render(findings, score, previous_changes=None, compared=None):
     rows = effective_rows(score, findings)
     change_of = {(c["id"], c["subproject"]): c["change"] for c in (changes or {}).get("dimensions", [])}
     several = len({r["subproject"] for r, _l, _o in rows}) > 1
-    table_head = t["table"] if changes else t["table"].rsplit(" | ", 1)[0] + " |"
-    out += [t["scorecard"], "", table_head, "| --- | --- | --- |" + (" --- |" if changes else "")]
+    columns = t["columns"]
+    out += ["## " + t["scorecard"], ""] + table_head(columns if changes else columns[:3])
     for row, level, override in rows:
-        label = dimension_name(row["id"], t)
+        label = dimension_name(row["id"], t, documents)
         if several and row["subproject"] != ".":
             label += " (%s)" % row["subproject"]
         shown = level_text(row, level, t)
-        text = (row.get("summary_zh") or row["summary"]) if t is TEXT["zh"] else row["summary"]
+        text = t.say(row["summary"])
         if changes:
             change = changes_text(change_of.get((row["id"], row["subproject"])), t)
             out.append("| %s | %s | %s | %s |" % (cell(label), cell(shown), cell(text), change))
@@ -425,14 +495,14 @@ def render(findings, score, previous_changes=None, compared=None):
     out += security_section(score, t)
 
     if len(recs) > TOP:
-        out += [t["more"], ""]
+        out += ["## " + t["more"], ""]
         for rec in recs[TOP:]:
             out.append("- %s (`%s`) — `%s`" % (rec["title"].strip(), rec["gap"], first_command(rec).replace("`", "'")))
         out.append("")
 
     table = score.get("hotspots") or []
     if table:
-        out += [t["hotspots"], "", t["hot_table"], "| --- | --- | --- | --- | --- |"]
+        out += ["## " + t["hotspots"], ""] + table_head(t["hot_columns"])
         for item in table[:HOTSPOT_ROWS]:
             ci = {True: t["yes"], False: t["no"]}.get(item["tests_in_ci"], t["unk"])
             share = "%d%%" % round(item["top_author_share"] * 100) if item.get("top_author_share") is not None else "—"
@@ -443,9 +513,10 @@ def render(findings, score, previous_changes=None, compared=None):
     evidence = [(r, lv, o) for r, lv, o in rows if r["status"] != "not_applicable" and
                 (lv is None or lv < 2 or r.get("partial") or o)]
     if evidence:
-        out += [t["evidence"], ""]
+        out += ["## " + t["evidence"], ""]
         for row, level, override in evidence:
-            label = dimension_name(row["id"], t) + ("" if row["subproject"] == "." else " (%s)" % row["subproject"])
+            label = dimension_name(row["id"], t, documents) + (
+                "" if row["subproject"] == "." else " (%s)" % row["subproject"])
             out.append("**%s** — %s" % (label, level_text(row, level, t)))
             if override:
                 out.append("- " + t["override"] % (override["level"], override["reason"].strip()))
@@ -454,10 +525,11 @@ def render(findings, score, previous_changes=None, compared=None):
                 out.append("- %s" % ", ".join("`%s`" % m for m in partial["missing"][:6]))
             out += ["- " + real_fact(f, names) for f in row["facts"][:5]]
             if not row["facts"] and not (partial and partial.get("missing")) and not override:
-                out.append("- " + t["searched"] % t["searched_in"].get(row["id"], row["id"]))
+                where = t["doc_searched_in"] if documents and row["id"] in t["doc_searched_in"] else t["searched_in"]
+                out.append("- " + t["searched"] % (where[row["id"]] if row["id"] in where else row["id"]))
             out.append("")
 
-    out += [t["not_checked"], ""]
+    out += ["## " + t["not_checked"], ""]
     seen = set()
     shown = 0
     for item in findings["not_checked"]:
@@ -470,7 +542,7 @@ def render(findings, score, previous_changes=None, compared=None):
             why += "."
         line = "- **%s** — %s" % (key, why)
         if item.get("how_to_run"):
-            line += t["to_run"] % item["how_to_run"].strip().replace("`", "'")
+            line += " " + t["to_run"] % ("`%s`" % item["how_to_run"].strip().replace("`", "'"))
         out.append(line)
         shown += 1
     if not shown:
@@ -484,9 +556,9 @@ def render(findings, score, previous_changes=None, compared=None):
     return "\n".join(out).rstrip("\n") + "\n"
 
 
-def share(findings, score):
+def share(findings, score, t=None):
     """At most 15 lines of Markdown for a pull request, issue or chat."""
-    t = text_for(findings)
+    t = t or text_for(findings)
     worst = {}
     for row, level, _o in effective_rows(score, findings):
         if row["status"] == "not_applicable":
@@ -506,18 +578,18 @@ def share(findings, score):
     return "\n".join(lines[:SHARE_LINES]) + "\n"
 
 
-def summary(findings, score, report_path=None, changes=None):
-    t = text_for(findings)
+def summary(findings, score, report_path=None, changes=None, t=None):
+    t = t or text_for(findings)
     lines = [findings["headline"].strip(), ""]
     recs = findings["recommendations"][:TOP]
     if recs:
         lines.append(t["summary_first"])
         for number, rec in enumerate(recs, 1):
-            lines += ["%d. %s" % (number, rec["title"].strip()), t["summary_cmd"] % first_command(rec)]
+            lines += ["%d. %s" % (number, rec["title"].strip()), "   " + t["summary_cmd"] % first_command(rec)]
     else:
         lines.append(t["no_recs"])
     changes = changes or score.get("changes")
-    if changes and changes.get("gaps") is not None:
+    if changes and changes.get("gaps") is not None and not changes.get("profile_changed"):
         gaps = changes["gaps"]
         lines += ["", t["summary_since"] % (len(gaps["closed"]), len(gaps["new"]), len(score["regressed"]))]
     if report_path:
@@ -595,6 +667,9 @@ def main(argv=None):
     parser.add_argument("--no-previous", action="store_true", help="do not look for an earlier findings file")
     parser.add_argument("-o", "--output", help="report path (default: report-STAMP.md beside the input)")
     parser.add_argument("--share", help="share file path (default: share-STAMP.md beside the input)")
+    parser.add_argument("--strings", action="store_true",
+                        help="write nothing: print every English string this report uses, one JSON string per line "
+                             "(the keys of findings.text)")
     args = parser.parse_args(argv)
     try:
         findings = load_json(args.findings)
@@ -617,10 +692,17 @@ def main(argv=None):
             if found:
                 changes = previous_changes(score, found[0], found[1])
                 compared = found[2] or os.path.basename(found[0])
-        report = render(findings, score, changes, compared)
+        t = text_for(findings)
+        report = render(findings, score, changes, compared, t)
         output = args.output or default_name(args.findings, findings, "report")
         share_path = args.share or default_name(args.findings, findings, "share")
-        for target, body in ((output, report), (share_path, share(findings, score))):
+        shared = share(findings, score, t)
+        final = summary(findings, score, os.path.abspath(output), changes, t)
+        if args.strings:
+            for english in t.used:
+                sys.stdout.write(json.dumps(english, ensure_ascii=False) + "\n")
+            return 0
+        for target, body in ((output, report), (share_path, shared)):
             os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
             with open(target, "w", encoding="utf-8") as handle:
                 handle.write(body)
@@ -628,7 +710,9 @@ def main(argv=None):
         sys.stderr.write("render.py: %s\n" % (("missing key %s in score.json" % exc) if isinstance(exc, KeyError)
                                               else exc))
         return 2
-    sys.stdout.write(summary(findings, score, os.path.abspath(output), changes))
+    for warning in t.warnings(findings):
+        sys.stderr.write("render.py: %s\n" % warning)
+    sys.stdout.write(final)
     return 0
 
 
