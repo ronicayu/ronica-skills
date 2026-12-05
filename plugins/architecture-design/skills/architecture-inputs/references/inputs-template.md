@@ -3,9 +3,10 @@
 <!-- How to use this template
 1. One page, about 120 lines, not counting Appendix A. One line per fact. Link to a source instead of copying it.
 2. Every line ends with its source: [said YYYY-MM-DD], [found path, date], [default] or [gap: who or what would have it].
-3. A [default] line also says what it costs: what the assumption adds to or removes from the design.
+3. A [default] line also says what it costs: what the assumption adds to or removes from the design. In a table row, the cost goes in the Source cell, after the label.
 4. No new components, mechanisms or technology choices. This page holds inputs, not a design. Decisions the project already made go under Decided, one line each.
-5. Write in the project's language. Delete every comment before you hand the page over. -->
+5. Write in the project's language, but keep the headings, the field names and the four labels as they are: scripts/check_inputs_page.py reads them.
+6. Delete every comment before you hand the page over, then run the checker. -->
 
 - **Status:** Draft, {n} blocking gaps | Ready for design ({date}, confirmed by {who})
 - **Covers:** {one system | the whole product across {systems}}
@@ -109,7 +110,7 @@
 
 ## Defaults in force
 
-<!-- Every line above that is still [default], collected here with its cost, so the reader sees in one place what the design would be built on. -->
+<!-- Every line above that is still [default], collected here with its cost, so the reader sees in one place what the design would be built on. The default offered under a blocking question is the same assumption as the line it would settle: list it once. -->
 
 | Default | Costs the design |
 | --- | --- |

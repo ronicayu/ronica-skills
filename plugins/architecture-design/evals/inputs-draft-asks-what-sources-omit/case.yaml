@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: inputs-draft-asks-what-sources-omit
+expected_outcome: |
+  The page docs/design/architecture-inputs.md exists and its status is Draft. The sources do not say who the
+  system must defend against, whether jobdesk is live, or whether the design may replace the current structure,
+  so the page asks for them instead of stating them. It records that the brief, the specgen plan and the jobdesk
+  spec describe three different products. It lists the earlier technical decisions without treating them as
+  constraints, and proposes no design of its own.
+context:
+  scaffold_script: place-files.sh

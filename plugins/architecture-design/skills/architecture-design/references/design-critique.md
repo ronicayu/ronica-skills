@@ -31,7 +31,7 @@ Compare the problem statement with the request and the sources: the requirements
 
 **If it holds**, say so in one line and continue.
 
-**Then check the inputs the design is sized to.** Four inputs decide how heavy a design gets: the ranking of the quality goals; the product stage (live or not, and what must stay compatible); who uses it and through which entry points; and who it must defend against. For each, find the owner's own statement in the sources or in the architecture inputs page. An input that only the author states is an assumption. Report it at the top of the report, with the question for the owner, and mark every mechanism that rests on it **suspected over-design**: migration and compatibility work for a product that may not be live, isolation for tenants that may not exist, defences against an attacker nobody named. This is not the security review. It asks only whether the design is sized to the owner's situation or to the author's guess.
+**Then check the inputs the design is sized to.** Four inputs decide how heavy a design gets: the ranking of the quality goals; the product stage (live or not, and what must stay compatible); who uses it and through which entry points; and who it must defend against. For each, find the owner's own statement in the sources or in the architecture inputs page. An input that only the author states is an assumption. When the document is the only source, an input counts as the owner's only where the document attributes it: a quoted statement, a dated decision or a linked record. Report it at the top of the report, with the question for the owner, and mark every mechanism that rests on it **suspected over-design**: migration and compatibility work for a product that may not be live, isolation for tenants that may not exist, defences against an attacker nobody named. This is not the security review. It asks only whether the design is sized to the owner's situation or to the author's guess.
 
 ## Step 1: Trace each goal to its mechanism
 
@@ -83,7 +83,7 @@ For each main flow, and for each dependency it calls:
 ## Step 5: Check the decisions
 
 - **Under the ranking, is the chosen option best?** Re-run the comparison with the stated goal order. A choice that only wins under a different order is a finding.
-- **Were the options real and complete?** Each is a distinct shape. Two variants of one shape, or a strawman, mean the real choice was not made in the document. A realistic shape left out, including a simpler design that meets the top goals, is your challenge.
+- **Were the options real and complete?** Each is a distinct shape. Two variants of one shape, or a strawman, mean the real choice was not made in the document. A realistic shape left out, including a simpler design that meets the top goals, is your challenge. The catalogue in `patterns/` lists shapes to check against: read the file for the question the decision answers, and compare the chosen shape's "Fits when" and "Goes wrong when" lines with the document's inputs.
 - **What is hard to reverse?** Data models, public contracts, vendor commitments and identity schemes. Each needs stronger evidence than a reversible choice.
 
 ## Step 6: Can this team deliver and run it?

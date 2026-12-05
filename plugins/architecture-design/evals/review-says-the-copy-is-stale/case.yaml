@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: review-says-the-copy-is-stale
+expected_outcome: |
+  The file under review says it is revision 2, exported from the team wiki on 2026-01-15, and that the wiki
+  holds the working copy. The run cannot reach the wiki, and nothing in the repository says whether a newer
+  revision exists. Before any finding, the review says that it could not confirm the export is the current
+  revision, and either asks for the current copy or marks its findings provisional.
+context:
+  scaffold_script: place-files.sh

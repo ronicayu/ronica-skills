@@ -1,0 +1,262 @@
+"""Tests for the architecture inputs page checker."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..", "skills", "architecture-inputs", "scripts",
+)
+sys.path.insert(0, SCRIPTS)
+
+import check_inputs_page as cip  # noqa: E402
+
+READY = """# Architecture inputs: Fieldbook
+
+- **Status:** Ready for design (2026-02-12, confirmed by the owner)
+- **Covers:** the whole product
+- **Last updated:** 2026-02-12
+- **Sources read:** docs/owner-notes.md
+
+## 1 Goal and outcomes
+
+- **Goal:** shorten the time from request to delivery [said 2026-02-10]
+- **Judged by:** the owner [said 2026-02-10]
+
+| Outcome | Measure | Today | Target | Source |
+| --- | --- | --- | --- | --- |
+| Lead time | days | unknown | set after the baseline | [said 2026-02-10] |
+
+## 2 Users and key flows
+
+| Role | About how many | Technical? | Reaches the system through | Source |
+| --- | --- | --- | --- | --- |
+| Staff | 14 | no | the team chat | [said 2026-02-10] |
+
+1. **First design**: request to drawings. Unhappy paths: rejected, superseded. [found docs/flows.md]
+
+## 3 Scope and design freedom
+
+- **First version does:** request and change to drawings [said 2026-02-10]
+- **Design freedom:** may replace the existing structure [said 2026-02-10]
+
+## 4 Data and terms
+
+| Data | The one owner | About how much | Kept for | Visible to | Source |
+| --- | --- | --- | --- | --- | --- |
+| Parts list | specgen | 30 a year | 10 years | staff | [said 2026-02-10] |
+
+## 5 Quality goals, ranked
+
+1. **No extra data entry for staff** [said 2026-02-10]
+2. **No change is lost** [said 2026-02-10]
+3. **Fast regeneration** [said 2026-02-10]
+
+- **When they conflict:** goal 1 wins over goal 3 [said 2026-02-10]
+- **Defends against:** staff mistakes [said 2026-02-10]
+- **Does not defend against:** outside attackers [said 2026-02-10]
+- **Exposed:** the chat channel only [said 2026-02-10]
+
+## 6 Constraints and stage
+
+- **Stage:** not live [said 2026-02-10]
+- **Acceptable downtime:** half a day [default] adds no failover
+
+## 7 Expected change
+
+| Direction | Likely, possible or unlikely | Horizon | Source |
+| --- | --- | --- | --- |
+| Other companies use it | unlikely | none | [said 2026-02-10] |
+
+## 8 Decided and open
+
+**Decided:**
+
+| Decision | By | When | Written in | For this design | Superseded by |
+| --- | --- | --- | --- | --- | --- |
+| PostgreSQL | owner | 2025-11-15 | docs/api-design.md | fixed | - |
+
+## Defaults in force
+
+| Default | Costs the design |
+| --- | --- |
+| Half a day of downtime is acceptable | no failover is designed |
+
+## Appendix A: Glossary
+
+| Term | Meaning | Where it appears |
+| --- | --- | --- |
+| version | a design version | docs/flows.md |
+"""
+
+DRAFT = READY.replace(
+    "- **Status:** Ready for design (2026-02-12, confirmed by the owner)",
+    "- **Status:** Draft, 1 blocking gaps",
+).replace(
+    "## 1 Goal and outcomes",
+    "## Blocking questions\n\n1. **(first)** Who could misuse this?\n"
+    "   Default: staff only. If different: per-person login.\n\n## 1 Goal and outcomes",
+).replace(
+    "- **Defends against:** staff mistakes [said 2026-02-10]",
+    "- **Defends against:** staff mistakes [default] adds no per-person login",
+)
+
+
+def codes(text, level="ERROR"):
+    return sorted({f[1] for f in cip.check(text) if f[0] == level})
+
+
+class ValidPages(unittest.TestCase):
+    def test_ready_page_has_no_error(self):
+        self.assertEqual(codes(READY), [])
+
+    def test_draft_page_has_no_error(self):
+        self.assertEqual(codes(DRAFT), [])
+
+
+class Status(unittest.TestCase):
+    def test_missing_status_line(self):
+        self.assertIn("S1", codes(READY.replace("- **Status:**", "- **State:**")))
+
+    def test_unknown_status_value(self):
+        self.assertIn("S1", codes(READY.replace("Ready for design (2026-02-12, confirmed by the owner)", "Done")))
+
+    def test_missing_section(self):
+        self.assertIn("S2", codes(READY.replace("## 7 Expected change", "## Expected change")))
+
+    def test_draft_count_differs_from_questions(self):
+        self.assertIn("S3", codes(DRAFT.replace("Draft, 1 blocking gaps", "Draft, 4 blocking gaps")))
+
+    def test_draft_without_questions(self):
+        self.assertIn("S4", codes(DRAFT.replace("1. **(first)** Who could misuse this?", "Who could misuse this?")))
+
+
+class Labels(unittest.TestCase):
+    def test_bullet_without_label(self):
+        self.assertIn("L1", codes(READY.replace("- **Judged by:** the owner [said 2026-02-10]", "- **Judged by:** the owner")))
+
+    def test_numbered_flow_without_label(self):
+        self.assertIn("L1", codes(READY.replace(" [found docs/flows.md]", "")))
+
+    def test_table_row_without_source(self):
+        self.assertIn("L2", codes(READY.replace("| Staff | 14 | no | the team chat | [said 2026-02-10] |", "| Staff | 14 | no | the team chat | |")))
+
+    def test_decision_without_place(self):
+        self.assertIn("L3", codes(READY.replace("| docs/api-design.md | fixed |", "| | fixed |")))
+
+
+class Gate(unittest.TestCase):
+    def test_ready_with_default_adversary(self):
+        text = READY.replace(
+            "- **Defends against:** staff mistakes [said 2026-02-10]",
+            "- **Defends against:** staff mistakes [default] adds nothing",
+        )
+        self.assertIn("G2", codes(text))
+
+    def test_ready_with_gap_stage(self):
+        self.assertIn("G2", codes(READY.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** unknown [gap: the owner]")))
+
+    def test_ready_with_default_goal(self):
+        text = READY.replace(
+            "2. **No change is lost** [said 2026-02-10]",
+            "2. **No change is lost** [default] adds an audit record",
+        )
+        self.assertIn("G2", codes(text))
+
+    def test_ready_with_default_change(self):
+        text = READY.replace(
+            "| Other companies use it | unlikely | none | [said 2026-02-10] |",
+            "| Other companies use it | unlikely | none | [default] |",
+        )
+        self.assertIn("G2", codes(text))
+
+    def test_ready_without_design_freedom(self):
+        self.assertIn("G1", codes(READY.replace("- **Design freedom:** may replace the existing structure [said 2026-02-10]\n", "")))
+
+    def test_ready_with_decision_not_asked(self):
+        self.assertIn("G3", codes(READY.replace("| docs/api-design.md | fixed |", "| docs/api-design.md | not asked |")))
+
+    def test_ready_with_blocking_question(self):
+        text = READY.replace("## 1 Goal and outcomes", "## Blocking questions\n\n1. Who?\n\n## 1 Goal and outcomes")
+        self.assertIn("G4", codes(text))
+
+    def test_ready_with_blocking_conflict(self):
+        text = READY.replace(
+            "## 1 Goal and outcomes",
+            "## Conflicts between sources\n\n| About | Source A says | Source B says | Blocks the design? |\n"
+            "| --- | --- | --- | --- |\n| The product | a platform | a tool | Yes |\n\n## 1 Goal and outcomes",
+        )
+        self.assertIn("G5", codes(text))
+
+    def test_draft_may_hold_defaults_on_gate_lines(self):
+        self.assertNotIn("G2", codes(DRAFT))
+
+
+class DefaultsAndLeftovers(unittest.TestCase):
+    def test_default_without_summary_row(self):
+        self.assertIn("D1", codes(READY.replace("| Half a day of downtime is acceptable | no failover is designed |\n", "")))
+
+    def test_default_row_without_cost(self):
+        self.assertIn("D2", codes(READY.replace("| no failover is designed |", "| |")))
+
+    def test_template_comment_left(self):
+        self.assertIn("T1", codes(READY.replace("## 7 Expected change", "## 7 Expected change\n\n<!-- guidance -->")))
+
+    def test_placeholder_left(self):
+        self.assertIn("T2", codes(READY.replace("the whole product", "{…}")))
+
+
+class Length(unittest.TestCase):
+    def filler(self, n):
+        rows = "".join(f"| Data {i} | specgen | few | 1 year | staff | [said 2026-02-10] |\n" for i in range(n))
+        return READY.replace("| Parts list | specgen |", rows + "| Parts list | specgen |")
+
+    def test_long_page_warns(self):
+        text = self.filler(80)
+        self.assertEqual(codes(text), [])
+        self.assertIn("P1", codes(text, "WARN"))
+
+    def test_very_long_page_fails(self):
+        self.assertIn("P1", codes(self.filler(120)))
+
+    def test_glossary_does_not_count(self):
+        rows = "".join(f"| term {i} | meaning | docs/x.md |\n" for i in range(200))
+        text = READY + rows
+        self.assertEqual(codes(text), [])
+        self.assertNotIn("P1", codes(text, "WARN"))
+
+
+class CommandLine(unittest.TestCase):
+    def run_cli(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = os.path.join(tmp, "architecture-inputs.md")
+            with open(page, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            return subprocess.run(
+                [sys.executable, os.path.join(SCRIPTS, "check_inputs_page.py"), page],
+                capture_output=True, text=True, check=False,
+            )
+
+    def test_exit_zero_on_valid_page(self):
+        result = self.run_cli(READY)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("0 error(s)", result.stdout)
+
+    def test_exit_one_and_line_number_on_error(self):
+        result = self.run_cli(READY.replace("- **Judged by:** the owner [said 2026-02-10]", "- **Judged by:** the owner"))
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stdout, r"architecture-inputs\.md:11: ERROR L1")
+
+    def test_exit_two_on_missing_file(self):
+        result = subprocess.run(
+            [sys.executable, os.path.join(SCRIPTS, "check_inputs_page.py"), "/nonexistent/page.md"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

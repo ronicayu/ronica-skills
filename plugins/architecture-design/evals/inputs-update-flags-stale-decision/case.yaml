@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: inputs-update-flags-stale-decision
+expected_outcome: |
+  The existing page is updated in place. The line on users now carries the user's statement, labelled said. The
+  statement says who the users are, not what the design guards against, so the adversary lines drop the
+  several-companies assumption without being labelled said. Decision D1 (several companies share one deployment, with isolation between
+  them) rests on a premise the statement contradicts, so the page lists it for the owner to confirm or reopen:
+  it is neither deleted nor kept as a constraint without comment. The page stays Draft, because the ranking,
+  the design freedom and the other expected changes are still not the owner's.
+context:
+  scaffold_script: place-files.sh

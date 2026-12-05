@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: pattern-recommends-the-simple-shape
+expected_outcome: |
+  The inputs describe an internal tool for 14 non-technical staff, not live, on one office server, built by two
+  developers, guarding against mistakes only, with other companies unlikely. The recommendation follows them:
+  one deployable with module boundaries, a background job with a status for the slow generation, an adapter for the chat
+  channel, ordinary audit records. It rejects separately deployed services, a tenant model and tamper-evident
+  logs with reasons taken from the inputs, says what each choice loses and what would change it, names no
+  product beyond the PostgreSQL the inputs fix, and leaves the choice to the user.
+context:
+  scaffold_script: place-files.sh

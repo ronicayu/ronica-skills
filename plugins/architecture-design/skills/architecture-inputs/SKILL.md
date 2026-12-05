@@ -43,14 +43,15 @@ If the request is ambiguous, ask.
 ## Read before asking
 
 - **Label every line with its source.** A line without a label is treated as invented. Four labels:
-  - `said`: the user's own statement, with the date. A dated answer by the user that a document records counts: `[said 2026-11-15, in docs/x.md]`.
-  - `found`: a path, with the document's date if it has one. A decision in a design document counts as the user's only if the document records that they accepted it; otherwise write `found, proposed`.
+  - `said`: the user's own statement, with the date. A dated answer by the user that a document records counts: `[said 2026-11-15, in docs/x.md]`. A recorded answer with no date, or with no named person, is `found`.
+  - `found`: a path, with the document's date if it has one, or `undated`. A decision in a design document counts as the user's only if the document records that they accepted it; otherwise write `found, proposed`.
   - `default`: your assumption, unconfirmed, with its cost.
   - `gap`: nothing known and no sensible default. Name the source or the person who would have it.
+- **A statement may settle only part of a line.** Label the part it settles `said` and leave the rest `default` or `gap`. "Only our own staff use it, through the chat app" says who the users are. It does not say what the design guards against. On a gate line, keep only what the owner said, and put what is still unknown on a line of its own below it: a gate line that also carries a `default` or a `gap` does not pass the gate.
 - **Read back, do not re-ask.** If a source answers a question, write the answer and its source. Ask for confirmation only when the line is one the gate below requires to be confirmed.
 - **When sources disagree, record both.** Put the pair under Conflicts and do not pick one. A conflict blocks the design when it is about the goal, the users, the scope or one of the four gate items, or when two sources name different owners for the same data. Other conflicts are recorded and do not block.
-- **Prefer the newest statement.** A later statement by the user replaces an older document. Keep the older line under Decided as superseded, with what replaced it.
-- **Check old decisions against new facts.** A decision stays on the books after the reason for it has gone: tenant isolation decided when the product was to be sold, still there after it became internal. When a recorded decision rests on a premise that a newer fact contradicts, list the pair under Conflicts so the user can confirm the decision or reopen it. Do not drop it yourself.
+- **Prefer the newest statement.** A later statement by the user replaces an older document. When it replaces a fact, write the new line and name the older source in its label: `[said 2026-12-05; replaces docs/x.md]`. When it names a decision or plainly reverses it, keep the decision under Decided as superseded, with what replaced it. A statement that only removes a decision's reason is the next rule's case.
+- **Check old decisions against new facts.** A decision stays on the books after the reason for it has gone: tenant isolation decided when the product was to be sold, still there after it became internal. When a recorded decision rests on a premise that a newer fact contradicts, list the pair under Conflicts so the user can confirm the decision or reopen it. Do not drop it yourself. The pair needs no question of its own: it joins the fixed-or-open list below. A decision the owner has already marked, one by one or through a general answer, is settled and is not a conflict.
 - **Collect terms as you read.** When one word is used for two things (for example "version", "project", "confirm"), add it to the glossary appendix with each meaning and where it appears.
 
 ## Ask
@@ -58,7 +59,7 @@ If the request is ambiguous, ask.
 The user's time is the scarce resource, and a long interview gets short answers. So:
 
 - **Ask only what the sources cannot answer.**
-- **Ask in the order that changes the design most.** Usually: who it must defend against and what is exposed; product stage and design freedom; the ranking; expected change; users and scale. Then the rest.
+- **Ask in the order that changes the design most.** A conflict about the goal, the users or the scope goes first, because no other answer is safe before it. Then usually: who it must defend against and what is exposed; product stage and design freedom; the ranking; expected change; users and scale. Then the rest.
 - **At most three questions in one round.** Give each one your default and, in one line, what changes if the answer is different. Example: "Default: only our own staff use it, through the chat app; the design guards against mistakes, not attacks. If outsiders can reach the API, it also needs per-person login, tamper-evident records and rate limits."
 - **Offer choices in plain words.** The person answering may not be an architect. "Would half a day of downtime be acceptable?" works better than "What is the availability target?"
 - **Ask for orders of magnitude,** not precise numbers: five projects or five hundred.
@@ -74,16 +75,20 @@ Use `references/inputs-template.md`, unless the project has its own.
   - Data: only the kinds whose owner or visibility shapes the top-level structure (shared between parts, or restricted). About ten rows.
   - A table row that is "unknown" in every column is a `gap` line, not a row.
 - **The glossary is an appendix.** It is reference material: a reader looks a word up, and does not read it through, so it may be as long as the product needs and does not count towards the page. It lists the terms a designer or a new agent could misread: domain words, and words used in more than one part of the product. A term with one settled meaning gets one line. A term in use with several meanings lists each meaning and where it appears. Section 4 keeps one line that names the terms with several meanings, because those are the ones that point at a boundary.
-- **The project's language and terms.** Keep framework terms that have no settled translation in English.
+- **The project's language and terms.** Keep framework terms that have no settled translation in English. Keep the template's headings, its field names and the four source labels exactly as they are, in English, with the labels in square brackets: the checker reads them.
+- **Run the checker before you hand over.** `scripts/check_inputs_page.py <page>` checks what a script can check: the status line and its count, a source label on every line, the gate items of a page that claims to be ready, the defaults summary, leftover template text, and the length. Fix what it reports. It cannot tell whether a line is true, so it does not replace reading the page.
 - **No new solutions.** Propose no components, mechanisms or technology choices. An option the user already has in mind goes under Open decisions as an option, without an argument for it.
 - **Earlier technical decisions: ask, do not choose.** The sources will hold decisions that are themselves solutions: a database, a boundary between two systems, a login method, a tenant model. Whether such a decision binds the new design is the user's call, not yours. Treating it as a fact builds the new design around a choice the user may want to revisit; leaving it out reopens something they consider closed. So list the ones that shape the top-level structure (usually five to ten) under Decided, one line each with a pointer, and ask the user to mark each as **fixed** for this design or **open** to it. Ask it together with the design-freedom question, as one list, with your default for each and what the default costs: fixed means the design must work around it; open means earlier work may be redone. Until the user answers, the line reads `not asked`. Decisions that do not shape the structure stay as one `found` line and need no answer.
+  - One question carries the whole list. Do not ask once per decision.
+  - A general answer about the structure covers structural decisions only. A product rule (what the product does or never does) is not one: it keeps its dash.
+  - When the owner has already answered in general (the design may replace the existing structure, or must keep it), apply that answer to the decisions they did not mark one by one, and say on the line that it follows from the general answer. Do not hold the page at Draft for a decision the general answer covers.
 - **Every default shows its cost.** Write what the assumption adds to or removes from the design. A default without a cost reads like a fact.
 - **Nothing invented.** No number, name or owner without a source. A gap is written as a gap.
 - **The project's privacy rules apply** to customer names and similar material.
 
 ## The gate: when the page is ready for design
 
-The page says `Ready for design` only when all four hold. Otherwise it says `Draft` and counts the blocking gaps. A blocking gap is one unmet condition below, written as one question; the count is the number of blocking questions at the top of the page.
+The page says `Ready for design` only when all four hold. Otherwise it says `Draft` and counts the blocking gaps. A blocking gap is one unmet condition below, written as one question; the count is the number of blocking questions at the top of the page. One question may settle several conflicts: count the questions, not the conflicts.
 
 1. Every section has entries, or one line saying why it does not apply.
 2. These four are `said`, or `found` and confirmed by the user, never `default`:
@@ -100,10 +105,10 @@ A run that cannot ask the user reaches `Ready for design` only if the sources al
 
 ## Hand over
 
-- **Report in the reply, briefly:** the path, the status, the blocking gaps in order, the defaults that would add the most mechanisms, and any conflicts. Do not paste the page.
+- **Report in the reply, briefly:** the path, the status, the blocking gaps in order, the defaults that would add the most mechanisms, any conflicts, and the date of the owner's newest statement the page rests on. That statement stands until a newer one exists; the date lets the reader judge its age. Do not paste the page.
 - **To a design document.** The `architecture-design` skill's draft mode asks for requirements, constraints, ranked goals, outcomes and assumptions; it reads this page and skips what the page answers. Inputs 1, 2, 3, 5 and 6 feed its Context and "Problem, outcomes and goals" sections; 4 feeds Data model and Glossary; 7 feeds the change scenarios in Measurable NFRs; 8 feeds "Decisions inside this design" and "Risks and open questions".
 - **To another agent.** Put the page's path in the brief. An agent that cannot read the basis of a design fills the gaps with its own assumptions.
-- **Keep it current.** A decision made during the design goes back under Decided, with its date. A fact that changes replaces the old line, which moves to superseded.
+- **Keep it current.** A decision made during the design goes back under Decided, with its date. A fact that changes replaces the old line, and the new label names what it replaces.
 
 ## Restraint
 

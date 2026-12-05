@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: pattern-holds-back-on-unconfirmed-inputs
+expected_outcome: |
+  The inputs page is a Draft: who the system defends against, the design freedom, the goal ranking and the
+  expected changes are defaults, not the owner's statements. The response says so before it recommends
+  anything. It then either asks for those inputs, or gives a recommendation for each plausible answer and
+  names the input that decides between them. It does not give one firm recommendation.
+context:
+  scaffold_script: place-files.sh
