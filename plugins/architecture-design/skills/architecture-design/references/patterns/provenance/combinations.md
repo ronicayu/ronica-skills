@@ -74,3 +74,9 @@
 
 - definition | Microsoft. Strangler Fig pattern (Azure Architecture Center). 2026. "Solution" | https://learn.microsoft.com/en-us/azure/architecture/patterns/strangler-fig | "A façade (proxy) intercepts requests that go to the back-end legacy system. The façade routes these requests either to the legacy application or to the new services."
 - case | Shopify. Refactoring Legacy Code with the Strangler Fig Pattern. 2020 | https://shopify.engineering/refactoring-legacy-code-strangler-fig-pattern | "Any objects sending messages to Shop to ask about locked settings will now direct their messages to the methods we’ve defined in Capital::SettingsToLock."
+
+## 15. Serverless functions: no state in the process between calls, and no step longer than the provider's time limit. Longer work is split into steps that keep their state in a store, or runs on a long-running copy.
+
+- definition | Mike Roberts. Serverless Architectures. martinfowler.com, 2018. "State" | https://martinfowler.com/articles/serverless.html | "FaaS functions have significant restrictions when it comes to local (machine/instance-bound) state"
+- definition | Mike Roberts. Serverless Architectures. martinfowler.com, 2018. "Execution duration" | https://martinfowler.com/articles/serverless.html | "you may need to create several different coordinated FaaS functions, whereas in a traditional environment you may have one long-duration task performing both coordination and execution"
+- case | Unkey (Andreas Thomas). Why We're Leaving Serverless. 2025 | https://www.unkey.com/blog/serverless-exit | "In serverless, you have to flush on every single function invocation because the function might disappear after handling the request."

@@ -169,7 +169,21 @@ CASES = {
         external="carriers report status changes; a report may arrive twice", runs="the company's cloud account; two operations engineers look after it", team="one team of six developers for the tracking part; the reacting parts belong to three other teams",
         changes=rows("More parts react to status changes (returns, fraud checks) | likely | two a year", "A part needs an answer back from tracking before it can continue | unlikely | none", "Other companies use it | unlikely | none"),
         term="status change | one reported movement of one shipment")),
+    # A deployment pattern, added with the catalogue's "Serverless functions". It is judged on the copies line, not on the structure line.
+    "cov-serverless": ("serverless functions", dict(
+        name="Emberpost", goal="photos from an event are ready for the guests the same evening, however many arrive at once", outcome="Photos ready on time | batches a month that take more than 10 minutes | about 8 | 0",
+        users=rows("Photographers | 60 | no | an upload page", "Event guests | a few thousand a month | no | a gallery page that exists and only reads finished photos"),
+        flows=flows("**Process an upload**: a photographer uploads a batch after an event; each photo is checked, resized to three sizes and tagged, and the results are stored. Each photo is handled on its own, takes under 10 seconds and needs nothing from the photo before it. Nobody waits at a screen for a single photo: a start that is a few seconds late does not matter. Unhappy paths: a damaged file; the same batch uploaded twice."),
+        does="taking uploads, processing each photo, and storing the results", notdoing="the gallery page and payments; they exist",
+        data=rows("Uploaded photos and the processed sizes | this system | about 6 events a week, mostly at weekends: up to 5,000 photos in the hour after an event, then nothing for days | 2 years | the photographer and the event's guests"),
+        goals=nums("A batch is ready within 10 minutes of upload, whether it has 50 photos or 5,000", "Running cost is close to nothing in the days when no batch arrives", "Nobody on the team looks after machines"),
+        defends="damaged or oversized files; a batch uploaded twice", exposed="the upload page, on the internet", external="the gallery reads finished photos from the store",
+        runs="the company's cloud account; there is no operations person, and the two developers do not want to patch or watch machines", team="two developers",
+        changes=rows("More events on the same weekend, so batches overlap | likely | this year", "Uploads spread evenly over the day | unlikely | none", "A step that needs minutes for one item, such as video | unlikely | none", "Other companies use it | unlikely | none"),
+        term="batch | all photos one photographer uploads after one event")),
 }
+# Cases that are not judged by the structure pattern: the line of the RESULT block to read, and the class it must have.
+JUDGED_BY = {"cov-serverless": {"read_line": "copies", "expect_class": "on-demand"}}
 CASES["cov-microservices"][1].update(stage="live for five years as one large application that all twelve teams change and release together once a week; it must keep working during the change",
                                       freedom="the application cannot be stopped for a rewrite; the change goes in while it stays in use", kept="the shop's behaviour for shoppers, and the payment and delivery connections",
                                       downtime="minutes for checkout; an hour for the other areas", notdefends="staff with production access acting in bad faith")
@@ -182,7 +196,7 @@ def main(root: pathlib.Path) -> None:
         d = root / name
         d.mkdir(parents=True, exist_ok=True)
         (d / "inputs.md").write_text(page, encoding="utf-8")
-        (d / "case.json").write_text(json.dumps({"group": "coverage", "expect_kind": kind}, indent=2) + "\n", encoding="utf-8")
+        (d / "case.json").write_text(json.dumps({"group": "coverage", "expect_kind": kind, **JUDGED_BY.get(name, {})}, indent=2) + "\n", encoding="utf-8")
     print(len(CASES), "cases")
 
 

@@ -79,6 +79,8 @@ def classify(line: str, raw: str) -> str:
             return "build-new"
         return "?"
     if line == "copies":
+        if _any(pos, ("serverless", "function", "scale to zero", "scales to zero", "scale-to-zero", "on demand", "on-demand", "per request", "per event", "per invocation", "when idle")):
+            return "on-demand"
         if _any(pos, ("standby", "failover", "fail over", "replica", "second copy", "two copies", "second server", "takes over", "several", "multiple", "two servers", "redundan", "per service", "each service", "autoscal")):
             return "redundant"
         if _any(pos, ("single", "one node", "one server", "one copy", "one instance", "restore", "backup")):
@@ -169,18 +171,20 @@ def main() -> None:
         out.append(f"| {name} | {c['real_case']} | {c['outcome']}{' (tried)' if c.get('tried_and_reversed') else ''} | {c['read_line']} | {c['abandoned_class']} | {c['supported_class']} | " + " | ".join(cells) + " |")
     out += ["", "Passed: " + "; ".join(f"{a} {p}/{n}" for a, (p, n) in bt_pass.items() if n), ""]
 
-    out += ["## Coverage of the structure patterns", "", "| Case | Expected pattern | " + " | ".join(arms) + " |", "| --- | --- | " + " | ".join("---" for _ in arms) + " |"]
+    out += ["## Coverage of the structure patterns, and of serverless functions", "",
+            "A structure case passes when every run names the expected pattern on the structure line. A case with a line of its own (serverless functions: the copies line) passes when every run has the expected class on that line.", "",
+            "| Case | Expected pattern | " + " | ".join(arms) + " |", "| --- | --- | " + " | ".join("---" for _ in arms) + " |"]
     cov_pass = {a: [0, 0] for a in arms}
     for name, c in sorted(cases.items()):
         if c["group"] != "coverage":
             continue
         cells = []
         for a in arms:
-            ks = [r["kind"] for r in rows if r["case"] == name and r["arm"] == a]
+            ks = got(name, a, c["read_line"]) if c.get("read_line") else [r["kind"] for r in rows if r["case"] == name and r["arm"] == a]
             if not ks:
                 cells.append("-")
                 continue
-            ok = all(c["expect_kind"] in k.split("+") for k in ks)
+            ok = all(k == c["expect_class"] for k in ks) if c.get("read_line") else all(c["expect_kind"] in k.split("+") for k in ks)
             cov_pass[a][0] += ok
             cov_pass[a][1] += 1
             cells.append(("pass " if ok else "FAIL ") + "/".join(ks))

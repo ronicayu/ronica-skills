@@ -1,8 +1,8 @@
 # Patterns: how many copies run, for whom
 
-Read `../pattern-selection.md` first. The inputs that decide here are the acceptable downtime, who operates the system, the number of organisations that use it, and who it must defend against.
+Read `../pattern-selection.md` first. The inputs that decide here are the acceptable downtime, how even the load is, who operates the system, the number of organisations that use it, and who it must defend against.
 
-Contents: single node · standby copy · several stateless copies · several regions · installed at the customer · one copy per organisation · shared copy, tenant column · shared application, separate data
+Contents: single node · standby copy · several stateless copies · serverless functions · several regions · installed at the customer · one copy per organisation · shared copy, tenant column · shared application, separate data
 
 ## Single node
 
@@ -26,6 +26,14 @@ Contents: single node · standby copy · several stateless copies · several reg
 - **Fits when:** load one copy cannot carry, or upgrades must happen without an outage.
 - **Costs:** nothing kept in a process's memory or on its disk may be relied on by a later request; sessions need a shared home.
 - **Start with:** keep state out of the process from the beginning. That costs little, and it leaves this option open.
+
+## Serverless functions
+
+- **Shape:** no copy runs while there is no work. The provider starts a copy of the code for each request or event, adds copies as the load rises, removes them afterwards, and charges for the time the code runs.
+- **Fits when:** demand is infrequent, or arrives in bursts that cannot be predicted; the work divides into short, independent, stateless pieces; a slower first response after an idle period is acceptable.
+- **Costs:** nothing in memory survives a call, so caches, batches and sessions need a store outside; each call has a limit on time and memory; the provider's limits and interfaces shape the code and tie it to that provider.
+- **Goes wrong when:** load is steady and high, so paying for each call costs more than machines that are kept busy; every response must be fast, and a call that starts a new copy is not; steps hand each other large data or change shared state many times a second, so the charge and the limit on each hand-over cap the system.
+- **Start with:** one flow whose load is uneven and whose steps keep no state. Keep the logic apart from the provider's interface, so that it can move to a long-running copy if the load evens out.
 
 ## Several regions
 

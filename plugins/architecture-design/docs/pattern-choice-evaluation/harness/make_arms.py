@@ -25,6 +25,9 @@ def main() -> None:
     (out / "none").mkdir(parents=True)
 
     copy_skill(out / "full" / "skill")
+    # The same copy under a second name. Runs made after the owner's rulings (common names, "Considered and rejected") and after
+    # "Serverless functions" joined the catalogue use this name, so that they stay apart from the earlier `full` runs.
+    copy_skill(out / "shipped" / "skill")
 
     m = out / "method" / "skill"
     copy_skill(m)
@@ -94,10 +97,13 @@ def main() -> None:
     shutil.rmtree(pat / "provenance")
 
     # Added after the first scoring: the skill arms treated the whole team line of cf-team-four-teams as open because one word of it (billing) contradicts section 3.
+    # The sentence is in the skill since then, so this arm now equals `full`.
     nw = out / "narrow" / "skill"
     copy_skill(nw)
     old = "each make the affected line open, not a fact. Name them first."
-    sub(nw / "references" / "pattern-selection.md", old, old + " A contradiction opens only what the two lines disagree on: the rest of each line stands.")
+    fix = " A contradiction opens only what the two lines disagree on: the rest of each line stands."
+    if fix not in (nw / "references" / "pattern-selection.md").read_text(encoding="utf-8"):
+        sub(nw / "references" / "pattern-selection.md", old, old + fix)
 
     link = ROOT / "arms"
     if link.is_symlink():

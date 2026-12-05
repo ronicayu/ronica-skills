@@ -345,5 +345,66 @@
   },
   "cf-team-four-teams/narrow/run-2": {
     "structure": "services"
+  },
+  "bt-1/shipped/run-1": {
+    "copies": "redundant"
+  },
+  "bt-2/shipped/run-1": {
+    "data": "one-database",
+    "organisations": "other"
+  },
+  "bt-3/shipped/run-1": {
+    "data": "other",
+    "organisations": "tenant-model",
+    "structure": "one-deployable"
+  },
+  "bt-5/shipped/run-1": {
+    "channel edge": "direct",
+    "copies": "redundant",
+    "data": "other"
+  },
+  "bt-6/shipped/run-1": {
+    "copies": "other",
+    "data": "one-database",
+    "organisations": "other"
+  },
+  "bt-7/shipped/run-1": {
+    "data": "other"
+  },
+  "bt-7/shipped/run-3": {
+    "channel edge": "direct"
+  },
+  "bt-8/shipped/run-1": {
+    "channel edge": "adapter"
+  },
+  "cov-modular/shipped/run-1": {
+    "data": "one-database"
+  },
+  "cov-pipeline/shipped/run-1": {
+    "channel edge": "direct",
+    "data": "other",
+    "flows": "coordinator",
+    "structure": "one-deployable"
+  },
+  "cov-serverless/method/run-1": {
+    "copies": "on-demand",
+    "data": "other",
+    "structure": "services"
+  },
+  "cov-serverless/none/run-1": {
+    "data": "other"
+  },
+  "cov-serverless/shipped/run-1": {
+    "channel edge": "direct",
+    "data": "other",
+    "structure": "services"
+  },
+  "cov-serverless/shipped/run-2": {
+    "data": "other"
+  },
+  "cov-serverless/shipped/run-3": {
+    "copies": "on-demand",
+    "data": "other",
+    "structure": "services"
   }
 }

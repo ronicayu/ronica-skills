@@ -18,3 +18,4 @@ Read `../pattern-selection.md` first. Patterns compose, one per structural quest
 | 12 | Choreography | Only for simple flows with few participants. Once a flow is complex, needs its state tracked in one place, or needs compensation, it needs orchestration |
 | 13 | CQRS | Readers may see stale data. A decision taken on data from the read model must detect and handle that |
 | 14 | Strangler fig | One place in front, a proxy or an interface that all callers use, routes each request to the old or the new system |
+| 15 | Serverless functions | No state in the process between calls, as in rule 10, and no step that runs longer than the provider's time limit. Longer work is split into steps that keep their state in a store, or it runs on a long-running copy |

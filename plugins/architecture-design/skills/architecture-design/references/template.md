@@ -35,8 +35,8 @@ title {System} - System context
 Person(user, "User role")
 System(this, "{System}", "Short purpose")
 System_Ext(dep, "Upstream or downstream system")
-Rel(user, this, "uses")
-Rel(this, dep, "calls / publishes to")
+Rel(user, this, "{what the user asks of it}", "{protocol}")
+Rel(this, dep, "{what it asks for or sends}", "{protocol}")
 ```
 
 ### Main business flows
@@ -131,7 +131,7 @@ Status: Committed (agreed and verifiable now) | Provisional (the design does not
 
 ### Level 1: contexts or containers
 
-<!-- CORE. System scope: the contexts or services and who owns each. Module scope: the module's containers. Every element in the diagram gets a row below; an element without a row comes out of the diagram. -->
+<!-- CORE. System scope: the contexts or services and who owns each. Module scope: the module's containers. Every element in the diagram gets a row below; an element without a row comes out of the diagram. Every line between two processes names its protocol in the last field. The arrow points from the part that opens the exchange to the part it reaches, and the label says what it asks for or sends. -->
 
 ```mermaid
 C4Container
@@ -143,10 +143,10 @@ Container_Boundary(sys, "{System}") {
   ContainerDb(db, "Store", "", "Owned data")
 }
 System_Ext(dep, "External system")
-Rel(user, api, "uses", "HTTPS")
-Rel(api, engine, "delegates to")
-Rel(engine, db, "reads / writes")
-Rel(engine, dep, "calls")
+Rel(user, api, "Sends requests", "HTTPS")
+Rel(api, engine, "Passes validated commands", "in-process call")
+Rel(engine, db, "Reads and writes owned data", "SQL over TLS")
+Rel(engine, dep, "{what it asks for or sends}", "{protocol}")
 ```
 
 | Element | Does | Owns data | Outbound calls | Transactions it holds |
@@ -175,8 +175,8 @@ sequenceDiagram
   autonumber
   participant A
   participant B
-  A->>B: step
-  B-->>A: result
+  A->>B: {request} ({protocol})
+  B-->>A: {result}
 ```
 
 ### Failure modes

@@ -33,6 +33,7 @@ The design can be judged, but a reviewer will challenge these.
 - [ ] Sections follow the design's dependencies: requirements and goals, then decisions, then the elements that rely on them. Each section descends one level of detail, and no section sends the reader back up.
 - [ ] Every element in a diagram has a responsibility entry. No element appears in a later section before the building block view introduces it.
 - [ ] Every boundary-crossing arrow has a trust entry.
+- [ ] Every line between two processes in a diagram names its protocol and says what the arrow means: which part opens the exchange, and what is asked for or sent. A line labelled only "uses" or "calls" fails.
 - [ ] Every workload number and NFR names its source and its workload assumption.
 - [ ] Assumptions are listed, each with who can confirm it.
 - [ ] The goal ranking, the product stage, the users and who the system defends against each cite the owner's statement, or are listed as assumptions.

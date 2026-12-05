@@ -1,14 +1,21 @@
 # Pattern choice: evaluation report
 
-**Result.** The skill's recommendation follows the inputs: all 6 flips of a deciding input move the answer, and both controls leave it unchanged. The method is what makes the answer honest about its inputs. The catalogue adds candidates and a better-ranked answer. On the 8 published cases, a run without the skill reaches the same class of answer, so the back-test does not show a gain. One failure was found and fixed in the method. One gap in the catalogue is open.
+**Result.** The skill's recommendation follows the inputs: all 6 flips of a deciding input move the answer, and both controls leave it unchanged. The method is what makes the answer honest about its inputs. The catalogue adds candidates and a better-ranked answer. On the 8 published cases, a run without the skill reaches the same class of answer, so the back-test does not show a gain. One failure was found and fixed in the method. One gap in the catalogue is open. After the owner's rulings a serverless pattern was added and checked in a second round: it is recommended where it fits, it is weighed and rejected in 4 of 19 runs of the earlier cases, and it is recommended in none of them.
 
 ## What was run
+
+**First round**, before the owner's rulings. Every section up to "Limits" reports this round.
 
 - 23 cases: 8 back-test, 9 counterfactual (1 base, 6 flips, 2 controls), 6 coverage.
 - Arms: `none` (no skill), `method` (the skill without the catalogue), `full`. Prototype arms: `onefile`, `walk`, `inline`. One fix arm: `narrow`.
 - 145 runs on Opus, each a headless call that may only read files: `full` 3 runs on every case, the other arms 1 run. Cost $58.94.
 - 20 blind rankings by one Opus judge. Cost $3.36.
 - Each answer ends in a fixed block of eight lines. A script puts each line in a coarse class by keyword; 95 runs carry at least one hand label where no rule fitted.
+
+**Second round**, after the rulings and after "Serverless functions" joined the catalogue. It is reported under "Second round: the skill as shipped".
+
+- 1 new coverage case, `cov-serverless`, and 15 of the first round's cases.
+- One new arm, `shipped`: the skill as this change ships it. 24 runs on Opus, cost $10.96. 15 of them carry at least one hand label, so 110 of the 169 runs do. No blind ranking.
 
 Evidence: [scores](pattern-choice-evaluation/scores.md), [cases](pattern-choice-evaluation/cases/), [hand labels](pattern-choice-evaluation/labels-override.json), [judge output](pattern-choice-evaluation/judge/), [harness](pattern-choice-evaluation/harness/), [back-test facts with quotes and URLs](pattern-choice-evaluation/backtest/index.md). The run outputs are not in the repository.
 
@@ -102,6 +109,7 @@ All four pass 7 of the 8 cases; on cf-team-four-teams only `onefile` passes. No 
 - Three patterns were deleted. Plug-in core and Service-based: the defining text is in a book that could not be opened. File or batch exchange: no first-hand case was found.
 - Provenance: 405 rows, 117 URLs. The online check finds 403 quotes on their pages; 2 pages refuse the download (HTTP 403); none is missing.
 - Combinations: 14 rules, each with a definition source; 7 have a public case, 7 do not.
+- These counts describe the rebuild. With "Serverless functions" and rule 15, added afterwards, the catalogue has 40 patterns, 101 sourced lines and 15 rules, and the provenance has 430 rows and 127 URLs: 428 quotes found, the same 2 pages refused, none missing.
 - **Open gap.** In 12 of 69 `full` runs the model added a shape of its own, as the method allows. In 7 of them the shape is "a few large services that share one database", which is the deleted Service-based pattern. It is the recommendation in 3 of 3 runs of the clean team case. Combination rule 4 still names this shape.
 
 ## Cost of one choice (median)
@@ -111,6 +119,7 @@ All four pass 7 of the 8 cases; on cf-team-four-teams only `onefile` passes. No 
 | none | 27,114 | 32 | $0.14 |
 | method | 58,333 | 94 | $0.34 |
 | full | 92,603 | 110 | $0.46 |
+| shipped (second round, 22 runs) | 92,952 | 113 | $0.47 |
 
 ## Limits
 
@@ -120,13 +129,15 @@ All four pass 7 of the 8 cases; on cf-team-four-teams only `onefile` passes. No 
 - The coverage cases were built from the catalogue's own "Fits when" lines.
 - Agreement rests partly on hand labels.
 - The prototypes have 8 cases and 1 run each. The fix has 3 runs on one case and 1 run on three others. The `method` and `none` arms have 1 run per case.
+- The second round has 1 run for 13 of its 15 earlier cases, and no blind ranking. Its new case was built from the new pattern's own "Fits when" line, and every arm passes it.
 
 ## The owner's rulings (2026-12-05)
 
-Four of the five choices are decided. The catalogue scope is still open.
+All five choices are decided.
 
 | Choice | Ruling | What changed in the skill |
 | --- | --- | --- |
+| Catalogue scope | Add serverless now. Security patterns later, as their own piece of work. | `deployment.md` has "Serverless functions", with 22 provenance rows. `combinations.md` has rule 15. One new case. |
 | Plain names or common names | The common name where one exists, with the shape in plain words on the first line. | Eight headings renamed, listed below. |
 | One recommendation, or always two or three | One recommendation. The answer also lists every candidate that was considered and why each was rejected. | `pattern-selection.md` step 6 has a "Considered and rejected" line. Step 7 records each rejected candidate with its reason. |
 | The rule "when close, choose the simpler" | Keep. | Nothing. |
@@ -134,11 +145,11 @@ Four of the five choices are decided. The catalogue scope is still open.
 
 The eight renamed patterns: Central coordinator is now Orchestration, Reacting parts is Choreography, Steps with compensation is Saga, Separate read model is CQRS, Event log as the source of truth is Event sourcing, Push by callback is Webhook, Translating adapter is Anti-corruption layer, and Replace piece by piece is Strangler fig. No structure pattern was renamed.
 
-Both changes were made after the runs. The runs used the old names and the old step 6, and nothing was run again, so the tables above describe the skill before these two changes. The evidence folder keeps the old names.
+The renaming and the "Considered and rejected" line were made after the first round. That round used the old names and the old step 6, so the tables above describe the skill before these changes, and its evidence keeps the old names. The second round used the skill with all three changes.
 
-### Still open: catalogue scope
+### Catalogue scope: what the first round showed
 
-The owner asked why serverless and security patterns are not added now. What the runs show:
+The owner asked why serverless and security patterns were not in the catalogue. What the first round's runs show:
 
 | Question | Count |
 | --- | --- |
@@ -147,6 +158,48 @@ The owner asked why serverless and security patterns are not added now. What the
 | `full` runs that compare access-control shapes as candidates | 0 of 69 |
 | Cases where serverless or an access-control shape is the right answer | 0 of 23 |
 
-- **Serverless.** No case needed it, but the second row is a cost of leaving it out: with the catalogue, the option is never weighed, so it cannot appear under "Considered and rejected". Recommendation: add one deployment pattern for it, in a later change, with sources and one case where it is the right answer.
-- **Security.** The five catalogue files answer five structural questions. Access control is a sixth question: who may call what, and where that is checked. Adding it adds a file, cases and a coverage rule, which the brief for this work ruled out. One real use outside the cases needed it: a design where the owner required that an API cannot be called without a key, and the three candidates had to be written by hand. Recommendation: add it as its own piece of work, built the same way.
-- **Service-based and Plug-in core.** Restore Service-based once the book text is supplied: the runs reinvent it in 7 of 69. Restore Plug-in core on the same condition, at lower priority.
+- **Serverless.** No case needed it, but the second row is a cost of leaving it out: with the catalogue, the option was never weighed, so it could not appear under "Considered and rejected". The owner ruled that it is added in this change. The next section reports it.
+- **Security.** The five catalogue files answer five structural questions. Access control is a sixth question: who may call what, and where that is checked. Adding it adds a file, cases and a coverage rule. One real use outside the cases needed it: a design where the owner required that an API cannot be called without a key, and the three candidates had to be written by hand. The owner ruled that it is its own later piece of work, built the same way.
+- **Service-based and Plug-in core.** Still open. Restore Service-based once the book text is supplied: the first round's runs reinvent it in 7 of 69. Restore Plug-in core on the same condition, at lower priority.
+
+## Second round: the skill as shipped
+
+24 runs on Opus with the arm `shipped`: the skill with the common names, the "Considered and rejected" line, and "Serverless functions".
+
+### What was added
+
+- **The pattern.** "Serverless functions" in `deployment.md`: no copy runs while there is no work, and the provider starts a copy for each request or event. Each of its three sourced lines has definition rows and case rows, 22 in all.
+- **The sources.** Definitions: Roberts's "Serverless Architectures", the CNCF Serverless Whitepaper, the Berkeley view paper, and an AWS cost guide. Cases: two teams that adopted it for bursts (CrazyLister, WellRight) and four that moved a workload off it (Prime Video, Unkey, Choco, Prismatic).
+- **Sources not used.** Two first-hand accounts, by the BBC and by LEGO, are on a site that refuses the download, so no row cites them.
+- **Rule 15** in `combinations.md`: serverless functions keep no state between calls, and no step runs longer than the provider's time limit. It has two definition rows and one case row.
+
+### The new case
+
+`cov-serverless` describes photo batches that arrive in bursts after events, with nothing for days between, two developers and nobody to look after machines. It is judged on the copies line.
+
+| Arm | Runs | Recommends serverless functions |
+| --- | --- | --- |
+| shipped | 3 | 3 |
+| method | 1 | 1 |
+| none | 1 | 1 |
+
+The three `shipped` runs agree on all seven lines. The case shows that the pattern is chosen when the inputs match it. It does not separate the arms: a run without the skill reaches the same answer.
+
+### The earlier cases, run again
+
+15 cases with `shipped`: the 8 back-test cases, the 6 coverage cases and the counterfactual base. bt-7 and the base have 3 runs, the others 1, so 19 runs.
+
+| Check | Result |
+| --- | --- |
+| Recommends serverless functions | 0 of 19 runs |
+| Weighs serverless as a candidate and rejects it | 4 of 19 runs: bt-3, bt-7 (2 of 3), cov-pipeline. In the first round: 0 of 92 |
+| Back-test | 8 of 8 cases pass |
+| bt-7, where the organisation abandoned serverless steps | one deployable in 3 of 3 runs |
+| Coverage of the six structure patterns | 6 of 6 |
+| Counterfactual base | all five lines in the base classes, 3 of 3 runs |
+| Structure class, against the first round's `full` runs | the same in 15 of 15 cases |
+| All seven lines, against the classes of the first round's `full` runs | 97 of 105 lines. The 8 others: flows 3, channel edge 3, data 1, organisations 1 |
+| Lists the rejected candidates with a reason | 22 of 22 `shipped` runs; 15 use the heading "Considered and rejected". In the first round's `full` runs: 0 of 69 use it |
+
+- **Serverless is now weighed where it is a real option, and loses for a sourced reason.** The two bt-7 runs reject it because the load is steady and steps hand each other large data many times a second, which is the pattern's "Goes wrong when" line.
+- **The renaming and the new step 6 show no change of shape.** The structure class is the same in every case. The 8 lines that differ are on lines that no case is judged by, and 6 of the 8 come from cases with one run. The first round's `full` runs also differ between themselves on a line in 3 of 23 cases, so one run cannot tell a change from that variation.
