@@ -14,7 +14,7 @@ Contents: one database with owned schemas · shared database between systems · 
 
 ## Shared database between systems
 
-- **Shape:** two separately built systems read and write the same tables.
+- **Shape:** two separately built systems read and write the same tables. A few coarse services that keep one database on purpose are Service-based, in `structure.md`: rule 4 in `combinations.md` says what that needs.
 - **Fits when:** rarely by choice. It is kept where it already exists and splitting the data is too costly for now; it keeps plain transactions and one database to run.
 - **Costs:** the schema becomes the coupling point between the systems; neither system can change it alone, and every change must stay compatible with the other system's current and previous versions; tables that both systems write to.
 - **Goes wrong when:** the systems have different teams or release separately. Every schema change must then be agreed with the other side.

@@ -46,8 +46,10 @@ A structure case passes when every run names the expected pattern on the structu
 | cov-microservices | microservices | pass microservices/microservices/microservices | - | pass microservices | - | pass microservices | - | pass microservices | - |
 | cov-modular | modular monolith | pass modular monolith+pipeline/modular monolith+pipeline/modular monolith+pipeline | - | pass modular monolith+pipeline | - | pass layered+modular monolith+pipeline | - | pass modular monolith+pipeline | - |
 | cov-pipeline | pipeline | pass pipeline/modular monolith+pipeline/pipeline | pass modular monolith+pipeline | pass modular monolith+pipeline | - | pass pipeline | pass modular monolith+pipeline | pass pipeline | pass pipeline |
+| cov-plugin | plug-in core | - | - | - | - | - | - | - | - |
 | cov-ports | ports and adapters | pass ports and adapters/ports and adapters/ports and adapters | pass ports and adapters | pass ports and adapters | - | pass modular monolith+ports and adapters | pass ports and adapters | pass ports and adapters | pass ports and adapters |
 | cov-serverless | serverless functions | - | - | pass on-demand | - | pass on-demand | - | pass on-demand/on-demand/on-demand | - |
+| cov-servicebased | service-based | - | - | - | - | - | - | - | - |
 
 Passed: full 6/6; inline 2/2; method 6/7; none 7/7; onefile 2/2; shipped 7/7; walk 2/2
 

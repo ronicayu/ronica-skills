@@ -19,15 +19,15 @@
 | Role | About how many | Technical? | Reaches the system through | Source |
 | --- | --- | --- | --- | --- |
 | Payroll clerks at accounting firms | 2,000 | no | a web page | [said 2026-04-06] |
-| Partner firms that write a country's rules | 25 firms | yes | a published contract for country rules, and a test kit | [said 2026-04-06] |
+| Partner firms that write a country's rules | 25 firms | yes | they send their country's rules to us; today our developers build them in | [said 2026-04-06] |
 
-1. **Run a payroll**: a clerk picks the employees and the month; the product runs the same steps for every country: gather hours, compute gross pay, apply the country's deductions, produce payslips and the filing. Only the deductions and the filing differ by country. Unhappy paths: a country's rules fail on one employee; a country changes its rules in the middle of a year. [said 2026-04-06]
+1. **Run a payroll**: a clerk picks the employees and the month; the product works out each employee's pay, takes off what that employee's country requires, and produces the payslips and the country's filing. Only the deductions and the filing differ by country. Unhappy paths: a country's rules fail on one employee; a country changes its rules in the middle of a year. [said 2026-04-06]
 
 ## 3 Scope and design freedom
 
 - **First version does:** the payroll run, and the way a country's rules are added to it [said 2026-04-06]
 - **Not doing:** writing the countries' rules ourselves, beyond the first two [said 2026-04-06]
-- **Design freedom:** nothing exists yet; the system is built new [said 2026-04-06]
+- **Design freedom:** may replace the existing structure [said 2026-04-06]
 
 ## 4 Data and terms
 
@@ -39,17 +39,17 @@
 
 1. **A country's rules are added, changed or removed without a change to the product's own code and without a release of it** [said 2026-04-06]
 2. **A fault in one country's rules does not stop or corrupt the payroll of another country** [said 2026-04-06]
-3. **The steps of the payroll run stay the same for all countries** [said 2026-04-06]
+3. **The payroll run behaves the same for every country, apart from the deductions and the filing** [said 2026-04-06]
 
 - **When they conflict:** a higher goal wins over a lower one [said 2026-04-06]
 - **Defends against:** faulty rules written by a partner; one accounting firm seeing another firm's employees [said 2026-04-06]
 - **Does not defend against:** partners acting in bad faith; outsiders breaking in [said 2026-04-06]
-- **Exposed:** the web page, on the internet; the contract for country rules, to partner firms [said 2026-04-06]
+- **Exposed:** the web page, on the internet; whatever partner firms use to hand over their rules [said 2026-04-06]
 
 ## 6 Constraints and stage
 
-- **Stage:** nothing is live; there is no data and no interface to keep [said 2026-04-06]
-- **Must be kept:** nothing [said 2026-04-06]
+- **Stage:** live for four years as one application with the rules of 6 countries built into its code; the payslips already issued must stay readable [said 2026-04-06]
+- **Must be kept:** the issued payslips and the employees' records [said 2026-04-06]
 - **External systems and their limits:** none [said 2026-04-06]
 - **Runs on, operated by:** the company's cloud account; two people operate it [said 2026-04-06]
 - **Acceptable downtime:** half a day [said 2026-04-06]

@@ -10,14 +10,16 @@ You do not need to be an architect to use it. You need to know your product: who
 | --- | --- | --- | --- |
 | 1. Collect the inputs | Before you design a system or a large change | "Collect the architecture inputs for the order system." | One page in your repository, `architecture-inputs.md`. Every fact on it names its source. A short list of questions for you is at the top |
 | 2. Choose a pattern | You ask "one service or several?", "do we need a queue?", "how do we keep customers apart?" | "Which architecture pattern fits the order system? Use the inputs page." | Two to four candidate shapes for each open question, one recommendation, and the reason each other shape was rejected. Once you have chosen, ask for the one-page record of the decision to hand to your manager or a reviewer |
-| 3. Draft the design | You need a design document, an RFC or an ADR (a short record of one decision) | "Write the architecture design for the order system." | Questions first, then an outline for you to approve, then the document |
+| 3. Draft the design | You need a design document, an RFC (a design proposal sent to others for comment) or an ADR (a short record of one decision) | "Write the architecture design for the order system." | Questions first, then an outline for you to approve, then the document |
 | 4. Review a design | Before a design review, of your document or someone else's | "Review docs/design/order-system.md before the design review." | Findings: where the design fails or is at risk, and what the document does not yet show. Nothing is changed |
 
-For a new system, do them in this order. For a large change to a system that has a design, start at 3 or 4.
+For a new system, do them in this order. For a change to a system that already has a design, start at 3: it reads the inputs page, or offers job 1 if there is none.
 
 Every reply opens with the answer, explains a term the first time it uses it, and ends with what to do next. If a reply uses a word you do not know or asks something you cannot answer, say so: "I don't know what that means" and "I don't know yet" are both answers it works with.
 
 ## Install
+
+Type these two lines in Claude Code, one after the other:
 
 ```text
 /plugin marketplace add ronicayu/ronica-skills
@@ -26,7 +28,7 @@ Every reply opens with the answer, explains a term the first time it uses it, an
 
 The skills start on their own when you ask in words like the ones in the table. To start one by name, type `/architecture-design:architecture-inputs` for job 1, or `/architecture-design:architecture-design` for jobs 2 to 4.
 
-Install `writing-editor@ronica-skills` as well if you can. It checks the prose of the document; this plugin checks the design.
+Install the `writing-editor` plugin as well if you can, with `/plugin install writing-editor@ronica-skills`. It checks the prose of the document; this plugin checks the design.
 
 ## What it asks you
 
@@ -35,13 +37,13 @@ Most answers are in your repository, and the skills read it before they ask anyt
 | It asks | In plain words | What the answer changes |
 | --- | --- | --- |
 | Who must the system defend against, and what is exposed? | Who could misuse it: careless staff, a logged-in customer, anyone on the internet? Which parts can they reach? | Every security mechanism. With no answer a design defends against everyone, and each defence must be built and run |
-| What stage is the product at, and how free is the design? | Is it live? Which data or interfaces must keep working? May the design replace what exists, or must it fit inside it? | A product that is not live needs no migration and no compatibility layer |
-| Which quality goals come first? | When two goals pull apart, which wins: no lost data, a fast answer, low cost, easy change? | The ranking settles every trade-off in the design |
-| What is likely to change? | More users, a second customer, another channel? How likely is each, and when? | A boundary between two parts costs effort. It pays only where change is likely |
+| What stage is the product at, and how free is the design? | Is it live? Which data or interfaces must keep working? May the design replace what exists, or must it fit inside it? | A product that is not live needs no plan for moving old data and no code that keeps old interfaces working |
+| Which quality goals come first? | When two goals pull apart, which wins: no lost data, a fast answer, low cost, easy change? | The ranking settles every choice in the design that helps one goal and hurts another (a trade-off) |
+| What is likely to change? | More users, a second customer, another way in, such as a mobile app or a partner's system? How likely is each, and when? | A boundary between two parts costs effort. It pays only where change is likely |
 
 How the questions work:
 
-- You get at most three in a round. Each comes with a default answer and one line on what the default costs.
+- You get at most three in a round. Each comes with a default answer and one line on what a different answer would change.
 - If the default is right, say so. If you do not know yet, say that: it is recorded as open, with who could answer it.
 - A rough size is enough: five projects or five hundred.
 - Earlier technical decisions, such as the database or a login method, are listed for you to mark **fixed** (the design must keep it) or **open** (the design may change it). The skill does not decide that for you.
@@ -50,7 +52,7 @@ How the questions work:
 
 ### The inputs page
 
-- **The status line.** `Draft, 3 blocking gaps` means three questions are still yours to answer. `Ready for design` means the four answers above are yours and nothing blocks a design.
+- **The status line.** `Draft, 3 blocking gaps` means three questions are still open, for you or for someone you must ask. `Ready for design` means the four answers above are yours and nothing blocks a design.
 - **The labels.** A short paragraph at the top of the page explains them. Every line ends with one: `[said 2026-03-02]` is what you said, with the date. `[found docs/x.md]` was read in a file. `[default]` is the skill's assumption, with what it costs. `[gap]` means nobody knows yet.
 - **Blocking questions**, at the top. Answer these first.
 - **Defaults in force**, near the end. Read this table before you accept the page. Each row is something the design would be built on that nobody has confirmed.
@@ -73,9 +75,9 @@ How the questions work:
 
 ## What it will not do
 
-- It names shapes, not products. "A work queue", not a product that provides one.
+- When it compares patterns, it names shapes, not products. "A work queue", not a product that provides one.
 - It does not choose for you. It recommends, shows what it rejected, and waits.
-- It does not invent facts. What nobody knows stays a gap, with the name of who could close it.
+- It does not invent facts. What nobody knows stays a gap, with who could close it where that is known.
 - It does not write code.
 - It does not write the spec of one feature or change: its stages are sized for a design that goes to a review. Bring it a decision from a spec only when the decision is hard to reverse, binds code outside the change, or contradicts a recorded decision. It then writes the ADR, and the spec links it.
 
@@ -83,7 +85,7 @@ How the questions work:
 
 | Word | Meaning |
 | --- | --- |
-| Pattern | A shape for part of a system, such as "one deployable with module boundaries". Not a product and not a framework |
+| Pattern | A shape for part of a system, such as "one program that is deployed as a whole, with boundaries between its modules". Not a product and not a framework |
 | Quality goal | Something the system must be good at besides its features: no lost data, speed, availability, low cost, easy change |
 | Trade-off | A choice that helps one goal and hurts another. The design must say which goal loses |
 | Scenario | One concrete situation with a result you can test: "two people confirm the same order within a second; one confirmation is kept" |
@@ -99,19 +101,19 @@ How the questions work:
 | Design freedom | Whether the design may replace the existing structure or must fit inside it |
 | Default | An assumption the skill made because nobody answered. It always shows its cost |
 
-The catalogue explains each pattern's own name, such as CQRS, saga or strangler fig, on the first line of its entry.
+The catalogue explains each pattern's own name, such as CQRS, saga or strangler fig, on the first line of its entry. Its files are in [`skills/architecture-design/references/patterns/`](skills/architecture-design/references/patterns/).
 
 ## The pattern catalogue
 
-Job 2 compares shapes from a catalogue, one file for each structural question. Each entry says what the shape is, when it fits, what it costs, how it goes wrong, and the smallest version to start with.
+Job 2 compares shapes from a catalogue, one file for each structural question. The table lists the patterns of each file, separated by semicolons. Each entry says what the shape is, when it fits, what it costs, how it goes wrong, and the smallest version to start with.
 
 | Question | Patterns |
 | --- | --- |
-| How is the system split into parts, and how are they deployed? | Layered single deployable, modular monolith, ports and adapters, plug-in core, pipeline, service-based, microservices, event-driven |
-| Who owns each kind of data, and how consistent must reads be? | One database with owned schemas, shared database between systems, database per service, system of record with versioned copies, CQRS, event sourcing, artefact store with a metadata database, cache or read replica |
-| How do the parts, and outside systems, talk to each other? | In-process call, request and response, work queue, publish and subscribe, pull by polling, webhook, events over a connection you open, anti-corruption layer, transactional outbox, strangler fig |
-| How do long tasks, approvals and multi-step flows run? | Do the work in the request, job with a status, orchestration, choreography, saga, approval on a version, model proposes and code checks and a person confirms |
-| How many copies run, and how are organisations kept apart? | Single node, standby copy, several stateless copies, serverless functions, several regions, installed at the customer, one copy per organisation, shared copy with a tenant column, shared application with separate data |
+| How is the system split into parts, and how are they deployed? | Layered single deployable; modular monolith; ports and adapters; plug-in core; pipeline; service-based; microservices; event-driven |
+| Who owns each kind of data, and how consistent must reads be? | One database with owned schemas; shared database between systems; database per service; system of record with versioned copies; CQRS; event sourcing; artefact store with a metadata database; cache or read replica |
+| How do the parts, and outside systems, talk to each other? | In-process call; request and response; work queue; publish and subscribe; pull by polling; webhook; events over a connection you open; anti-corruption layer; transactional outbox; strangler fig |
+| How do long tasks, approvals and multi-step flows run? | Do the work in the request; job with a status; orchestration; choreography; saga; approval on a version; model proposes, code checks, person confirms |
+| How many copies run, and how are organisations kept apart? | Single node; standby copy; several stateless copies; serverless functions; several regions; installed at the customer; one copy per organisation; shared copy, tenant column; shared application, separate data |
 
 Each "fits when", "costs" and "goes wrong when" line cites a published definition and a public case. The citations are in `skills/architecture-design/references/patterns/provenance/`, and a script checks that each one is there. The catalogue is not complete: the skill may add a shape it lacks and says so when it does.
 

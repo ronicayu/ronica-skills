@@ -42,7 +42,10 @@ WARN_LINES = 120
 MAX_LINES = 150
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references", "inputs-template.md")
 PLACEHOLDER = re.compile(r"\{[^{}]*\}")
-INDENTED_ITEM = re.compile(r"^\s+[-*] ")
+INDENTED = re.compile(r"^\s+\S")
+CODE_SPAN = re.compile(r"`[^`]*`")
+# The date placeholder is leftover template text in a label or on a header line; elsewhere it can be a fact, such as a date format.
+DATE_PLACEHOLDER = re.compile(r"\[[^\]]*YYYY-MM-DD")
 
 
 def _placeholders() -> set[str]:
@@ -150,10 +153,12 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
 
         if "<!--" in line:
             err("T1", i, "template comment left in the page")
-        left = sorted(set(PLACEHOLDER.findall(line)) & placeholders)
-        if "{…" in line and "{…}" not in left:
+        # Text in a code span is the writer's own, such as a path `/reports/{date}`.
+        bare = CODE_SPAN.sub(" ", line)
+        left = sorted(set(PLACEHOLDER.findall(bare)) & placeholders)
+        if "{…" in bare and "{…}" not in left:
             left.append("{…")
-        if "YYYY-MM-DD" in line:
+        if "YYYY-MM-DD" in bare and (section == "head" or DATE_PLACEHOLDER.search(bare)):
             left.append("YYYY-MM-DD")
         if left:
             err("T2", i, "template placeholder left in the page: " + ", ".join(left))
@@ -204,16 +209,18 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
         if section not in "12345678" or len(section) != 1:
             continue
 
-        # A gap or a default written under a gate line belongs to that line.
-        if INDENTED_ITEM.match(line):
-            if gate_parent and _has(line, ("[gap", "[default")):
-                gate_problems.append((i, gate_parent))
-            continue
-        if line.strip():
-            gate_parent = None
-
         if "[default" in line:
             default_lines += 1
+
+        # What is still unknown about a gate line is written below it and belongs to it: an indented line in any form, or a list item with no field name.
+        indented = bool(INDENTED.match(line))
+        below = gate_parent is not None and (indented or (line.startswith("- ") and _field(line) is None))
+        if below and _has(line, ("[gap", "[default")):
+            gate_problems.append((i, str(gate_parent)))
+        if indented:
+            continue
+        if line.strip() and not below:
+            gate_parent = None
 
         if is_table_row and header:
             cells = _cells(line)
@@ -282,7 +289,7 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
     if default_lines and not defaults_rows:
         err("D1", 1, "the page has [default] lines but no row under 'Defaults in force'")
     elif defaults_rows < default_lines:
-        warn("D3", 1, f"the page has {default_lines} [default] lines and {defaults_rows} rows under 'Defaults in force': every default is listed there with its cost")
+        warn("D3", 1, f"the page has {default_lines} [default] lines and {defaults_rows} rows under 'Defaults in force': check that each default is covered there with its cost (one row may cover two lines that state one assumption)")
 
     if body_lines > MAX_LINES:
         err("P1", 1, f"the page has {body_lines} non-blank lines before the appendix (limit {MAX_LINES})")

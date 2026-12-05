@@ -184,14 +184,17 @@ class Labels(unittest.TestCase):
 
 class ReaderAids(unittest.TestCase):
     LEGEND = (
-        "Each line ends with its source, in square brackets. `said`: the owner said it, on that date. `found`: read in that file. "
-        "`default`: an assumption nobody has confirmed, with what it costs the design. `gap`: nobody knows yet. Under Decided, `fixed` "
-        "means the design must keep the decision, `open` means the design may change it, and `not asked` means it waits for the owner's answer.\n\n"
+        "Each line carries its source, in square brackets. `said`: the owner said it, on that date. `found`: read in that file. "
+"`found, proposed`: a document proposes it and nobody has accepted it. `default`: an assumption nobody has confirmed, followed by what it costs the design. "
+        "`gap`: nobody knows yet. Under Decided, `fixed` means the design must keep the decision, `open` means the design may change it, "
+        "`not asked` means it waits for the owner's answer, and a dash means the question does not apply.\n\n"
     )
 
     def test_the_legend_of_the_template_is_not_a_fact_line(self):
-        page = READY.replace("## 1 Goal and outcomes", self.LEGEND + "## 1 Goal and outcomes")
-        self.assertEqual([f[:2] for f in cip.check(page)], [f[:2] for f in cip.check(READY)])
+        for page in (READY.replace("## 1 Goal and outcomes", self.LEGEND + "## 1 Goal and outcomes"),
+                     READY.replace("## 1 Goal and outcomes\n", "## 1 Goal and outcomes\n\n" + self.LEGEND)):
+            self.assertNotEqual(page, READY)
+            self.assertEqual([f[:2] for f in cip.check(page)], [f[:2] for f in cip.check(READY)])
 
     def test_the_legend_in_the_template_matches_the_tested_one(self):
         with open(os.path.join(SCRIPTS, "..", "references", "inputs-template.md"), encoding="utf-8") as handle:
@@ -287,6 +290,11 @@ class Gate(unittest.TestCase):
         page = READY.replace("2. **No change is lost** [said 2026-02-10]", "2. **No change is lost** [said 2026-02-10]\n   - how long a change may wait [default] adds a queue")
         self.assertIn("G2", codes(page))
 
+    def test_ready_with_a_gap_below_a_gate_line_in_any_form(self):
+        for below in ("  whether old data must be kept [gap: the owner]", "  1. whether old data must be kept [gap: the owner]", "- whether old data must be kept [gap: the owner]"):
+            page = READY.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [said 2026-02-10]\n" + below)
+            self.assertIn("G2", codes(page), below)
+
     def test_ready_with_a_note_under_a_gate_line(self):
         page = READY.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [said 2026-02-10]\n  - first users in March [said 2026-02-10]")
         self.assertEqual(codes(page), [])
@@ -315,6 +323,12 @@ class DefaultsAndLeftovers(unittest.TestCase):
     def test_default_without_summary_row(self):
         self.assertIn("D1", codes(READY.replace("| Half a day of downtime is acceptable | no failover is designed |\n", "")))
 
+    def test_indented_default_without_summary_row(self):
+        page = READY.replace("| Half a day of downtime is acceptable | no failover is designed |\n", "")
+        page = page.replace("[default]", "[said 2026-02-10]").replace("- **Judged by:** the owner [said 2026-02-10]", "- **Judged by:** the owner [said 2026-02-10]\n  - how often they look [default] adds a weekly report")
+        self.assertNotIn("[default]", READY.replace("| Half a day of downtime is acceptable | no failover is designed |\n", "").replace("[default]", "[said 2026-02-10]"))
+        self.assertIn("D1", codes(page))
+
     def test_default_row_without_cost(self):
         self.assertIn("D2", codes(READY.replace("| no failover is designed |", "| |")))
 
@@ -333,6 +347,11 @@ class DefaultsAndLeftovers(unittest.TestCase):
     def test_braces_that_are_not_a_placeholder(self):
         page = READY.replace("- **Judged by:** the owner [said 2026-02-10]", "- **Judged by:** the owner of {jobdesk, specgen} [said 2026-02-10]")
         self.assertEqual(codes(page), [])
+
+    def test_template_words_that_are_the_writers_own(self):
+        for text in ("- **Judged by:** the owner, on the page `/reports/{date}` for `{who}` [said 2026-02-10]", "- **Judged by:** the owner; dates are sent as YYYY-MM-DD [said 2026-02-10]"):
+            page = READY.replace("- **Judged by:** the owner [said 2026-02-10]", text)
+            self.assertEqual(codes(page), [], text)
 
     def test_fewer_default_rows_than_default_lines_warns(self):
         page = READY.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [said 2026-02-10]\n- **Team, time, money:** two developers [default] adds no hand-over plan")

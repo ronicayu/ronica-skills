@@ -62,6 +62,8 @@ _SCRIPT_STYLE_OPEN = re.compile(r"(?is)<(script|style)\b[^>]*>.*$")
 _TAG = re.compile(r"(?s)<[^>]*>")
 _ELLIPSIS = re.compile(r"\s*(?:\.\.\.|…)\s*")
 _URL = re.compile(r"https://\S+")
+# A second address joined on with a comma or a semicolon. An archive address that holds the archived one after a slash is one address.
+_SECOND_URL = re.compile(r"[,;]https?://")
 # What stripped tags and PDF line ends leave behind: a space before punctuation or after an opening bracket, and a hyphen at a line end.
 _SPACE_BEFORE = re.compile(r" +([.,;:!?)\]])")
 _SPACE_AFTER = re.compile(r"([(\[]) +")
@@ -181,8 +183,8 @@ def parse_row(line: str, number: int) -> Row:
         problems.append("empty source")
     if not url.startswith("https://"):
         problems.append("URL does not start with https://")
-    elif not _URL.fullmatch(url):
-        problems.append("the URL field holds more than one https:// address without spaces")
+    elif not _URL.fullmatch(url) or _SECOND_URL.search(url):
+        problems.append("the URL field holds text besides one https:// address")
     text = quote[1:-1] if len(quote) >= 2 and quote[0] == '"' and quote[-1] == '"' else None
     if text is None:
         problems.append("quote is not inside double quotes")
@@ -191,11 +193,13 @@ def parse_row(line: str, number: int) -> Row:
         problems.append("empty quote")
         words = 0
     else:
-        words = len(text.split())
+        # An ellipsis joins pieces of one passage: it is no word, and each piece must be long enough to be found.
+        pieces = [piece.split() for piece in _ELLIPSIS.split(text) if piece.strip()]
+        words = sum(len(piece) for piece in pieces)
         if words > MAX_WORDS:
             problems.append(f"quote longer than {MAX_WORDS} words")
-        elif words < MIN_WORDS:
-            problems.append(f"quote shorter than {MIN_WORDS} words")
+        elif not pieces or min(len(piece) for piece in pieces) < MIN_WORDS:
+            problems.append(f"quote, or a piece of it between ellipses, shorter than {MIN_WORDS} words")
     warnings: list[str] = []
     if WARN_WORDS < words <= MAX_WORDS:
         warnings.append(f"quote longer than {WARN_WORDS} words ({words})")
@@ -218,7 +222,10 @@ def parse_provenance(text: str) -> Provenance:
                 provenance.sections.append(section)
             sub = Sub(line[4:].strip(), number)
             section.subs.append(sub)
-        elif line.startswith("- ") and section is not None:
+        elif line.startswith("- "):
+            if section is None:
+                section = Section("", 0)
+                provenance.sections.append(section)
             row = parse_row(line, number)
             if sub is not None:
                 sub.rows.append(row)
@@ -429,7 +436,10 @@ def normalise(text: str) -> str:
 
 
 def _pieces_in_order(pieces: list[str], haystack: str) -> bool:
-    """True when the pieces follow each other in the haystack, each within MAX_GAP characters of the one before."""
+    """True when the pieces follow each other in the haystack, each within MAX_GAP characters of the one before.
+
+    Only the first piece is retried: a later piece is taken at its first match after the one before, so a quote of three or more pieces can be missed when an early copy of a middle piece is followed by no copy of the next.
+    """
     start = haystack.find(pieces[0])
     while start >= 0:
         position = start + len(pieces[0])

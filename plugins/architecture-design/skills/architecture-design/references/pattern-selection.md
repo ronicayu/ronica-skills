@@ -39,7 +39,7 @@ For each open question, name two to four candidates:
 - the shapes whose "Fits when" lines match the inputs;
 - any option the user already has in mind, in their words.
 
-A candidate that is only there to lose is not a candidate. The catalogue is not complete: you may add a shape it lacks, written in the same fields.
+A candidate that is only there to lose is not a candidate. The catalogue is not complete: you may add a shape it lacks, written in the same fields. Say that it is your addition and not the catalogue's, so it has no cited source.
 
 ## Step 3: Write the goals as scenarios
 
@@ -102,7 +102,7 @@ Open the reply with the answer in a few lines: for each open question the recomm
 - **No technology.** Name the shape. A product name appears only when the inputs already fix it.
 - **No pattern for its own sake.** If the simplest shape meets the goals, recommend it, and say what the heavier shapes would have bought and why the inputs do not ask for it.
 - **Say when the inputs are thin.** A recommendation that rests on a `default` line says which line.
-- **Written for the person who chooses.** They may never have chosen a pattern: follow "Write for the person who decides" in `SKILL.md`. Give each candidate's shape in plain words with its name, in the tables too. Say what a combination rule requires, never its number alone.
+- **Written for the person who chooses.** They may never have chosen a pattern: follow "Write for the person who decides" in `SKILL.md`. Give each candidate's shape in plain words with its name the first time; in a table, the name with at most five plain words. Say what a combination rule requires, never its number alone.
 - **In review mode**, use the catalogue to check the document's options: a realistic shape it left out, the simpler one above all, is your challenge.
 
 ## Sources of the method's terms

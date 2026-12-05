@@ -33,7 +33,7 @@
 
 | Data | The one owner | About how much | Kept for | Visible to | Source |
 | --- | --- | --- | --- | --- | --- |
-| Orders, deliveries, invoices and ledger lines | one database of 400 tables; about 250 reports and the month-end close join tables of all three areas | 2 million orders a year | 10 years | all staff | [said 2026-04-06] |
+| Orders, deliveries, invoices and ledger lines, in one database of 400 tables; about 250 reports and the month-end close join tables of all three areas | this system | 2 million orders a year | 10 years | all staff | [said 2026-04-06] |
 
 ## 5 Quality goals, ranked
 
@@ -51,7 +51,7 @@
 - **Stage:** live for nine years as one application that the three teams change and release together every two weeks; it must keep working during the change [said 2026-04-06]
 - **Must be kept:** the database, the reports and the month-end close [said 2026-04-06]
 - **External systems and their limits:** the accounting package, by a nightly file [said 2026-04-06]
-- **Runs on, operated by:** the company's own servers; two operations people who deploy by script, and nothing that provisions or monitors many services automatically [said 2026-04-06]
+- **Runs on, operated by:** the company's own servers; two operations people who deploy by hand with scripts, a few times a month [said 2026-04-06]
 - **Acceptable downtime:** an hour; none during the month-end close [said 2026-04-06]
 - **Team, time, money:** three teams of six developers, one for each area [said 2026-04-06]
 

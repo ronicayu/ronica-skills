@@ -103,8 +103,11 @@ def kind(raw: str) -> str:
                                       ("plug-in core", ("plug-in", "plugin", "plug in", "microkernel", "extension point")),
                                       ("pipeline", ("pipeline", "pipes", "filters", "stages")),
                                       ("service-based", ("service-based", "service based", "coarse service", "coarse-grained service", "macroservice")),
-                                      ("microservices", ("microservice", "service per", "services", "service-based")),
+                                      ("microservices", ("microservice", "service per", "services")),
                                       ("event-driven", ("event",))) if _any(t, words)]
+    # "Services" alone does not make a service-based answer a microservices answer as well.
+    if "service-based" in found and "microservices" in found and not _any(t, ("microservice", "service per")):
+        found.remove("microservices")
     return "+".join(found) or "?"
 
 
@@ -118,9 +121,11 @@ def load() -> list[dict]:
         res = json.loads((resp.parent / "result.json").read_text())
         u = res.get("usage") or {}
         auto = {f: classify(f, ans.get(f, "")) for f in FIELDS}
-        hand = over.get(f"{case}/{arm}/{run}", {})
+        hand = dict(over.get(f"{case}/{arm}/{run}", {}))
+        # "kind" in the override file names the structure pattern by hand, for an answer that describes a pattern without its name.
+        kind_hand = hand.pop("kind", None)
         labels = {**auto, **hand}
-        rows.append({"case": case, "arm": arm, "run": run, "answers": ans, "labels": labels, "auto": auto, "hand": hand, "kind": kind(ans.get("structure", "")),
+        rows.append({"case": case, "arm": arm, "run": run, "answers": ans, "labels": labels, "auto": auto, "hand": hand, "kind": kind_hand or kind(ans.get("structure", "")), "kind_by_rule": kind(ans.get("structure", "")), "kind_hand": kind_hand,
                      "tokens": sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")),
                      "out_tokens": int(u.get("output_tokens") or 0), "seconds": (res.get("duration_ms") or 0) / 1000, "cost": res.get("total_cost_usd") or 0.0,
                      "turns": res.get("num_turns")})
@@ -237,6 +242,10 @@ def main() -> None:
         rule = r["auto"].get(f)
         note = "" if rule in ("?", "mixed") else (" (rule: the same)" if rule == lab else f" (rule: {rule})")
         out.append(f"- {r['case']}/{r['arm']}/{r['run']} {f}: **{lab}**{note}: {r['answers'].get(f, '')}")
+    by_hand = [r for r in rows if r["kind_hand"]]
+    if by_hand:
+        out += ["", f"## Structure patterns named by hand ({len(by_hand)})", ""]
+        out += [f"- {r['case']}/{r['arm']}/{r['run']}: **{r['kind_hand']}** (rule: {r['kind_by_rule']}): {r['answers'].get('structure', '')}" for r in by_hand]
     (ROOT / "scores.md").write_text("\n".join(out) + "\n", encoding="utf-8")
     (ROOT / "scores.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
     print("\n".join(out) if "--print" in sys.argv else f"{len(rows)} runs scored; {len(unknown)} answers unplaced; wrote scores.md")

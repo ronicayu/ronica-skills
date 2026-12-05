@@ -232,6 +232,19 @@ class OfflineCodes(Fixture):
         text = mutate(PROVENANCE, "https://example.org/layers |", "https://example.org/layers (see also) |")
         self.assertIn("V4", self.codes(self.build(**{"provenance/structure.md": text})))
 
+    def test_url_field_with_two_addresses(self):
+        text = mutate(PROVENANCE, "https://example.org/layers |", "https://example.org/layers,https://example.org/other |")
+        self.assertIn("V4", self.codes(self.build(**{"provenance/structure.md": text})))
+
+    def test_quote_with_a_short_piece_between_ellipses(self):
+        for quote in ('"one ... area"', '"one small team ... area"', '"... ... ..."'):
+            text = mutate(PROVENANCE, '"one small team and one business area"', quote)
+            self.assertIn("V4", self.codes(self.build(**{"provenance/structure.md": text})), quote)
+
+    def test_row_above_the_first_pattern_heading(self):
+        row = '- definition | Author. Title. 2021 | https://example.org/layers | "one small team and one business area"\n'
+        self.assertTrue(self.codes(self.build(**{"provenance/structure.md": row + PROVENANCE})))
+
     def test_row_above_the_first_line_heading(self):
         row = '- definition | Author. Title. 2021 | https://example.org/layers | "one small team and one business area"\n'
         text = mutate(PROVENANCE, "## Layered single deployable\n", "## Layered single deployable\n" + row)

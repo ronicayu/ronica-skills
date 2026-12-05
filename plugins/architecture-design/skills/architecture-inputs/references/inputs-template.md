@@ -2,7 +2,7 @@
 
 <!-- How to use this template
 1. One page, about 120 lines, not counting Appendix A. One line per fact. Link to a source instead of copying it.
-2. Every line ends with its source: [said YYYY-MM-DD], [found path, date], [default] or [gap: who or what would have it].
+2. Every line carries its source: [said YYYY-MM-DD], [found path, date], [default] or [gap: who or what would have it]. A default the owner accepted becomes [said YYYY-MM-DD, accepting the proposed default]. A guess of yours at who would know is [gap: my guess, …].
 3. A [default] line also says what it costs: what the assumption adds to or removes from the design. In a table row, the cost goes in the Source cell, after the label.
 4. No new components, mechanisms or technology choices. This page holds inputs, not a design. Decisions the project already made go under Decided, one line each.
 5. Write in the project's language, but keep the headings, the field names and the four labels as they are: scripts/check_inputs_page.py reads them.
@@ -15,7 +15,7 @@
 - **Sources read:** {paths and links}
 - **Not found:** {what you looked for and did not find, for example "no document on how the two systems connect"}
 
-Each line ends with its source, in square brackets. `said`: the owner said it, on that date. `found`: read in that file. `default`: an assumption nobody has confirmed, with what it costs the design. `gap`: nobody knows yet. Under Decided, `fixed` means the design must keep the decision, `open` means the design may change it, and `not asked` means it waits for the owner's answer.
+Each line carries its source, in square brackets. `said`: the owner said it, on that date. `found`: read in that file. `found, proposed`: a document proposes it and nobody has accepted it. `default`: an assumption nobody has confirmed, followed by what it costs the design. `gap`: nobody knows yet. Under Decided, `fixed` means the design must keep the decision, `open` means the design may change it, `not asked` means it waits for the owner's answer, and a dash means the question does not apply.
 
 ## Blocking questions
 
