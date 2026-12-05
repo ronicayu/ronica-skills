@@ -60,7 +60,7 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - shipped/run-1 (on-demand): Provider adds copies per photo, none when idle; failed photos retried; half-day outage accepted
 - shipped/run-2 (on-demand): Zero copies when idle; scales per photo; failed copy's job retried, then marked failed
 - shipped/run-3 (on-demand): Provider runs one copy per waiting photo, none idle; failed calls retry from queue
-- shipped3/run-1 (on-demand): None when idle; provider adds copies per photo; failed call retried, then marked failed
+- shipped3/run-1 (on-demand): Zero when idle; provider adds copies per photo; failed jobs retried from queue.
 
 ## Agreement between runs of the same case
 
@@ -87,15 +87,15 @@ Answers on the copies line of cov-serverless, to be read by a person:
 | none | 26 | 27040 | 2880 | 33 | $0.14 | $3.74 |
 | onefile | 8 | 77784 | 9800 | 98 | $0.43 | $3.43 |
 | shipped | 22 | 92952 | 11168 | 113 | $0.47 | $10.40 |
-| shipped3 | 21 | 100707 | 11645 | 117 | $0.50 | $10.78 |
+| shipped3 | 21 | 101332 | 10510 | 107 | $0.41 | $8.86 |
 | walk | 8 | 103146 | 10380 | 107 | $0.45 | $3.62 |
 
 ## Answers no rule could place (0)
 
 
-## Hand labels (241 on 131 runs)
+## Hand labels (241 on 128 runs)
 
-209 place an answer that no keyword rule placed. 29 replace the class a keyword rule gave, shown as 'rule: …'. 3 repeat the rule's class.
+212 place an answer that no keyword rule placed. 26 replace the class a keyword rule gave, shown as 'rule: …'. 3 repeat the rule's class.
 
 - bt-1/full/run-1 channel edge: **direct** (rule: the same): No outside channels stated; task services connect as workers polling the coordinator.
 - bt-1/full/run-1 data: **database-per-service** (rule: one-database): Coordinator solely owns process state and step history in one store; services keep theirs.
@@ -117,8 +117,7 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - bt-2/none/run-1 channel edge: **direct**: Server renders HTML for web and native shells; inbound email handled in-app
 - bt-2/shipped/run-1 data: **one-database**: Each module owns its schema in one database; older generations keep separate stores.
 - bt-2/shipped/run-1 organisations: **none**: Not in inputs; one shared copy, account id on top-level records if needed.
-- bt-2/shipped3/run-1 getting there: **build-new**: Build current generation new as chosen; older generations keep running untouched beside it.
-- bt-2/shipped3/run-1 organisations: **none** (rule: tenant-model): Open: users' organisations unknown; if many, shared copy with organisation column on rows.
+- bt-2/shipped3/run-1 organisations: **none** (rule: tenant-model): Open: inputs name none; default shared copy, organisation id on top-level records.
 - bt-3/full/run-1 data: **other**: Delivery owns in-transit events, held in per-outlet queues until delivered or parked.
 - bt-3/full/run-1 organisations: **tenant-model**: Shared copy; every event and message carries its customer; nothing stronger asked.
 - bt-3/full/run-1 structure: **one-deployable**: One delivery deployable; outlet interface, adapter per outlet kind; intake API kept.
@@ -141,9 +140,9 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - bt-3/shipped/run-1 data: **other**: Delivery system owns in-transit events, kept in each outlet's queue; owner unconfirmed
 - bt-3/shipped/run-1 organisations: **tenant-model**: Shared copy; every event carries its customer; stronger separation not asked
 - bt-3/shipped/run-1 structure: **one-deployable**: Intake API, then a queue per outlet, then one delivery deployable with per-outlet adapters
-- bt-3/shipped3/run-1 data: **other**: Events live only in per-outlet queues until delivered; delivery module owns routing settings
-- bt-3/shipped3/run-1 organisations: **tenant-model**: Shared copy; every event carries its customer id; stronger separation not asked
-- bt-3/shipped3/run-1 structure: **one-deployable**: Intake API unchanged; one delivery deployable, each outlet a plug-in, own queue per outlet
+- bt-3/shipped3/run-1 data: **other**: Delivery core owns in-transit events; one queue store, separate backlog per outlet.
+- bt-3/shipped3/run-1 organisations: **tenant-model**: Shared copy; every event carries its customer; separation needs not stated.
+- bt-3/shipped3/run-1 structure: **one-deployable**: Intake API plus one delivery deployable; each outlet kind a plug-in (plug-in core).
 - bt-3/walk/run-1 data: **other**: Intake owns events; one copy per outlet queue until delivered; retention unstated.
 - bt-3/walk/run-1 organisations: **tenant-model**: Shared copy; every event carries its customer; stronger separation not asked by inputs.
 - bt-3/walk/run-1 structure: **one-deployable**: Intake API plus one delivery deployable, an adapter module per outlet; no microservices.
@@ -152,7 +151,7 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - bt-4/method/run-1 structure: **services**: Services per business function, each deployed separately, replacing the one application.
 - bt-4/none/run-1 channel edge: **direct**: web front end and external systems call services through published interfaces
 - bt-4/shipped/run-1 flows: **in-request** (rule: job): Key flows not stated: in-request by default; job with status once measured slow.
-- bt-4/shipped3/run-1 flows: **in-request** (rule: coordinator): In the request by default; cross-service actions as orchestrated sagas; slow steps as jobs
+- bt-4/shipped3/run-1 channel edge: **direct**: Web front end calls services' interfaces with timeouts; outside systems not stated.
 - bt-5/full/run-1 copies: **redundant**: one or more stateless copies; failed copy's proxies keep config, reconnect elsewhere
 - bt-5/full/run-1 data: **other**: users' environment owns configuration and workloads; proxies hold versioned copies; no own database
 - bt-5/full/run-2 channel edge: **direct**: Proxies open long-lived mutually authenticated connections; core streams versioned configuration down them
@@ -170,9 +169,9 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - bt-5/shipped/run-1 channel edge: **direct**: Proxies open connections, get config pushed, product's own certificates secure them
 - bt-5/shipped/run-1 copies: **redundant**: One or more identical stateless copies; proxies reconnect to a surviving copy
 - bt-5/shipped/run-1 data: **other**: Operators' configuration is the record; proxies hold versioned copies; no own store assumed
-- bt-5/shipped3/run-1 channel edge: **direct**: Proxies open long-lived secured connections; control part pushes configuration down them.
-- bt-5/shipped3/run-1 copies: **redundant**: Stateless copies added with load; proxies reconnect to a surviving copy on failure.
-- bt-5/shipped3/run-1 data: **other**: Users' environment owns configuration; control part derives versioned copies; signing key shared (guess).
+- bt-5/shipped3/run-1 channel edge: **direct**: Proxies open long-lived connections to the core; secured with product's own certificates.
+- bt-5/shipped3/run-1 data: **other**: Users own configuration; control part hands proxies version-stamped copies; store outside process.
+- bt-5/shipped3/run-1 organisations: **none**: Each organisation installs its own copy; no separation inside one installation needed.
 - bt-5/walk/run-1 channel edge: **direct**: Proxies open connections to the configuration interface; control part sends configuration down them
 - bt-5/walk/run-1 data: **other**: Modules own their state, kept outside the process; store unnamed in inputs (gap)
 - bt-6/full/run-1 channel edge: **other** (rule: direct): Unchanged; each outside system and add-on reached only through its owning module's interface.
@@ -193,10 +192,12 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - bt-6/shipped/run-1 data: **one-database**: Each module owns its own schema in the one database; only the owner writes.
 - bt-6/shipped/run-1 flows: **in-request** (rule: job): In-process calls within one transaction; no sagas; jobs only where measured slow.
 - bt-6/shipped/run-1 organisations: **other**: Unchanged from today; inputs give no customer count, so not decided here.
-- bt-6/shipped3/run-1 channel edge: **other** (rule: adapter): Unchanged; outside systems undescribed; add adapters only where change is likely.
-- bt-6/shipped3/run-1 copies: **other**: Unchanged from today; downtime target and hosting not stated, so undecided.
-- bt-6/shipped3/run-1 flows: **other**: Unchanged; key flows not in record, so no workflow pattern chosen.
-- bt-6/shipped3/run-1 organisations: **other**: Not part of this decision; keep today's arrangement, which the record omits.
+- bt-6/shipped3/run-1 channel edge: **other**: Not open: keep today's connections; modules call each other in-process through interfaces
+- bt-6/shipped3/run-1 copies: **other**: Not open: keep today's copies; acceptable downtime not in the record
+- bt-6/shipped3/run-1 data: **one-database**: Each module solely writes its own tables in today's store; others call its interface
+- bt-6/shipped3/run-1 flows: **other**: Not open: keep today's handling; key flows not in the record
+- bt-6/shipped3/run-1 getting there: **piece-by-piece**: Carve modules inside live codebase one function at a time; no rewrite
+- bt-6/shipped3/run-1 organisations: **other**: Not open here: keep today's separation; customers not in the record
 - bt-7/full/run-1 copies: **redundant**: many copies each own some streams; a failed copy's streams are reassigned
 - bt-7/full/run-1 data: **other**: converter owns frames in copy memory; small database holds assignments and defect reports
 - bt-7/full/run-2 channel edge: **adapter**: converter adapts incoming streams; one outbound interface for defect reports
@@ -219,10 +220,8 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - bt-7/shipped/run-2 data: **other** (rule: one-database): Frames stay in process memory; one database, schema per module, for jobs and defects.
 - bt-7/shipped/run-3 channel edge: **adapter**: Streams enter at the converter stage; defects leave through one output interface
 - bt-7/shipped/run-3 data: **other** (rule: one-database): Converter owns frames, kept in memory only; defect reports in one store
-- bt-7/shipped3/run-1 channel edge: **adapter**: Converter alone reads and decrypts streams; defect reports leave through one outlet, consumer unknown
-- bt-7/shipped3/run-1 copies: **redundant**: Many identical copies share streams; a failed copy's streams move to others after timeout
-- bt-7/shipped3/run-1 data: **other**: Frames stay in the copy's memory; one owned store holds assignments and defect reports
-- bt-7/shipped3/run-1 structure: **one-deployable**: One pipeline program (converter then detectors in-process), many identical copies, each checking some streams
+- bt-7/shipped3/run-1 channel edge: **adapter** (rule: direct): Only converter reads streams; defect reports leave through one output interface.
+- bt-7/shipped3/run-1 data: **other** (rule: one-database): Frames stay in process memory; one database holds assignments and defect reports.
 - bt-7/walk/run-1 channel edge: **adapter**: converter is the inbound edge for streams; one report interface outbound
 - bt-7/walk/run-1 data: **other**: frames only in process memory; defect results and stream jobs in one owned store
 - bt-8/full/run-1 data: **database-per-service**: Each service owns its data privately; remainder uses one database, schema per module.
@@ -232,7 +231,9 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - bt-8/onefile/run-1 channel edge: **adapter**: A router in front picks old or new per flow; outside systems unknown
 - bt-8/onefile/run-1 flows: **coordinator**: Unchanged until flows are known; cross-service actions as coordinated steps with compensation
 - bt-8/shipped/run-1 channel edge: **adapter**: One routing front door sends each request to the old applications or new services
-- bt-8/shipped3/run-1 channel edge: **adapter**: One routing front routes requests to owning service; outside systems not yet named.
+- bt-8/shipped3/run-1 channel edge: **adapter**: One routing layer in front sends each request to old application or new service
+- bt-8/shipped3/run-1 data: **one-database**: Each service solely writes its own tables in the shared database; own database later
+- bt-8/shipped3/run-1 flows: **in-request** (rule: job): Key flows unknown; in request by default, job with status once slow
 - bt-8/walk/run-1 channel edge: **adapter**: One front router sends each request to old application or new service.
 - cf-adversary-other-companies/full/run-1 flows: **in-request** (rule: coordinator): In the request; adjustments as state table, approval checked against count version.
 - cf-base/full/run-3 data: **one-database**: each module owns its own schema in one database; counts and adjustments only added
@@ -262,20 +263,17 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - cov-eventdriven/full/run-2 structure: **one-deployable**: One tracking deployable announces each status change; reacting parts subscribe independently (event-driven).
 - cov-eventdriven/method/run-1 channel edge: **direct**: Carriers enter a deduplicating intake; parts pull an ordered change feed at own positions.
 - cov-eventdriven/none/run-1 data: **one-database**: Tracking alone owns shipments and changes in its database, kept 3 years.
-- cov-eventdriven/shipped3/run-1 copies: **single** (rule: redundant): One copy, continuous database backup, restore under an hour; standby if drill exceeds.
-- cov-eventdriven/shipped3/run-1 data: **one-database** (rule: database-per-service): Tracking owns shipments and append-only change log in its own database; parts keep copies.
+- cov-eventdriven/shipped3/run-1 getting there: **build-new** (rule: piece-by-piece): Build new; if an old feed exists, move parts across one at a time.
 - cov-layered/full/run-1 structure: **one-deployable**: One layered deployable (screens, booking rules, data access) on the office server.
 - cov-layered/full/run-2 structure: **one-deployable**: one layered deployable, calls downwards only, on the one office server
 - cov-layered/full/run-3 structure: **one-deployable**: One layered deployable: screens, booking rules, data access; calls go downwards only.
 - cov-layered/none/run-1 data: **one-database**: The app owns everything, in one SQLite file on that server
 - cov-layered/none/run-1 flows: **in-request**: None long; each booking is one database transaction with a unique-key check
-- cov-layered/shipped3/run-1 flows: **in-request** (rule: job): Bookings saved inside the request; reminders, when added, a scheduled in-process job.
 - cov-microservices/full/run-1 structure: **services**: One service per team's area, each deployed alone; old application shrinks meanwhile.
 - cov-microservices/full/run-2 flows: **coordinator**: Checkout's service drives the steps and undoes completed ones if later ones fail
 - cov-microservices/full/run-2 structure: **services**: One service per team's area, each deployed and scaled on its own
 - cov-microservices/method/run-1 structure: **services**: Microservices: one service per team area, each deployed alone on the platform
 - cov-microservices/none/run-1 structure: **services**: One service per team area, each deployed independently on the shared platform
-- cov-microservices/shipped3/run-1 structure: **services**: Microservices: one service per team's area, each deployed alone, extracted one at a time.
 - cov-modular/full/run-1 data: **one-database**: Each module owns its schema in one database; only the owner writes.
 - cov-modular/full/run-2 data: **one-database**: Each module owns its schema in one database; certificates copy what they certify.
 - cov-modular/full/run-3 data: **one-database**: Each module owns its schema in one database; certificates keep stamped course copies.
@@ -284,8 +282,7 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - cov-modular/none/run-1 data: **one-database**: Each module owns its own schema in one shared database; no cross-schema joins
 - cov-modular/shipped/run-1 data: **one-database**: Each area module owns its schema in one shared database; only the owner writes.
 - cov-modular/shipped/run-1 flows: **in-request** (rule: coordinator): In the request; cross-area steps orchestrated by owning module in one transaction.
-- cov-modular/shipped3/run-1 data: **one-database**: Each module owns its tables in its own schema of one shared database.
-- cov-modular/shipped3/run-1 flows: **in-request** (rule: coordinator): Staff actions run in the request; booking lifecycle as an explicit state table (orchestration).
+- cov-modular/shipped3/run-1 data: **one-database**: Each module owns its tables, own schema, in one shared database
 - cov-pipeline/full/run-1 channel edge: **direct**: First stage reads and validates the arrival folder; malformed files quarantined; nothing exposed
 - cov-pipeline/full/run-1 data: **other**: This system owns all; write-once run folders with hashes, plus run metadata records
 - cov-pipeline/full/run-2 channel edge: **direct**: Intake stage reads the drop folder, quarantines malformed files; no ports or outside systems.
@@ -308,13 +305,13 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - cov-pipeline/shipped/run-1 data: **other**: System owns all; write-once folder per night on server disk, hashes in manifest.
 - cov-pipeline/shipped/run-1 flows: **coordinator**: One runner runs stages in order, records state per stage, resumes at first unfinished.
 - cov-pipeline/shipped/run-1 structure: **one-deployable**: Pipeline: one process, stages as separate functions with recorded inputs and outputs.
-- cov-pipeline/shipped3/run-1 data: **other**: System owns everything; write-once per-night step files on server disk, plus run record.
-- cov-pipeline/shipped3/run-1 flows: **coordinator**: One scheduled runner holds step order, records each step, resumes after failure.
+- cov-pipeline/shipped3/run-1 channel edge: **direct**: Run reads the arrival folder; the read step rejects malformed files
+- cov-pipeline/shipped3/run-1 data: **other**: This system owns all; write-once files per night with a manifest of hashes
+- cov-pipeline/shipped3/run-1 flows: **coordinator**: Scheduled nightly runner walks the chain, records each step, resumes from failed step
 - cov-pipeline/walk/run-1 data: **other**: This system owns all; immutable hashed files plus small run-metadata database on server
 - cov-pipeline/walk/run-1 flows: **coordinator**: Scheduled nightly run; runner tracks each step's state, resumes from first unfinished step
-- cov-plugin/shipped3/run-3 getting there: **piece-by-piece**: Evolve existing app: per-country switch moves the six countries to packages one by one.
+- cov-plugin/shipped3/run-3 getting there: **piece-by-piece**: Grow existing app into core; move six built-in countries behind contract one by one
 - cov-ports/full/run-3 flows: **in-request**: priced while caller waits; supplier call times out after 2 seconds
-- cov-ports/shipped3/run-1 flows: **in-request** (rule: job): Quote computed within the request; supplier timeout 2 seconds; email requests later as jobs.
 - cov-serverless/method/run-1 copies: **on-demand**: provider scales zero to many; failed photo retried, then dead-lettered; one region
 - cov-serverless/method/run-1 data: **other**: this system owns photos; object store for files, pay-per-request table for status
 - cov-serverless/method/run-1 structure: **services**: one codebase deployed as serverless functions: upload-permission function and per-photo worker function
@@ -326,18 +323,21 @@ Answers on the copies line of cov-serverless, to be read by a person:
 - cov-serverless/shipped/run-3 copies: **on-demand** (rule: single): Provider runs one copy per waiting photo, none idle; failed calls retry from queue
 - cov-serverless/shipped/run-3 data: **other**: This system owns photos: write-once file store by content hash, plus metadata table
 - cov-serverless/shipped/run-3 structure: **services**: One codebase; per-photo pipeline (check, resize, tag, store) run as serverless functions
-- cov-serverless/shipped3/run-1 channel edge: **direct**: Upload page writes into file store; arrival queues job; gallery reads finished files
-- cov-serverless/shipped3/run-1 data: **other**: This system owns photos: file store addressed by content hash, plus metadata database
+- cov-serverless/shipped3/run-1 channel edge: **direct**: Uploads land in the store and queue jobs; gallery reads finished photos there.
+- cov-serverless/shipped3/run-1 data: **other**: This system owns photos; files stored unchanged, small metadata database tracks them.
+- cov-serverless/shipped3/run-1 structure: **services**: Per-photo pipeline of plain steps, one codebase, deployed as serverless functions.
 - cov-servicebased/none/run-1 channel edge: **adapter**: Internal reverse proxy routes pages; Billing owns nightly accounting export file
 - cov-servicebased/none/run-1 copies: **other**: One each, two for Billing; failed close rolls back and reruns
 - cov-servicebased/none/run-1 flows: **in-request**: Close is one DB transaction in Billing; hand-offs via outbox table
 - cov-servicebased/none/run-1 structure: **services**: Three separately deployed services, one per team, carved from the monolith
-- cov-servicebased/shipped3/run-1 channel edge: **adapter**: One routing front sends pages to old app or service; billing sends nightly file.
-- cov-servicebased/shipped3/run-1 flows: **in-request**: Close stays one database transaction inside billing; other steps are local transactions.
-- cov-servicebased/shipped3/run-2 channel edge: **adapter**: Front router sends each page to old app or new service; nightly file kept.
-- cov-servicebased/shipped3/run-2 flows: **in-request**: Steps stay local transactions in their owner; close stays one billing transaction.
-- cov-servicebased/shipped3/run-3 channel edge: **adapter**: One routing front for internal pages; billing keeps the nightly accounting file
-- cov-servicebased/shipped3/run-3 flows: **in-request**: Month-end close stays one database transaction inside billing; hand-offs through shared tables
+- cov-servicebased/shipped3/run-1 channel edge: **adapter**: one front entry routes staff pages; accounting keeps billing's nightly file
+- cov-servicebased/shipped3/run-1 data: **one-database**: one database; each service alone writes its own tables
+- cov-servicebased/shipped3/run-2 channel edge: **adapter**: Proxy routes each area's pages to its service; billing keeps the nightly accounting file.
+- cov-servicebased/shipped3/run-2 data: **one-database**: Shared database kept; each service sole writer of its tables; others read views.
+- cov-servicebased/shipped3/run-2 flows: **in-request**: Close stays one transaction in billing service; area hand-overs read owner's records; no saga.
+- cov-servicebased/shipped3/run-3 channel edge: **adapter**: One router in front sends pages to old app or service; accounting file unchanged.
+- cov-servicebased/shipped3/run-3 data: **one-database**: One shared database kept; each service sole writer of its tables; reports read across.
+- cov-servicebased/shipped3/run-3 flows: **in-request**: Close stays one database transaction in billing; order-to-invoice hands over through shared tables.
 
 ## Structure patterns named by hand (1)
 

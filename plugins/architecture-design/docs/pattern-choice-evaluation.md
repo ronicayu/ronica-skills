@@ -1,6 +1,6 @@
 # Pattern choice: evaluation report
 
-**Result.** The skill's recommendation follows the inputs. In the first round the full skill moves the answer on 5 of the 6 flips of a deciding input and leaves it unchanged on both controls. The sixth flip failed; the method was fixed, and the fixed method passes it in 3 of 3 runs. No single version of the skill ran all six flips. The method is what makes the answer honest about its inputs. The catalogue adds candidates and a better-ranked answer. On the 8 published cases, a run without the skill reaches the same class of answer, so the back-test does not show a gain. One gap in the catalogue is open. After the owner's rulings a serverless pattern was added and checked in a second round: every run of the one case built for it recommends it, and in the 19 runs of the earlier cases it is weighed and rejected in 5 and recommended in none. A third round followed two more changes: Plug-in core and Service-based were restored to the catalogue, and the replies were rewritten for a reader who is not an architect. Each restored pattern is recommended in 3 of 3 runs of the case built for it, and 103 of the 105 answer lines of the 15 earlier cases stay in a class the earlier rounds gave.
+**Result.** The skill's recommendation follows the inputs. In the first round the full skill moves the answer on 5 of the 6 flips of a deciding input and leaves it unchanged on both controls. The sixth flip failed; the method was fixed, and the fixed method passes it in 3 of 3 runs. No single version of the skill ran all six flips. The method is what makes the answer honest about its inputs. The catalogue adds candidates and a better-ranked answer. On the 8 published cases, a run without the skill reaches the same class of answer, so the back-test does not show a gain. One gap in the catalogue is open. After the owner's rulings a serverless pattern was added and checked in a second round: every run of the one case built for it recommends it, and in the 19 runs of the earlier cases it is weighed and rejected in 5 and recommended in none. A third round followed two more changes: Plug-in core and Service-based were restored to the catalogue, and the replies were rewritten for a reader who is not an architect. Each restored pattern is recommended in 3 of 3 runs of the case built for it, and 102 of the 105 answer lines of the 15 earlier cases stay in a class the earlier rounds gave.
 
 ## What was run
 
@@ -20,7 +20,8 @@
 **Third round**, after Plug-in core and Service-based were restored and the reply rules for a reader who is not an architect were added. It is reported under "Third round: two patterns restored, replies for a non-architect".
 
 - 2 new coverage cases, `cov-plugin` and `cov-servicebased`, and the 15 cases of the second round.
-- One new arm, `shipped3`: the skill as this change ships it now. 21 runs on Opus (3 on each new case, 1 on each earlier case), and 1 `none` run on each new case. Cost $11.09. 19 of the 23 runs carry at least one hand label (32 labels place an answer, 8 replace a rule's class), and one run has its structure pattern named by hand, so 131 of the 192 runs carry a hand label. No blind ranking.
+- One new arm, `shipped3`: the skill as this change ships it now. 21 runs on Opus (3 on each new case, 1 on each earlier case), and 1 `none` run on each new case. Cost $9.17. 16 of the 23 runs carry at least one hand label (35 labels place an answer, 5 replace a rule's class), and one run has its structure pattern named by hand, so 128 of the 192 runs carry a hand label. No blind ranking.
+- A first pass of these 21 `shipped3` runs ($10.78) ran before the last change to the reply rules, which shortened the replies. It is not in the scores. It gave the same passes: 9 of 9 coverage, 8 of 8 back-test.
 
 Evidence: [scores](pattern-choice-evaluation/scores.md), [cases](pattern-choice-evaluation/cases/), [hand labels](pattern-choice-evaluation/labels-override.json), [judge output](pattern-choice-evaluation/judge/), [harness](pattern-choice-evaluation/harness/), [back-test facts with quotes and URLs](pattern-choice-evaluation/backtest/index.md). The run outputs are not in the repository; the scores quote every answer line that carries a hand label, with the class the rule gave.
 
@@ -126,7 +127,7 @@ All four pass 7 of the 8 cases; on cf-team-four-teams only `onefile` passes. No 
 | method | 58,333 | 94 | $0.34 |
 | full | 92,603 | 110 | $0.46 |
 | shipped (second round, 22 runs) | 92,952 | 113 | $0.47 |
-| shipped3 (third round, 21 runs) | 100,707 | 117 | $0.50 |
+| shipped3 (third round, 21 runs) | 101,332 | 107 | $0.41 |
 
 The first three rows are the first round's. The scores now count one second-round run in `none` and one in `method`, so their medians for those two arms read 27,040 and 58,440 tokens.
 
@@ -220,7 +221,7 @@ The three `shipped` runs agree on all seven lines. The case shows that the patte
 
 ## Third round: two patterns restored, replies for a non-architect
 
-23 runs on Opus. The arm `shipped3` is the skill with Plug-in core and Service-based in the catalogue and with the rules for replies: the answer first, plain words before a term, and the next step last.
+23 runs on Opus. The arm `shipped3` is the skill with Plug-in core and Service-based in the catalogue and with the rules for replies: the answer first, plain words before a term, a short form of the comparison, and the next step last.
 
 | Check | Result |
 | --- | --- |
@@ -229,13 +230,14 @@ The three `shipped` runs agree on all seven lines. The case shows that the patte
 | Coverage of the eight structure patterns, and of serverless functions | 9 of 9 |
 | Back-test | 8 of 8 cases pass |
 | Structure class, against the earlier rounds | the same in 15 of 15 cases |
-| All seven lines, against the classes of the earlier `full` and `shipped` runs | 103 of 105 lines. Keyword labels alone gave 95: 8 others were the same answer in other words and carry the earlier label by hand |
+| All seven lines, against the classes of the earlier `full` and `shipped` runs | 102 of 105 lines. Keyword labels alone gave 77: 25 others were the same answer in other words and carry the earlier label by hand |
 | A restored pattern named in an earlier case | bt-3 names plug-in core where the second round named ports and adapters, and bt-8 names service-based. Both pass on their judged line |
-| Opens with the recommendation, in plain words | 21 of 21 runs |
-| Ends with the next step | 21 of 21 runs; 20 offer to record the choice as a one-page decision record |
-| Lists the rejected candidates with a reason | 21 of 21 runs; 14 use the heading "Considered and rejected" |
-| Length of a reply, median, on the 15 earlier cases | 1,927 words; the second round's was 1,671 |
+| Gives the recommendation in its first lines, in plain words | 21 of 21 runs |
+| Ends with the next step, and offers to record the choice as a one-page decision record | 21 of 21 runs |
+| Names the other candidates with the reason each lost | 21 of 21 runs; 11 use the heading "Considered and rejected" |
+| Length of a reply, median, on the 15 earlier cases | 1,250 words; the second round's was 1,671 |
 
-- **The restored patterns are chosen where they fit, and they change no earlier answer's shape.** The two lines that moved are not structure lines. In bt-2 the reply builds the current generation new beside the old ones, where the second round reshaped it in place. In bt-6 it declines to choose a workflow pattern because the page names no flow, where the earlier runs said "in the request".
-- **Plain replies cost length.** A reply is about 15% longer than in the second round, because each term now comes with its meaning and each reply ends with the next step. The cost of a run rose from $0.47 to $0.50.
+- **The restored patterns are chosen where they fit, and they change no earlier answer's structure class.** Three lines moved. In bt-2 the reply builds the current generation new beside the old ones, where the second round reshaped it in place. In bt-6 it leaves the flows as they are because the page names none, where the earlier runs said "in the request". In bt-8 the services keep the shared database for now, each the only writer of its tables, where the earlier runs gave each service a private store: this is the restored Service-based pattern, and its judged line, the structure, still passes.
+- **The replies are shorter and cost less.** The short form of the comparison brings a reply from 1,671 to 1,250 words and a run from $0.47 to $0.41, although each term now comes with its meaning. These runs cannot ask, so they print the comparison; in a conversation the skill prints less and offers the rest.
+- **The comparison of classes rests on hand labels more than before.** The plainer wording uses fewer of the words the keyword rules look for, so 25 of the 105 lines carry the earlier class by hand, given with the earlier answers in view. The scores list each one beside its answer.
 - **The two new cases show that the pattern is found, not that the catalogue is needed for it.** The run without the skill reaches the same shape on both. That matches the first round's finding for the back-test: the catalogue adds the name, the candidates and the reasons, not the class of the answer.
