@@ -25,6 +25,10 @@ NUMBERED = re.compile(r"^(\d+)\.\s")
 STATUS = re.compile(r"^- \*\*Status:\*\*\s*(.*)$")
 DRAFT = re.compile(r"^Draft,\s*(\d+)\s+blocking gaps?\b")
 SECTION = re.compile(r"^## ([1-8])(\s|$)")
+# A field written as a paragraph, as the template writes "**Core, supporting, generic:** …". A bare "**Decided:**" heads a table and is not one.
+FIELD_PARAGRAPH = re.compile(r"^\*\*([^*]+):\*\*\s*\S")
+# The template gives this paragraph no source label: it only points to the glossary, where each term has its place.
+UNLABELLED_PARAGRAPHS = ("Terms with more than one meaning",)
 SEPARATOR = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 
 # Gate lines that must come from the owner before the page is Ready for design.
@@ -200,7 +204,8 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
             continue
 
         numbered = NUMBERED.match(line)
-        if line.startswith("- ") or numbered:
+        paragraph = FIELD_PARAGRAPH.match(line)
+        if line.startswith("- ") or numbered or (paragraph and paragraph.group(1) not in UNLABELLED_PARAGRAPHS):
             if not _has(line, LABELS):
                 err("L1", i, "line has no source label ([said …], [found …], [default] or [gap …])")
             name = _field(line)

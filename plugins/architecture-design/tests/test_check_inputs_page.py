@@ -147,6 +147,19 @@ class Labels(unittest.TestCase):
     def test_decision_without_place(self):
         self.assertIn("L3", codes(READY.replace("| docs/api-design.md | fixed |", "| | fixed |")))
 
+    def test_field_paragraph_without_label(self):
+        page = READY.replace("## 5 Quality goals, ranked", "**Core, supporting, generic:** specgen is the core\n\n## 5 Quality goals, ranked")
+        self.assertNotEqual(page, READY)
+        self.assertIn("L1", codes(page))
+
+    def test_field_paragraph_with_label(self):
+        page = READY.replace("## 5 Quality goals, ranked", "**Core, supporting, generic:** specgen is the core [said 2026-02-10]\n\n## 5 Quality goals, ranked")
+        self.assertEqual(codes(page), [])
+
+    def test_pointer_to_the_glossary_needs_no_label(self):
+        page = READY.replace("## 5 Quality goals, ranked", "**Terms with more than one meaning:** version; see Appendix A.\n\n## 5 Quality goals, ranked")
+        self.assertEqual(codes(page), [])
+
     def test_label_word_inside_a_path_is_not_a_label(self):
         page = READY.replace("| Staff | 14 | no | the team chat | [said 2026-02-10] |", "| Staff | 14 | no | the team chat | docs/founders.md |")
         self.assertIn("L2", codes(page))
