@@ -48,6 +48,23 @@ How the questions work:
 - A rough size is enough: five projects or five hundred.
 - Earlier technical decisions, such as the database or a login method, are listed for you to mark **fixed** (the design must keep it) or **open** (the design may change it). The skill does not decide that for you.
 
+## What a first session looks like
+
+Part of the skill's first reply in a test conversation about an invented stock system, after it had read a one-page brief:
+
+> **Where the page stands:** it's a draft with 4 open questions. Each line says where it came from. Anything I assumed is marked as an assumption, and says what it would add to the design if it turns out wrong.
+>
+> **Questions to answer first** (a short answer here in the chat is enough):
+>
+> 2. **Who must it guard against, and where will staff use it?** Office computers only, phones or scanners at the shelves, or also from outside the building?
+>    *My default:* honest mistakes by our own staff, inside the building. *If it must also stop someone hiding a loss by changing figures, or be reachable from outside:* it needs a strict split between who enters and who approves, and stronger sign-in.
+>
+> **Who else to ask:** the warehouse manager probably has to answer questions 1 to 3.
+>
+> Once the four questions are answered, ask me for step 2, the comparison of ways to build it.
+
+You answer in your own words, in the chat. Three or four such rounds take a new system from a brief to a chosen structure with a one-page record of the decision.
+
 ## How to read what comes back
 
 ### The inputs page
