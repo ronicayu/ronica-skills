@@ -10,12 +10,12 @@ You do not need to be an architect to use it. You need to know your product: who
 | --- | --- | --- | --- |
 | 1. Collect the inputs | Before you design a system or a large change | "Collect the architecture inputs for the order system." | One page in your repository, `architecture-inputs.md`. Every fact on it names its source. A short list of questions for you is at the top |
 | 2. Choose a pattern | You ask "one service or several?", "do we need a queue?", "how do we keep customers apart?" | "Which architecture pattern fits the order system? Use the inputs page." | Two to four candidate shapes for each open question, one recommendation, and the reason each other shape was rejected. Once you have chosen, ask for the one-page record of the decision to hand to your manager or a reviewer |
-| 3. Draft the design | You need a design document, an RFC (a design proposal sent to others for comment) or an ADR (a short record of one decision) | "Write the architecture design for the order system." | Questions first, then an outline for you to approve, then the document |
+| 3. Draft the design | You need a design document, an RFC (a design proposal sent to others for comment) or an ADR (a short record of one decision) | "Write the architecture design for the order system." | Questions first, then the choice of structure, then an outline for you to approve, then the document |
 | 4. Review a design | Before a design review, of your document or someone else's | "Review docs/design/order-system.md before the design review." | Findings: where the design fails or is at risk, and what the document does not yet show. Nothing is changed |
 
 For a new system, do them in this order. For a change to a system that already has a design, start at 3: it reads the inputs page, or offers job 1 if there is none.
 
-Every reply opens with the answer, explains a term the first time it uses it, and ends with what to do next. If a reply uses a word you do not know or asks something you cannot answer, say so: "I don't know what that means" and "I don't know yet" are both answers it works with.
+Every reply opens with the answer, explains a term the first time it uses it, fits about one screen, and ends with what to do next. What does not fit is offered as a file or as the next reply: ask for it when you want it. If a reply uses a word you do not know or asks something you cannot answer, say so: "I don't know what that means" and "I don't know yet" are both answers it works with.
 
 ## Install
 

@@ -1,6 +1,6 @@
 # Pattern choice: evaluation report
 
-**Result.** The skill's recommendation follows the inputs. In the first round the full skill moves the answer on 5 of the 6 flips of a deciding input and leaves it unchanged on both controls. The sixth flip failed; the method was fixed, and the fixed method passes it in 3 of 3 runs. No single version of the skill ran all six flips. The method is what makes the answer honest about its inputs. The catalogue adds candidates and a better-ranked answer. On the 8 published cases, a run without the skill reaches the same class of answer, so the back-test does not show a gain. One gap in the catalogue is open. After the owner's rulings a serverless pattern was added and checked in a second round: every run of the one case built for it recommends it, and in the 19 runs of the earlier cases it is weighed and rejected in 5 and recommended in none.
+**Result.** The skill's recommendation follows the inputs. In the first round the full skill moves the answer on 5 of the 6 flips of a deciding input and leaves it unchanged on both controls. The sixth flip failed; the method was fixed, and the fixed method passes it in 3 of 3 runs. No single version of the skill ran all six flips. The method is what makes the answer honest about its inputs. The catalogue adds candidates and a better-ranked answer. On the 8 published cases, a run without the skill reaches the same class of answer, so the back-test does not show a gain. One gap in the catalogue is open. After the owner's rulings a serverless pattern was added and checked in a second round: every run of the one case built for it recommends it, and in the 19 runs of the earlier cases it is weighed and rejected in 5 and recommended in none. A third round followed two more changes: Plug-in core and Service-based were restored to the catalogue, and the replies were rewritten for a reader who is not an architect. Each restored pattern is recommended in 3 of 3 runs of the case built for it, and 103 of the 105 answer lines of the 15 earlier cases stay in a class the earlier rounds gave.
 
 ## What was run
 
@@ -16,6 +16,11 @@
 
 - 1 new coverage case, `cov-serverless`, and 15 of the first round's cases.
 - One new arm, `shipped`: the skill as this change ships it. 24 runs on Opus, cost $10.97. 17 of them carry at least one hand label (30 labels place an answer, 9 replace a rule's class), so 112 of the 169 runs do. No blind ranking.
+
+**Third round**, after Plug-in core and Service-based were restored and the reply rules for a reader who is not an architect were added. It is reported under "Third round: two patterns restored, replies for a non-architect".
+
+- 2 new coverage cases, `cov-plugin` and `cov-servicebased`, and the 15 cases of the second round.
+- One new arm, `shipped3`: the skill as this change ships it now. 21 runs on Opus (3 on each new case, 1 on each earlier case), and 1 `none` run on each new case. Cost $11.09. 19 of the 23 runs carry at least one hand label (32 labels place an answer, 8 replace a rule's class), and one run has its structure pattern named by hand, so 131 of the 192 runs carry a hand label. No blind ranking.
 
 Evidence: [scores](pattern-choice-evaluation/scores.md), [cases](pattern-choice-evaluation/cases/), [hand labels](pattern-choice-evaluation/labels-override.json), [judge output](pattern-choice-evaluation/judge/), [harness](pattern-choice-evaluation/harness/), [back-test facts with quotes and URLs](pattern-choice-evaluation/backtest/index.md). The run outputs are not in the repository; the scores quote every answer line that carries a hand label, with the class the rule gave.
 
@@ -110,7 +115,8 @@ All four pass 7 of the 8 cases; on cf-team-four-teams only `onefile` passes. No 
 - Provenance: 405 rows, 117 URLs. The online check finds 403 quotes on their pages; 2 pages refuse the download (HTTP 403); none is missing.
 - Combinations: 14 rules, each with a definition source; 7 have a public case, 7 do not.
 - These counts describe the rebuild. With "Serverless functions", rule 15 and 5 rows that the review of this change asked for, the catalogue has 40 patterns, 101 sourced lines and 15 rules, and the provenance has 435 rows and 127 URLs: 433 quotes found, the same 2 pages refused, none missing.
-- **Open gap.** In 12 of 69 `full` runs the model added a shape of its own, as the method allows. In 7 of them the shape is "a few large services that share one database", which is the deleted Service-based pattern. It is the recommendation in 3 of 3 runs of the clean team case. Combination rule 4 still names this shape.
+- Since then Plug-in core and Service-based are back, each with sourced lines: 42 patterns, 107 sourced lines and 15 rules, and the provenance has 490 rows and 146 URLs: 488 quotes found, the same 2 pages refused, none missing.
+- **Gap that was open after the first round, closed in the third.** In 12 of 69 `full` runs the model added a shape of its own, as the method allows. In 7 of them the shape is "a few large services that share one database", which is the Service-based pattern, deleted at that time. It is the recommendation in 3 of 3 runs of the clean team case. Combination rule 4 still names this shape.
 
 ## Cost of one choice (median)
 
@@ -120,6 +126,7 @@ All four pass 7 of the 8 cases; on cf-team-four-teams only `onefile` passes. No 
 | method | 58,333 | 94 | $0.34 |
 | full | 92,603 | 110 | $0.46 |
 | shipped (second round, 22 runs) | 92,952 | 113 | $0.47 |
+| shipped3 (third round, 21 runs) | 100,707 | 117 | $0.50 |
 
 The first three rows are the first round's. The scores now count one second-round run in `none` and one in `method`, so their medians for those two arms read 27,040 and 58,440 tokens.
 
@@ -134,6 +141,8 @@ The first three rows are the first round's. The scores now count one second-roun
 - A keyword cannot tell a pattern that is recommended from one that is named and rejected on the same line. The scores quote the answers that `cov-serverless` is judged by, so that they can be read.
 - Four counts come from reading the run outputs, which are not in the repository: the pattern "read by hand" in 20 of 23 cases, the 12 and the 7 of 69 runs under the open gap, and the 15 of 23 `none` runs that list serverless.
 - The prototypes have 8 cases and 1 run each. The fix has 3 runs on one case and 1 run on three others. The `method` and `none` arms have 1 run per case.
+- The third round has 1 run for each of its 15 earlier cases and no blind ranking. Its two new cases were built from the restored patterns' own "Fits when" lines, and each has 1 run without the skill.
+- Service-based has weaker definition sources than the other patterns: the slides of a conference talk, a news report of that talk and a university's lecture notes. The book that defines it could not be opened. Its cases are first-hand.
 - The second round has 1 run for 13 of its 15 earlier cases, and no blind ranking. Its new case was built from the new pattern's own "Fits when" line, and every arm passes it.
 
 ## The owner's rulings (2026-12-05)
@@ -165,7 +174,7 @@ The owner asked why serverless and security patterns were not in the catalogue. 
 
 - **Serverless.** No case needed it, but the second row is a cost of leaving it out: with the catalogue, the option was never weighed, so it could not appear under "Considered and rejected". The owner ruled that it is added in this change. The next section reports it.
 - **Security.** The five catalogue files answer five structural questions. Access control is a sixth question: who may call what, and where that is checked. Adding it adds a file, cases and a coverage rule. One real use outside the cases needed it: a design where the owner required that an API cannot be called without a key, and the three candidates had to be written by hand. The owner ruled that it is its own later piece of work, built the same way.
-- **Service-based and Plug-in core.** Still open. Restore Service-based once the book text is supplied: the first round's runs reinvent it in 7 of 69. Restore Plug-in core on the same condition, at lower priority.
+- **Service-based and Plug-in core.** Open after the first round: restore Service-based once the book text is supplied, because the first round's runs reinvent it in 7 of 69, and Plug-in core on the same condition. Both are restored since, from other sources: see the third round.
 
 ## Second round: the skill as shipped
 
@@ -208,3 +217,25 @@ The three `shipped` runs agree on all seven lines. The case shows that the patte
 
 - **Serverless is weighed in 3 of the 15 earlier cases, and in bt-7 it loses for the reason the catalogue gives.** The three bt-7 runs reject it because the load is steady and steps hand each other large data many times a second, which is the pattern's "Goes wrong when" line. That line cites the article bt-7 was built from, so the runs show the line being applied, not an independent test of it. A run without the skill weighs serverless more often: in 8 of the same 15 cases.
 - **The renaming and the new step 6 show no change of shape.** Every line of every case falls in a class that the first round's `full` runs gave. The comparison rests on hand labels given with both rounds in view, and 13 of the 15 cases have one run. The first round's `full` runs also differ between themselves on a line in 3 of 23 cases, so one run cannot tell a change from that variation.
+
+## Third round: two patterns restored, replies for a non-architect
+
+23 runs on Opus. The arm `shipped3` is the skill with Plug-in core and Service-based in the catalogue and with the rules for replies: the answer first, plain words before a term, and the next step last.
+
+| Check | Result |
+| --- | --- |
+| `cov-plugin`: recommends plug-in core | 3 of 3 runs. The run without the skill also names a core with plug-ins |
+| `cov-servicebased`: recommends service-based | 3 of 3 runs, by name. The run without the skill gives three separately deployed services on the shared database: the same shape without the name, labelled by hand |
+| Coverage of the eight structure patterns, and of serverless functions | 9 of 9 |
+| Back-test | 8 of 8 cases pass |
+| Structure class, against the earlier rounds | the same in 15 of 15 cases |
+| All seven lines, against the classes of the earlier `full` and `shipped` runs | 103 of 105 lines. Keyword labels alone gave 95: 8 others were the same answer in other words and carry the earlier label by hand |
+| A restored pattern named in an earlier case | bt-3 names plug-in core where the second round named ports and adapters, and bt-8 names service-based. Both pass on their judged line |
+| Opens with the recommendation, in plain words | 21 of 21 runs |
+| Ends with the next step | 21 of 21 runs; 20 offer to record the choice as a one-page decision record |
+| Lists the rejected candidates with a reason | 21 of 21 runs; 14 use the heading "Considered and rejected" |
+| Length of a reply, median, on the 15 earlier cases | 1,927 words; the second round's was 1,671 |
+
+- **The restored patterns are chosen where they fit, and they change no earlier answer's shape.** The two lines that moved are not structure lines. In bt-2 the reply builds the current generation new beside the old ones, where the second round reshaped it in place. In bt-6 it declines to choose a workflow pattern because the page names no flow, where the earlier runs said "in the request".
+- **Plain replies cost length.** A reply is about 15% longer than in the second round, because each term now comes with its meaning and each reply ends with the next step. The cost of a run rose from $0.47 to $0.50.
+- **The two new cases show that the pattern is found, not that the catalogue is needed for it.** The run without the skill reaches the same shape on both. That matches the first round's finding for the back-test: the catalogue adds the name, the candidates and the reasons, not the class of the answer.
