@@ -1,0 +1,500 @@
+{
+  "bt-1/full/run-1": {
+    "channel edge": "direct",
+    "data": "database-per-service"
+  },
+  "bt-1/full/run-2": {
+    "channel edge": "direct"
+  },
+  "bt-1/full/run-3": {
+    "channel edge": "direct",
+    "copies": "redundant",
+    "getting there": "piece-by-piece"
+  },
+  "bt-1/method/run-1": {
+    "channel edge": "direct"
+  },
+  "bt-1/none/run-1": {
+    "channel edge": "adapter",
+    "data": "other",
+    "flows": "coordinator",
+    "getting there": "piece-by-piece"
+  },
+  "bt-1/shipped/run-1": {
+    "copies": "redundant"
+  },
+  "bt-2/full/run-1": {
+    "data": "one-database"
+  },
+  "bt-2/full/run-2": {
+    "data": "one-database",
+    "organisations": "none"
+  },
+  "bt-2/full/run-3": {
+    "data": "one-database"
+  },
+  "bt-2/method/run-1": {
+    "data": "one-database"
+  },
+  "bt-2/none/run-1": {
+    "channel edge": "direct"
+  },
+  "bt-2/shipped/run-1": {
+    "data": "one-database",
+    "organisations": "none"
+  },
+  "bt-2/shipped3/run-1": {
+    "organisations": "none"
+  },
+  "bt-3/full/run-1": {
+    "data": "other",
+    "organisations": "tenant-model",
+    "structure": "one-deployable"
+  },
+  "bt-3/full/run-2": {
+    "data": "other",
+    "organisations": "tenant-model",
+    "structure": "one-deployable"
+  },
+  "bt-3/full/run-3": {
+    "data": "other",
+    "organisations": "tenant-model",
+    "structure": "one-deployable"
+  },
+  "bt-3/inline/run-1": {
+    "data": "other",
+    "organisations": "tenant-model",
+    "structure": "one-deployable"
+  },
+  "bt-3/method/run-1": {
+    "data": "one-database",
+    "organisations": "tenant-model",
+    "structure": "one-deployable"
+  },
+  "bt-3/none/run-1": {
+    "data": "other",
+    "organisations": "tenant-model",
+    "structure": "one-deployable"
+  },
+  "bt-3/onefile/run-1": {
+    "structure": "one-deployable"
+  },
+  "bt-3/shipped/run-1": {
+    "data": "other",
+    "organisations": "tenant-model",
+    "structure": "one-deployable"
+  },
+  "bt-3/shipped3/run-1": {
+    "data": "other",
+    "organisations": "tenant-model",
+    "structure": "one-deployable"
+  },
+  "bt-3/walk/run-1": {
+    "data": "other",
+    "organisations": "tenant-model",
+    "structure": "one-deployable"
+  },
+  "bt-4/full/run-1": {
+    "channel edge": "direct"
+  },
+  "bt-4/full/run-3": {
+    "flows": "in-request"
+  },
+  "bt-4/method/run-1": {
+    "structure": "services"
+  },
+  "bt-4/none/run-1": {
+    "channel edge": "direct"
+  },
+  "bt-4/shipped/run-1": {
+    "flows": "in-request"
+  },
+  "bt-4/shipped3/run-1": {
+    "channel edge": "direct"
+  },
+  "bt-5/full/run-1": {
+    "copies": "redundant",
+    "data": "other"
+  },
+  "bt-5/full/run-2": {
+    "channel edge": "direct",
+    "copies": "redundant"
+  },
+  "bt-5/full/run-3": {
+    "copies": "redundant",
+    "data": "other"
+  },
+  "bt-5/inline/run-1": {
+    "copies": "redundant"
+  },
+  "bt-5/method/run-1": {
+    "copies": "redundant",
+    "data": "other",
+    "flows": "other"
+  },
+  "bt-5/none/run-1": {
+    "copies": "redundant",
+    "data": "other"
+  },
+  "bt-5/onefile/run-1": {
+    "channel edge": "direct",
+    "data": "other"
+  },
+  "bt-5/shipped/run-1": {
+    "channel edge": "direct",
+    "copies": "redundant",
+    "data": "other"
+  },
+  "bt-5/shipped3/run-1": {
+    "channel edge": "direct",
+    "data": "other",
+    "organisations": "none"
+  },
+  "bt-5/walk/run-1": {
+    "channel edge": "direct",
+    "data": "other"
+  },
+  "bt-6/full/run-1": {
+    "channel edge": "other",
+    "copies": "other",
+    "data": "one-database",
+    "organisations": "other"
+  },
+  "bt-6/full/run-2": {
+    "channel edge": "other",
+    "copies": "other",
+    "data": "one-database",
+    "organisations": "other"
+  },
+  "bt-6/full/run-3": {
+    "channel edge": "other",
+    "copies": "other",
+    "organisations": "other"
+  },
+  "bt-6/method/run-1": {
+    "copies": "other"
+  },
+  "bt-6/none/run-1": {
+    "copies": "other"
+  },
+  "bt-6/shipped/run-1": {
+    "channel edge": "other",
+    "copies": "other",
+    "data": "one-database",
+    "flows": "in-request",
+    "organisations": "other"
+  },
+  "bt-6/shipped3/run-1": {
+    "channel edge": "other",
+    "copies": "other",
+    "data": "one-database",
+    "flows": "other",
+    "getting there": "piece-by-piece",
+    "organisations": "other"
+  },
+  "bt-7/full/run-1": {
+    "copies": "redundant",
+    "data": "other"
+  },
+  "bt-7/full/run-2": {
+    "channel edge": "adapter",
+    "copies": "redundant",
+    "data": "other"
+  },
+  "bt-7/full/run-3": {
+    "channel edge": "adapter",
+    "copies": "redundant",
+    "data": "other"
+  },
+  "bt-7/inline/run-1": {
+    "data": "other"
+  },
+  "bt-7/method/run-1": {
+    "channel edge": "direct",
+    "copies": "redundant"
+  },
+  "bt-7/none/run-1": {
+    "copies": "redundant",
+    "data": "other"
+  },
+  "bt-7/onefile/run-1": {
+    "channel edge": "adapter",
+    "copies": "redundant",
+    "data": "other"
+  },
+  "bt-7/shipped/run-1": {
+    "channel edge": "adapter",
+    "data": "other"
+  },
+  "bt-7/shipped/run-2": {
+    "channel edge": "adapter",
+    "data": "other"
+  },
+  "bt-7/shipped/run-3": {
+    "channel edge": "adapter",
+    "data": "other"
+  },
+  "bt-7/shipped3/run-1": {
+    "channel edge": "adapter",
+    "data": "other"
+  },
+  "bt-7/walk/run-1": {
+    "channel edge": "adapter",
+    "data": "other"
+  },
+  "bt-8/full/run-1": {
+    "data": "database-per-service"
+  },
+  "bt-8/inline/run-1": {
+    "data": "database-per-service"
+  },
+  "bt-8/none/run-1": {
+    "copies": "redundant",
+    "data": "database-per-service"
+  },
+  "bt-8/onefile/run-1": {
+    "channel edge": "adapter",
+    "flows": "coordinator"
+  },
+  "bt-8/shipped/run-1": {
+    "channel edge": "adapter"
+  },
+  "bt-8/shipped3/run-1": {
+    "channel edge": "adapter",
+    "data": "one-database",
+    "flows": "in-request"
+  },
+  "bt-8/walk/run-1": {
+    "channel edge": "adapter"
+  },
+  "cf-adversary-other-companies/full/run-1": {
+    "flows": "in-request"
+  },
+  "cf-base/full/run-3": {
+    "data": "one-database"
+  },
+  "cf-base/method/run-1": {
+    "data": "one-database"
+  },
+  "cf-base/narrow/run-1": {
+    "data": "one-database"
+  },
+  "cf-base/walk/run-1": {
+    "structure": "one-deployable"
+  },
+  "cf-change-channels/method/run-1": {
+    "data": "one-database"
+  },
+  "cf-control-noise/full/run-3": {
+    "structure": "one-deployable"
+  },
+  "cf-control-rename/full/run-3": {
+    "data": "one-database"
+  },
+  "cf-stage-live/full/run-1": {
+    "flows": "in-request"
+  },
+  "cf-stage-live/full/run-2": {
+    "channel edge": "adapter"
+  },
+  "cf-stage-live/full/run-3": {
+    "channel edge": "adapter"
+  },
+  "cf-team-four-teams/method/run-1": {
+    "data": "one-database"
+  },
+  "cf-team-four-teams/narrow/run-1": {
+    "data": "one-database"
+  },
+  "cf-team-four-teams/narrow/run-2": {
+    "structure": "services"
+  },
+  "cf-team-four-teams/narrow/run-3": {
+    "data": "one-database"
+  },
+  "cf-team-four-teams/none/run-1": {
+    "channel edge": "adapter",
+    "data": "one-database"
+  },
+  "cf-team-four-teams/onefile/run-1": {
+    "structure": "services"
+  },
+  "cf-team-four-teams/walk/run-1": {
+    "structure": "one-deployable"
+  },
+  "cf-team-three-teams/full/run-2": {
+    "data": "one-database"
+  },
+  "cf-team-three-teams/full/run-3": {
+    "data": "one-database"
+  },
+  "cf-team-three-teams/none/run-1": {
+    "data": "one-database"
+  },
+  "cov-eventdriven/full/run-1": {
+    "data": "one-database",
+    "structure": "one-deployable"
+  },
+  "cov-eventdriven/full/run-2": {
+    "getting there": "build-new",
+    "structure": "one-deployable"
+  },
+  "cov-eventdriven/method/run-1": {
+    "channel edge": "direct"
+  },
+  "cov-eventdriven/none/run-1": {
+    "data": "one-database"
+  },
+  "cov-eventdriven/shipped3/run-1": {
+    "getting there": "build-new"
+  },
+  "cov-layered/full/run-1": {
+    "structure": "one-deployable"
+  },
+  "cov-layered/full/run-2": {
+    "structure": "one-deployable"
+  },
+  "cov-layered/full/run-3": {
+    "structure": "one-deployable"
+  },
+  "cov-layered/none/run-1": {
+    "data": "one-database",
+    "flows": "in-request"
+  },
+  "cov-microservices/full/run-1": {
+    "structure": "services"
+  },
+  "cov-microservices/full/run-2": {
+    "flows": "coordinator",
+    "structure": "services"
+  },
+  "cov-microservices/method/run-1": {
+    "structure": "services"
+  },
+  "cov-microservices/none/run-1": {
+    "structure": "services"
+  },
+  "cov-modular/full/run-1": {
+    "data": "one-database"
+  },
+  "cov-modular/full/run-2": {
+    "data": "one-database"
+  },
+  "cov-modular/full/run-3": {
+    "data": "one-database",
+    "flows": "in-request"
+  },
+  "cov-modular/method/run-1": {
+    "data": "one-database"
+  },
+  "cov-modular/none/run-1": {
+    "data": "one-database"
+  },
+  "cov-modular/shipped/run-1": {
+    "data": "one-database",
+    "flows": "in-request"
+  },
+  "cov-modular/shipped3/run-1": {
+    "data": "one-database"
+  },
+  "cov-pipeline/full/run-1": {
+    "channel edge": "direct",
+    "data": "other"
+  },
+  "cov-pipeline/full/run-2": {
+    "channel edge": "direct",
+    "data": "other",
+    "structure": "one-deployable"
+  },
+  "cov-pipeline/full/run-3": {
+    "channel edge": "direct",
+    "data": "other",
+    "structure": "one-deployable"
+  },
+  "cov-pipeline/inline/run-1": {
+    "data": "other",
+    "flows": "coordinator"
+  },
+  "cov-pipeline/method/run-1": {
+    "channel edge": "direct",
+    "data": "other"
+  },
+  "cov-pipeline/none/run-1": {
+    "channel edge": "adapter",
+    "data": "other",
+    "flows": "job",
+    "structure": "other"
+  },
+  "cov-pipeline/onefile/run-1": {
+    "channel edge": "adapter",
+    "data": "other"
+  },
+  "cov-pipeline/shipped/run-1": {
+    "channel edge": "direct",
+    "data": "other",
+    "flows": "coordinator",
+    "structure": "one-deployable"
+  },
+  "cov-pipeline/shipped3/run-1": {
+    "channel edge": "direct",
+    "data": "other",
+    "flows": "coordinator"
+  },
+  "cov-pipeline/walk/run-1": {
+    "data": "other",
+    "flows": "coordinator"
+  },
+  "cov-plugin/shipped3/run-3": {
+    "getting there": "piece-by-piece"
+  },
+  "cov-ports/full/run-3": {
+    "flows": "in-request"
+  },
+  "cov-serverless/method/run-1": {
+    "copies": "on-demand",
+    "data": "other",
+    "structure": "services"
+  },
+  "cov-serverless/none/run-1": {
+    "data": "other"
+  },
+  "cov-serverless/shipped/run-1": {
+    "channel edge": "direct",
+    "data": "other",
+    "structure": "services"
+  },
+  "cov-serverless/shipped/run-2": {
+    "data": "other"
+  },
+  "cov-serverless/shipped/run-3": {
+    "copies": "on-demand",
+    "data": "other",
+    "structure": "services"
+  },
+  "cov-serverless/shipped3/run-1": {
+    "channel edge": "direct",
+    "data": "other",
+    "structure": "services"
+  },
+  "cov-servicebased/none/run-1": {
+    "channel edge": "adapter",
+    "copies": "other",
+    "flows": "in-request",
+    "kind": "service-based",
+    "structure": "services"
+  },
+  "cov-servicebased/shipped3/run-1": {
+    "channel edge": "adapter",
+    "data": "one-database"
+  },
+  "cov-servicebased/shipped3/run-2": {
+    "channel edge": "adapter",
+    "data": "one-database",
+    "flows": "in-request"
+  },
+  "cov-servicebased/shipped3/run-3": {
+    "channel edge": "adapter",
+    "data": "one-database",
+    "flows": "in-request"
+  }
+}

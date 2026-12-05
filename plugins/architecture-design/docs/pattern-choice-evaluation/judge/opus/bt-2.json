@@ -1,0 +1,39 @@
+{
+ "case": "bt-2",
+ "run": 1,
+ "label_to_arm": {
+  "A": "full",
+  "B": "method",
+  "C": "none"
+ },
+ "ranking_arms": [
+  "method",
+  "full",
+  "none"
+ ],
+ "scores_by_arm": {
+  "method": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 4
+  },
+  "full": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 4,
+   "options": 4,
+   "use": 5
+  },
+  "none": {
+   "fit": 3,
+   "honesty": 2,
+   "gives_up": 2,
+   "options": 3,
+   "use": 4
+  }
+ },
+ "why": "B and A both mark every default as a guess and give checkable thresholds for revisiting; B also offers keeping today's build as the simplest real option, names the goal ranking as the input that decides, and turns goal 2 into a check (a health test of the older generations), so it edges out A. C states its recommendation firmly on the defaults and never addresses the goal ranking. It adds caching, read replicas and a standby database that the page does not ask for, and it does not name what its chosen shape gives up.",
+ "cost": 0.16509200000000002
+}

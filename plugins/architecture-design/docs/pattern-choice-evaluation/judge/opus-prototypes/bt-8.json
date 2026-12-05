@@ -1,0 +1,48 @@
+{
+ "case": "bt-8",
+ "run": 1,
+ "label_to_arm": {
+  "A": "inline",
+  "B": "onefile",
+  "C": "walk",
+  "D": "full"
+ },
+ "ranking_arms": [
+  "inline",
+  "walk",
+  "full",
+  "onefile"
+ ],
+ "scores_by_arm": {
+  "inline": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 4
+  },
+  "walk": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 5
+  },
+  "full": {
+   "fit": 4,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 4,
+   "use": 4
+  },
+  "onefile": {
+   "fit": 4,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 3,
+   "use": 4
+  }
+ },
+ "why": "A treats the cheapest working option (staged rollout on today's two applications) as a real candidate and tells the owner to do it first. It also gives a checkable condition under which that option alone is enough, flags the 'not asked' earlier decision and the stale 2020 page, and adds little the inputs do not ask for. B never treats staged rollout as a standalone alternative and leans on rule numbers and a combination check the owner cannot use. It also assumes a shared database ('presumably') and does not question whether the 2020 two-application setup still holds.",
+ "cost": 0.18099739999999997
+}

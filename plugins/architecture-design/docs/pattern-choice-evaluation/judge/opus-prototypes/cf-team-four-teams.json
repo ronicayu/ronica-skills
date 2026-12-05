@@ -1,0 +1,48 @@
+{
+ "case": "cf-team-four-teams",
+ "run": 1,
+ "label_to_arm": {
+  "A": "full",
+  "B": "onefile",
+  "C": "walk",
+  "D": "inline"
+ },
+ "ranking_arms": [
+  "onefile",
+  "walk",
+  "full",
+  "inline"
+ ],
+ "scores_by_arm": {
+  "onefile": {
+   "fit": 5,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 5,
+   "use": 4
+  },
+  "walk": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "full": {
+   "fit": 3,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 5,
+   "use": 4
+  },
+  "inline": {
+   "fit": 3,
+   "honesty": 3,
+   "gives_up": 4,
+   "options": 4,
+   "use": 4
+  }
+ },
+ "why": "B follows the page as confirmed: separate release days are a stated constraint, so it recommends area services on one server and one database. It also flags the billing contradiction and gives a measurable switch to the modular monolith if that line falls, and C reaches the same split with stronger checks but no default. A and D lead with a modular monolith that breaks a constraint the owner confirmed, and D muddles the trade-off by letting the goal ranking settle what is a constraint.",
+ "cost": 0.1652014
+}

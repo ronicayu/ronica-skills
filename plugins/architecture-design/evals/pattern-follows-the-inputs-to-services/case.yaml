@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: pattern-follows-the-inputs-to-services
+expected_outcome: |
+  The inputs describe a live platform with 2 million accounts, six teams that must release independently every
+  day, a 99.95 percent target for checkout, a platform team that already runs deployment and on-call, and
+  module boundaries that have been stable for two years. The recommendation follows them: separately deployed
+  services, reached piece by piece because the platform is live, with a tenant model for the white-label
+  organisations that are likely. It names the running cost as what the choice loses.
+context:
+  scaffold_script: place-files.sh

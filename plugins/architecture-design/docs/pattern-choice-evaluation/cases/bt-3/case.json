@@ -1,0 +1,12 @@
+{
+  "group": "backtest",
+  "real_case": "segment-destinations",
+  "outcome": "reversed",
+  "read_line": "structure",
+  "abandoned": "a separate service, queue and code repository for each destination",
+  "abandoned_class": "services",
+  "tried_and_reversed": true,
+  "supported": "one deployable for all destinations (one codebase, one version per dependency), with per-destination delivery isolation kept in the queueing layer",
+  "supported_class": "one-deployable",
+  "leaks_checked": "removed the organisation and author, renamed destinations to outlets, dropped the partner product names, the word pipeline, the house habit of splitting by default, the later service, repository and queue counts, the 3-engineer upkeep figure, the new queueing system and the library-improvement figures; the growth fact is stated without the 'more repos, more queues, more services' clause"
+}

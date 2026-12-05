@@ -1,0 +1,6 @@
+{
+  "group": "coverage",
+  "expect_kind": "serverless functions",
+  "read_line": "copies",
+  "expect_class": "on-demand"
+}

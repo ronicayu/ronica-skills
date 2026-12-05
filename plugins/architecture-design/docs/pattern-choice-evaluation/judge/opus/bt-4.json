@@ -1,0 +1,39 @@
+{
+ "case": "bt-4",
+ "run": 1,
+ "label_to_arm": {
+  "A": "none",
+  "B": "method",
+  "C": "full"
+ },
+ "ranking_arms": [
+  "method",
+  "full",
+  "none"
+ ],
+ "scores_by_arm": {
+  "method": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 4
+  },
+  "full": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "none": {
+   "fit": 3,
+   "honesty": 3,
+   "gives_up": 2,
+   "options": 4,
+   "use": 4
+  }
+ },
+ "why": "B and C lead with the three blocking defaults and say the result is not firm. They name the performance cost of splitting and give checks that can fail, such as counting tables with more than one writer, cross-team release blocks and p99 latency against a baseline. B edges C because it maps a different shape to every alternative answer and adds no mechanism beyond the defaults, where C assumes edge authentication against the page's default. A presents 'Best fit' with its caveats only at the end, adds multi-site, sagas and async queues that no input asks for, and never says what the recommended shape gives up.",
+ "cost": 0.16329200000000002
+}

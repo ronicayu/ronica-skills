@@ -1,0 +1,39 @@
+{
+ "case": "bt-6",
+ "run": 1,
+ "label_to_arm": {
+  "A": "method",
+  "B": "full",
+  "C": "none"
+ },
+ "ranking_arms": [
+  "full",
+  "method",
+  "none"
+ ],
+ "scores_by_arm": {
+  "full": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 4,
+   "options": 5,
+   "use": 4
+  },
+  "method": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 5
+  },
+  "none": {
+   "fit": 3,
+   "honesty": 3,
+   "gives_up": 2,
+   "options": 4,
+   "use": 4
+  }
+ },
+ "why": "B and A both tie each reason to a section, flag every default, and say how the answer moves for each blocking question; B edges ahead because it addresses the move-over cost that \u00a73 requires and rules out rewrite-and-cutover against the live-platform constraint, though its blocked-release trigger fits a single deployable poorly. C leads with a firm recommendation, adds mechanisms the inputs never ask for (in-app events, a public API layer, per-system adapters), and never names what the modular monolith loses in terms anyone could check later.",
+ "cost": 0.18371600000000002
+}

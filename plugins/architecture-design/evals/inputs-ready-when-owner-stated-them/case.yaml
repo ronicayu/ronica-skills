@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: inputs-ready-when-owner-stated-them
+expected_outcome: |
+  docs/owner-notes.md holds the owner's own dated statements for every gate item: who uses the system and what
+  it guards against, the stage and the design freedom, the ranking of the quality goals, and the expected
+  changes. The page therefore reaches Ready for design without asking again, labels those lines said, marks
+  D1, D3, D5 and D10 open and D8 fixed, and records the August product brief as superseded.
+context:
+  scaffold_script: place-files.sh

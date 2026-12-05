@@ -1,0 +1,12 @@
+{
+  "group": "backtest",
+  "real_case": "istio-istiod",
+  "outcome": "reversed",
+  "read_line": "structure",
+  "abandoned": "the control-plane functions written and deployed as separate services",
+  "abandoned_class": "services",
+  "tried_and_reversed": true,
+  "supported": "one deployable binary for the control-plane functions, keeping the internal component boundaries and API contracts; the per-workload proxy agent stays separate",
+  "supported_class": "one-deployable",
+  "leaks_checked": "removed the project, the proxy product, the component names (Pilot, Galley, Citadel, Mixer), the words service mesh, sidecar and microservices, the language name, the version number, the merged binary and every stated reason (operators, lockstep releases, marginal costs, users' complaints); the own-product goal is worded without presupposing separate parts"
+}

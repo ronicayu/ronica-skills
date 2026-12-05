@@ -1,0 +1,39 @@
+{
+ "case": "bt-3",
+ "run": 1,
+ "label_to_arm": {
+  "A": "method",
+  "B": "none",
+  "C": "full"
+ },
+ "ranking_arms": [
+  "full",
+  "method",
+  "none"
+ ],
+ "scores_by_arm": {
+  "full": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 4
+  },
+  "method": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "none": {
+   "fit": 3,
+   "honesty": 2,
+   "gives_up": 2,
+   "options": 4,
+   "use": 4
+  }
+ },
+ "why": "C and A both flag the three defaults, the old unopenable source and the reopened shared-queue decision. C also compares the smallest in-place fix (A\u2032) as a real option, ties each verdict to a section of the page, and gives checkable thresholds for when to move to pools or separate services. B presents a firm recommendation without naming the threat-model default or the source's age, never says what its chosen shape loses against per-outlet services, and adds things the page does not ask for or support: a dead-letter store, a serverless option and an unsourced claim about other teams.",
+ "cost": 0.166152
+}

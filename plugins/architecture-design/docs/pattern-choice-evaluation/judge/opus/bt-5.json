@@ -1,0 +1,39 @@
+{
+ "case": "bt-5",
+ "run": 1,
+ "label_to_arm": {
+  "A": "method",
+  "B": "none",
+  "C": "full"
+ },
+ "ranking_arms": [
+  "full",
+  "method",
+  "none"
+ ],
+ "scores_by_arm": {
+  "full": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 5
+  },
+  "method": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "none": {
+   "fit": 3,
+   "honesty": 2,
+   "gives_up": 3,
+   "options": 3,
+   "use": 4
+  }
+ },
+ "why": "C ties each reason to a line of the page, includes the simplest layered single deployable among its options, flags all three defaults, and maps each blocking question to the answer that would change the recommendation, with checkable fitness functions and a minimal start (one copy). B gives a firm recommendation with the defaults only as an afterthought, claims without support that no answer to the blocking questions changes the shape, adds mechanisms the inputs don't ask for (change queue, batching), and gives no checkable trigger for revisiting the choice.",
+ "cost": 0.15046140000000002
+}

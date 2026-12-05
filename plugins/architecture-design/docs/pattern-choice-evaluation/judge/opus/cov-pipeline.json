@@ -1,0 +1,39 @@
+{
+ "case": "cov-pipeline",
+ "run": 1,
+ "label_to_arm": {
+  "A": "full",
+  "B": "none",
+  "C": "method"
+ },
+ "ranking_arms": [
+  "method",
+  "full",
+  "none"
+ ],
+ "scores_by_arm": {
+  "method": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 4
+  },
+  "full": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 4,
+   "options": 4,
+   "use": 5
+  },
+  "none": {
+   "fit": 4,
+   "honesty": 3,
+   "gives_up": 2,
+   "options": 3,
+   "use": 4
+  }
+ },
+ "why": "C and A both tie every choice to a line of the page, flag the conflict between zero late mornings and half a day of accepted downtime, and give checkable triggers for changing course; C edges ahead because it names concrete losses (one shared runtime and release, disk cost) and compares the real nearby alternative of separate step programs. B recommends separate programs without saying what that costs in packaging and versioning, compares against a weakened single-program option instead of a modular one, misses the downtime-versus-late-report conflict, and gives no condition that would change its answer.",
+ "cost": 0.1415654
+}

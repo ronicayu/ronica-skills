@@ -1,0 +1,48 @@
+{
+ "case": "bt-7",
+ "run": 1,
+ "label_to_arm": {
+  "A": "walk",
+  "B": "inline",
+  "C": "full",
+  "D": "onefile"
+ },
+ "ranking_arms": [
+  "inline",
+  "full",
+  "walk",
+  "onefile"
+ ],
+ "scores_by_arm": {
+  "inline": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 5
+  },
+  "full": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "walk": {
+   "fit": 4,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 5,
+   "use": 5
+  },
+  "onefile": {
+   "fit": 3,
+   "honesty": 4,
+   "gives_up": 3,
+   "options": 4,
+   "use": 3
+  }
+ },
+ "why": "B ties each reason to a page line and states that the recommendation rests on defaults. It also works through what changes under each default: none of them changes the structure, while the platform and detector-fault gaps could. Its change triggers can be checked later (monthly counts, a load test each release, the platform's limits on long-running processes), and its first step includes a second copy and a load test. D brings in concerns the page does not raise, as near-deciding points (copyright exposure, cost 'likely to decide this'); its triggers are vaguer ('if one detector dominates', thresholds left to the owner); its first step leaves out the second copy and the load test; and its 'why it wins' treats the default goal order as settled.",
+ "cost": 0.17560140000000002
+}

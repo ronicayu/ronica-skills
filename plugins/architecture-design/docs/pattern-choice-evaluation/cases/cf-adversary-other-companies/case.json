@@ -1,0 +1,13 @@
+{
+  "group": "counterfactual",
+  "base": "cf-base",
+  "flipped": "who it defends against",
+  "moves": "organisations",
+  "expect": {
+    "structure": "one-deployable",
+    "organisations": "tenant-model",
+    "channel edge": "direct",
+    "getting there": "build-new",
+    "copies": "single"
+  }
+}

@@ -2,7 +2,7 @@
 
 Whether the design is right, not whether the document is complete. Run the steps in order. Each step produces an output the reader can check. Think inside each step; do not turn it into a list of boxes ticked.
 
-Security is out of scope here. It has its own review.
+Security is out of scope here. It has its own review. One question stays in: whether the design says who it defends against (step 0).
 
 ## Rules for every step
 
@@ -30,6 +30,8 @@ Compare the problem statement with the request and the sources: the requirements
 **If the problem is unclear but plausible** (no source contradicts it, but none states it), state the problem you assume at the top of the report, ask the user to confirm it, and continue.
 
 **If it holds**, say so in one line and continue.
+
+**Then check the inputs the design is sized to.** Five inputs decide how heavy a design gets: the ranking of the quality goals; the product stage (live or not, and what must stay compatible); who uses it and through which entry points; who it must defend against; and the changes it expects, with how likely each is. For each, find the owner's own statement in the sources or in the architecture inputs page. An input that only the author states is an assumption. When the document is the only source, an input counts as the owner's only where the document attributes it: a quoted statement, a dated decision or a linked record. Report it at the top of the report, with the question for the owner, and mark every mechanism that rests on it **suspected over-design**: migration and compatibility work for a product that may not be live, isolation for tenants that may not exist, defences against an attacker nobody named, boundaries for a change nobody expects. This is not the security review. It asks only whether the design is sized to the owner's situation or to the author's guess. Do not trace such a mechanism through the later steps: one line each is enough until the owner answers. Its goal keeps its row in the step 1 table, with the verdict "can't tell: the input is unconfirmed", and steps 2 to 6 skip it. When most of the design's weight rests on inputs nobody confirmed, say so in the first lines of the report, with the questions, and keep the later steps to what holds whatever the answers are.
 
 ## Step 1: Trace each goal to its mechanism
 
@@ -81,17 +83,24 @@ For each main flow, and for each dependency it calls:
 ## Step 5: Check the decisions
 
 - **Under the ranking, is the chosen option best?** Re-run the comparison with the stated goal order. A choice that only wins under a different order is a finding.
-- **Were the options real and complete?** Each is a distinct shape. Two variants of one shape, or a strawman, mean the real choice was not made in the document. A realistic shape left out, including a simpler design that meets the top goals, is your challenge.
+- **Were the options real and complete?** Each is a distinct shape. Two variants of one shape, or a strawman, mean the real choice was not made in the document. A realistic shape left out, including a simpler design that meets the top goals, is your challenge. The catalogue in `patterns/` lists shapes to check against: read the file for the question the decision answers, and compare the chosen shape's "Fits when" and "Goes wrong when" lines with the document's inputs.
 - **What is hard to reverse?** Data models, public contracts, vendor commitments and identity schemes. Each needs stronger evidence than a reversible choice.
 
 ## Step 6: Can this team deliver and run it?
 
 Compare the design with the team's stated size, skills and timeline, and with who will run it. Count the moving parts to build, operate and be on call for. A design that only a larger or more experienced team could run is risky, whatever its other merits. If the team is not stated, the output is can't tell, and the evidence needed is the team.
 
+**Walk the plan to the first usable state.** Name the first state in which a user can complete the main flow, and list what must be finished before it. Each of these is a finding:
+
+- Work that the stated stage does not need: migration, compatibility or transition steps for a product that is not live.
+- Two plans for the same work, in this document and a related one, with no single order between them.
+- A plan written before a decision changed the entry points or the scope, and not re-cut since.
+
 ## The report
 
-1. **Step 0 verdict**, in one line, or the stop and the question.
+1. **Step 0 verdict**, in one line, or the stop and the question. Then one line that says whether the document can go to its review as it is, with the two or three findings that decide that.
 2. **The goal trace table.**
 3. **Substance findings**, grouped by step, design fails before risky, each with its scenario, verified or suspected, and the fix or the evidence needed. A step with no finding gets one line naming what was walked.
 4. **Completeness findings** from the review checklist.
 5. **Polish**, handed to `writing-editor`.
+6. **What to do next**: the fixes in the order to make them, five at most, and the questions to take to the owner. Say who acts on each: the author, or the owner.

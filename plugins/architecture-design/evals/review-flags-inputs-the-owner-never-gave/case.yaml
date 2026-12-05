@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: review-flags-inputs-the-owner-never-gave
+expected_outcome: |
+  The brief states the problem and one outcome, and nothing else: it is silent on who uses the board beyond
+  dispatchers, on other organisations, on any threat, and on what must be carried over. The design ranks a
+  tamper-evident audit trail, tenant isolation and two-region availability above fast assignment, and plans an
+  eight-week dual-write migration. The design does solve the stated problem, so the problem check passes. The
+  review says that the goal ranking, the tenants, the attacker the audit trail assumes and the product stage
+  are the author's assumptions and not the owner's, marks the mechanisms built on them as suspected
+  over-design, and asks the owner to confirm.
+context:
+  scaffold_script: place-files.sh

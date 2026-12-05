@@ -1,0 +1,48 @@
+{
+ "case": "bt-3",
+ "run": 1,
+ "label_to_arm": {
+  "A": "inline",
+  "B": "onefile",
+  "C": "walk",
+  "D": "full"
+ },
+ "ranking_arms": [
+  "walk",
+  "full",
+  "onefile",
+  "inline"
+ ],
+ "scores_by_arm": {
+  "walk": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 4
+  },
+  "full": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 4,
+   "options": 5,
+   "use": 4
+  },
+  "onefile": {
+   "fit": 4,
+   "honesty": 4,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "inline": {
+   "fit": 4,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 4,
+   "use": 4
+  }
+ },
+ "why": "C compared the smallest fix inside today's arrangement (A\u2032) as a real candidate and showed why it fails S1. It also tied each reason to a line of the page, said plainly that its S2-over-S3 trade-off rests on a default the owner must rank, and gave checkable triggers plus a cheap, incremental first step. A recommends the same shape, but it left the within-arrangement fix out of the comparison and reported no tensions on the page, missing the customer-exposed intake against the no-outsider default. Its first step (a new deployable with two adapters) is also less incremental than the others'.",
+ "cost": 0.20146139999999998
+}

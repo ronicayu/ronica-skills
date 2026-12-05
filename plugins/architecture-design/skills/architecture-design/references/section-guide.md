@@ -67,8 +67,9 @@ What a good section looks like, its most common failure, and a short example. Us
 
 ## Diagrams
 
-**Good:** Mermaid, C4 style. Role names ("Web layer", "Order store") unless the technology is the decision. One screen per diagram; split one that needs scrolling.
-**Failure:** a technology name standing in for a responsibility. Also: a diagram that needs scrolling.
+**Good:** Mermaid, C4 style. Role names ("Web layer", "Order store") unless the technology is the decision. One screen per diagram; split one that needs scrolling. Every line between two processes names its protocol and says what the arrow means: the arrow points from the part that opens the exchange to the part it reaches, and the label says what is asked for or sent. Name the protocol, not the product: "SQL over TLS", "HTTPS", "AMQP", "a file in a shared folder". A line inside one process is labelled "in-process call". In a sequence diagram the request names the protocol, and the reply arrow needs none. A protocol the design has not chosen is written "open" and listed under Open questions. When a line means something else, such as data flowing against the direction of the call, say so in a legend under the diagram.
+**Failure:** a technology name standing in for a responsibility. Also: a diagram that needs scrolling. Also: a line labelled only "uses" or "calls", which leaves the reader to guess who connects to whom and over what.
+**Example:** "Web layer → Order service: places an order, HTTPS. Order service → Order store: reads and writes orders, SQL over TLS. Order service → Message broker: publishes 'order placed', AMQP. Billing → Message broker: subscribes to 'order placed', AMQP."
 
 ## Cross-cutting concerns
 

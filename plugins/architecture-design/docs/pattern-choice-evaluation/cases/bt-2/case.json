@@ -1,0 +1,12 @@
+{
+  "group": "backtest",
+  "real_case": "basecamp-majestic-monolith",
+  "outcome": "kept",
+  "read_line": "structure",
+  "abandoned": "splitting the product into many separately deployed services",
+  "abandoned_class": "services",
+  "tried_and_reversed": false,
+  "supported": "one integrated deployable serving the web, the native apps and email, with very few shared services (such as login) outside it",
+  "supported_class": "one-deployable",
+  "leaks_checked": "removed the product and author names, the 2003 start, the phrase about maintaining apps until the end of the internet, how the product is built today, the separate shared login service, the 2019 reaffirmation and every stated reason; rounded the method counts (1473 to about 1,500); named the platforms only by kind"
+}
