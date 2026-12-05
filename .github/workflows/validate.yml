@@ -44,6 +44,11 @@ jobs:
       - name: Unit tests, inputs page checker
         run: python -m unittest discover -s plugins/architecture-design/tests
 
+      - name: mypy (default settings) on the checker
+        run: |
+          python -m pip install --quiet mypy==2.4.1
+          python -m mypy --ignore-missing-imports plugins/architecture-design/skills/architecture-inputs/scripts
+
   agentic-team:
     runs-on: ubuntu-latest
     steps:
@@ -86,7 +91,7 @@ jobs:
       - name: mypy (default settings) on each plugin's scripts
         run: |
           python -m pip install --quiet mypy==2.4.1
-          for dir in plugins/agentic-team/scripts plugins/taskgraph/skills/taskgraph/scripts plugins/evidence-search/scripts plugins/repo-healthcheck/skills/repo-healthcheck/scripts plugins/architecture-design/skills/architecture-inputs/scripts; do
+          for dir in plugins/agentic-team/scripts plugins/taskgraph/skills/taskgraph/scripts plugins/evidence-search/scripts plugins/repo-healthcheck/skills/repo-healthcheck/scripts; do
             python -m mypy --ignore-missing-imports "$dir"
           done
 
