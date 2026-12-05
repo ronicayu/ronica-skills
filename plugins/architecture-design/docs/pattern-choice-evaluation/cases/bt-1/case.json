@@ -1,0 +1,12 @@
+{
+  "group": "backtest",
+  "real_case": "netflix-conductor",
+  "outcome": "kept",
+  "read_line": "flows",
+  "abandoned": "steps of each multi-step process chained peer to peer: applications publishing and subscribing to messages, calling each other directly and keeping process state in a database, with the flow written inside many applications",
+  "abandoned_class": "choreography",
+  "tried_and_reversed": true,
+  "supported": "one central coordinator that runs each long-running process from a declared definition, holds its state, lets operators see, pause, resume and restart it, and hands the steps to stateless workers; large payloads kept outside the coordinator",
+  "supported_class": "coordinator",
+  "leaks_checked": "removed the organisation, the team name, the media domain (titles, streaming), the managed workflow service it tried first, the word orchestration from the source's own description of the old setup, the built engine, its adoption figures and every stated reason (coupling, reuse)"
+}

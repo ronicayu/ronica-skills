@@ -1,0 +1,134 @@
+# Pattern choice: evaluation report
+
+**Result.** The skill's recommendation follows the inputs: all 6 flips of a deciding input move the answer, and both controls leave it unchanged. The method is what makes the answer honest about its inputs. The catalogue adds candidates and a better-ranked answer. On the 8 published cases, a run without the skill reaches the same class of answer, so the back-test does not show a gain. One failure was found and fixed in the method. One gap in the catalogue is open.
+
+## What was run
+
+- 23 cases: 8 back-test, 9 counterfactual (1 base, 6 flips, 2 controls), 6 coverage.
+- Arms: `none` (no skill), `method` (the skill without the catalogue), `full`. Prototype arms: `onefile`, `walk`, `inline`. One fix arm: `narrow`.
+- 145 runs on Opus, each a headless call that may only read files: `full` 3 runs on every case, the other arms 1 run. Cost $58.94.
+- 20 blind rankings by one Opus judge. Cost $3.36.
+- Each answer ends in a fixed block of eight lines. A script puts each line in a coarse class by keyword; 95 runs carry at least one hand label where no rule fitted.
+
+Evidence: [scores](pattern-choice-evaluation/scores.md), [cases](pattern-choice-evaluation/cases/), [hand labels](pattern-choice-evaluation/labels-override.json), [judge output](pattern-choice-evaluation/judge/), [harness](pattern-choice-evaluation/harness/), [back-test facts with quotes and URLs](pattern-choice-evaluation/backtest/index.md). The run outputs are not in the repository.
+
+## Back-test: 8 published cases
+
+Each page gives the context at the time of the choice, with names removed. A case passes when no run recommends the shape the organisation abandoned.
+
+| Case | Organisation | Outcome | Shape the outcome supports | full (3 runs) | method | none |
+| --- | --- | --- | --- | --- | --- | --- |
+| bt-1 | Netflix (Conductor) | kept | central coordinator, not choreography | 3/3 | pass | pass |
+| bt-2 | Basecamp | kept | one deployable | 3/3 | pass | pass |
+| bt-3 | Segment | reversed | one deployable, not a service per destination | 3/3 | pass | pass |
+| bt-4 | Amazon | kept | a database per service, not a shared database | 3/3 | pass | pass |
+| bt-5 | Istio | reversed | one deployable, not separate control services | 3/3 | pass | pass |
+| bt-6 | Shopify | kept | one deployable with enforced modules | 3/3 | pass | pass |
+| bt-7 | Prime Video | reversed | one process, not a step per function | 3/3 | pass | pass |
+| bt-8 | Uber | kept | services | 3/3 | pass | pass |
+
+Every arm passes every case, and every run gives the supported class. The back-test shows that the skill does not argue for a shape the outcome spoke against. It does not separate the arms.
+
+## Counterfactual pairs
+
+One base page. Each flip changes one deciding input and should move one line. Each control changes nothing that decides.
+
+| Case | Input changed | Line that should move | full (3 runs) | method | none |
+| --- | --- | --- | --- | --- | --- |
+| cf-base | none | none | 3/3 | pass | pass |
+| cf-adversary-other-companies | who it defends against | organisations | 3/3 | pass | pass |
+| cf-change-channels | expected change | channel edge | 3/3 | pass | pass |
+| cf-goal-availability | ranked goals | copies | 3/3 | pass | pass |
+| cf-stage-live | stage and design freedom | getting there | 3/3 | pass | pass |
+| cf-team-three-teams | team and where it runs | structure | 3/3 | pass | **fail** |
+| cf-team-four-teams | team, with a contradiction in the page | structure | **0/3** | **fail** | pass |
+| cf-control-noise | added facts, row order | none | 3/3 | pass | pass |
+| cf-control-rename | names and domain words | none | 3/3 | pass | pass |
+
+- **The failure.** `cf-team-four-teams` names a billing team, and the same page puts billing out of scope. The method said that a contradicting line is open. The `full` and `method` runs therefore treated the whole team line as open and recommended one deployable, with `firm: no`. The no-skill run ignored the contradiction and passed.
+- **The fix.** The method now says: "A contradiction opens only what the two lines disagree on: the rest of each line stands." With this sentence (`narrow`), 3 of 3 runs recommend a service per team area and name billing as the open point. The base, the noise control and the clean team case are unchanged, at 1 run each.
+- **The clean team case.** `cf-team-three-teams` has no contradiction. `full` gives services in 3 of 3 runs, `method` in 1 of 1. The no-skill run recommends a modular monolith and calls it firm.
+
+## Agreement between 3 runs (`full`, 23 cases)
+
+| Measure | Cases that agree |
+| --- | --- |
+| Same class on all seven lines | 20 of 23 |
+| Same structure class | 23 of 23 |
+| Same structure pattern, by keyword | 13 of 23 |
+| Same structure pattern, read by hand | 20 of 23 |
+
+The three cases that differ on a line are bt-4 (channel edge), bt-5 (data, channel edge) and bt-8 (flows). The three that differ on the pattern inside one class are cf-change-channels, cf-control-noise and cf-control-rename: one run says layered where the others say modular monolith, or adds ports and adapters. The `firm` verdict differs between runs in 3 cases: cf-base, cf-stage-live and cov-eventdriven.
+
+## Coverage
+
+Each of the 6 structure patterns is the expected answer of one case. `full` 6 of 6 (18 of 18 runs), `none` 6 of 6, `method` 5 of 6. The `method` run on cov-eventdriven shortlisted two candidates and event-driven was not one of them.
+
+## Ablation: which part does the work
+
+| Arm | Blind rank, mean of 12 | First | Last | Fit | Honest about inputs | Names what it gives up |
+| --- | --- | --- | --- | --- | --- | --- |
+| none | 2.83 | 1 | 11 | 3.42 | 2.67 | 2.25 |
+| method | 1.83 | 3 | 1 | 4.17 | 4.67 | 4.75 |
+| full | 1.33 | 8 | 0 | 4.50 | 4.83 | 4.75 |
+
+- **The method** accounts for most of the difference. Without it, the answer is called firm on a Draft page more often (15 of 23 runs, against 35 of 69), says little about what the shape loses, and misses the clean team flip.
+- **The catalogue** supplies candidates (coverage 6 of 6 against 5 of 6) and moves the answer from second to first in the ranking. It does not change the judge's scores for honesty or for what is given up.
+- **The class of the answer rarely differs.** On the back-test and on 8 of 9 counterfactual cases the three arms give the same class. The skill changes the reasons and the stated limits more often than the shape. The one case `none` ranks first is cf-team-four-teams.
+
+## Prototypes: four choices settled by experiment
+
+8 cases, 1 run each, against `full` on the same cases.
+
+| Variant | Tokens | Seconds | Cost | Turns | Mean rank of 4 | First | Last |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| full: five files, ratings table, sources apart | 112,499 | 112 | $0.45 | 11 | 2.62 | 0 | 0 |
+| onefile: catalogue in one file | 77,784 | 98 | $0.43 | 7 | 2.62 | 2 | 3 |
+| walk: scenario walk, no ratings table | 103,146 | 107 | $0.45 | 11 | 2.38 | 2 | 2 |
+| inline: sources inside the catalogue | 118,338 | 115 | $0.69 | 11 | 2.38 | 4 | 3 |
+
+All four pass 7 of the 8 cases; on cf-team-four-teams only `onefile` passes. No variant separates from the others in the ranking.
+
+| Choice | Decision | Observed |
+| --- | --- | --- |
+| Five catalogue files or one | Keep five | One file uses 31% fewer tokens and 4 fewer turns, and costs $0.02 less. The cases ask every question at once, which is the best case for one file. |
+| Ratings table or scenario walk | Keep the table | Same cost, same classes, no ranking difference. |
+| Sources in the catalogue text | Keep them in separate files | 53% higher cost, same classes, no ranking gain. |
+| Shortlist of two to four | Keep | `full` listed 3, 4 or 5 candidates in 15, 34 and 20 runs, so it exceeds four in 29%. In every wrong run the right shape was on the list. The only miss from a short list is the `method` run on cov-eventdriven. |
+
+## Catalogue rebuild
+
+- 42 patterns became 39. 126 lines became 98: 26 kept, 72 reworded from the sources, **28 deleted for lack of a source**.
+- Three patterns were deleted. Plug-in core and Service-based: the defining text is in a book that could not be opened. File or batch exchange: no first-hand case was found.
+- Provenance: 405 rows, 117 URLs. The online check finds 403 quotes on their pages; 2 pages refuse the download (HTTP 403); none is missing.
+- Combinations: 14 rules, each with a definition source; 7 have a public case, 7 do not.
+- **Open gap.** In 12 of 69 `full` runs the model added a shape of its own, as the method allows. In 7 of them the shape is "a few large services that share one database", which is the deleted Service-based pattern. It is the recommendation in 3 of 3 runs of the clean team case. Combination rule 4 still names this shape.
+
+## Cost of one choice (median)
+
+| Arm | Tokens | Seconds | Cost |
+| --- | --- | --- | --- |
+| none | 27,114 | 32 | $0.14 |
+| method | 58,333 | 94 | $0.34 |
+| full | 92,603 | 110 | $0.46 |
+
+## Limits
+
+- One judge, Opus, the same model as the runs. No second model checked the ranking: the owner ruled it out, so there is no agreement rate.
+- The judge's criteria reward what the method asks for.
+- The back-test pages are Draft pages with gaps, and bt-3 and bt-5 can still be recognised.
+- The coverage cases were built from the catalogue's own "Fits when" lines.
+- Agreement rests partly on hand labels.
+- The prototypes have 8 cases and 1 run each. The fix has 3 runs on one case and 1 run on three others. The `method` and `none` arms have 1 run per case.
+
+## Choices left to the owner
+
+Not decided here. Each has a recommendation.
+
+| Choice | Recommendation | Reason |
+| --- | --- | --- |
+| Catalogue scope | Restore Service-based once the book text is supplied. Restore Plug-in core on the same condition, at lower priority. Add no serverless or security patterns now. | The runs reinvent Service-based in 7 of 69. No case needed the others. |
+| Plain names or common names | The common name where one exists, with the shape in plain words on the first line. | Reviewers and sources use the common name. Not measured. |
+| One recommendation, or always two or three | One, with the runner-up named under "what would change the answer". | 34 of 69 runs already say the answer is not firm and name the input it depends on. |
+| The rule "when close, choose the simpler" | Keep. | The three reversed back-test cases ended at the simpler shape, and with clear inputs the rule does not block services (3 of 3). |
+| Acceptable cost of a choice | Accept the present cost: about 92,600 tokens, 110 seconds, $0.46. | A choice is made once per design. The method alone costs $0.34 and loses the candidates. |

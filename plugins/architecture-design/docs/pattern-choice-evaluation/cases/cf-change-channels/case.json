@@ -1,0 +1,13 @@
+{
+  "group": "counterfactual",
+  "base": "cf-base",
+  "flipped": "expected change",
+  "moves": "channel edge",
+  "expect": {
+    "structure": "one-deployable",
+    "organisations": "none",
+    "channel edge": "adapter",
+    "getting there": "build-new",
+    "copies": "single"
+  }
+}

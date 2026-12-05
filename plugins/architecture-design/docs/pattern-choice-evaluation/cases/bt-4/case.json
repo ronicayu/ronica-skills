@@ -1,0 +1,12 @@
+{
+  "group": "backtest",
+  "real_case": "amazon-soa",
+  "outcome": "kept",
+  "read_line": "data",
+  "abandoned": "one application over several databases shared by many teams and processes",
+  "abandoned_class": "shared-database",
+  "tried_and_reversed": true,
+  "supported": "many services, each owning its data behind a published interface with no direct database access from outside, each built and run by one team, with aggregating application servers for pages",
+  "supported_class": "database-per-service",
+  "leaks_checked": "removed the organisation, the interviewer and interviewee, the 2001 date and the 'started 10 years ago' figure, the product being sold, everything about services, the 100-services-per-page figure, 'you build it, you run it' and every stated reason"
+}

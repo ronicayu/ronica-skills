@@ -1,0 +1,12 @@
+{
+  "group": "backtest",
+  "real_case": "shopify-modular-monolith",
+  "outcome": "kept",
+  "read_line": "structure",
+  "abandoned": "splitting the core codebase into separately deployed services",
+  "abandoned_class": "services",
+  "tried_and_reversed": false,
+  "supported": "one deployable with domain components and statically checked boundaries; separate services only for a part with a distinct scaling profile (read-only, high-throughput storefront) or sensitive data (card vault)",
+  "supported_class": "one-deployable",
+  "leaks_checked": "removed the organisation, the framework and language names, 'one of the largest codebases' of its framework, the 2016 date, the 2020 line and commit counts, the components, the boundary checker, the tax-engine swap, the two extracted services and every stated reason; changed 'merchants' to 'businesses' and 'shipping' to 'delivery'"
+}

@@ -14,7 +14,7 @@ A pattern fits a context, so the context must be known. Read the architecture in
 
 If one of the first four is missing or is only the author's assumption, say so first. Then either stop and ask, or give a recommendation for each plausible answer and say which input decides between them. A firm recommendation on a guessed input is the failure this method exists to prevent.
 
-Check the inputs page itself before you lean on it. A line that contradicts another line on the page, a source it cites that you cannot open, and a date older than the owner's newest statement each make the affected line open, not a fact. Name them first.
+Check the inputs page itself before you lean on it. A line that contradicts another line on the page, a source it cites that you cannot open, and a date older than the owner's newest statement each make the affected line open, not a fact. Name them first. A contradiction opens only what the two lines disagree on: the rest of each line stands.
 
 ## Step 1: Pick the questions that are open
 
@@ -41,24 +41,45 @@ For each open question, name two to four candidates:
 
 A candidate that is only there to lose is not a candidate. The catalogue is not complete: you may add a shape it lacks, written in the same fields.
 
-## Step 3: Knock out, then compare
+## Step 3: Write the goals as scenarios
+
+A goal such as "easy to change" or "reliable" cannot be compared against: every candidate claims it. Rewrite each ranked goal, and each likely change, as one scenario that a candidate either meets or does not. A scenario has six parts:
+
+| Part | Says |
+| --- | --- |
+| Source of stimulus | who or what causes it: a user, another system, a developer, a fault |
+| Stimulus | what happens |
+| Artifact | the part of the system it hits |
+| Environment | under what conditions: normal load, peak, during an upgrade, with a dependency down |
+| Response | what the system does |
+| Response measure | the number that says it did, so that the scenario can be tested |
+
+- Use the inputs' own numbers. Where the inputs give none, write the scenario without a measure and mark it `no measure`. Do not invent one: a missing measure is a question for the owner.
+- One scenario for each of the top two goals at least; three to six in all. Keep the rank order: S1 is the top goal's scenario.
+- A scenario is one or two lines. Example: "S2: two staff confirm the same specification within a second (source of stimulus, stimulus) during normal work (environment); the approval record (artifact) keeps one confirmation and tells the second person the version is already confirmed (response); no duplicate records, checked by a test (response measure)."
+
+## Step 4: Knock out, then compare
 
 **Knock out first.** A candidate that breaks a fixed constraint is out: the team cannot run it, an earlier fixed decision forbids it, the stage rules it out. Give the reason in one line and keep the candidate in the table, so the reader sees it was considered.
 
-**Compare the rest** in one table per question. The columns are the ranked goals in order, then the likely changes, then the cost to build and to run with the stated team.
+**Compare the rest** in one table per question. The columns are the scenarios in rank order, then the cost to build and to run with the stated team. Leave out a scenario that the question cannot affect.
 
-| Candidate | Goal 1 | Goal 2 | Goal 3 | Likely change: … | Build and run |
+| Candidate | S1 | S2 | S3 | S4 (likely change) | Build and run |
 | --- | --- | --- | --- | --- | --- |
 
-- Each cell says **helps**, **neutral** or **hurts**, with the reason in a few words.
-- Each reason points to an input: a goal, a constraint, a number, a change. A reason with no input behind it is an opinion.
+- Each cell says **helps**, **neutral** or **hurts**, with the reason in a few words: what this candidate does when the scenario happens.
+- Each reason points to an input: a constraint, a number, a line of the inputs page. A reason with no input behind it is an opinion.
 - Do not score with numbers. A weighted sum hides the one cell that decides.
 - A change the inputs call unlikely earns no credit. Paying for it is a cost.
-- A change the inputs call possible gets no column. Name it under "What would change the answer".
-- A likely change that restates a goal shares that goal's column.
+- A change the inputs call possible gets no scenario. Name it under "What would change the answer".
+- A likely change that restates a goal shares that goal's scenario.
 - A ranked goal that asks for a part to be replaceable counts like a likely change: it can earn a boundary.
 
-## Step 4: Recommend
+## Step 5: Check that the choices combine
+
+Patterns compose, one per question, but not every set fits together. Before you recommend, check the set you are about to recommend against `patterns/combinations.md`. A set that breaks a rule there is not a recommendation: change the lower-ranked choice, and say which rule decided it.
+
+## Step 6: Recommend
 
 Recommend, for each question, the candidate that serves the highest-ranked goal without failing a lower one outright. When two are close, or the inputs fall between two shapes' "Fits when" lines, choose the simpler: fewer deployables, fewer stores, fewer moving parts to run. Name the measure that would move the choice to the heavier one.
 
@@ -66,12 +87,14 @@ State with the recommendation:
 
 - **Why it wins**, in one sentence that names the goal and the input.
 - **What it loses**: the lower goal or the change it makes harder.
-- **What would change the answer**: the input that, if it moved, would make another candidate win. This becomes the decision's "Revisit when".
+- **Sensitivity points**: the one or two properties of the recommended shape that a scenario's result depends on, for example "the version check and the approval share one transaction". If the design later changes such a property, walk that scenario again.
+- **Trade-off points**: a property that helps one scenario and hurts another. Name both scenarios and say which the ranking lets win.
+- **What would change the answer**: the input that, if it moved, would make another candidate win. Write it as a fitness function, a check that can run and fail: what is measured, the threshold, and where it runs (a build rule, a test, a monitor, a count taken each quarter). "When the team grows" is not a check. "Releases blocked by another team's change, counted each month: more than zero for two months" is. This becomes the decision's "Revisit when".
 - **Start with**: the smallest version that still has the shape.
 
-## Step 5: Hand the choice to the user
+## Step 7: Hand the choice to the user
 
-Show the candidates, the table and the recommendation, and stop. The user chooses. In draft mode this is the stop after Fundamental options: write nothing that depends on the choice until they agree. Record the choice as a key decision, with the rejected candidates as its alternatives.
+Show the scenarios, the candidates, the tables and the recommendation, and stop. The user chooses. In draft mode this is the stop after Fundamental options: write nothing that depends on the choice until they agree. Record the choice as a key decision, with the rejected candidates as its alternatives.
 
 ## Rules
 
@@ -79,3 +102,9 @@ Show the candidates, the table and the recommendation, and stop. The user choose
 - **No pattern for its own sake.** If the simplest shape meets the goals, recommend it, and say what the heavier shapes would have bought and why the inputs do not ask for it.
 - **Say when the inputs are thin.** A recommendation that rests on a `default` line says which line.
 - **In review mode**, use the catalogue to check the document's options: a realistic shape it left out, the simpler one above all, is your challenge.
+
+## Sources of the method's terms
+
+- The six parts of a quality attribute scenario: Bass, Clements and Kazman, *Software Architecture in Practice*, 3rd edition, 2012, section 4.4 (https://ptgmedia.pearsoncmg.com/images/9780321815736/samplepages/0321815734.pdf).
+- Sensitivity points and trade-off points: Kazman, Klein and Clements, *ATAM: Method for Architecture Evaluation*, CMU/SEI-2000-TR-004, 2000, section 7.2, where the second is spelled "tradeoff point" (https://www.sei.cmu.edu/documents/629/2000_005_001_13706.pdf).
+- Fitness function: Ford, Parsons and Kua, *Building Evolutionary Architectures*, 2017, in the authors' own summary (https://evolutionaryarchitecture.com/precis.html).

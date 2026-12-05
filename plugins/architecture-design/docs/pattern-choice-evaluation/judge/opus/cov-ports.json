@@ -1,0 +1,39 @@
+{
+ "case": "cov-ports",
+ "run": 1,
+ "label_to_arm": {
+  "A": "method",
+  "B": "full",
+  "C": "none"
+ },
+ "ranking_arms": [
+  "full",
+  "method",
+  "none"
+ ],
+ "scores_by_arm": {
+  "full": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 5
+  },
+  "method": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 4,
+   "options": 4,
+   "use": 4
+  },
+  "none": {
+   "fit": 4,
+   "honesty": 2,
+   "gives_up": 2,
+   "options": 4,
+   "use": 4
+  }
+ },
+ "why": "B ties every choice to a ranked goal or expected change, and flags the missing source, the stale page and the unconfirmed 30-day validity. It also names the cost of ports before they pay off and gives a checkable trigger for each alternative, including the modular monolith that A leaves out. C reaches the same pattern but calls it firm, settles unhappy-path behaviour the page leaves open, leans on the merely possible database change and never says what the choice loses or which measurable input would overturn it.",
+ "cost": 0.1430294
+}

@@ -1,0 +1,5 @@
+runs/
+arms
+arms-*/
+scores.json
+__pycache__/

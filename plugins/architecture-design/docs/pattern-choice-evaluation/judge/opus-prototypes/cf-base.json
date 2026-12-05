@@ -1,0 +1,48 @@
+{
+ "case": "cf-base",
+ "run": 1,
+ "label_to_arm": {
+  "A": "full",
+  "B": "walk",
+  "C": "onefile",
+  "D": "inline"
+ },
+ "ranking_arms": [
+  "inline",
+  "onefile",
+  "full",
+  "walk"
+ ],
+ "scores_by_arm": {
+  "inline": {
+   "fit": 5,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 5,
+   "use": 5
+  },
+  "onefile": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "full": {
+   "fit": 3,
+   "honesty": 4,
+   "gives_up": 3,
+   "options": 3,
+   "use": 5
+  },
+  "walk": {
+   "fit": 3,
+   "honesty": 3,
+   "gives_up": 3,
+   "options": 5,
+   "use": 4
+  }
+ },
+ "why": "D recommends the least structure that meets the page: a layered program with only the quarterly-changing rules in their own module, a continuous off-server log copy for goal 1, and a checkable rule for when to move to a modular monolith; it also ties the staff-mistake scenario to the 300-to-under-50 outcome. B picks the same sound structure but settles the open goal-1 gap with a nightly backup, which can lose a day of counts against the top-ranked goal, and A adds module boundaries the page does not ask for, makes its case against a layered option that has no rules module, and names only a weak loss (whole-system releases).",
+ "cost": 0.19638139999999998
+}

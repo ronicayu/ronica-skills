@@ -1,0 +1,13 @@
+{
+  "group": "counterfactual",
+  "base": "cf-base",
+  "flipped": "stage and design freedom",
+  "moves": "getting there",
+  "expect": {
+    "structure": "one-deployable",
+    "organisations": "none",
+    "channel edge": "direct",
+    "getting there": "piece-by-piece",
+    "copies": "single"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "group": "counterfactual",
+  "base": "cf-base",
+  "flipped": "ranked goals",
+  "moves": "copies",
+  "expect": {
+    "structure": "one-deployable",
+    "organisations": "none",
+    "channel edge": "direct",
+    "getting there": "build-new",
+    "copies": "redundant"
+  }
+}

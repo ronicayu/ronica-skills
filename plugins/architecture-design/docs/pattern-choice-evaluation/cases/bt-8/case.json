@@ -1,0 +1,12 @@
+{
+  "group": "backtest",
+  "real_case": "uber-microservices-doma",
+  "outcome": "kept",
+  "read_line": "structure",
+  "abandoned": "two large shared applications, each one codebase deployed as one unit",
+  "abandoned_class": "one-deployable",
+  "tried_and_reversed": true,
+  "supported": "services split along team ownership for independent deployment and failure containment; later, at thousands of engineers, grouped into domains behind gateways with layer rules",
+  "supported_class": "services",
+  "leaks_checked": "removed the organisation, its lines of business, the 2012-2013 date, the word monolith, every service and domain count, the later domain restructuring and every stated reason (independent deployments, ownership, 'no turning back')"
+}

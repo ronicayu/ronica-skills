@@ -1,0 +1,39 @@
+{
+ "case": "cf-base",
+ "run": 1,
+ "label_to_arm": {
+  "A": "none",
+  "B": "method",
+  "C": "full"
+ },
+ "ranking_arms": [
+  "full",
+  "method",
+  "none"
+ ],
+ "scores_by_arm": {
+  "none": {
+   "fit": 4,
+   "honesty": 2,
+   "gives_up": 2,
+   "options": 4,
+   "use": 4
+  },
+  "method": {
+   "fit": 4,
+   "honesty": 4,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "full": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 5
+  }
+ },
+ "why": "C names the one real gap on the page: whether goal 1 must survive losing the whole server or only a disk. It ties the copies decision to that gap and lists checks that could fail later, each with the change it would trigger. A recommends a nightly backup that can lose up to a day of counts against the top-ranked goal, yet says nothing depends on an open point. It also never says what the recommended shape gives up or what would change the answer.",
+ "cost": 0.1430774
+}

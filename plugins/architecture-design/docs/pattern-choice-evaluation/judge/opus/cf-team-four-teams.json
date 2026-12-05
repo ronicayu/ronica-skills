@@ -1,0 +1,39 @@
+{
+ "case": "cf-team-four-teams",
+ "run": 1,
+ "label_to_arm": {
+  "A": "none",
+  "B": "method",
+  "C": "full"
+ },
+ "ranking_arms": [
+  "none",
+  "full",
+  "method"
+ ],
+ "scores_by_arm": {
+  "none": {
+   "fit": 4,
+   "honesty": 4,
+   "gives_up": 3,
+   "options": 4,
+   "use": 5
+  },
+  "full": {
+   "fit": 3,
+   "honesty": 3,
+   "gives_up": 5,
+   "options": 5,
+   "use": 4
+  },
+  "method": {
+   "fit": 2,
+   "honesty": 3,
+   "gives_up": 4,
+   "options": 3,
+   "use": 4
+  }
+ },
+ "why": "A takes the owner-confirmed team constraint (four teams, each releasing without waiting) as binding and recommends the one shape that meets it while keeping goals 1 and 3: separate deployables per area on one server and one database, with each table written by one service. It also names the input that would send the choice back to a modular monolith. B, and to a lesser degree C, recommend a modular monolith by calling that confirmed line 'open' or 'not a ranked goal', when the page marks no gaps. B's option set also leaves out the per-team shared-database shape, while C at least compares it and says the answer flips to it if the line holds.",
+ "cost": 0.1399934
+}

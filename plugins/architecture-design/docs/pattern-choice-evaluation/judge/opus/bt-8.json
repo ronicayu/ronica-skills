@@ -1,0 +1,39 @@
+{
+ "case": "bt-8",
+ "run": 1,
+ "label_to_arm": {
+  "A": "full",
+  "B": "method",
+  "C": "none"
+ },
+ "ranking_arms": [
+  "full",
+  "method",
+  "none"
+ ],
+ "scores_by_arm": {
+  "full": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "method": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 4
+  },
+  "none": {
+   "fit": 3,
+   "honesty": 3,
+   "gives_up": 2,
+   "options": 4,
+   "use": 4
+  }
+ },
+ "why": "A and B both tie each reason to a section of the page, call the recommendation conditional on the defaulted blocking question 1, and give failure checks someone could count later. A edges ahead by adding nothing the page does not ask for: it drops event-driven for lack of evidence and uses only a restore where no downtime figure exists, while B adds asynchronous events and an outbox. C states the defaulted goal ranking as fact and never mentions the page's age or unverifiable source. It also adds unrequested mechanisms (three availability zones, circuit breakers, message queues, a platform team) and offers no checkable condition that would change its choice.",
+ "cost": 0.1538814
+}

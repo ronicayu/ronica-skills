@@ -1,0 +1,48 @@
+{
+ "case": "cov-ports",
+ "run": 1,
+ "label_to_arm": {
+  "A": "onefile",
+  "B": "inline",
+  "C": "walk",
+  "D": "full"
+ },
+ "ranking_arms": [
+  "walk",
+  "full",
+  "inline",
+  "onefile"
+ ],
+ "scores_by_arm": {
+  "walk": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 4,
+   "use": 5
+  },
+  "full": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 4,
+   "options": 5,
+   "use": 4
+  },
+  "inline": {
+   "fit": 4,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 4,
+   "use": 5
+  },
+  "onefile": {
+   "fit": 4,
+   "honesty": 4,
+   "gives_up": 3,
+   "options": 4,
+   "use": 4
+  }
+ },
+ "why": "C was the most candid about the inputs. It flags the email inbox as a new exposure that conflicts with 'does not defend against outsiders', and it labels the rule-version stamp as its own suggestion rather than an input. It also hands the supplier-down versus stale-price trade-off to the owner and names checkable losses: single release and a whole-system fault. A reached the same shape, but it settled that trade-off itself on a loose reading of the goal, did not mark its added stamps as going beyond the page, and gave the thinnest account of what the shape loses.",
+ "cost": 0.1876614
+}

@@ -1,0 +1,39 @@
+{
+ "case": "bt-1",
+ "run": 1,
+ "label_to_arm": {
+  "A": "none",
+  "B": "full",
+  "C": "method"
+ },
+ "ranking_arms": [
+  "full",
+  "method",
+  "none"
+ ],
+ "scores_by_arm": {
+  "full": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 4,
+   "use": 5
+  },
+  "method": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 4,
+   "options": 5,
+   "use": 5
+  },
+  "none": {
+   "fit": 4,
+   "honesty": 3,
+   "gives_up": 3,
+   "options": 4,
+   "use": 4
+  }
+ },
+ "why": "B ties every reason to a line of the page, declines mechanisms no input asks for (event log, compensation), and states checkable costs and triggers: the store-throughput ceiling, idempotency in every service, pickup latency and leaked flow changes. A also recommends a coordinator, but it only briefly notes that the recommendation rests on defaults, does not flag the unverifiable 2016 source, and gives few later checks; C has strong options and honesty but adds unrequested compensation steps and a separate status view.",
+ "cost": 0.1535014
+}

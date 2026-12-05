@@ -1,0 +1,13 @@
+{
+  "group": "counterfactual",
+  "base": "cf-base",
+  "flipped": "team and where it runs (no area outside the scope)",
+  "moves": "structure",
+  "expect": {
+    "structure": "services",
+    "organisations": "none",
+    "channel edge": "direct",
+    "getting there": "build-new",
+    "copies": "single"
+  }
+}

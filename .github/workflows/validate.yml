@@ -48,6 +48,10 @@ jobs:
         run: |
           python -m pip install --quiet mypy==2.4.1
           python -m mypy --ignore-missing-imports plugins/architecture-design/skills/architecture-inputs/scripts
+          python -m mypy --ignore-missing-imports plugins/architecture-design/skills/architecture-design/scripts
+
+      - name: Pattern catalogue provenance (offline)
+        run: python plugins/architecture-design/skills/architecture-design/scripts/check_provenance.py
 
   agentic-team:
     runs-on: ubuntu-latest

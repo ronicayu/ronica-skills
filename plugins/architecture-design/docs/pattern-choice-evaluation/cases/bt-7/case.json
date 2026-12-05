@@ -1,0 +1,12 @@
+{
+  "group": "backtest",
+  "real_case": "primevideo-vqa",
+  "outcome": "reversed",
+  "read_line": "structure",
+  "abandoned": "distributed serverless steps coordinated step by step by a managed workflow service, with video frames passed between steps through object storage",
+  "abandoned_class": "services",
+  "tried_and_reversed": true,
+  "supported": "one process per monitoring unit (converter, detectors and coordination in memory), scaled by running copies of the whole process, each with a subset of detectors",
+  "supported_class": "one-deployable",
+  "leaks_checked": "removed the organisation, team name, the cloud and its services, the word serverless, the account-limit clause of the state-transition fact (rewritten as a workload fact), the 5% limit, the 90% cost cut and the single-process rewrite; the build-quickly goal is stated without the design it justified"
+}

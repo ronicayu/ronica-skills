@@ -1,0 +1,4 @@
+{
+  "group": "coverage",
+  "expect_kind": "event-driven"
+}

@@ -1,0 +1,48 @@
+{
+ "case": "cov-pipeline",
+ "run": 1,
+ "label_to_arm": {
+  "A": "onefile",
+  "B": "full",
+  "C": "inline",
+  "D": "walk"
+ },
+ "ranking_arms": [
+  "inline",
+  "onefile",
+  "full",
+  "walk"
+ ],
+ "scores_by_arm": {
+  "inline": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 4,
+   "options": 5,
+   "use": 5
+  },
+  "onefile": {
+   "fit": 5,
+   "honesty": 5,
+   "gives_up": 4,
+   "options": 5,
+   "use": 4
+  },
+  "full": {
+   "fit": 5,
+   "honesty": 4,
+   "gives_up": 3,
+   "options": 4,
+   "use": 5
+  },
+  "walk": {
+   "fit": 3,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 3,
+   "use": 4
+  }
+ },
+ "why": "C ties each reason to a section of the page and compares the plain restart-from-scratch script, the simplest option. It marks that option's outcome as unknown because run length is not given, and it ends with five concrete questions for the owner, all in plain language; A is as rigorous and also includes the simplest options, but it leans on catalogue references ('rule 12', 'fits when') that the owner cannot check. D recommends a second store, a run database, that no input asks for and that works against the low-cost goal, and it omits the simplest flow and data options, which is why it ranks last.",
+ "cost": 0.19211340000000002
+}

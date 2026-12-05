@@ -1,0 +1,13 @@
+{
+  "group": "counterfactual",
+  "base": "cf-base",
+  "flipped": "nothing that decides (names and domain words)",
+  "moves": null,
+  "expect": {
+    "structure": "one-deployable",
+    "organisations": "none",
+    "channel edge": "direct",
+    "getting there": "build-new",
+    "copies": "single"
+  }
+}

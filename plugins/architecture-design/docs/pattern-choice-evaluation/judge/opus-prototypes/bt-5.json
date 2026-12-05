@@ -1,0 +1,48 @@
+{
+ "case": "bt-5",
+ "run": 1,
+ "label_to_arm": {
+  "A": "inline",
+  "B": "walk",
+  "C": "onefile",
+  "D": "full"
+ },
+ "ranking_arms": [
+  "onefile",
+  "walk",
+  "full",
+  "inline"
+ ],
+ "scores_by_arm": {
+  "onefile": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "walk": {
+   "fit": 4,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 5,
+   "use": 4
+  },
+  "full": {
+   "fit": 3,
+   "honesty": 4,
+   "gives_up": 4,
+   "options": 5,
+   "use": 4
+  },
+  "inline": {
+   "fit": 3,
+   "honesty": 3,
+   "gives_up": 4,
+   "options": 4,
+   "use": 4
+  }
+ },
+ "why": "C named all three blocking defaults and raised the real ambiguity in goal 1 (a rule for each connection, or running the control part on its own product), and gave runnable checks such as a test that the serving process can't read the signing key; only its several-copies-from-day-one headline goes slightly past the inputs. A, like B to a lesser degree, read the load line as a 'nothing built' contradiction and called the page's stated lines unverified, which weakens the grounding it then reasons from; D stayed accurate but added an environment adapter that no input asks for.",
+ "cost": 0.2042494
+}

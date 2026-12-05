@@ -1,0 +1,39 @@
+{
+ "case": "bt-7",
+ "run": 1,
+ "label_to_arm": {
+  "A": "method",
+  "B": "full",
+  "C": "none"
+ },
+ "ranking_arms": [
+  "full",
+  "method",
+  "none"
+ ],
+ "scores_by_arm": {
+  "full": {
+   "fit": 4,
+   "honesty": 5,
+   "gives_up": 5,
+   "options": 5,
+   "use": 5
+  },
+  "method": {
+   "fit": 5,
+   "honesty": 4,
+   "gives_up": 5,
+   "options": 4,
+   "use": 4
+  },
+  "none": {
+   "fit": 3,
+   "honesty": 3,
+   "gives_up": 2,
+   "options": 4,
+   "use": 3
+  }
+ },
+ "why": "B and A both tie their recommendation to the per-second, multi-step frame volume, name the two blocking defaults and give dated, countable triggers for changing the answer; B edges ahead by explicitly calling the recommendation not firm, comparing down to a single node, and naming a concrete first build. A adds an unexplained aside that it recognises the withheld source. C states the default goal order as fact and adds a detector guard and shared-memory mechanism the page does not ask for, and it never says what the chosen shape loses in terms anyone could check later.",
+ "cost": 0.155256
+}
