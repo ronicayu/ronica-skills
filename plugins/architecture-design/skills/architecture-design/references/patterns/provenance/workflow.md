@@ -36,7 +36,7 @@
 - case | Airbnb (Ricardo Gamba, Andriy Sergiyenko). Skipper, Airbnb's embedded workflow engine, is now open source. 2026. Recovery through checkpoints and replay | https://airbnb.tech/open-source/skipper-airbnbs-embedded-workflow-engine-is-now-open-source/ | "This reduces database writes, but a crash before that batch is persisted can require several previously completed actions to execute again."
 - case | Amazon Web Services (Malcolm Featonby). Making retries safe with idempotent APIs (Amazon Builders' Library). n.d. | https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/ | "it would be undesirable for the EC2 instance launch workflow to retry a failed call to create an EBS volume and end up with two EBS volumes."
 
-## Central coordinator
+## Orchestration
 
 ### Fits when
 - definition | Microsoft. Saga distributed transactions pattern (Azure Architecture Center). 2025. Orchestration | https://learn.microsoft.com/en-us/azure/architecture/patterns/saga | "Better suited for complex workflows or when you add new services."
@@ -46,7 +46,7 @@
 - case | Airbnb (Ricardo Gamba, Andriy Sergiyenko). Skipper, Airbnb's embedded workflow engine, is now open source. 2026. A workflow is a class | https://airbnb.tech/open-source/skipper-airbnbs-embedded-workflow-engine-is-now-open-source/ | "If approval never arrives, the timer allows the workflow to complete and deliver a negative result."
 - case | Netflix. Conductor documentation home page (Netflix/conductor repository, docs/docs/index.md). n.d. Observability | https://raw.githubusercontent.com/Netflix/conductor/main/docs/docs/index.md | "Fine grain operational control over workflows with the ability to pause, resume, restart, retry and terminate"
 
-## Reacting parts
+## Choreography
 
 ### Costs
 - definition | Martin Fowler. What do you mean by "Event-Driven"? 2017. Event Notification | https://martinfowler.com/articles/201701-event-driven.html | "The problem is that it can be hard to see such a flow as it's not explicit in any program text."
@@ -60,7 +60,7 @@
 - definition | Microsoft. Choreography pattern (Azure Architecture Center). 2026. Issues and considerations | https://learn.microsoft.com/en-us/azure/architecture/patterns/choreography | "This pattern presents challenges if the number of services grows rapidly."
 - case | Netflix. Conductor documentation home page (Netflix/conductor repository, docs/docs/index.md). n.d. Why Conductor? Service Choreography | https://raw.githubusercontent.com/Netflix/conductor/main/docs/docs/index.md | "pub/sub models limit observability around process progress and capacity."
 
-## Steps with compensation
+## Saga
 
 ### Fits when
 - definition | Chris Richardson. Pattern: Saga (microservices.io). n.d. Context | https://microservices.io/patterns/data/saga.html | "Since Orders and Customers are in different databases owned by different services the application cannot simply use a local ACID transaction."

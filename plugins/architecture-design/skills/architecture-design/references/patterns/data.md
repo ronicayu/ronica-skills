@@ -2,7 +2,7 @@
 
 Read `../pattern-selection.md` first. The inputs page's data table (one owner per kind of data, who may see it, how long it is kept) decides most of this file.
 
-Contents: one database with owned schemas · shared database between systems · database per service · system of record with versioned copies · separate read model · event log as the source of truth · artefact store with a metadata database · cache or read replica
+Contents: one database with owned schemas · shared database between systems · database per service · system of record with versioned copies · CQRS · event sourcing · artefact store with a metadata database · cache or read replica
 
 ## One database with owned schemas
 
@@ -36,17 +36,17 @@ Contents: one database with owned schemas · shared database between systems · 
 - **Goes wrong when:** a consumer edits its copy, or acts on a copy as if it were current.
 - **Start with:** a version stamp on what the owner hands out, and one check at the point where a person decides on it.
 
-## Separate read model
+## CQRS
 
-- **Shape:** writes go to one model shaped for rules; reads come from another shaped for queries, fed from the first. Also called CQRS.
+- **Shape:** writes go to one model shaped for rules; reads come from another shaped for queries, fed from the first.
 - **Fits when:** reads and writes differ sharply in shape or volume; a read view must combine data from several owners.
 - **Costs:** two models to keep in step; the read side lags; more code for the same data.
 - **Goes wrong when:** it is applied to simple create-and-edit screens, or a decision is made on the lagging read side.
 - **Start with:** one read-only view or mirror built from the owner's data, for the one screen that needs it.
 
-## Event log as the source of truth
+## Event sourcing
 
-- **Shape:** every change is stored as an appended event; current state is computed by replaying them. Also called event sourcing.
+- **Shape:** every change is stored as an appended event; current state is computed by replaying them.
 - **Fits when:** the inputs demand a full history that can be replayed or audited; "what did we know at that time" is a real question; the domain is driven by processes rather than by records.
 - **Costs:** every reader needs a replay or a derived view; changing an event's shape is hard; simple queries get harder.
 - **Goes wrong when:** it is chosen for data that is simply edited in place, with no need for replay or past states. Ordinary logging answers "who changed what, when" without the event interface.

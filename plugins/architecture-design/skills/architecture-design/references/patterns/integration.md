@@ -2,7 +2,7 @@
 
 Read `../pattern-selection.md` first. The inputs that decide here are the entry points, the limits of outside systems, and how fresh each read must be.
 
-Contents: in-process call · request and response · work queue · publish and subscribe · pull by polling · push by callback · events over a connection you open · translating adapter · transactional outbox · replace piece by piece
+Contents: in-process call · request and response · work queue · publish and subscribe · pull by polling · webhook · events over a connection you open · anti-corruption layer · transactional outbox · strangler fig
 
 ## In-process call
 
@@ -41,9 +41,9 @@ Contents: in-process call · request and response · work queue · publish and s
 - **Goes wrong when:** polling is made more frequent, or pollers are added, until the load overwhelms the provider.
 - **Start with:** a list of pending items with stable ids, and an acknowledgement after each one is handled.
 
-## Push by callback
+## Webhook
 
-- **Shape:** the provider calls the consumer when something happens. Also called a webhook.
+- **Shape:** the provider calls the consumer when something happens.
 - **Fits when:** the consumer has a reachable address; the provider retries failed deliveries.
 - **Costs:** the consumer must be up, must verify the caller, and must tolerate duplicates and reordering.
 - **Goes wrong when:** the provider's callback deadline is shorter than the consumer's work. The consumer must acknowledge first and work afterwards.
@@ -57,9 +57,9 @@ Contents: in-process call · request and response · work queue · publish and s
 - **Goes wrong when:** nothing covers the gap after a reconnect, so events sent meanwhile are lost.
 - **Start with:** acknowledge at once, de-duplicate on the event id, and pull what was missed after each reconnect.
 
-## Translating adapter
+## Anti-corruption layer
 
-- **Shape:** a thin part at the boundary that translates an outside system's terms and calls into the system's own, in both directions. Also called an anti-corruption layer.
+- **Shape:** a thin part at the boundary that translates an outside system's terms and calls into the system's own, in both directions.
 - **Fits when:** the outside system's model differs from yours, and your team does not control it.
 - **Start with:** one adapter per outside system, holding only translation and identity.
 
@@ -70,9 +70,9 @@ Contents: in-process call · request and response · work queue · publish and s
 - **Costs:** a table and a sender to run; messages may be sent twice.
 - **Start with:** only where a lost message has a named consequence in the inputs.
 
-## Replace piece by piece
+## Strangler fig
 
-- **Shape:** the new system takes over one flow at a time, in front of or beside the old one, until the old one is empty. Also called a strangler.
+- **Shape:** the new system takes over one flow at a time, in front of or beside the old one, until the old one is empty.
 - **Fits when:** the product is live with users and data that must keep working; a big-bang cutover is too risky.
 - **Costs:** two systems run together for the whole period; routing between them; data kept in step.
 - **Start with:** the one flow that hurts most and has the fewest ties to the rest.

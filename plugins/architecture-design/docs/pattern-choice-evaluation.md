@@ -121,14 +121,32 @@ All four pass 7 of the 8 cases; on cf-team-four-teams only `onefile` passes. No 
 - Agreement rests partly on hand labels.
 - The prototypes have 8 cases and 1 run each. The fix has 3 runs on one case and 1 run on three others. The `method` and `none` arms have 1 run per case.
 
-## Choices left to the owner
+## The owner's rulings (2026-12-05)
 
-Not decided here. Each has a recommendation.
+Four of the five choices are decided. The catalogue scope is still open.
 
-| Choice | Recommendation | Reason |
+| Choice | Ruling | What changed in the skill |
 | --- | --- | --- |
-| Catalogue scope | Restore Service-based once the book text is supplied. Restore Plug-in core on the same condition, at lower priority. Add no serverless or security patterns now. | The runs reinvent Service-based in 7 of 69. No case needed the others. |
-| Plain names or common names | The common name where one exists, with the shape in plain words on the first line. | Reviewers and sources use the common name. Not measured. |
-| One recommendation, or always two or three | One, with the runner-up named under "what would change the answer". | 34 of 69 runs already say the answer is not firm and name the input it depends on. |
-| The rule "when close, choose the simpler" | Keep. | The three reversed back-test cases ended at the simpler shape, and with clear inputs the rule does not block services (3 of 3). |
-| Acceptable cost of a choice | Accept the present cost: about 92,600 tokens, 110 seconds, $0.46. | A choice is made once per design. The method alone costs $0.34 and loses the candidates. |
+| Plain names or common names | The common name where one exists, with the shape in plain words on the first line. | Eight headings renamed, listed below. |
+| One recommendation, or always two or three | One recommendation. The answer also lists every candidate that was considered and why each was rejected. | `pattern-selection.md` step 6 has a "Considered and rejected" line. Step 7 records each rejected candidate with its reason. |
+| The rule "when close, choose the simpler" | Keep. | Nothing. |
+| Acceptable cost of a choice | Accept the present cost: about 92,600 tokens, 110 seconds, $0.46. | Nothing. |
+
+The eight renamed patterns: Central coordinator is now Orchestration, Reacting parts is Choreography, Steps with compensation is Saga, Separate read model is CQRS, Event log as the source of truth is Event sourcing, Push by callback is Webhook, Translating adapter is Anti-corruption layer, and Replace piece by piece is Strangler fig. No structure pattern was renamed.
+
+Both changes were made after the runs. The runs used the old names and the old step 6, and nothing was run again, so the tables above describe the skill before these two changes. The evidence folder keeps the old names.
+
+### Still open: catalogue scope
+
+The owner asked why serverless and security patterns are not added now. What the runs show:
+
+| Question | Count |
+| --- | --- |
+| Runs without the catalogue (`none`) that list serverless as a candidate | 15 of 23; rejected in all 15 |
+| Runs with the method or the catalogue (`method`, `full`) that mention serverless | 0 of 92 |
+| `full` runs that compare access-control shapes as candidates | 0 of 69 |
+| Cases where serverless or an access-control shape is the right answer | 0 of 23 |
+
+- **Serverless.** No case needed it, but the second row is a cost of leaving it out: with the catalogue, the option is never weighed, so it cannot appear under "Considered and rejected". Recommendation: add one deployment pattern for it, in a later change, with sources and one case where it is the right answer.
+- **Security.** The five catalogue files answer five structural questions. Access control is a sixth question: who may call what, and where that is checked. Adding it adds a file, cases and a coverage rule, which the brief for this work ruled out. One real use outside the cases needed it: a design where the owner required that an API cannot be called without a key, and the three candidates had to be written by hand. Recommendation: add it as its own piece of work, built the same way.
+- **Service-based and Plug-in core.** Restore Service-based once the book text is supplied: the runs reinvent it in 7 of 69. Restore Plug-in core on the same condition, at lower priority.

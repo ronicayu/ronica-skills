@@ -22,7 +22,7 @@
 - definition | AWS. Prescriptive Guidance: Shared-database-per-service pattern. n.d. | https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/shared-database.html | "make sure that you avoid hot tables (single tables that multiple microservices write to). All your database changes must also be backward-compatible"
 - case | Datadog. Breaking up a monolith: How we’re unwinding a shared database at scale. 2025 | https://www.datadoghq.com/blog/engineering/unwinding-shared-database/ | "Teams trying to evolve their data models may discover that their database schema is their API—and they have no way of knowing who else depends on it."
 
-## 5. Event log as the source of truth (event sourcing): queries need a separate read model (CQRS) built from the events.
+## 5. Event sourcing: queries need a read model (CQRS) built from the events.
 
 - definition | Richardson. Pattern: Event sourcing. n.d. "Resulting context" | https://microservices.io/patterns/data/event-sourcing.html | "As a result, the application must use Command Query Responsibility Segregation (CQRS) to implement queries."
 
@@ -32,7 +32,7 @@
 - definition | Richardson. Pattern: Transactional outbox. n.d. "Related patterns" | https://microservices.io/patterns/data/transactional-outbox.html | "The Event sourcing is an alternative solution"
 - case | SeatGeek. The Transactional Outbox Pattern: Transforming Real-Time Data Distribution at SeatGeek. 2025 | https://chairnerd.seatgeek.com/transactional-outbox-pattern/ | "we settled on the transactional outbox pattern for its simplicity and effectiveness in addressing the dual-write problem while ensuring data integrity."
 
-## 7. Push by callback: the consumer needs an address the provider can reach. Where nothing may be exposed, the consumer polls a status endpoint or holds a connection it opened (long polling, WebSockets).
+## 7. Webhook: the consumer needs an address the provider can reach. Where nothing may be exposed, the consumer polls a status endpoint or holds a connection it opened (long polling, WebSockets).
 
 - definition | Microsoft. Asynchronous Request-Reply pattern (Azure Architecture Center). 2026. "When to use this pattern" | https://learn.microsoft.com/en-us/azure/architecture/patterns/asynchronous-request-reply | "You call a service that uses only the HTTP protocol and the return service can't send callbacks because of firewall restrictions on the client side."
 - definition | Microsoft. Asynchronous Request-Reply pattern. 2026. "Solution" | https://learn.microsoft.com/en-us/azure/architecture/patterns/asynchronous-request-reply | "Polling works well for client-side code when callback endpoints are unavailable or when long-running connections add too much complexity."
@@ -58,19 +58,19 @@
 - definition | AWS. Well-Architected SaaS Lens, SEC 2. n.d. | https://wa.aws.amazon.com/saas.question.SEC_2.en.html | "Each request is accompanied by tenant context that is used to acquire tenant-scoped credentials that are used to access resources associated with that tenant."
 - definition | Microsoft. Architectural approaches for storage and data in multitenant solutions. 2026 | https://learn.microsoft.com/en-us/azure/architecture/guide/multitenant/approaches/storage-data | "Instead, consider using a single set of multitenant tables with a tenant identifier column."
 
-## 12. Reacting parts (choreography) suit simple flows with few participants. Once a flow is complex, must have its state tracked in one place, or needs compensation, it needs a coordinator (orchestrator).
+## 12. Choreography suits simple flows with few participants. Once a flow is complex, must have its state tracked in one place, or needs compensation, it needs orchestration.
 
 - definition | Microsoft. Saga Design Pattern (Azure Architecture Center). 2025. "Choreography" / "Orchestration" | https://learn.microsoft.com/en-us/azure/architecture/patterns/saga | "The orchestrator performs saga requests, stores and interprets the states of each task, and handles failure recovery by using compensating transactions."
 - definition | Microsoft. Saga Design Pattern. 2025. "Choreography" | https://learn.microsoft.com/en-us/azure/architecture/patterns/saga | "Good for simple workflows that have few services and don't need a coordination logic."
 - definition | Fowler. What do you mean by "Event-Driven"? 2017. "Event Notification" | https://martinfowler.com/articles/201701-event-driven.html | "The danger is that it's very easy to make nicely decoupled systems with event notification, without realizing that you're losing sight of that larger-scale flow"
 - case | Netflix. Conductor documentation, "Why not peer to peer choreography?" n.d. | https://raw.githubusercontent.com/Netflix/conductor/main/docs/docs/gettingstarted/intro.md | "With peer to peer task choreography, we found it was harder to scale with growing business needs and complexities."
 
-## 13. Separate read model: readers may see stale data, and a decision taken on read-model data must detect and handle that staleness.
+## 13. CQRS: readers may see stale data, and a decision taken on read-model data must detect and handle that staleness.
 
 - definition | Microsoft. CQRS pattern (Azure Architecture Center). 2025. "Problems and considerations" | https://learn.microsoft.com/en-us/azure/architecture/patterns/cqrs | "This delay results in stale data. Ensuring that the read model store stays up-to-date with changes in the write model store can be challenging."
 - definition | Microsoft. CQRS pattern. 2025. "Problems and considerations" | https://learn.microsoft.com/en-us/azure/architecture/patterns/cqrs | "Also, detecting and handling scenarios where a user acts on stale data requires careful consideration."
 
-## 14. Replace piece by piece (strangler fig): needs one place in front, a proxy or an interface all callers use, that routes each request or call to the old or the new system.
+## 14. Strangler fig: needs one place in front, a proxy or an interface all callers use, that routes each request or call to the old or the new system.
 
 - definition | Microsoft. Strangler Fig pattern (Azure Architecture Center). 2026. "Solution" | https://learn.microsoft.com/en-us/azure/architecture/patterns/strangler-fig | "A façade (proxy) intercepts requests that go to the back-end legacy system. The façade routes these requests either to the legacy application or to the new services."
 - case | Shopify. Refactoring Legacy Code with the Strangler Fig Pattern. 2020 | https://shopify.engineering/refactoring-legacy-code-strangler-fig-pattern | "Any objects sending messages to Shop to ask about locked settings will now direct their messages to the methods we’ve defined in Capital::SettingsToLock."

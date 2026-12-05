@@ -1,6 +1,6 @@
 # Choosing an architecture pattern
 
-How to go from the design's inputs to a recommended pattern. A pattern is a shape, not a product: "one deployable with module boundaries", not a framework. The catalogue in `patterns/` gives each shape's fit, cost and usual failure, so that the comparison rests on more than what the author happens to know.
+How to go from the design's inputs to a recommended pattern. A pattern is a shape, not a product: "one deployable with module boundaries", not a framework. The catalogue in `patterns/` gives each shape's fit, cost and usual failure, so that the comparison rests on more than what the author happens to know. It heads each shape with the common name where one exists and gives the shape in plain words on the first line. Use the same name in the comparison, and say the shape in plain words the first time.
 
 ## Before you start
 
@@ -81,12 +81,13 @@ Patterns compose, one per question, but not every set fits together. Before you 
 
 ## Step 6: Recommend
 
-Recommend, for each question, the candidate that serves the highest-ranked goal without failing a lower one outright. When two are close, or the inputs fall between two shapes' "Fits when" lines, choose the simpler: fewer deployables, fewer stores, fewer moving parts to run. Name the measure that would move the choice to the heavier one.
+Recommend one candidate for each question: the one that serves the highest-ranked goal without failing a lower one outright. When two are close, or the inputs fall between two shapes' "Fits when" lines, choose the simpler: fewer deployables, fewer stores, fewer moving parts to run. Name the measure that would move the choice to the heavier one.
 
 State with the recommendation:
 
 - **Why it wins**, in one sentence that names the goal and the input.
 - **What it loses**: the lower goal or the change it makes harder.
+- **Considered and rejected**: every other candidate on the shortlist, the knocked-out ones included, closest first. Give each one line: the scenario or the constraint it lost on, and the input behind it. "Rejected: microservices, because one team of three cannot run five deployables (inputs, team)." The reader must be able to see what was weighed without reading the table.
 - **Sensitivity points**: the one or two properties of the recommended shape that a scenario's result depends on, for example "the version check and the approval share one transaction". If the design later changes such a property, walk that scenario again.
 - **Trade-off points**: a property that helps one scenario and hurts another. Name both scenarios and say which the ranking lets win.
 - **What would change the answer**: the input that, if it moved, would make another candidate win. Write it as a fitness function, a check that can run and fail: what is measured, the threshold, and where it runs (a build rule, a test, a monitor, a count taken each quarter). "When the team grows" is not a check. "Releases blocked by another team's change, counted each month: more than zero for two months" is. This becomes the decision's "Revisit when".
@@ -94,7 +95,7 @@ State with the recommendation:
 
 ## Step 7: Hand the choice to the user
 
-Show the scenarios, the candidates, the tables and the recommendation, and stop. The user chooses. In draft mode this is the stop after Fundamental options: write nothing that depends on the choice until they agree. Record the choice as a key decision, with the rejected candidates as its alternatives.
+Show the scenarios, the candidates, the tables and the recommendation, and stop. The user chooses. In draft mode this is the stop after Fundamental options: write nothing that depends on the choice until they agree. Record the choice as a key decision. Its alternatives are the rejected candidates, each with the reason it was rejected.
 
 ## Rules
 

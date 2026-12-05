@@ -2,7 +2,7 @@
 
 Read `../pattern-selection.md` first. The inputs that decide here are the key flows with their unhappy paths, who approves what, and how long a step may take.
 
-Contents: do the work in the request · job with a status · central coordinator · reacting parts · steps with compensation · approval on a version · model proposes, code checks, person confirms
+Contents: do the work in the request · job with a status · orchestration · choreography · saga · approval on a version · model proposes, code checks, person confirms
 
 ## Do the work in the request
 
@@ -19,22 +19,22 @@ Contents: do the work in the request · job with a status · central coordinator
 - **Goes wrong when:** a job is not safe to run again. Queues deliver more than once and restarts replay finished work, so side effects repeat; jobs that touch the same data at once can corrupt it.
 - **Start with:** one worker, a job table with states (queued, running, done, failed), and outputs written once under the job's id.
 
-## Central coordinator
+## Orchestration
 
-- **Shape:** one part holds the flow: it tells each step what to run, stores and reads the state of each step, decides what comes next, and handles recovery when a step fails. Also called orchestration.
+- **Shape:** one part holds the flow: it tells each step what to run, stores and reads the state of each step, decides what comes next, and handles recovery when a step fails.
 - **Fits when:** the flow is complex: several steps, waits for people or timers, and unhappy paths such as an answer that never arrives; someone must be able to see the state of each run and pause, resume or retry it.
 - **Start with:** a table of states and allowed moves, and one function that applies a move. Add a workflow engine only when the table stops being enough.
 
-## Reacting parts
+## Choreography
 
-- **Shape:** no part holds the flow. Each reacts to the previous part's event and emits its own. Also called choreography.
+- **Shape:** no part holds the flow. Each reacts to the previous part's event and emits its own.
 - **Costs:** the flow is written down in no single place; often the only way to see it is to watch the running system, which makes it hard to debug and to change.
 - **Goes wrong when:** the flow gains steps and parts: it becomes hard to track which part reacts to what, and the progress of a run is hard to see.
-- **Start with:** two parts and one event. Past three steps, reconsider a coordinator.
+- **Start with:** two parts and one event. Past three steps, reconsider orchestration.
 
-## Steps with compensation
+## Saga
 
-- **Shape:** a flow across several owners runs as a series of local steps. When a later step fails, earlier ones are undone by explicit compensating steps. Also called a saga.
+- **Shape:** a flow across several owners runs as a series of local steps. When a later step fails, earlier ones are undone by explicit compensating steps.
 - **Fits when:** one business action changes data in several stores that cannot share a transaction.
 - **Start with:** avoid it by keeping the data in one store. Use it only where the split of stores is already decided.
 

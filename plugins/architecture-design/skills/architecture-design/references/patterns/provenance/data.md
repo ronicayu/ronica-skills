@@ -78,7 +78,7 @@
 - case | Laigner, Zhou, Salles, Liu, Kalinowski (survey of practitioners and open-source systems, PVLDB). Data Management in Microservices: State of the Practice, Challenges, and Research Directions. 2021 | https://arxiv.org/pdf/2103.00170 | "The data items arriving from different microservices are often aggregated in queries without any consistency guarantee"
 - case | Laigner, Zhou, Salles, Liu, Kalinowski (survey of practitioners and open-source systems, PVLDB). Data Management in Microservices: State of the Practice, Challenges, and Research Directions. 2021 | https://arxiv.org/pdf/2103.00170 | "The lack of comprehensive support for data replication across microservices lead developers to rely on ad-hoc application-level replication mechanisms, a choice that often leads to inconsistency among microservice states."
 
-## Separate read model
+## CQRS
 
 ### Fits when
 - definition | Martin Fowler. CQRS (bliki). 2011. When to use it | https://martinfowler.com/bliki/CQRS.html | "If your application sees a big disparity between reads and writes this is very handy."
@@ -99,7 +99,7 @@
 - case | Microsoft patterns & practices. CQRS Journey, Journey 8: Epilogue: Lessons Learned. 2012 | https://learn.microsoft.com/en-us/previous-versions/msp-n-p/jj591568(v=pandp.10) | "Our experiences during the journey have clearly confirmed to us why the CQRS pattern is not a top-level architecture."
 - case | eMoney Advisor, in Microsoft patterns & practices CQRS Journey. Tales from the Trenches: eMoney Nexus. 2012 | https://learn.microsoft.com/en-us/previous-versions/msp-n-p/jj591627(v=pandp.10) | "An activity is considered completed when the update has completed AND the data has been published to the read replica."
 
-## Event log as the source of truth
+## Event sourcing
 
 ### Fits when
 - definition | Martin Fowler. Event Sourcing. 2005. How it Works | https://martinfowler.com/eaaDev/EventSourcing.html | "Temporal Query: We can determine the application state at any point in time."

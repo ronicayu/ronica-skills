@@ -66,7 +66,7 @@
 - definition | Microsoft. Asynchronous Request-Reply pattern. Azure Architecture Center. Section "Issues and considerations" | https://learn.microsoft.com/en-us/azure/architecture/patterns/async-request-reply | "This header helps polling clients avoid sending too many requests to the back end."
 - case | Slack. Scaling Slack's Job Queue. 2020 | https://slack.engineering/scaling-slacks-job-queue/ | "This property caused a complex feedback situation where attempting to increase our execution capacity could overwhelm an already overloaded Redis instance, slowing or halting progress."
 
-## Push by callback
+## Webhook
 
 ### Fits when
 - definition | Microsoft. Asynchronous Request-Reply pattern. Azure Architecture Center. Section "When to use this pattern" | https://learn.microsoft.com/en-us/azure/architecture/patterns/async-request-reply | "The network design supports open ports to receive asynchronous callbacks or webhooks."
@@ -99,7 +99,7 @@
 - definition | Discord. Gateway. Discord Developer Docs. Section "Resuming" | https://discord.com/developers/docs/events/gateway | "After Resuming, your app will receive the missed events in the same way it would have had the connection had stayed active."
 - case | Figma. How Figma's multiplayer technology works. 2019 | https://www.figma.com/blog/how-figmas-multiplayer-technology-works/ | "When you come back online, the client downloads a fresh copy of the document"
 
-## Translating adapter
+## Anti-corruption layer
 
 ### Fits when
 - definition | Microsoft. Anti-corruption Layer pattern. Azure Architecture Center. Section "When to use this pattern" | https://learn.microsoft.com/en-us/azure/architecture/patterns/anti-corruption-layer | "Two or more subsystems have different semantics, but they need to communicate."
@@ -117,7 +117,7 @@
 - definition | Chris Richardson. Pattern: Transactional outbox. microservices.io. Section "Resulting context" | https://microservices.io/patterns/data/transactional-outbox.html | "The Message relay might publish a message more than once."
 - case | SeatGeek. The Transactional Outbox Pattern: Transforming Real-Time Data Distribution at SeatGeek. 2025 | https://chairnerd.seatgeek.com/transactional-outbox-pattern/ | "Conservative cleanup could lead to an ever-growing outbox table, which increases the likelihood of performance degradation."
 
-## Replace piece by piece
+## Strangler fig
 
 ### Fits when
 - definition | Martin Fowler. Strangler Fig Application. 2004, revised 2024 | https://martinfowler.com/bliki/StranglerFigApplication.html | "The alternative that my colleagues and I prefer, is to do a gradual process of modernization."
