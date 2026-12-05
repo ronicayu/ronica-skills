@@ -25,7 +25,8 @@
 - definition | AWS Prescriptive Guidance. Enabling data persistence in microservices: Shared-database-per-service pattern | https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/shared-database.html | "Implementing the database-per-service pattern is difficult because of interdependencies among your existing microservices."
 - definition | AWS Prescriptive Guidance. Enabling data persistence in microservices: Shared-database-per-service pattern | https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/shared-database.html | "You want to maintain and operate only one database."
 - definition | Chris Richardson. Pattern: Shared database (microservices.io), Resulting context | https://microservices.io/patterns/data/shared-database.html | "A developer uses familiar and straightforward ACID transactions to enforce data consistency"
-- case | Taibi, Lenarduzzi, Pahl (interviews with practitioners). Microservices Anti-Patterns: A Taxonomy. 2019 | https://arxiv.org/pdf/1908.04101 | "Wrong Cuts, Cyclic Dependencies, Hardcoded Endpoints, and Shared Persistency are still considered the most harmful issues."
+- case | Datadog. Breaking up a monolith: How we’re unwinding a shared database at scale. 2025 | https://www.datadoghq.com/blog/engineering/unwinding-shared-database/ | "Given all that, of course the shared database limps along for as long as it possibly can—and then some."
+- case | Datadog. Breaking up a monolith: How we’re unwinding a shared database at scale. 2025 | https://www.datadoghq.com/blog/engineering/unwinding-shared-database/ | "The cost of breaking up the shared database is also quite high."
 
 ### Costs
 - definition | Martin Fowler. IntegrationDatabase (bliki). 2004 | https://martinfowler.com/bliki/IntegrationDatabase.html | "the database becomes a point of coupling between the applications that access it"
@@ -33,11 +34,12 @@
 - definition | AWS Prescriptive Guidance. Enabling data persistence in microservices: Shared-database-per-service pattern | https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/shared-database.html | "make sure that you avoid hot tables (single tables that multiple microservices write to)"
 - definition | Chris Richardson. Pattern: Shared database (microservices.io), Resulting context | https://microservices.io/patterns/data/shared-database.html | "a developer working on, for example, the OrderService will need to coordinate schema changes with the developers of other services that access the same tables."
 - case | Taibi, Lenarduzzi, Pahl (interviews with practitioners). Microservices Anti-Patterns: A Taxonomy. 2019 | https://arxiv.org/pdf/1908.04101 | "Wrong Cuts, Cyclic Dependencies, Hardcoded Endpoints, and Shared Persistency are still considered the most harmful issues."
+- case | Datadog. Breaking up a monolith: How we’re unwinding a shared database at scale. 2025 | https://www.datadoghq.com/blog/engineering/unwinding-shared-database/ | "Teams trying to evolve their data models may discover that their database schema is their API—and they have no way of knowing who else depends on it."
 
 ### Goes wrong when
 - definition | AWS Prescriptive Guidance. Enabling data persistence in microservices: Shared-database-per-service pattern | https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/shared-database.html | "This pattern does not reduce dependencies between development teams, and introduces runtime coupling because all microservices share the same database."
 - definition | Martin Fowler. IntegrationDatabase (bliki). 2004 | https://martinfowler.com/bliki/IntegrationDatabase.html | "database changes are more complex because they have to be negotiated between the database group and the various applications"
-- case | Taibi, Lenarduzzi, Pahl (interviews with practitioners). Microservices Anti-Patterns: A Taxonomy. 2019 | https://arxiv.org/pdf/1908.04101 | "Wrong Cuts, Cyclic Dependencies, Hardcoded Endpoints, and Shared Persistency are still considered the most harmful issues."
+- case | Datadog. Breaking up a monolith: How we’re unwinding a shared database at scale. 2025 | https://www.datadoghq.com/blog/engineering/unwinding-shared-database/ | "A simple database upgrade requires coordinating with stakeholders across the entire company."
 
 ## Database per service
 

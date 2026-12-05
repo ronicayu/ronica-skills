@@ -146,10 +146,12 @@
     "data": "other"
   },
   "bt-7/full/run-2": {
+    "channel edge": "adapter",
     "copies": "redundant",
     "data": "other"
   },
   "bt-7/full/run-3": {
+    "channel edge": "adapter",
     "copies": "redundant",
     "data": "other"
   },
@@ -165,10 +167,12 @@
     "data": "other"
   },
   "bt-7/onefile/run-1": {
+    "channel edge": "adapter",
     "copies": "redundant",
     "data": "other"
   },
   "bt-7/walk/run-1": {
+    "channel edge": "adapter",
     "data": "other"
   },
   "bt-8/full/run-1": {
@@ -315,6 +319,7 @@
     "flows": "coordinator"
   },
   "cov-pipeline/method/run-1": {
+    "channel edge": "direct",
     "data": "other"
   },
   "cov-pipeline/none/run-1": {
@@ -351,12 +356,15 @@
   },
   "bt-2/shipped/run-1": {
     "data": "one-database",
-    "organisations": "other"
+    "organisations": "none"
   },
   "bt-3/shipped/run-1": {
     "data": "other",
     "organisations": "tenant-model",
     "structure": "one-deployable"
+  },
+  "bt-4/shipped/run-1": {
+    "flows": "in-request"
   },
   "bt-5/shipped/run-1": {
     "channel edge": "direct",
@@ -364,21 +372,30 @@
     "data": "other"
   },
   "bt-6/shipped/run-1": {
+    "channel edge": "other",
     "copies": "other",
     "data": "one-database",
+    "flows": "in-request",
     "organisations": "other"
   },
   "bt-7/shipped/run-1": {
+    "channel edge": "adapter",
+    "data": "other"
+  },
+  "bt-7/shipped/run-2": {
+    "channel edge": "adapter",
     "data": "other"
   },
   "bt-7/shipped/run-3": {
-    "channel edge": "direct"
+    "channel edge": "adapter",
+    "data": "other"
   },
   "bt-8/shipped/run-1": {
     "channel edge": "adapter"
   },
   "cov-modular/shipped/run-1": {
-    "data": "one-database"
+    "data": "one-database",
+    "flows": "in-request"
   },
   "cov-pipeline/shipped/run-1": {
     "channel edge": "direct",

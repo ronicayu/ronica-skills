@@ -31,8 +31,8 @@ Contents: single node · standby copy · several stateless copies · serverless 
 
 - **Shape:** no copy runs while there is no work. The provider starts a copy of the code for each request or event, adds copies as the load rises, removes them afterwards, and charges for the time the code runs.
 - **Fits when:** demand is infrequent, or arrives in bursts that cannot be predicted; the work divides into short, independent, stateless pieces; a slower first response after an idle period is acceptable.
-- **Costs:** nothing in memory survives a call, so caches, batches and sessions need a store outside; each call has a limit on time and memory; the provider's limits and interfaces shape the code and tie it to that provider.
-- **Goes wrong when:** load is steady and high, so paying for each call costs more than machines that are kept busy; every response must be fast, and a call that starts a new copy is not; steps hand each other large data or change shared state many times a second, so the charge and the limit on each hand-over cap the system.
+- **Costs:** nothing in memory is guaranteed to survive a call, so caches and batches need a store outside; each call has a time limit; the provider's limits and interfaces shape the code and tie it to that provider.
+- **Goes wrong when:** load is steady and high, so paying for each call costs more than machines that are kept busy; every response must be fast, and a call that starts a new copy is not; steps hand each other large data, or a flow passes through many steps a second, so the charge and the limit on each hand-over cap the system.
 - **Start with:** one flow whose load is uneven and whose steps keep no state. Keep the logic apart from the provider's interface, so that it can move to a long-running copy if the load evens out.
 
 ## Several regions

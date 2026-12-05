@@ -1,6 +1,6 @@
 # Patterns: which choices combine
 
-Read `../pattern-selection.md` first. Patterns compose, one per structural question. These rules say which choices force or exclude another. Check the set you are about to recommend against them (step 5). The source of each rule is in `provenance/combinations.md`.
+Read `../pattern-selection.md` first. Patterns compose, one per structural question. These rules say which choices force or exclude another; a rule may require a second pattern from the same catalogue file. Check the set you are about to recommend against them (step 5). The source of each rule is in `provenance/combinations.md`.
 
 | # | If you choose | Then |
 | --- | --- | --- |

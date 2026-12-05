@@ -18,6 +18,7 @@
 
 ### Fits when
 - definition | Chris Richardson. Pattern: Remote Procedure Invocation (RPI). microservices.io | https://microservices.io/patterns/communication-style/rpi.html | "The client uses a request/reply-based protocol to make requests to a service."
+- definition | Chris Richardson. Pattern: Remote Procedure Invocation (RPI). microservices.io. Section "Forces" | https://microservices.io/patterns/communication-style/rpi.html | "both the client and service must be available for the duration of the request"
 - definition | Microsoft. Asynchronous Request-Reply pattern. Azure Architecture Center. Section "Context and problem" | https://learn.microsoft.com/en-us/azure/architecture/patterns/async-request-reply | "Most APIs respond quickly enough for the response to return over the same connection."
 - case | Amazon. Timeouts, retries, and backoff with jitter. Amazon Builders' Library. 2019 | https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/ | "So at Amazon, when we make one service call another service, we choose an acceptable rate of false timeouts (such as 0.1%)."
 
@@ -97,6 +98,7 @@
 
 ### Goes wrong when
 - definition | Discord. Gateway. Discord Developer Docs. Section "Resuming" | https://discord.com/developers/docs/events/gateway | "After Resuming, your app will receive the missed events in the same way it would have had the connection had stayed active."
+- definition | Discord. Gateway. Discord Developer Docs. Section "Connection lifecycle" | https://discord.com/developers/docs/events/gateway | "whether you can reconnect and Resume the session, or whether you have to start over and re-Identify"
 - case | Figma. How Figma's multiplayer technology works. 2019 | https://www.figma.com/blog/how-figmas-multiplayer-technology-works/ | "When you come back online, the client downloads a fresh copy of the document"
 
 ## Anti-corruption layer

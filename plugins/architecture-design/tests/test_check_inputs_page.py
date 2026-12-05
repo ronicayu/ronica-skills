@@ -147,6 +147,27 @@ class Labels(unittest.TestCase):
     def test_decision_without_place(self):
         self.assertIn("L3", codes(READY.replace("| docs/api-design.md | fixed |", "| | fixed |")))
 
+    def test_label_word_inside_a_path_is_not_a_label(self):
+        page = READY.replace("| Staff | 14 | no | the team chat | [said 2026-02-10] |", "| Staff | 14 | no | the team chat | docs/founders.md |")
+        self.assertIn("L2", codes(page))
+
+    def test_label_word_inside_a_sentence_is_not_a_label(self):
+        page = READY.replace("| Staff | 14 | no | the team chat | [said 2026-02-10] |", "| Staff | 14 | no | the team chat | the owner said so |")
+        self.assertIn("L2", codes(page))
+
+    def test_bare_label_at_the_start_of_the_cell_counts(self):
+        page = READY.replace("| Staff | 14 | no | the team chat | [said 2026-02-10] |", "| Staff | 14 | no | the team chat | said 2026-02-10 |")
+        self.assertEqual(codes(page), [])
+
+    def test_separator_row_with_colons_is_not_a_data_row(self):
+        for sep in ("| :-- | :-: | --: | - |", "|:---|:---:|---:|---|", "| :--- | :--- | :--- | :--- |"):
+            page = READY.replace(
+                "| Direction | Likely, possible or unlikely | Horizon | Source |\n| --- | --- | --- | --- |",
+                "| Direction | Likely, possible or unlikely | Horizon | Source |\n" + sep,
+            )
+            self.assertNotEqual(page, READY)
+            self.assertEqual(codes(page), [], sep)
+
 
 class Gate(unittest.TestCase):
     def test_ready_with_default_adversary(self):
@@ -178,6 +199,40 @@ class Gate(unittest.TestCase):
 
     def test_ready_with_decision_not_asked(self):
         self.assertIn("G3", codes(READY.replace("| docs/api-design.md | fixed |", "| docs/api-design.md | not asked |")))
+
+    def test_ready_with_decision_not_asked_in_other_words(self):
+        for cell in ("Not asked yet", "not asked (2026-02-11)", ""):
+            page = READY.replace("| docs/api-design.md | fixed |", f"| docs/api-design.md | {cell} |")
+            self.assertIn("G3", codes(page), cell)
+
+    def test_ready_with_decision_open_or_not_applicable(self):
+        for cell in ("open", "-", "—"):
+            page = READY.replace("| docs/api-design.md | fixed |", f"| docs/api-design.md | {cell} |")
+            self.assertEqual(codes(page), [], cell)
+
+    def test_ready_with_proposed_stage(self):
+        page = READY.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [found, proposed docs/design.md 2026-01-05]")
+        self.assertIn("G2", codes(page))
+
+    def test_ready_with_proposed_goal(self):
+        page = READY.replace("2. **No change is lost** [said 2026-02-10]", "2. **No change is lost** [found,proposed docs/design.md]")
+        self.assertIn("G2", codes(page))
+
+    def test_ready_with_proposed_change(self):
+        page = READY.replace("| Other companies use it | unlikely | none | [said 2026-02-10] |", "| Other companies use it | unlikely | none | [found, proposed docs/design.md] |")
+        self.assertIn("G2", codes(page))
+
+    def test_ready_with_found_stage(self):
+        page = READY.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [found docs/owner-notes.md 2026-02-01]")
+        self.assertEqual(codes(page), [])
+
+    def test_proposed_beside_the_owners_word_is_confirmed(self):
+        page = READY.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [found, proposed docs/design.md] [said 2026-02-10]")
+        self.assertEqual(codes(page), [])
+
+    def test_proposed_is_still_a_source_label(self):
+        page = DRAFT.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [found, proposed docs/design.md]")
+        self.assertEqual(codes(page), [])
 
     def test_ready_with_blocking_question(self):
         text = READY.replace("## 1 Goal and outcomes", "## Blocking questions\n\n1. Who?\n\n## 1 Goal and outcomes")

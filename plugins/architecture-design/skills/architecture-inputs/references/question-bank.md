@@ -31,9 +31,9 @@ Contents: 1 Goal and outcomes · 2 Users and key flows · 3 Scope and design fre
 ## 4 Data and terms
 
 - **Look for:** schemas, storage code, data inventories; "system of record" or "owner" statements; places where the same data is stored twice; glossaries; the same word used differently in two documents.
-- **Ask:** "For each kind of data, which one place may change it?" · "About how much of it, and how long must it be kept?" · "Who may see it, and who must not?" · "When you say <term>, do you mean A or B?"
+- **Ask:** "For each kind of data, which one place may change it?" · "About how much of it, and how long must it be kept?" · "Does it arrive evenly, or in bursts with idle time between? How large is a burst?" · "Who may see it, and who must not?" · "When you say <term>, do you mean A or B?"
 - **Silent default:** every component keeps its own copy and syncs. Cost: reconciliation, version checks and conflict handling between copies.
-- **What to record, and no more:** one row per kind of data (owner, size, kept for, visible to). Note which areas are the product's core, which support it, and which are generic (identity, messaging, file storage); effort belongs in the core.
+- **What to record, and no more:** one row per kind of data (owner, size, kept for, visible to). When the load is uneven, say so in the size: the burst, how often it comes, and the idle time between. Note which areas are the product's core, which support it, and which are generic (identity, messaging, file storage); effort belongs in the core.
 - **Terms go in the glossary appendix,** which does not count towards the page. In the section itself, name only the terms that have several meanings: each one marks a place where two models meet.
 - Record the groupings you observe today. Do not design new ones here.
 

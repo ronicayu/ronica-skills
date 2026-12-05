@@ -28,7 +28,7 @@ A system design answers several structural questions. Not all are open in every 
 | How do long tasks, approvals and multi-step flows run? | `patterns/workflow.md` |
 | How many copies run, for whom, and how are organisations kept apart? | `patterns/deployment.md` |
 
-Patterns compose: one per question. Decide the structure first, because it limits the others.
+Patterns compose: one per question. `patterns/deployment.md` answers two questions, how many copies run and how organisations are kept apart, so it gives one pattern for each. A combination rule may also require a second pattern from the same file, as event sourcing requires CQRS. Decide the structure first, because it limits the others.
 
 ## Step 2: Shortlist
 

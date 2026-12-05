@@ -7,7 +7,7 @@ Contents: layered single deployable · modular monolith · ports and adapters ·
 ## Layered single deployable
 
 - **Shape:** one deployable, split by technical layer: presentation, business logic, data access.
-- **Fits when:** the system is small; the product is young and its requirements are still evolving.
+- **Fits when:** the system is small; the product is young and its architectural requirements are still evolving.
 - **Costs:** a change often spans several layers; the layers set no boundary between business areas, so little stops one area from calling into another.
 - **Goes wrong when:** the product grows several business areas. A change in one breaks another, and no boundary says where to cut.
 - **Start with:** three layers and a rule that calls go downwards only.

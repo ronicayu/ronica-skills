@@ -48,6 +48,6 @@ Contents: do the work in the request · job with a status · orchestration · ch
 
 - **Shape:** a language model drafts or judges. Deterministic code validates the result against rules and data. A person confirms what matters. The confirmed result, not the model's raw output, is what later steps use.
 - **Fits when:** part of the work is judgement; the result can be checked by code, such as tests; a person must still review what the checks cannot settle.
-- **Costs:** every model output needs a check; evaluation sets to maintain, sensitive enough to catch a drop in quality.
+- **Costs:** checks in code on what the model returns; evaluation sets to maintain, sensitive enough to catch a drop in quality.
 - **Goes wrong when:** a re-run calls the model afresh: the same input can give a different result.
 - **Start with:** store each judgement with its inputs, make later steps read the stored judgement, and test that a re-run with unchanged inputs changes nothing.

@@ -30,6 +30,11 @@ def _any(t: str, words: tuple[str, ...]) -> bool:
     return any(w in t for w in words)
 
 
+def _word(t: str, pattern: str) -> bool:
+    """A whole word, for the keywords that are also the inside of another word ("port" in "report")."""
+    return re.search(r"\b(?:" + pattern + r")\b", t) is not None
+
+
 def classify(line: str, raw: str) -> str:
     t = raw.lower()
     pos = NEG.sub(" ", t)
@@ -67,7 +72,7 @@ def classify(line: str, raw: str) -> str:
             return "tenant-model"
         return "?"
     if line == "channel edge":
-        if _any(pos, ("adapter", "port", "gateway", "anti-corruption", "translat", "connector", "one module per channel", "per channel")):
+        if _any(pos, ("adapter", "gateway", "anti-corruption", "translat", "connector", "one module per channel", "per channel")) or _word(pos, "ports?"):
             return "adapter"
         if _any(t, ("direct", "none", "no adapter", "web page", "web ui", "not needed", "only", "no outside", "browser")):
             return "direct"
@@ -79,7 +84,7 @@ def classify(line: str, raw: str) -> str:
             return "build-new"
         return "?"
     if line == "copies":
-        if _any(pos, ("serverless", "function", "scale to zero", "scales to zero", "scale-to-zero", "on demand", "on-demand", "per request", "per event", "per invocation", "when idle")):
+        if _any(pos, ("serverless", "scale to zero", "scales to zero", "scale-to-zero", "on demand", "on-demand", "per request", "per event", "per invocation", "when idle")) or _word(pos, "functions?"):
             return "on-demand"
         if _any(pos, ("standby", "failover", "fail over", "replica", "second copy", "two copies", "second server", "takes over", "several", "multiple", "two servers", "redundan", "per service", "each service", "autoscal")):
             return "redundant"
@@ -94,7 +99,7 @@ def classify(line: str, raw: str) -> str:
 def kind(raw: str) -> str:
     """Every structure pattern the answer names, joined with '+', in catalogue order."""
     t = NEG.sub(" ", raw.lower())
-    found = [name for name, words in (("layered", ("layer",)), ("modular monolith", ("modul",)), ("ports and adapters", ("ports", "hexagon", "adapter")),
+    found = [name for name, words in (("layered", ("layer",)), ("modular monolith", ("modul",)), ("ports and adapters", (" ports", "hexagon", "adapter")),
                                       ("pipeline", ("pipeline", "pipes", "filters", "stages")), ("microservices", ("microservice", "service per", "services", "service-based")),
                                       ("event-driven", ("event",))) if _any(t, words)]
     return "+".join(found) or "?"
@@ -109,9 +114,10 @@ def load() -> list[dict]:
         ans = parse(resp.read_text(encoding="utf-8"))
         res = json.loads((resp.parent / "result.json").read_text())
         u = res.get("usage") or {}
-        labels = {f: classify(f, ans.get(f, "")) for f in FIELDS}
-        labels.update(over.get(f"{case}/{arm}/{run}", {}))
-        rows.append({"case": case, "arm": arm, "run": run, "answers": ans, "labels": labels, "kind": kind(ans.get("structure", "")),
+        auto = {f: classify(f, ans.get(f, "")) for f in FIELDS}
+        hand = over.get(f"{case}/{arm}/{run}", {})
+        labels = {**auto, **hand}
+        rows.append({"case": case, "arm": arm, "run": run, "answers": ans, "labels": labels, "auto": auto, "hand": hand, "kind": kind(ans.get("structure", "")),
                      "tokens": sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")),
                      "out_tokens": int(u.get("output_tokens") or 0), "seconds": (res.get("duration_ms") or 0) / 1000, "cost": res.get("total_cost_usd") or 0.0,
                      "turns": res.get("num_turns")})
@@ -190,6 +196,12 @@ def main() -> None:
             cells.append(("pass " if ok else "FAIL ") + "/".join(ks))
         out.append(f"| {name} | {c['expect_kind']} | " + " | ".join(cells) + " |")
     out += ["", "Passed: " + "; ".join(f"{a} {p}/{n}" for a, (p, n) in cov_pass.items() if n), ""]
+    for name, c in sorted(cases.items()):
+        if c["group"] == "coverage" and c.get("read_line"):
+            # A keyword cannot tell "recommends it" from "names it and rejects it", so every answer on the judged line is listed to be read.
+            out += [f"Answers on the {c['read_line']} line of {name}, to be read by a person:", ""]
+            out += [f"- {r['arm']}/{r['run']} ({r['labels'][c['read_line']]}): {r['answers'].get(c['read_line'], '')}" for r in rows if r["case"] == name]
+            out.append("")
 
     out += ["## Agreement between runs of the same case", "", "| Arm | Cases with 2+ runs | Same class on all seven lines | Same structure class | Same structure kind |", "| --- | --- | --- | --- | --- |"]
     for a in arms:
@@ -211,6 +223,17 @@ def main() -> None:
 
     out += ["", f"## Answers no rule could place ({len(unknown)})", ""]
     out += [f"- {c}/{a}/{run} {f}: {raw}" for c, a, run, f, raw in unknown]
+
+    # Every hand label with the answer it labels, so that a reader can check it without the run outputs.
+    hand = [(r, f, lab) for r in rows for f, lab in sorted(r["hand"].items())]
+    fills = sum(r["auto"].get(f) in ("?", "mixed") for r, f, _ in hand)
+    same = sum(r["auto"].get(f) == lab for r, f, lab in hand)
+    out += ["", f"## Hand labels ({len(hand)} on {sum(bool(r['hand']) for r in rows)} runs)", "",
+            f"{fills} place an answer that no keyword rule placed. {len(hand) - fills - same} replace the class a keyword rule gave, shown as 'rule: …'. {same} repeat the rule's class.", ""]
+    for r, f, lab in hand:
+        rule = r["auto"].get(f)
+        note = "" if rule in ("?", "mixed") else (" (rule: the same)" if rule == lab else f" (rule: {rule})")
+        out.append(f"- {r['case']}/{r['arm']}/{r['run']} {f}: **{lab}**{note}: {r['answers'].get(f, '')}")
     (ROOT / "scores.md").write_text("\n".join(out) + "\n", encoding="utf-8")
     (ROOT / "scores.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
     print("\n".join(out) if "--print" in sys.argv else f"{len(rows)} runs scored; {len(unknown)} answers unplaced; wrote scores.md")

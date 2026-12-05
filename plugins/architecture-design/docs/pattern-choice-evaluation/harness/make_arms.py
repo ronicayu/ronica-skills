@@ -1,4 +1,4 @@
-"""Build one skill copy per arm from this plugin's skill. Rewrites arms/<arm>/skill from scratch each time (no deletes: writes into a new arms-<stamp> folder and repoints the arms symlink)."""
+"""Build one skill copy per arm from this plugin's skill. Each call writes a new arms-<stamp> folder and repoints the arms symlink; earlier folders are kept. The only deletes are inside the new folder: the provenance copy of the arms that must not have it."""
 import pathlib
 import re
 import shutil
@@ -12,6 +12,12 @@ FILES = ("structure", "data", "integration", "workflow", "deployment")
 
 def copy_skill(dst: pathlib.Path) -> None:
     shutil.copytree(SKILL, dst, ignore=shutil.ignore_patterns("scripts", "__pycache__"))
+
+
+def drop_tree(path: pathlib.Path, inside: pathlib.Path) -> None:
+    """Delete a folder of an arm just built. Refuses a path that is not inside this call's own arms-<stamp> folder."""
+    assert inside.name.startswith("arms-") and inside.parent == ROOT and inside in path.resolve().parents, path
+    shutil.rmtree(path)
 
 
 def sub(path: pathlib.Path, old: str, new: str) -> None:
@@ -33,7 +39,7 @@ def main() -> None:
     copy_skill(m)
     for f in FILES:
         (m / "references" / "patterns" / f"{f}.md").unlink()
-    shutil.rmtree(m / "references" / "patterns" / "provenance")
+    drop_tree(m / "references" / "patterns" / "provenance", out)
     sub(m / "references" / "pattern-selection.md", "# Choosing an architecture pattern\n",
         "# Choosing an architecture pattern\n\n(This copy of the skill has no pattern catalogue: the five files named in step 1 are not included. Follow the method with what you know.)\n")
 
@@ -94,7 +100,7 @@ def main() -> None:
                 line += " [Sources: " + "; ".join(cites[(pattern, mm.group(1))]) + "]"
             lines.append(line)
         (pat / f"{f}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    shutil.rmtree(pat / "provenance")
+    drop_tree(pat / "provenance", out)
 
     # Added after the first scoring: the skill arms treated the whole team line of cf-team-four-teams as open because one word of it (billing) contradicts section 3.
     # The sentence is in the skill since then, so this arm now equals `full`.

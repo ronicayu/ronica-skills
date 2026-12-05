@@ -15,7 +15,7 @@ Contents: in-process call · request and response · work queue · publish and s
 ## Request and response
 
 - **Shape:** the caller sends a request over the network and waits for the answer.
-- **Fits when:** the caller needs the answer to continue; the callee is fast and usually up; the two are deployed separately.
+- **Fits when:** the caller asks and gets the reply on the same connection; the callee is fast and usually up; the two are deployed separately.
 - **Costs:** the caller is down when the callee is; calls chained across systems tie them into a knot, and retries at each layer multiply the load.
 - **Goes wrong when:** the work takes longer than a caller can reasonably wait.
 - **Start with:** a timeout, and a decision about what the caller does when the callee is down.

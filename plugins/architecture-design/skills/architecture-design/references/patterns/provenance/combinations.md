@@ -17,9 +17,10 @@
 - definition | Richardson. Pattern: Saga. n.d. "Solution" | https://microservices.io/patterns/data/saga.html | "the changes made by the completed steps are undone by compensating transactions."
 - definition | Richardson. Pattern: Saga. n.d. "Resulting context" | https://microservices.io/patterns/data/saga.html | "consequently, a saga developer must typical use countermeasures, which are design techniques that implement isolation."
 
-## 4. Service-based with one shared database: allowed only when no table is written by more than one service; every schema change must stay backward-compatible with the current and previous versions of all services, and schema changes still need coordinating between them.
+## 4. Separately deployed services that share one database: allowed only when no table is written by more than one service; every schema change must stay backward-compatible with the current and previous versions of all services, and schema changes still need coordinating between them.
 
 - definition | AWS. Prescriptive Guidance: Shared-database-per-service pattern. n.d. | https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/shared-database.html | "make sure that you avoid hot tables (single tables that multiple microservices write to). All your database changes must also be backward-compatible"
+- definition | AWS. Prescriptive Guidance: Shared-database-per-service pattern. n.d. | https://docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/shared-database.html | "developers can drop columns or tables only if objects are not referenced by the current and previous versions"
 - case | Datadog. Breaking up a monolith: How we’re unwinding a shared database at scale. 2025 | https://www.datadoghq.com/blog/engineering/unwinding-shared-database/ | "Teams trying to evolve their data models may discover that their database schema is their API—and they have no way of knowing who else depends on it."
 
 ## 5. Event sourcing: queries need a read model (CQRS) built from the events.

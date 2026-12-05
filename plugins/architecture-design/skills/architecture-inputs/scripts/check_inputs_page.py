@@ -17,12 +17,15 @@ import re
 import sys
 
 LABELS = ("[said", "[found", "[default", "[gap")
-CONFIRMED = ("[said", "[found")
+# A label in a table cell: in brackets anywhere in the cell, or as the cell's first word.
+CELL_LABEL = re.compile(r"\[(said|found|default|gap)\b|^(said|found|default|gap)\b")
+# "found, proposed" marks a decision a document proposes and nobody accepted: it is not the owner's.
+PROPOSED = re.compile(r"\[?found\s*,\s*proposed\b[^\]|]*\]?")
 NUMBERED = re.compile(r"^(\d+)\.\s")
 STATUS = re.compile(r"^- \*\*Status:\*\*\s*(.*)$")
 DRAFT = re.compile(r"^Draft,\s*(\d+)\s+blocking gaps?\b")
 SECTION = re.compile(r"^## ([1-8])(\s|$)")
-SEPARATOR = re.compile(r"^\|\s*:?-{3,}")
+SEPARATOR = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 
 # Gate lines that must come from the owner before the page is Ready for design.
 GATE_FIELDS = {
@@ -40,6 +43,25 @@ def _cells(line: str) -> list[str]:
 
 def _has(text: str, labels: tuple[str, ...]) -> bool:
     return any(label in text for label in labels)
+
+
+def _cell_labels(cell: str) -> set[str]:
+    return {m.group(1) or m.group(2) for m in CELL_LABEL.finditer(cell)}
+
+
+def _owners(text: str, in_cell: bool = False) -> bool:
+    """True when the text carries the owner's word: said, or found and not only proposed, and no default or gap."""
+    rest = PROPOSED.sub(" ", text).strip()
+    if in_cell:
+        labels = _cell_labels(rest)
+        return bool(labels & {"said", "found"}) and not labels & {"default", "gap"}
+    return _has(rest, ("[said", "[found")) and not _has(rest, ("[default", "[gap"))
+
+
+def _unanswered(cell: str) -> bool:
+    """A 'For this design' cell the user has not answered: empty, or any wording of 'not asked'."""
+    value = cell.strip().lower()
+    return not value or "not asked" in value or "未问" in value
 
 
 def _field(line: str) -> str | None:
@@ -165,15 +187,15 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
             cells = _cells(line)
             row = dict(zip(header, cells))
             if "source" in row:
-                if not _has(row["source"], tuple(label[1:] for label in LABELS)):
-                    err("L2", i, "table row has no source label (said, found, default or gap)")
+                if not _cell_labels(row["source"]):
+                    err("L2", i, "table row has no source label (said, found, default or gap) in its Source cell")
                 if section == "7":
                     change_rows += 1
-                    if not _has(row["source"], ("said", "found")) or _has(row["source"], ("default", "gap")):
+                    if not _owners(row["source"], in_cell=True):
                         gate_problems.append((i, "an expected change"))
             if "written in" in row and not row["written in"]:
                 err("L3", i, "a decision does not say where it is written")
-            if row.get("for this design", "").lower() == "not asked":
+            if "for this design" in row and _unanswered(row["for this design"]):
                 not_asked.append(i)
             continue
 
@@ -184,11 +206,11 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
             name = _field(line)
             if name in GATE_FIELDS.get(section, ()):
                 gate_seen.add((section, name))
-                if not _has(line, CONFIRMED) or _has(line, ("[default", "[gap")):
+                if not _owners(line):
                     gate_problems.append((i, name))
             if section == "5" and numbered and int(numbered.group(1)) <= 3:
                 goals_seen.add(int(numbered.group(1)))
-                if not _has(line, CONFIRMED) or _has(line, ("[default", "[gap")):
+                if not _owners(line):
                     gate_problems.append((i, f"quality goal {numbered.group(1)}"))
 
     if not status_line:
@@ -205,7 +227,7 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
 
     if ready:
         for line_no, name in gate_problems:
-            err("G2", line_no, f"Ready for design, but {name} is not the owner's: it needs [said …] or a confirmed [found …]")
+            err("G2", line_no, f"Ready for design, but {name} is not the owner's: it needs [said …] or a confirmed [found …], and [found, proposed …] is not confirmed")
         for sec, names in GATE_FIELDS.items():
             for name in names:
                 if (sec, name) not in gate_seen:
@@ -216,7 +238,7 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
         if change_rows == 0:
             err("G1", status_line, "Ready for design, but no expected change is recorded")
         for line_no in not_asked:
-            err("G3", line_no, "Ready for design, but an earlier decision is still 'not asked'")
+            err("G3", line_no, "Ready for design, but an earlier decision is not marked fixed or open (or a dash where the question does not apply)")
         if blocking_items:
             err("G4", status_line, "Ready for design, but blocking questions remain")
         for line_no in blocking_conflicts:
