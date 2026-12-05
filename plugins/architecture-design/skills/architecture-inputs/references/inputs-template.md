@@ -9,13 +9,13 @@
 6. Keep the paragraph under the header lines: it tells a first-time reader how to read the labels. Translate it with the page; the label words stay as they are.
 7. Delete every comment before you hand the page over, then run the checker. -->
 
-- **Status:** Draft, {n} blocking gaps | Ready for design ({date}, confirmed by {who})
+- **Status:** Draft, {n} blocking gaps | Ready for design ({date}, the four owner's answers given by {who})
 - **Covers:** {one system | the whole product across {systems}}
 - **Last updated:** YYYY-MM-DD
 - **Sources read:** {paths and links}
 - **Not found:** {what you looked for and did not find, for example "no document on how the two systems connect"}
 
-Each line carries its source, in square brackets. `said`: the owner said it, on that date. `found`: read in that file. `found, proposed`: a document proposes it and nobody has accepted it. `default`: an assumption nobody has confirmed, followed by what it costs the design. `gap`: nobody knows yet. Under Decided, `fixed` means the design must keep the decision, `open` means the design may change it, `not asked` means it waits for the owner's answer, and a dash means the question does not apply.
+Each line carries its source, in square brackets. `said`: the owner said it, on that date. `found`: read in that file. `found, proposed`: a document proposes it and nobody has accepted it. `default`: an assumption nobody has confirmed, followed by what it costs the design. `gap`: nobody knows yet. Under Decided, `fixed` means the design must keep the decision, `open` means the design may change it, `not asked` means it waits for the owner's answer, and a dash means the question does not apply. In section 4, `core` names the areas that are the product itself, `supporting` the areas that only this product needs, and `generic` the areas any product has and that can be bought or reused, such as login.
 
 ## Blocking questions
 

@@ -102,6 +102,8 @@ The page says `Ready for design` only when all four hold. Otherwise it says `Dra
 
 These four are the ones a designer most often guesses wrong, and they decide the structure. A wrong guess elsewhere costs a section; a wrong guess here costs the design.
 
+The status line names who gave the four answers. It does not say that anyone approved the page: nobody has, until they say so.
+
 A run that cannot ask the user reaches `Ready for design` only if the sources already hold the user's own dated statements for all four. That is rare, and a `Draft` with ordered questions is the expected result of such a run.
 
 ## Hand over

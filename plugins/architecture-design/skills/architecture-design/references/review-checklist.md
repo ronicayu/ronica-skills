@@ -36,6 +36,7 @@ The design can be judged, but a reviewer will challenge these.
 - [ ] Every line between two processes in a diagram names its protocol and says what the arrow means: which part opens the exchange, and what is asked for or sent. A line labelled only "uses" or "calls" fails. The reply arrow of a sequence diagram needs neither.
 - [ ] Every workload number and NFR names its source and its workload assumption.
 - [ ] Assumptions are listed, each with who can confirm it.
+- [ ] Every statement about the present (how the work is done today, who does which task, a count, a cause, a duration) has a source or is listed as an assumption. No listed assumption is stated as a fact elsewhere in the document.
 - [ ] The goal ranking, the product stage, the users, who the system defends against and the expected changes each cite the owner's statement, or are listed as assumptions.
 - [ ] Every earlier decision the design relies on still has its premise. One that a newer fact contradicts is listed for the owner to confirm or reopen.
 - [ ] The decisions table, summary and glossary agree with the body: counts, statuses, scopes and names.
