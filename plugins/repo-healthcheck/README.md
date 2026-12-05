@@ -12,6 +12,9 @@ Renamed from `repo-health` in 0.2.0: uninstall `repo-health@ronica-skills`, inst
 `repo-healthcheck@ronica-skills`, and rename an existing `.repo-health/` output folder to
 `.repo-healthcheck/` to keep its decisions and history.
 
+0.3.0 adds the `agents` dimension. A `score-*.json` written by 0.2.0 has no `agents` row, so the
+first rerun shows the row as new.
+
 ## Levels per dimension
 
 "Is there a linter?" is the weak question. Each dimension gets a level, set by
@@ -59,6 +62,7 @@ or has no visible run date, the skill says so and runs them only if the user agr
 | `ci` | CI | 0 |
 | `setup` | Setup and reproducibility | 0 |
 | `docs` | Docs (README commands are checked to exist) | 0 |
+| `agents` | Agent instructions: `AGENTS.md` or `CLAUDE.md` states the tech stack and points to the architecture decisions (n/a for a documents repository) | 0 |
 | `deps` | Dependencies (update bot per ecosystem, audit, lockfile age) | 0, 1 |
 | `arch` | Architecture written down and enforced | 0 |
 
@@ -104,7 +108,7 @@ The scripts also run by hand:
 
 ```sh
 S=skills/repo-healthcheck/scripts
-$S/detect.py REPO > detect.json                  # languages, tools, CI, setup, docs (JSON)
+$S/detect.py REPO > detect.json                  # languages, tools, CI, setup, docs, agent instructions (JSON)
 $S/hotspots.py REPO > hotspots.json              # hotspots, largest files, co-change (JSON)
 $S/ghfacts.py REPO > ghfacts.json                # CI outcomes and repository settings (needs gh)
 $S/score.py --detect detect.json --hotspots hotspots.json [--ghfacts ghfacts.json] [--tier1 t1.json] \

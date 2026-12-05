@@ -53,8 +53,8 @@ import score as scoring  # noqa: E402  (changes_between for a previous run witho
 
 DIMENSIONS = [("lint", "Lint and formatting"), ("types", "Type checking"), ("static", "Static analysis and security"),
               ("secrets", "Secret scanning"), ("tests", "Tests"), ("coverage", "Coverage"), ("ci", "CI"),
-              ("setup", "Setup and reproducibility"), ("docs", "Docs"), ("deps", "Dependencies"),
-              ("arch", "Architecture")]
+              ("setup", "Setup and reproducibility"), ("docs", "Docs"), ("agents", "Agent instructions"),
+              ("deps", "Dependencies"), ("arch", "Architecture")]
 DIMENSION_ORDER = {key: i for i, (key, _n) in enumerate(DIMENSIONS)}
 NAMES = dict(DIMENSIONS)
 LEVEL_NAMES = {0: "absent", 1: "present", 2: "enforced", 3: "effective"}
@@ -81,7 +81,9 @@ TEXT = {
                         "secrets": "scanner configs, CI steps, GitHub settings",
                         "tests": "test files and CI steps", "coverage": "coverage configs and CI steps",
                         "ci": "CI workflow files", "setup": "lockfiles, toolchain pins, task runners",
-                        "docs": "README and CONTRIBUTING", "deps": "lockfiles, update bot configs, CI audits",
+                        "docs": "README and CONTRIBUTING",
+                        "agents": "AGENTS.md, CLAUDE.md, .claude/CLAUDE.md and the files they import",
+                        "deps": "lockfiles, update bot configs, CI audits",
                         "arch": "architecture docs and rule tool configs"},
         "units": {}, "yes": "yes", "no": "no", "unk": "unknown", "new_row": "new", "names": {},
         "summary_first": "Do these first:", "summary_cmd": "   first step: %s", "report": "Report: %s",
@@ -115,11 +117,12 @@ TEXT = {
                         "static": "安全分析配置、CI 步骤、GitHub 设置", "secrets": "扫描器配置、CI 步骤、GitHub 设置",
                         "tests": "测试文件和 CI 步骤", "coverage": "覆盖率配置和 CI 步骤", "ci": "CI 工作流文件",
                         "setup": "锁文件、工具链版本固定、任务运行器", "docs": "README 和 CONTRIBUTING",
+                        "agents": "AGENTS.md、CLAUDE.md、.claude/CLAUDE.md 及其导入的文件",
                         "deps": "锁文件、更新机器人配置、CI 审计", "arch": "架构文档和规则工具配置"},
         "yes": "是", "no": "否", "unk": "未知", "new_row": "新",
         "names": {"lint": "Lint 与格式化", "types": "类型检查", "static": "静态分析与安全", "secrets": "密钥扫描",
                   "tests": "测试", "coverage": "覆盖率", "ci": "CI", "setup": "环境搭建与可复现", "docs": "文档",
-                  "deps": "依赖", "arch": "架构"},
+                  "agents": "智能体指令", "deps": "依赖", "arch": "架构"},
         "summary_first": "优先行动：", "summary_cmd": "   第一步：%s", "report": "报告：%s",
         "summary_since": "自上次运行：关闭 %d，新增 %d，回退 %d。", "share_first": "先做：",
         "share_card": "计分：%s",

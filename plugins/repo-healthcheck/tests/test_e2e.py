@@ -3,6 +3,7 @@
 Run: python -m unittest discover -s plugins/repo-healthcheck/tests
 """
 
+import datetime
 import json
 import os
 import shutil
@@ -80,6 +81,8 @@ class EndToEnd(TempRepo):
         self.assertEqual([r for r in score["dimensions"] if r["id"] == "ci"][0]["level"], 2)
         self.assertFalse(score["ci_health"]["available"])
         self.assertEqual([r for r in score["dimensions"] if r["id"] == "secrets"][0]["status"], "unknown")
+        agents = [r for r in score["dimensions"] if r["id"] == "agents"][0]
+        self.assertEqual((agents["status"], agents["rule"]), ("not_applicable", "agents.na"))
         top = score["gaps"][0]
         self.assertEqual(top["id"], "tests:.:missing-suite:other/tests")
         findings = {
@@ -106,8 +109,124 @@ class EndToEnd(TempRepo):
         self.assertIn("`tests:.:missing-suite:other/tests`", report)
         self.assertIn("python -m unittest discover -s other/tests", report)
         self.assertIn("| Secret scanning | unknown", report)
+        self.assertIn("| Agent instructions | n/a | Under 300 code lines:", report)
         self.assertNotIn("## Since last run", report)
         self.assertTrue(os.path.exists(os.path.join(self.out, "share-%s.md" % stamp)))
+
+
+AGENTS_MD = """# Rules for agents
+
+## Tech stack
+- Language: Python 3.12
+- Tests, lint, types: unittest, ruff, mypy
+
+Use these. Changing one of them is an architecture decision: record it first.
+
+## Architecture decisions
+- Recorded decisions: `docs/adr` (one file per decision).
+- Read the records that touch your change before you write a spec or code.
+"""
+
+
+class AgentInstructions(TempRepo):
+    def score(self):
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-q", "--allow-empty", "-m", "first")
+        paths = {key: os.path.join(self.out, key + ".json") for key in ("d", "h", "s")}
+        for key, script in (("d", "detect.py"), ("h", "hotspots.py")):
+            with open(paths[key], "w") as handle:
+                handle.write(self.script(script, self.root))
+        self.script("score.py", "--detect", paths["d"], "--hotspots", paths["h"], "-o", paths["s"],
+                    "--now", datetime.date.today().isoformat())
+        with open(paths["s"]) as handle:
+            return json.load(handle)
+
+    def code(self):
+        self.write("app/main.py", "".join("x%d = %d\n" % (n, n) for n in range(320)))
+        self.write("docs/adr/0001-database.md", "# 1. Database\n")
+
+    def test_a_code_repository_with_instructions_reaches_level_3(self):
+        self.code()
+        self.write("AGENTS.md", AGENTS_MD)
+        self.write("CLAUDE.md", "@AGENTS.md\n")
+        result = self.score()
+        row = [r for r in result["dimensions"] if r["id"] == "agents"]
+        self.assertEqual([(r["subproject"], r["level"], r["rule"]) for r in row], [(".", 3, "agents.3")])
+        self.assertEqual(row[0]["facts"], ["AGENTS.md:3 (tech stack heading)", "AGENTS.md:10 (points to docs/adr)"])
+        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents"])
+
+    def test_a_pointer_to_a_folder_that_is_not_there(self):
+        self.code()
+        self.write("AGENTS.md", AGENTS_MD.replace("`docs/adr`", "`docs/decisions`"))
+        result = self.score()
+        row = [r for r in result["dimensions"] if r["id"] == "agents"][0]
+        self.assertEqual((row["level"], row["rule"]), (1, "agents.1"))
+        self.assertEqual([g["id"] for g in result["gaps"] if g["dimension"] == "agents"],
+                         ["agents:.:dangling-pointer:docs/decisions"])
+
+    def test_a_plain_prose_path_is_a_pointer_only_when_it_exists(self):
+        self.code()
+        self.write("AGENTS.md", AGENTS_MD.replace("`docs/adr`", "docs/adr/"))
+        result = self.score()
+        self.assertEqual([r["rule"] for r in result["dimensions"] if r["id"] == "agents"], ["agents.3"])
+        with open(os.path.join(self.root, "AGENTS.md"), "w") as handle:
+            handle.write(AGENTS_MD.replace("`docs/adr`", "docs/decisions/"))
+        result = self.score()
+        self.assertEqual([r["rule"] for r in result["dimensions"] if r["id"] == "agents"], ["agents.1"])
+        self.assertEqual([g["id"] for g in result["gaps"] if g["dimension"] == "agents"],
+                         ["agents:.:agents.1:decisions"])
+
+    def test_the_first_step_of_shared_md_closes_the_decisions_gap(self):
+        self.write("app/main.py", "".join("x%d = %d\n" % (n, n) for n in range(320)))
+        self.write("AGENTS.md", AGENTS_MD)                           # the pointer, before the folder exists
+        result = self.score()
+        self.assertEqual([g["id"] for g in result["gaps"] if g["dimension"] == "agents"],
+                         ["agents:.:agents.1:decisions"])
+        self.assertEqual([g["what"] for g in result["gaps"] if g["dimension"] == "agents"],
+                         ["Create an ADR folder (docs/adr) and point to it in AGENTS.md"])
+        os.makedirs(os.path.join(self.root, "docs", "adr"))          # an empty folder: git does not track it
+        result = self.score()
+        self.assertEqual([r["rule"] for r in result["dimensions"] if r["id"] == "agents"], ["agents.3"])
+        self.write("docs/adr/README.md", "Architecture decision records: one file per decision (NNNN-title.md).\n")
+        result = self.score()
+        self.assertEqual([r["rule"] for r in result["dimensions"] if r["id"] == "agents"], ["agents.3"])
+        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents"])
+
+    def test_a_code_repository_without_instructions(self):
+        self.code()
+        result = self.score()
+        self.assertEqual([r["rule"] for r in result["dimensions"] if r["id"] == "agents"], ["agents.0"])
+        self.assertIn("agents:.:agents.0", [g["id"] for g in result["gaps"]])
+
+    def test_a_documents_repository_gets_no_agents_row_to_fix(self):
+        """Markdown only. agents is not applicable; the rules of the other dimensions are recorded here as they are."""
+        self.write("README.md", "# Product documents\n\nRequirements for the product.\n")
+        self.write("prd/checkout.md", "# Checkout\n\n## Goals\n\ntext\n")
+        self.write("prd/notes.md", "# Notes\n")
+        result = self.score()
+        rows = {r["id"]: r for r in result["dimensions"]}
+        self.assertEqual((rows["agents"]["status"], rows["agents"]["rule"], rows["agents"]["level"]),
+                         ("not_applicable", "agents.na", None))
+        self.assertEqual(rows["agents"]["summary"],
+                         "No code in supported languages: a documents repository needs no tech stack or decisions pointer.")
+        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents"])
+        self.assertFalse([n["id"] for n in result["not_applicable"] if n["dimension"] == "agents"])
+        self.assertEqual({key: r["rule"] for key, r in rows.items()}, {
+            "lint": "lint.na", "types": "types.na", "coverage": "coverage.na", "deps": "deps.na", "arch": "arch.na",
+            "agents": "agents.na", "secrets": "secrets.unknown",
+            "static": "static.0", "tests": "tests.0", "ci": "ci.0", "setup": "setup.0", "docs": "docs.1"})
+        self.assertEqual(sorted(g["id"] for g in result["gaps"]),
+                         ["ci:.:ci.0", "docs:.:docs.1", "setup:.:setup.0", "static:.:static.0", "tests:.:tests.0"])
+
+    def test_a_helper_script_does_not_make_a_documents_repository_a_code_repository(self):
+        self.write("README.md", "# Product documents\n")
+        self.write("tools/export.py", "".join("x%d = %d\n" % (n, n) for n in range(120)))
+        result = self.score()
+        row = [r for r in result["dimensions"] if r["id"] == "agents"][0]
+        self.assertEqual((row["rule"], row["summary"]), (
+            "agents.na", "Under 300 code lines: a documents repository needs no tech stack or decisions pointer."))
+        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents"])
 
 
 SHAPE_WORKFLOW = """name: ci

@@ -1,8 +1,11 @@
-"""A repository under review must not run code through the scripts.
+"""A repository under review must not run code through the scripts, nor keep them busy.
 
 The fixture repository has a commit with a `gpgsig` header, `log.showSignature=true`
 and `gpg.program` pointing at a marker script. A plain `git log` runs that script;
 the scripts must not.
+
+The Markdown files of a repository are hostile input too: a line built to make a regular
+expression backtrack must not stall detect.py (HostileMarkdown).
 
 Run: python -m unittest discover -s plugins/repo-healthcheck/tests
 """
@@ -96,6 +99,56 @@ class SignedCommitRepo(unittest.TestCase):
             result = ghfacts.collect(self.root)
         self.assertIn("not installed", result["why"])
         self.assertFalse(os.path.exists(self.marker), "ghfacts.py ran the repo's gpg.program")
+
+
+class HostileMarkdown(unittest.TestCase):
+    """Each input took 24 s to 149 s before the scans were made linear. The limit leaves room for a slow machine."""
+
+    LIMIT = 2.0
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="repo-healthcheck-safety-md-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write(text)
+
+    def timed(self):
+        start = time.time()
+        result = detect.Detector(self.root, 10).run()
+        spent = time.time() - start
+        self.assertLess(spent, self.LIMIT, "detect.py took %.1f s" % spent)
+        return result
+
+    def test_a_long_line_of_backticks(self):
+        for name in ("AGENTS.md", "CLAUDE.md", "README.md"):
+            self.write(name, "`" * 50000 + "x" * 50000 + "\n")
+        self.write("docs/rules.md", ("`" * 999 + "x" * 1000 + "\n") * 500)      # every line under the length limit
+        self.write(".claude/CLAUDE.md", "@docs/rules.md\n" + "` " * 900 + "\n")
+        self.assertEqual(len(self.timed()["agent_docs"]["files"]), 4)
+
+    def test_a_heading_with_a_long_run_of_spaces(self):
+        line = "# a" + " " * 3000 + "b\n"
+        for name in ("AGENTS.md", "README.md"):
+            self.write(name, line + ("## a" + " " * 1900 + "b #\n") * 200)
+        result = self.timed()
+        self.assertEqual(result["docs"]["readme"], "README.md")
+        self.assertEqual(result["docs"]["headings"][1]["text"], "a" + " " * 1900 + "b")
+
+    def test_many_distinct_pointers(self):
+        self.write("adr/0001.md", "# 1\n")
+        self.write("docs/notes.md", "x\n")
+        self.write("AGENTS.md", "".join("`adr/a%d`\n" % i for i in range(40000)))
+        self.write("CLAUDE.md", "".join("`docs/adr/a%d.md` adr/0001.md [x](adr/b%d.md)\n" % (i, i) for i in range(20000)))
+        pointers = self.timed()["agent_docs"]["decisions"]["pointers"]
+        self.assertEqual(len(pointers), 20)
+
+    def test_one_megabyte_of_headings_comments_and_words(self):
+        self.write("AGENTS.md", "# Tech\n" * 30000 + "<!-- a --> b <!-- c\n" * 20000 + "--> Go to a/b. " * 20000)
+        self.assertEqual(self.timed()["agent_docs"]["files"][0]["path"], "AGENTS.md")
 
 
 if __name__ == "__main__":

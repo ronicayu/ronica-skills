@@ -36,7 +36,8 @@ Output (score.json)
                   summary_zh (the same sentence in Chinese, from ZH_SUMMARIES)}
                  Facts are "file:line (tool)" for the repository or a pointer such as
                  "ghfacts.json#/runs/overall/pass_rate" or "detect.json#/docs/run".
-                 Repository-wide dimensions (static, secrets, ci, docs, deps) use subproject ".".
+                 Repository-wide dimensions (static, secrets, ci, docs, agents, deps) use
+                 subproject ".".
     hotspots[]   the top 15 of hotspots.json plus tests_in_ci (true, false or "unknown"),
                  suppressions (count when the file is among detect's top files, else null),
                  linted_in_ci, the owning test suite
@@ -110,11 +111,24 @@ Joins and approximations (each is the lower reading of dimensions.md)
       row of that linter; a CLI tool needs its own blocking row; a Cargo workspace with two
       or more members counts. arch.3 needs an architecture doc, ADR or model whose
       last_commit is within 365 days of as_of (the README section counts with the README's date).
+    * agents is scored once for the repository from detect's agent_docs. It is not_applicable
+      (agents.na) when the subprojects hold under AGENTS_MIN_LOC lines of code in the supported
+      languages: source and test lines together, and for a subproject beyond detect's cap
+      (more_subprojects) its source lines only, since detect gives no more. A documents
+      repository needs no tech stack or decisions pointer, and gets no agents gap. agents.na is
+      checked first; then a detect.json without agent_docs (an older detect.py) gives unknown.
+      The stack is stated when a stack heading exists or every primary language is named (and
+      there is at least one). agents.3 needs an instruction file whose last_commit is within
+      FRESH_DOC_DAYS of as_of. When none is that recent: if a file has no commit date (no git,
+      not committed) the level is 2 with `needs` naming the file and no gap; if every file has
+      a date, the gap agents:.:agents.2. Wrong pointers count once per target; the gap id of a
+      target that is cut at 60 characters ends in a hash (target_slug).
 
 Priority = weight x hotspot factor x effort factor x moot, as in dimensions.md. Weights:
 tests 10, ci 9, hotspots 8 (a hotspot gap), lint 7, types 6, secrets 6 (public) or 3
-(otherwise), coverage 4, setup 4, deps 4, static 3, docs 3, arch 3. A wrong README command
-counts as "enforce" (a quick fix), a missing one as "add".
+(otherwise), coverage 4, setup 4, deps 4, static 3, docs 3, agents 3, arch 3. A wrong README
+command and a decisions pointer in the agent instructions whose target does not exist count as
+"enforce" (a quick fix), a missing one as "add".
 
 Decisions
     .repo-healthcheck/decisions.json (in the scanned repository, or --decisions) maps a gap id to
@@ -131,6 +145,7 @@ Decisions
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import posixpath
@@ -141,10 +156,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import detect  # noqa: E402  (tool names, languages and manifests are one table)
 
-DIMENSION_ORDER = ["lint", "types", "static", "secrets", "tests", "coverage", "ci", "setup", "docs", "deps",
-                   "arch", "hotspots"]
+DIMENSION_ORDER = ["lint", "types", "static", "secrets", "tests", "coverage", "ci", "setup", "docs", "agents",
+                   "deps", "arch", "hotspots"]
 WEIGHTS = {"tests": 10, "ci": 9, "hotspots": 8, "lint": 7, "types": 6, "secrets": 6, "coverage": 4, "setup": 4,
-           "deps": 4, "static": 3, "docs": 3, "arch": 3}
+           "deps": 4, "static": 3, "docs": 3, "agents": 3, "arch": 3}
 EFFORT_FACTOR = {"enforce": 1.5, "add": 1.0, "large": 0.7}
 LANGUAGES = list(detect.LANGUAGES)
 TOOL_LANGUAGE = {row[1]: row[0] for row in detect.TOOLS}
@@ -154,6 +169,10 @@ RECENT_DAYS = 90
 SECURITY_STALE_DAYS = 30
 SECURITY_DIMENSIONS = ("static", "secrets", "deps")
 ARCH_MIN_LOC = 3000
+AGENTS_MIN_LOC = 300
+FRESH_DOC_DAYS = 365
+LANGUAGE_TITLES = {"python": "Python", "typescript": "TypeScript/JavaScript", "rust": "Rust", "java": "Java",
+                   "go": "Go", "kotlin": "Kotlin"}
 MIN_RUNS = 10
 SUPPRESSIONS_PER_KLOC = 2.0
 FAST_SUITE_SECONDS = 600
@@ -240,6 +259,22 @@ ZH_SUMMARIES = [
     (r"^README lacks (.*) commands\.$", "README 缺少 \\1 命令。"),
     (r"^README commands work; a guide gives the lint command\.$", "README 命令可用，且有指南给出 lint 命令。"),
     (r"^README has install, run and test commands; all exist\.$", "README 有安装、运行、测试命令，且都存在。"),
+    (r"^No code in supported languages: a documents repository needs no tech stack or decisions pointer\.$",
+     "没有受支持语言的代码：文档类仓库不需要技术栈和架构决策指引，不适用。"),
+    (r"^Under (\d+) code lines: a documents repository needs no tech stack or decisions pointer\.$",
+     "代码不足 \\1 行：文档类仓库不需要技术栈和架构决策指引，不适用。"),
+    (r"^Agent instruction facts are not in detect\.json\.$", "detect.json 中没有智能体指令的事实。"),
+    (r"^No AGENTS\.md or CLAUDE\.md\.$", "没有 AGENTS.md 或 CLAUDE.md。"),
+    (r"^(\d+) decision pointers? in the agent instructions do(?:es)? not exist\.$",
+     "智能体指令中有 \\1 个架构决策指引指向不存在的路径。"),
+    (r"^Agent instructions lack the tech stack and a decisions pointer\.$",
+     "智能体指令缺少技术栈和架构决策的位置。"),
+    (r"^Agent instructions lack the tech stack\.$", "智能体指令缺少技术栈。"),
+    (r"^Agent instructions lack a decisions pointer\.$", "智能体指令没有指出架构决策的位置。"),
+    (r"^Agent instructions state the stack and point to the decisions\.$",
+     "智能体指令写明了技术栈，并指向架构决策。"),
+    (r"^Agent instructions are current: stack, languages and decisions pointer\.$",
+     "智能体指令是最新的：写明了技术栈和语言，并指向架构决策。"),
     (r"^No dependencies to keep current\.$", "没有需要保持更新的依赖。"),
     (r"^Update bot misses (.*)\.$", "更新机器人漏了 \\1。"),
     (r"^Lockfile present; no update bot or audit\.$", "有锁文件，但没有更新机器人或审计。"),
@@ -292,6 +327,14 @@ def words(text):
 
 def slug(text):
     return re.sub(r"[^A-Za-z0-9._/\-]+", "-", text.strip()).strip("-")[:60]
+
+
+def target_slug(target):
+    """slug() of a path for a gap id; one that is cut at 60 characters ends in a hash of the whole path."""
+    full = re.sub(r"[^A-Za-z0-9._/\-]+", "-", target.strip()).strip("-")
+    if len(full) <= 60:
+        return full
+    return "%s-%s" % (full[:51], hashlib.sha1(target.encode("utf-8")).hexdigest()[:8])
 
 
 def norm(path):
@@ -1114,6 +1157,89 @@ class Scorer(object):
         self.gap("docs", ".", "docs.2", None, "Add a CONTRIBUTING file or development section with the lint command",
                  facts, "add")
 
+    # ---- agents (agent instructions) ------------------------------------------
+
+    def code_lines(self):
+        """Source and test lines of the supported languages in every subproject (those beyond detect's cap too)."""
+        total = sum(v.get("loc", 0) + v.get("test_loc", 0) for sub in self.subs
+                    for v in (sub.get("stats") or {}).values() if v)
+        return total + sum(m.get("loc") or 0 for m in self.det.get("more_subprojects") or [])
+
+    def agents(self):
+        lines = self.code_lines()
+        if lines < AGENTS_MIN_LOC:
+            why = "Under %d code lines" % AGENTS_MIN_LOC if lines else "No code in supported languages"
+            return self.add("agents", ".", None, "agents.na", why + ": a documents repository needs no tech stack or "
+                            "decisions pointer.", [], status="not_applicable")
+        info = self.det.get("agent_docs")
+        if not isinstance(info, dict):
+            return self.add("agents", ".", None, "agents.unknown", "Agent instruction facts are not in detect.json.",
+                            [], status="unknown", needs="a detect.json with agent_docs (rerun detect.py)")
+        files = [f for f in info.get("files") or [] if isinstance(f, dict) and f.get("path")]
+        if not files:
+            self.add("agents", ".", 0, "agents.0", "No AGENTS.md or CLAUDE.md.", [])
+            return self.gap("agents", ".", "agents.0", None,
+                            "Add AGENTS.md with the tech stack and where the architecture decisions are", [], "add")
+        stack = info.get("stack") if isinstance(info.get("stack"), dict) else {}
+        decisions = info.get("decisions") if isinstance(info.get("decisions"), dict) else {}
+        heading = stack.get("heading") if isinstance(stack.get("heading"), dict) else None
+        missing = [lang for lang in stack.get("languages_missing") or [] if isinstance(lang, str)]
+        pointers = [p for p in decisions.get("pointers") or [] if isinstance(p, dict) and p.get("target")]
+        wrong = {}
+        for pointer in pointers:
+            if not pointer.get("exists"):
+                wrong.setdefault(pointer["target"], pointer)
+        wrong = list(wrong.values())
+        stated = bool(heading) or (bool(stack.get("languages_named")) and not missing)
+        main = files[0]["path"]
+        unnamed = ", ".join(LANGUAGE_TITLES.get(lang, lang) for lang in missing)
+        place = lambda item: "%s:%s" % (item.get("path", main), item.get("line", "?"))
+        facts = ["%s (%s does not exist)" % (place(p), p["target"]) for p in wrong[:3]]
+        facts += ["%s (tech stack heading)" % place(heading)] if heading else [
+            "detect.json#/agent_docs/stack/heading = None"]
+        if missing:
+            facts.append("detect.json#/agent_docs/stack/languages_missing = %s" % ", ".join(missing))
+        facts += ["%s (points to %s)" % (place(p), p["target"]) for p in pointers if p.get("exists")][:2]
+        if not pointers:
+            facts.append("detect.json#/agent_docs/decisions/pointers = []")
+        if heading and missing:
+            self.gap("agents", ".", "unnamed-languages", None,
+                     "Name the primary languages in the agent instructions: %s" % unnamed, facts, "add")
+        if not stated or not pointers or wrong:
+            lack = ([] if stated else ["the tech stack"]) + ([] if pointers else ["a decisions pointer"])
+            self.add("agents", ".", 1, "agents.1", (
+                "1 decision pointer in the agent instructions does not exist." if len(wrong) == 1 else
+                "%d decision pointers in the agent instructions do not exist." % len(wrong)) if wrong
+                else "Agent instructions lack %s." % " and ".join(lack), facts)
+            for pointer in wrong:
+                self.gap("agents", ".", "dangling-pointer", target_slug(pointer["target"]),
+                         "Fix the pointer to `%s` in %s (it does not exist)" % (
+                             pointer["target"], pointer.get("path", main)), [place(pointer)], "enforce")
+            if not stated:
+                self.gap("agents", ".", "agents.1", "stack", "State the tech stack in %s (language%s, framework, "
+                         "data store, tools)" % (main, ": " + unnamed if unnamed else ""), facts, "add")
+            if not pointers:
+                docs = self.det.get("docs") or {}
+                places = [d for d in docs.get("adr_dirs") or [] if detect.decision_target(d, True)]
+                others = [d["path"] for d in self.det.get("architecture_docs") or [] if d.get("kind") == "architecture"]
+                others += [d.rstrip("/") for d in docs.get("architecture_docs") or []]
+                places += [d for i, d in enumerate(others) if d not in others[:i] and detect.decision_target(d)]
+                self.gap("agents", ".", "agents.1", "decisions",
+                         "Point to the architecture decisions (%s) in %s" % (places[0], main) if places else
+                         "Create an ADR folder (docs/adr) and point to it in %s" % main, facts, "add")
+            return
+        ages = [days_between(self.now, f.get("last_commit") or "") for f in files]
+        fresh = any(age is not None and age <= FRESH_DOC_DAYS for age in ages)
+        undated = [f["path"] for f, age in zip(files, ages) if age is None]
+        if not missing and fresh:
+            return self.add("agents", ".", 3, "agents.3",
+                            "Agent instructions are current: stack, languages and decisions pointer.", facts)
+        self.add("agents", ".", 2, "agents.2", "Agent instructions state the stack and point to the decisions.", facts,
+                 needs="a commit date of %s" % ", ".join(undated[:3]) if undated and not fresh else None)
+        if not fresh and not undated:
+            self.gap("agents", ".", "agents.2", None,
+                     "Review the agent instructions (no file changed in 12 months)", facts, "add")
+
     # ---- deps -----------------------------------------------------------------
 
     def ecosystems(self):
@@ -1375,6 +1501,7 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
     scorer.secrets()
     scorer.ci()
     scorer.docs()
+    scorer.agents()
     scorer.deps()
     table = scorer.hotspot_table()
     scorer.hotspot_gaps(table)

@@ -1,6 +1,6 @@
 ---
 name: repo-healthcheck
-description: Measure how well an existing code repository is guarded and where it needs work, then write a short ranked Markdown report that says what to do first, with a ready-to-paste first step and a command that proves it worked. Scripts check lint and formatting, type checking, static analysis, secret scanning, tests and coverage, CI enforcement and CI health, setup, dependencies, docs and architecture rules, joined with git hotspots, for Python, TypeScript/JavaScript, Rust, Java, Go and Kotlin; each dimension gets a level from absent to effective set by script, not by judgement. Cheap checks run at once; running the project's lint, type, test and stale security tools, and LLM code reading, run only after the user agrees. Reruns show what changed. Runs only when the user invokes /repo-healthcheck. Reports only; it changes no project file. For a debt list from reading code, use a tech-debt skill; for reviewing a diff, use code review.
+description: Measure how well an existing code repository is guarded and where it needs work, then write a short ranked Markdown report that says what to do first, with a ready-to-paste first step and a command that proves it worked. Scripts check lint and formatting, type checking, static analysis, secret scanning, tests and coverage, CI enforcement and CI health, setup, dependencies, docs, agent instructions (tech stack and decisions pointer in AGENTS.md) and architecture rules, joined with git hotspots, for Python, TypeScript/JavaScript, Rust, Java, Go and Kotlin; each dimension gets a level from absent to effective set by script, not by judgement. Cheap checks run at once; running the project's lint, type, test and stale security tools, and LLM code reading, run only after the user agrees. Reruns show what changed. Runs only when the user invokes /repo-healthcheck. Reports only; it changes no project file. For a debt list from reading code, use a tech-debt skill; for reviewing a diff, use code review.
 disable-model-invocation: true
 ---
 
@@ -113,6 +113,7 @@ How to write the advice:
 2. **Hotspots decide where.** Name the hotspot files a recommendation touches; start a new check on the hotspot packages first.
 3. **Baseline, then ratchet.** For a repo with many existing warnings, recommend checking new and changed code only, by the method the tool's reference file names (detekt baseline, golangci-lint `--new-from-rev`, ESLint bulk suppressions, mypy per-module overrides, ArchUnit `FreezingArchRule`). A flag from one tool does not exist in another; when the reference names none, narrow the scope instead.
 4. **One tool per job, the ecosystem's usual one.** Do not add a second linter where one covers the job.
+5. **Agent instructions from the facts.** For an `agents` gap (the tech stack or the pointer to the architecture decisions is missing from `AGENTS.md` / `CLAUDE.md`), the first step is the snippet in `references/shared.md`, "Agent instructions", filled from `detect.json`. Never guess a stack line.
 
 ### 7. Render and report
 

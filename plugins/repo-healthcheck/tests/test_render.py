@@ -447,7 +447,7 @@ class Share(unittest.TestCase):
 
     def test_share_stays_short_with_many_dimensions_and_recommendations(self):
         score = sample_score()
-        score["dimensions"] += [row(d, 0) for d in ("static", "setup", "docs", "deps", "arch")]
+        score["dimensions"] += [row(d, 0) for d in ("static", "setup", "docs", "agents", "deps", "arch")]
         self.assertLessEqual(len(render.share(sample_findings(20), score).splitlines()), 15)
 
 
