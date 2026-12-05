@@ -13,6 +13,7 @@ the page keeps those in English whatever language its content is in.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 
@@ -39,6 +40,18 @@ GATE_FIELDS = {
 }
 WARN_LINES = 120
 MAX_LINES = 150
+TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references", "inputs-template.md")
+PLACEHOLDER = re.compile(r"\{[^{}]*\}")
+INDENTED_ITEM = re.compile(r"^\s+[-*] ")
+
+
+def _placeholders() -> set[str]:
+    """The template's own placeholders, such as {n} and {who}. Without the template file, only {…} is known."""
+    try:
+        with open(TEMPLATE, encoding="utf-8") as handle:
+            return set(PLACEHOLDER.findall(handle.read())) | {"{…}"}
+    except OSError:
+        return {"{…}"}
 
 
 def _cells(line: str) -> list[str]:
@@ -84,6 +97,8 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
         out.append(("WARN", code, line, msg))
 
     lines = text.splitlines()
+    placeholders = _placeholders()
+    gate_parent: str | None = None
     section = "head"
     in_fence = False
     header: list[str] | None = None
@@ -135,8 +150,13 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
 
         if "<!--" in line:
             err("T1", i, "template comment left in the page")
-        if "{…}" in line:
-            err("T2", i, "template placeholder left in the page")
+        left = sorted(set(PLACEHOLDER.findall(line)) & placeholders)
+        if "{…" in line and "{…}" not in left:
+            left.append("{…")
+        if "YYYY-MM-DD" in line:
+            left.append("YYYY-MM-DD")
+        if left:
+            err("T2", i, "template placeholder left in the page: " + ", ".join(left))
 
         if section == "head":
             m = STATUS.match(line)
@@ -168,7 +188,7 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
 
         if section == "conflicts":
             if is_table_row and header:
-                last = _cells(line)[-1].lower()
+                last = _cells(line)[-1].lower().strip("*_ ")
                 if last.startswith(("yes", "是")):
                     blocking_conflicts.append(i)
             continue
@@ -183,6 +203,14 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
 
         if section not in "12345678" or len(section) != 1:
             continue
+
+        # A gap or a default written under a gate line belongs to that line.
+        if INDENTED_ITEM.match(line):
+            if gate_parent and _has(line, ("[gap", "[default")):
+                gate_problems.append((i, gate_parent))
+            continue
+        if line.strip():
+            gate_parent = None
 
         if "[default" in line:
             default_lines += 1
@@ -211,10 +239,12 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
             name = _field(line)
             if name in GATE_FIELDS.get(section, ()):
                 gate_seen.add((section, name))
+                gate_parent = name
                 if not _owners(line):
                     gate_problems.append((i, name))
             if section == "5" and numbered and int(numbered.group(1)) <= 3:
                 goals_seen.add(int(numbered.group(1)))
+                gate_parent = f"quality goal {numbered.group(1)}"
                 if not _owners(line):
                     gate_problems.append((i, f"quality goal {numbered.group(1)}"))
 
@@ -251,6 +281,8 @@ def check(text: str) -> list[tuple[str, str, int, str]]:
 
     if default_lines and not defaults_rows:
         err("D1", 1, "the page has [default] lines but no row under 'Defaults in force'")
+    elif defaults_rows < default_lines:
+        warn("D3", 1, f"the page has {default_lines} [default] lines and {defaults_rows} rows under 'Defaults in force': every default is listed there with its cost")
 
     if body_lines > MAX_LINES:
         err("P1", 1, f"the page has {body_lines} non-blank lines before the appendix (limit {MAX_LINES})")

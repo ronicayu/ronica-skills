@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Check the pattern catalogue against its provenance files.
 
-Usage: check_provenance.py [--patterns DIR] [--online] [--cache DIR] [--report FILE]
+Usage: check_provenance.py [--patterns DIR] [--complete] [--online] [--strict] [--cache DIR] [--report FILE]
 
 Prints one finding per line: FILE:LINE: ERROR|WARN CODE: message, then a
 summary line for the folder. Exit status: 0 when there is no error (warnings
 are allowed), 1 when there is an error, 2 when the folder cannot be read or
 the arguments are wrong.
 
+The skill's own patterns folder must hold every catalogue file and the rules
+file, and no other Markdown file: a missing or an unknown file is an error.
+--complete asks the same of a folder given with --patterns.
+
 With --online every provenance URL is fetched once and each row's quote is
-looked up in the page text.
+looked up in the page text. A quote that is NOT FOUND makes the exit status 1.
+A page that cannot be fetched or read is reported and leaves the exit status
+alone, because some sites refuse a script; --strict makes it 1 as well.
 """
 
 from __future__ import annotations
@@ -32,8 +38,11 @@ RULES_FILE = "combinations.md"
 PROVENANCE_DIR = "provenance"
 SOURCED_LINES = ("Fits when", "Costs", "Goes wrong when")
 ROW_KINDS = ("definition", "case")
+MIN_WORDS = 3
 WARN_WORDS = 30
 MAX_WORDS = 40
+# The pieces of a quote with an ellipsis must lie this close together on the page, in characters.
+MAX_GAP = 300
 USER_AGENT = "Mozilla/5.0 (compatible; provenance-check)"
 UNSUPPORTED = "UNSUPPORTED"
 FETCH_TIMEOUT = 30
@@ -52,6 +61,11 @@ _SCRIPT_STYLE = re.compile(r"(?is)<(script|style)\b[^>]*>.*?</\1\s*>")
 _SCRIPT_STYLE_OPEN = re.compile(r"(?is)<(script|style)\b[^>]*>.*$")
 _TAG = re.compile(r"(?s)<[^>]*>")
 _ELLIPSIS = re.compile(r"\s*(?:\.\.\.|…)\s*")
+_URL = re.compile(r"https://\S+")
+# What stripped tags and PDF line ends leave behind: a space before punctuation or after an opening bracket, and a hyphen at a line end.
+_SPACE_BEFORE = re.compile(r" +([.,;:!?)\]])")
+_SPACE_AFTER = re.compile(r"([(\[]) +")
+_LINE_END_HYPHEN = re.compile(r"(?<=\w)- (?=\w)")
 
 _CHARACTERS = str.maketrans(
     {
@@ -167,6 +181,8 @@ def parse_row(line: str, number: int) -> Row:
         problems.append("empty source")
     if not url.startswith("https://"):
         problems.append("URL does not start with https://")
+    elif not _URL.fullmatch(url):
+        problems.append("the URL field holds more than one https:// address without spaces")
     text = quote[1:-1] if len(quote) >= 2 and quote[0] == '"' and quote[-1] == '"' else None
     if text is None:
         problems.append("quote is not inside double quotes")
@@ -178,6 +194,8 @@ def parse_row(line: str, number: int) -> Row:
         words = len(text.split())
         if words > MAX_WORDS:
             problems.append(f"quote longer than {MAX_WORDS} words")
+        elif words < MIN_WORDS:
+            problems.append(f"quote shorter than {MIN_WORDS} words")
     warnings: list[str] = []
     if WARN_WORDS < words <= MAX_WORDS:
         warnings.append(f"quote longer than {WARN_WORDS} words ({words})")
@@ -275,6 +293,13 @@ def _check_catalogue(patterns_dir: str, name: str, out: list[Finding]) -> None:
     provenance = parse_provenance(_read(prov_path))
     _row_findings(provenance, rel, out)
 
+    for owner in provenance.sections:
+        for row in owner.rows:
+            out.append(
+                ("ERROR", "V8", f"{rel}:{row.line}",
+                 "row above the first '### Fits when', '### Costs' or '### Goes wrong when' heading of its pattern")
+            )
+
     by_name = {section.name.lower(): section for section in provenance.sections}
     for pattern in catalogue.patterns:
         if not pattern.sourced:
@@ -337,8 +362,17 @@ def _check_rules(patterns_dir: str, out: list[Finding]) -> None:
     sections: dict[int, Section] = {}
     for section in provenance.sections:
         number = _section_number(section.name)
-        if number is not None:
+        if number is None:
+            continue
+        if number in sections:
+            out.append(("ERROR", "C3", f"{rel}:{section.line}", f"rule {number} has two sections"))
+        else:
             sections[number] = section
+    seen: set[int] = set()
+    for number, line in rules:
+        if number in seen:
+            out.append(("ERROR", "C3", f"{RULES_FILE}:{line}", f"rule number {number} is used twice"))
+        seen.add(number)
     for number, line in rules:
         match = sections.get(number)
         if match is None:
@@ -366,9 +400,21 @@ def _finding_key(finding: Finding) -> tuple[str, int, str]:
     return (path, int(line) if line.isdigit() else 0, finding[1])
 
 
-def check(patterns_dir: str) -> list[Finding]:
+def _check_complete(patterns_dir: str, out: list[Finding]) -> None:
+    known = CATALOGUE_FILES + (RULES_FILE,)
+    for name in known:
+        if not os.path.isfile(os.path.join(patterns_dir, name)):
+            out.append(("ERROR", "K3", f"{name}:1", f"{name} is missing"))
+    for name in sorted(os.listdir(patterns_dir)):
+        if name.endswith(".md") and name not in known:
+            out.append(("ERROR", "K3", f"{name}:1", f"{name} is not a catalogue file this checker knows: add it to CATALOGUE_FILES"))
+
+
+def check(patterns_dir: str, complete: bool = False) -> list[Finding]:
     """Return findings as (level, code, 'file:line', message)."""
     out: list[Finding] = []
+    if complete:
+        _check_complete(patterns_dir, out)
     for name in CATALOGUE_FILES:
         _check_catalogue(patterns_dir, name, out)
     _check_rules(patterns_dir, out)
@@ -383,28 +429,43 @@ def normalise(text: str) -> str:
 
 
 def _pieces_in_order(pieces: list[str], haystack: str) -> bool:
-    position = 0
-    for piece in pieces:
-        found = haystack.find(piece, position)
-        if found < 0:
-            return False
-        position = found + len(piece)
-    return True
+    """True when the pieces follow each other in the haystack, each within MAX_GAP characters of the one before."""
+    start = haystack.find(pieces[0])
+    while start >= 0:
+        position = start + len(pieces[0])
+        for piece in pieces[1:]:
+            found = haystack.find(piece, position, position + MAX_GAP + len(piece))
+            if found < 0:
+                break
+            position = found + len(piece)
+        else:
+            return True
+        start = haystack.find(pieces[0], start + 1)
+    return False
+
+
+def _tidy(text: str) -> str:
+    return _SPACE_AFTER.sub(r"\1", _SPACE_BEFORE.sub(r"\1", text))
 
 
 def quote_in_text(quote: str, text: str) -> bool:
+    """True when the page holds the quote word for word.
+
+    Three differences are forgiven, because extraction makes them: case and typographic characters, a space next to
+    punctuation where a tag was stripped, and a hyphen where a PDF broke a line. A missing space between two words is not.
+    """
     pieces = [piece for piece in _ELLIPSIS.split(normalise(quote)) if piece]
     if not pieces:
         return False
     haystack = normalise(text)
     if _pieces_in_order(pieces, haystack):
         return True
-    # Stripped tags leave a space before punctuation, and a PDF breaks words with a hyphen at the line end.
-    for drop in (" ", " -"):
-        table = str.maketrans("", "", drop)
-        if _pieces_in_order([piece.translate(table) for piece in pieces], haystack.translate(table)):
-            return True
-    return False
+    pieces = [_tidy(piece) for piece in pieces]
+    haystack = _tidy(haystack)
+    if _pieces_in_order(pieces, haystack):
+        return True
+    # A PDF breaks a word at the line end, or a compound at its own hyphen.
+    return any(_pieces_in_order(pieces, _LINE_END_HYPHEN.sub(join, haystack)) for join in ("", "-"))
 
 
 def extract_text(body: bytes, content_type: str) -> str:
@@ -477,8 +538,8 @@ def _fetch(url: str, cache_dir: str) -> tuple[bytes | None, str, str]:
     return body, content_type, ""
 
 
-def check_online(patterns_dir: str, cache_dir: str, report: str | None) -> bool:
-    """Fetch and compare every row; return True when any row is NOT FOUND."""
+def check_online(patterns_dir: str, cache_dir: str, report: str | None) -> tuple[int, int]:
+    """Fetch and compare every row; return the number of rows NOT FOUND and the number whose page could not be read."""
     pages: dict[str, tuple[str, str]] = {}
     counts = {"VERIFIED": 0, "NOT FOUND": 0, "FETCH FAILED": 0, UNSUPPORTED: 0}
     lines = ["file\tpattern or rule\tline\tkind\turl\tresult"]
@@ -515,7 +576,7 @@ def check_online(patterns_dir: str, cache_dir: str, report: str | None) -> bool:
     if report:
         with open(report, "w", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
-    return counts["NOT FOUND"] > 0
+    return counts["NOT FOUND"], counts["FETCH FAILED"] + counts[UNSUPPORTED]
 
 
 def main(argv: list[str]) -> int:
@@ -523,7 +584,9 @@ def main(argv: list[str]) -> int:
         description="Check the pattern catalogue against its provenance files."
     )
     parser.add_argument("--patterns", default=DEFAULT_PATTERNS, help="the patterns folder")
+    parser.add_argument("--complete", action="store_true", help="every catalogue file and the rules file must be present (always so for the skill's own folder)")
     parser.add_argument("--online", action="store_true", help="fetch every URL and check its quotes")
+    parser.add_argument("--strict", action="store_true", help="with --online: a page that cannot be fetched or read also fails")
     parser.add_argument("--cache", default=None, help="folder that keeps fetched pages")
     parser.add_argument("--report", default=None, help="write one tab-separated line per row")
     args = parser.parse_args(argv[1:])
@@ -537,7 +600,8 @@ def main(argv: list[str]) -> int:
         print(f"{args.patterns}: no catalogue file ({', '.join(CATALOGUE_FILES)})", file=sys.stderr)
         return 2
     try:
-        findings = check(args.patterns)
+        complete = args.complete or os.path.realpath(args.patterns) == os.path.realpath(DEFAULT_PATTERNS)
+        findings = check(args.patterns, complete)
     except OSError as exc:
         print(f"{args.patterns}: cannot read: {exc}", file=sys.stderr)
         return 2
@@ -546,16 +610,16 @@ def main(argv: list[str]) -> int:
     errors = sum(1 for finding in findings if finding[0] == "ERROR")
     print(f"{args.patterns}: {errors} error(s), {len(findings) - errors} warning(s)")
 
-    not_found = False
+    not_found = unread = 0
     if args.online:
         cache = args.cache or tempfile.mkdtemp(prefix="provenance-cache-")
         try:
             os.makedirs(cache, exist_ok=True)
-            not_found = check_online(args.patterns, cache, args.report)
+            not_found, unread = check_online(args.patterns, cache, args.report)
         except OSError as exc:
             print(f"{cache}: cannot read: {exc}", file=sys.stderr)
             return 2
-    return 1 if errors or not_found else 0
+    return 1 if errors or not_found or (args.strict and unread) else 0
 
 
 if __name__ == "__main__":

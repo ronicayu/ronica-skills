@@ -247,6 +247,30 @@ class Gate(unittest.TestCase):
         page = DRAFT.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [found, proposed docs/design.md]")
         self.assertEqual(codes(page), [])
 
+    def test_ready_with_blocking_conflict_in_bold(self):
+        page = READY.replace(
+            "## 1 Goal and outcomes",
+            "## Conflicts between sources\n\n| About | Source A says | Source B says | Blocks the design? |\n| --- | --- | --- | --- |\n"
+            "| Who signs in | staff only | customers too | **Yes** |\n\n## 1 Goal and outcomes",
+        )
+        self.assertIn("G5", codes(page))
+
+    def test_ready_with_a_gap_under_a_gate_line(self):
+        page = READY.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [said 2026-02-10]\n  - whether old data must be kept [gap: the owner]")
+        self.assertIn("G2", codes(page))
+
+    def test_ready_with_a_default_under_a_goal(self):
+        page = READY.replace("2. **No change is lost** [said 2026-02-10]", "2. **No change is lost** [said 2026-02-10]\n   - how long a change may wait [default] adds a queue")
+        self.assertIn("G2", codes(page))
+
+    def test_ready_with_a_note_under_a_gate_line(self):
+        page = READY.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [said 2026-02-10]\n  - first users in March [said 2026-02-10]")
+        self.assertEqual(codes(page), [])
+
+    def test_ready_with_a_gap_under_a_line_that_is_not_a_gate(self):
+        page = READY.replace("- **Judged by:** the owner [said 2026-02-10]", "- **Judged by:** the owner [said 2026-02-10]\n  - who stands in for the owner [gap: the owner]")
+        self.assertEqual(codes(page), [])
+
     def test_ready_with_blocking_question(self):
         text = READY.replace("## 1 Goal and outcomes", "## Blocking questions\n\n1. Who?\n\n## 1 Goal and outcomes")
         self.assertIn("G4", codes(text))
@@ -272,6 +296,25 @@ class DefaultsAndLeftovers(unittest.TestCase):
 
     def test_template_comment_left(self):
         self.assertIn("T1", codes(READY.replace("## 7 Expected change", "## 7 Expected change\n\n<!-- guidance -->")))
+
+    def test_named_placeholder_left(self):
+        for text in ("- **Judged by:** {who decides it worked} [said 2026-02-10]", "- **Judged by:** the owner [said YYYY-MM-DD]", "- **Judged by:** {… [said 2026-02-10]"):
+            page = READY.replace("- **Judged by:** the owner [said 2026-02-10]", text)
+            self.assertIn("T2", codes(page), text)
+
+    def test_placeholder_in_the_status_line(self):
+        page = READY.replace("Ready for design (2026-02-12, confirmed by the owner)", "Ready for design ({date}, confirmed by {who})")
+        self.assertIn("T2", codes(page))
+
+    def test_braces_that_are_not_a_placeholder(self):
+        page = READY.replace("- **Judged by:** the owner [said 2026-02-10]", "- **Judged by:** the owner of {jobdesk, specgen} [said 2026-02-10]")
+        self.assertEqual(codes(page), [])
+
+    def test_fewer_default_rows_than_default_lines_warns(self):
+        page = READY.replace("- **Stage:** not live [said 2026-02-10]", "- **Stage:** not live [said 2026-02-10]\n- **Team, time, money:** two developers [default] adds no hand-over plan")
+        self.assertEqual(codes(page), [])
+        self.assertIn("D3", codes(page, "WARN"))
+        self.assertNotIn("D3", codes(READY, "WARN"))
 
     def test_placeholder_left(self):
         self.assertIn("T2", codes(READY.replace("the whole product", "{…}")))
