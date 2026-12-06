@@ -1,6 +1,6 @@
 ---
 name: repo-healthcheck
-description: Measure how well an existing code repository is guarded and where it needs work, then write a short ranked Markdown report that says what to do first, with a ready-to-paste first step and a command that proves it worked. Scripts check lint and formatting, type checking, static analysis, secret scanning, tests and coverage, CI enforcement and CI health, setup, dependencies, docs and architecture rules, joined with git hotspots, for Python, TypeScript/JavaScript, Rust, Java, Go and Kotlin; each dimension gets a level from absent to effective set by script, not by judgement. Cheap checks run at once; running the project's lint, type, test and stale security tools, and LLM code reading, run only after the user agrees. Reruns show what changed. Runs only when the user invokes /repo-healthcheck. Reports only; it changes no project file. For a debt list from reading code, use a tech-debt skill; for reviewing a diff, use code review.
+description: Measure how well a repository is guarded and where it needs work, then write a short ranked Markdown report that says what to do first, with a paste-ready first step and a command that proves it worked. Scripts check lint, types, static analysis, secrets, tests and coverage, CI enforcement and health, setup, dependencies, docs, agent instructions (tech stack and decisions pointer in AGENTS.md) and architecture rules, joined with git hotspots, for Python, TypeScript/JavaScript, Rust, Java, Go and Kotlin. A documents repository (PRDs, a handbook) gets Markdown lint and a check of its in-repository links instead of tests. Levels from absent to effective are set by script, not by judgement. Cheap checks run at once; the project's lint, type, test and stale security tools, and LLM code reading, run only after the user agrees. Reruns show what changed. Runs only when the user invokes /repo-healthcheck. Reports only. For a debt list from reading code, use a tech-debt skill; for reviewing a diff, use code review.
 disable-model-invocation: true
 ---
 
@@ -13,6 +13,8 @@ Measure a repository's guardrails, then write a report that says what to do firs
 ## Levels are set by script
 
 Each dimension gets a level: 0 absent, 1 present (configured, not enforced), 2 enforced (blocking CI), 3 effective (enforced, and the results show it works). Also `partial` (some suites or languages covered), `unknown` (the deciding fact is not visible; never scored as 0) and `n/a` (the repository's profile makes it moot).
+
+A **documents repository** (`profile.kind` is `documents` in `score.json`: 5 or more document files and under 300 lines of code, such as a PRD repository or a handbook) is scored by its own rules: `lint` is a Markdown or prose linter, `static` is a check of the links between its files, and tests, coverage, types, architecture and agent instructions are `n/a`. Never recommend unit tests or a tech stack for one.
 
 `score.py` applies the rules in `references/dimensions.md` and names the rule behind each level. Do not set levels yourself. Override one only when you have evidence the scripts cannot see, and put it in `overrides` with the reason; the report shows every override. There is no overall score.
 
@@ -52,6 +54,8 @@ Python 3.9 or later, nothing else. Pass `--solo` to ghfacts when `hotspots.json`
 
 Read `score.json`: `profile`, `dimensions`, `gaps` (ranked), `hotspots`, `ci_health`, `security_freshness` (per security dimension: tools, last data date and source, age, `stale`), `not_applicable`, `dismissed`, `regressed`, `changes`. For each language with files, read its reference (`references/python.md`, `typescript.md` (JavaScript too), `rust.md`, `java.md`, `go.md`, `kotlin.md`) and always `references/shared.md`. You need them for first steps and tier 1 commands.
 
+When `profile.kind` is `documents`, read `references/markdown.md` in place of the language references (and the reference of a manifest's language only when the repository builds a docs site). `detect.json` then holds `doc_links`: the links between the Markdown files that point at nothing, checked at tier 0 without the network. In a code repository the Markdown tools that detect found (rows of the language `markdown`) are facts only: do not run them at tier 1 and do not write recommendations for them.
+
 ### 3. Ask once about tier 1 and tier 2
 
 Build the options from the gaps and dimensions in scope. Ask with AskUserQuestion, in the user's language, one question, `multiSelect: true`, at most 4 options, cost in each description:
@@ -62,6 +66,13 @@ Build the options from the gaps and dimensions in scope. Ask with AskUserQuestio
 4. **Code reading**: `review` and `testquality` on the top hotspots; the token estimate is the characters that will be read / 4 × 1.5, rounded up to the next 5k (see `references/tier2-prompts.md` for the file choice and cap).
 
 Leave out options that change nothing (no linter configured → no lint count). Recommend 1, and 3 when it is offered; recommend 4 when it is under about 40k tokens.
+
+For a documents repository the options are fewer:
+
+1. **Markdown lint count**: the configured Markdown or prose linter, error count only (decides `lint.3`). Offer it only when one is configured. Time, one download.
+2. **Re-run security checks**, as option 3 above, only when an entry is stale.
+
+Do not offer tests and coverage, and do not offer code reading: there is no code to read. The in-repository links need no option: detect checked them at tier 0. Checking external URLs is not part of this skill's levels; it sends a request to every linked host, so run it only when the user asks for it.
 
 ### 4. Tier 1
 
@@ -76,6 +87,8 @@ Write `<out>/tier1-<stamp>.json` in the shape `score.py`'s docstring defines (`c
 
 ### 5. Tier 2
 
+Skip this step for a documents repository.
+
 Start both readers in one message with the Agent tool, read-only tools only (Read, Grep, Glob), briefs from `references/tier2-prompts.md`. Drop any finding without a `path:line` you can open. A reader's recommendation that matches no gap gets the gap id `extra:<slug>`.
 
 ### 6. Write findings
@@ -84,7 +97,7 @@ Start both readers in one message with the Agent tool, read-only tools only (Rea
 
 ```json
 {
-  "schema": 2, "lang": "zh", "repo": "name", "commit": "sha", "stamp": "YYYY-MM-DDTHHMM",
+  "schema": 2, "lang": "en", "repo": "name", "commit": "sha", "stamp": "YYYY-MM-DDTHHMM",
   "headline": "one or two sentences: the state of the repo and the single most valuable change",
   "score": "score-<stamp>.json",
   "inputs": {"detect": "detect-<stamp>.json", "hotspots": "hotspots-<stamp>.json", "ghfacts": "ghfacts-<stamp>.json"},
@@ -105,7 +118,7 @@ Start both readers in one message with the Agent tool, read-only tools only (Rea
 Rules:
 - One recommendation per gap, in the gaps' priority order. Reorder only with a `reorder_reason`. Usually 5–12 recommendations; gaps you do not write up still show in the report's lists.
 - `first_step` is concrete and fits this repository: the file to create or edit with the snippet, or the command, taken from the language reference and adapted to the paths in the facts. `verify` is a command the user runs to see it worked (`uvx ruff check .` exits 0; `gh pr checks` shows the new job). Not "consider adding linting".
-- Write prose in the user's language and set `lang` (`zh` or `en`). Keep tool names, commands and paths as they are.
+- Write prose in the user's language and set `lang` to its code (`en`, `zh`, `de`). Keep tool names, commands and paths as they are.
 - `repo`: the remote's name (`git remote get-url origin`), else the folder name.
 
 How to write the advice:
@@ -113,12 +126,16 @@ How to write the advice:
 2. **Hotspots decide where.** Name the hotspot files a recommendation touches; start a new check on the hotspot packages first.
 3. **Baseline, then ratchet.** For a repo with many existing warnings, recommend checking new and changed code only, by the method the tool's reference file names (detekt baseline, golangci-lint `--new-from-rev`, ESLint bulk suppressions, mypy per-module overrides, ArchUnit `FreezingArchRule`). A flag from one tool does not exist in another; when the reference names none, narrow the scope instead.
 4. **One tool per job, the ecosystem's usual one.** Do not add a second linter where one covers the job.
+5. **Documents repositories.** Take the first steps from `references/markdown.md`: fix the broken links that `doc_links` lists (gap `static:.:broken-links`) before adding a link checker, check in-repository links offline (`lychee --offline`), and never recommend unit tests, a type checker or a tech stack.
+6. **Agent instructions from the facts.** For an `agents` gap (the tech stack or the pointer to the architecture decisions is missing from `AGENTS.md` / `CLAUDE.md`), the first step is the snippet in `references/shared.md`, "Agent instructions", filled from `detect.json`. Never guess a stack line.
 
 ### 7. Render and report
 
 ```sh
 python3 $S/render.py <out>/findings-<stamp>.json -o <out>/report-<stamp>.md
 ```
+
+The scripts hold English only. When the report language is not English, you write the report's fixed wording too: run `python3 $S/render.py <out>/findings-<stamp>.json --strings` first. It writes no file and prints every English string this report will print, one JSON string per line: the headings and labels, the dimension names, and the summaries and `needs` texts of `score.json`. Translate each line and add the result to the findings file as `"text": {"<English string>": "<translation>"}`, keeping every `%s` and `%d` of a string in the same order and leaving tool names, rule ids and paths as they are; then render. A string you leave out stays English. A key the report does not print, or a translation that drops a `%s`, is skipped with a warning and is never an error: read the warnings and fix what they name.
 
 It validates the findings (errors name the field: fix and rerun), writes the report and `share-<stamp>.md` (15 lines to paste into a PR, issue or chat), and prints the terminal summary. Show that summary: the headline, the top 5 with their first command, the since-last-run counts, the absolute report path.
 

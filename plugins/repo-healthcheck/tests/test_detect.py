@@ -767,11 +767,18 @@ class ToolTable(unittest.TestCase):
         names = [row[1] for row in detect.TOOLS]
         self.assertEqual(len(names), len(set(names)))
         for language, name, category, specs, words in detect.TOOLS:
-            self.assertIn(language, set(detect.LANGUAGES) | {"shared"}, name)
+            self.assertIn(language, set(detect.LANGUAGES) | {"shared", detect.DOCUMENT_LANGUAGE}, name)
             self.assertIn(category, detect.CATEGORIES, name)
             self.assertIsInstance(specs, list)
             self.assertIsInstance(words, list)
-            self.assertTrue(specs or words, "%s has neither config nor CI words" % name)
+            self.assertTrue(specs or words or name in detect.COMMAND_ONLY, "%s has neither config nor CI words" % name)
+
+    def test_the_documents_tools_are_no_language_and_also_get_prettier(self):
+        self.assertNotIn(detect.DOCUMENT_LANGUAGE, detect.LANGUAGES)
+        names = {t.name for t in detect.tools_for_language(detect.DOCUMENT_LANGUAGE)}
+        self.assertTrue({"markdownlint", "lychee", "prettier"} <= names)
+        self.assertNotIn("eslint", names)
+        self.assertNotIn("markdownlint", {t.name for t in detect.tools_for_language("typescript")})
 
     def test_kotlin_also_gets_the_named_java_rows(self):
         names = {t.name for t in detect.tools_for_language("kotlin")}

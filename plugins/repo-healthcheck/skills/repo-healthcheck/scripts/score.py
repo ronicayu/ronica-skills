@@ -29,14 +29,14 @@ Output (score.json)
 
     as_of, repo, commit, default_branch
     profile      {authors: solo|team, visibility: public|private|unknown,
-                  kind: application|library|scripts, facts: {authors, visibility, kind: [...]}}
+                  kind: application|library|scripts|documents, facts: {authors, visibility, kind: [...]}}
     dimensions[] {id, subproject, level 0-3 or null, status checked|unknown|not_applicable,
                   rule ("tests.1p"), partial null or {covered, total, missing, unit},
-                  needs null or text, facts [short strings], summary (15 words at most),
-                  summary_zh (the same sentence in Chinese, from ZH_SUMMARIES)}
+                  needs null or text, facts [short strings], summary (15 words at most, English)}
                  Facts are "file:line (tool)" for the repository or a pointer such as
                  "ghfacts.json#/runs/overall/pass_rate" or "detect.json#/docs/run".
-                 Repository-wide dimensions (static, secrets, ci, docs, deps) use subproject ".".
+                 Repository-wide dimensions (static, secrets, ci, docs, agents, deps) use
+                 subproject "."; so does lint in a documents repository.
     hotspots[]   the top 15 of hotspots.json plus tests_in_ci (true, false or "unknown"),
                  suppressions (count when the file is among detect's top files, else null),
                  linted_in_ci, the owning test suite
@@ -61,7 +61,10 @@ Output (score.json)
     changes      null, or {compared_with, dimensions: [{id, subproject, change, before, after}],
                  gaps: {closed: [{id, dimension, what}], new: [ids], still_open: [ids]}}
                  change is up, down, same, new or changed (a row without a level whose
-                 summary or facts differ).
+                 summary or facts differ). When the profile kind became or stopped being
+                 documents since the previous score, the rows and gaps mean other things:
+                 every row is new, no gap is closed or still open, and the block carries
+                 profile_changed {before, after}.
 
 Profile heuristics
     authors     solo when hotspots.active_authors_12m is 1 or less, else team (also when the
@@ -76,6 +79,11 @@ Profile heuristics
                 (dependencies.direct is 0) is scripts. Else application. Only application
                 subprojects need a lockfile (setup); a library or scripts subproject does
                 not, and the report says so.
+                documents beats all three, and detect.py decides it: detect.json's
+                documents.profile is true (5 or more document files, under 300 code lines
+                of any language, and no test files, publishing or compiled-language
+                manifest, command or code tool; detect.py's docstring has the rule and
+                documents.why_not the reasons). See "A documents repository" below.
 
 Joins and approximations (each is the lower reading of dimensions.md)
     * A CI row counts for a subproject when its language is one of the subproject's
@@ -110,11 +118,53 @@ Joins and approximations (each is the lower reading of dimensions.md)
       row of that linter; a CLI tool needs its own blocking row; a Cargo workspace with two
       or more members counts. arch.3 needs an architecture doc, ADR or model whose
       last_commit is within 365 days of as_of (the README section counts with the README's date).
+    * agents is scored once for the repository from detect's agent_docs. It is not_applicable
+      (agents.na) when the subprojects hold under DOCUMENTS_MAX_LOC lines of code in the supported
+      languages: source and test lines together, and for a subproject beyond detect's cap
+      (more_subprojects) its source lines only, since detect gives no more. A documents
+      repository needs no tech stack or decisions pointer, and gets no agents gap. agents.na is
+      checked first; then a detect.json without agent_docs (an older detect.py) gives unknown.
+      The stack is stated when a stack heading exists or every primary language is named (and
+      there is at least one). agents.3 needs an instruction file whose last_commit is within
+      FRESH_DOC_DAYS of as_of. When none is that recent: if a file has no commit date (no git,
+      not committed) the level is 2 with `needs` naming the file and no gap; if every file has
+      a date, the gap agents:.:agents.2. Wrong pointers count once per target; the gap id of a
+      target that is cut at 60 characters ends in a hash (target_slug).
+
+A documents repository (profile.kind documents)
+    * The rows of the documents tools are the rows of detect's language "markdown" in the
+      categories of every subproject, the pre-commit rows and the CI rows. In a code repository
+      they are facts only: no rule reads them, and static and the security freshness leave them
+      out.
+    * lint is one row for the repository: a Markdown or prose linter or a spelling tool
+      (category lint), or a formatter of Markdown (mdformat, Prettier; a CI run counts as
+      blocking only as a check, not when it rewrites). lint.3 needs the tier 1 count
+      `lint:.` to be 0; no formatter check and no suppression rule.
+    * static is the link check: 0 no link checker, 1 configured or run, 2 a blocking CI row
+      (remark-validate-links rides on remark: a blocking remark row counts), 3 level 2 and
+      detect's doc_links scanned at least one file, found no broken link and hit no cap.
+      Without that fact level 2 says what it needs and raises no gap. Broken links raise one
+      gap at any level, static:.:broken-links, with the count in its text and the first five
+      as facts; it is "enforce" (a quick fix), so it ranks above the gap that adds the tool.
+      A path or target in such a fact that holds anything but letters, digits and ._/-~#?%=&+@:,
+      or a space is written as a JSON string, and cut at 80 characters.
+    * A gap whose rule means something else here than in a code repository carries a detail in
+      its id (lint:.:lint.0:markdown, static:.:static.1:links, ci:.:ci.1:markdown-lint,
+      ci:.:ci.2:links, docs:.:docs.0:documents), so a decision on one does not carry over when
+      the profile changes.
+    * ci reads the Markdown lint where it reads the tests and the link check where it reads
+      lint; the rule ids stay (ci.1, ci.2, ci.3a, ci.3s).
+    * types, tests, coverage and arch (per subproject) and agents are not_applicable
+      ("Documents repository."). setup, deps and docs are not_applicable when the repository
+      has no manifest (no subproject manifest and no requirements file); with one, the rules
+      of a code repository apply. Without a manifest docs still asks for a README (docs.0).
+    * No hotspot gap asks for tests (hotspots:<sub>:no-tests:<path>).
 
 Priority = weight x hotspot factor x effort factor x moot, as in dimensions.md. Weights:
 tests 10, ci 9, hotspots 8 (a hotspot gap), lint 7, types 6, secrets 6 (public) or 3
-(otherwise), coverage 4, setup 4, deps 4, static 3, docs 3, arch 3. A wrong README command
-counts as "enforce" (a quick fix), a missing one as "add".
+(otherwise), coverage 4, setup 4, deps 4, static 3, docs 3, agents 3, arch 3. A wrong README
+command, a decisions pointer in the agent instructions whose target does not exist and broken
+in-repository links count as "enforce" (a quick fix), a missing one as "add".
 
 Decisions
     .repo-healthcheck/decisions.json (in the scanned repository, or --decisions) maps a gap id to
@@ -131,6 +181,7 @@ Decisions
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import posixpath
@@ -141,10 +192,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import detect  # noqa: E402  (tool names, languages and manifests are one table)
 
-DIMENSION_ORDER = ["lint", "types", "static", "secrets", "tests", "coverage", "ci", "setup", "docs", "deps",
-                   "arch", "hotspots"]
+DIMENSION_ORDER = ["lint", "types", "static", "secrets", "tests", "coverage", "ci", "setup", "docs", "agents",
+                   "deps", "arch", "hotspots"]
 WEIGHTS = {"tests": 10, "ci": 9, "hotspots": 8, "lint": 7, "types": 6, "secrets": 6, "coverage": 4, "setup": 4,
-           "deps": 4, "static": 3, "docs": 3, "arch": 3}
+           "deps": 4, "static": 3, "docs": 3, "agents": 3, "arch": 3}
 EFFORT_FACTOR = {"enforce": 1.5, "add": 1.0, "large": 0.7}
 LANGUAGES = list(detect.LANGUAGES)
 TOOL_LANGUAGE = {row[1]: row[0] for row in detect.TOOLS}
@@ -154,6 +205,17 @@ RECENT_DAYS = 90
 SECURITY_STALE_DAYS = 30
 SECURITY_DIMENSIONS = ("static", "secrets", "deps")
 ARCH_MIN_LOC = 3000
+DOCUMENTS_MAX_LOC = detect.DOCUMENTS_MAX_LOC          # under this many lines of supported code: agents.na
+DOCUMENT_LANGUAGE = detect.DOCUMENT_LANGUAGE
+DOCUMENT_FORMATTERS = ("mdformat",) + tuple(detect.MARKDOWN_FROM_TYPESCRIPT)   # count as a Markdown lint
+DOCUMENT_SUMMARY = "Documents repository."
+NO_MANIFEST_SUMMARY = "Documents repository without a manifest."
+BROKEN_LINK_FACTS = 5
+FACT_TEXT_CHARS = 80
+FACT_SAFE_CHARS = frozenset("._/-~#?%=&+@:, ")
+FRESH_DOC_DAYS = 365
+LANGUAGE_TITLES = {"python": "Python", "typescript": "TypeScript/JavaScript", "rust": "Rust", "java": "Java",
+                   "go": "Go", "kotlin": "Kotlin"}
 MIN_RUNS = 10
 SUPPRESSIONS_PER_KLOC = 2.0
 FAST_SUITE_SECONDS = 600
@@ -176,100 +238,6 @@ NAME_FLAGS = {"cargo": {"-p", "--package"}, "npm": {"-w", "--workspace"}, "pnpm"
 
 
 # --------------------------------------------------------------------------
-# Chinese summaries
-# --------------------------------------------------------------------------
-
-ZH_WORDS = {"lockfile": "锁文件", "toolchain pin": "工具链版本固定", "task entry": "任务入口", "install": "安装",
-            "run": "运行", "test": "测试", "python": "Python", "typescript": "TypeScript"}
-
-# (regex over the English summary, Chinese template); \1 and the like are the captured parts.
-ZH_SUMMARIES = [
-    (r"^No source files\.$", "没有源码文件。"),
-    (r"^JavaScript only; no TypeScript files\.$", "只有 JavaScript，没有 TypeScript 文件，不适用。"),
-    (r"^No linter for (.*)\.$", "没有 \\1 的 linter。"),
-    (r"^Linter configured, not blocking in CI\.$", "已配置 linter，CI 中不阻塞。"),
-    (r"^Blocking linter and formatter check; zero errors\.$", "linter 与格式检查阻塞合并，错误为零。"),
-    (r"^Blocking linter and formatter check in CI\.$", "CI 中 linter 与格式检查阻塞合并。"),
-    (r"^Linter blocks in CI, but (\d+) errors remain\.$", "CI 中 linter 阻塞合并，但仍有 \\1 个错误。"),
-    (r"^Linter blocks in CI\.$", "CI 中 linter 阻塞合并。"),
-    (r"^No type checker for (.*)\.$", "没有 \\1 的类型检查。"),
-    (r"^Type checker configured, not blocking in CI\.$", "已配置类型检查，CI 中不阻塞。"),
-    (r"^Type checker blocks in CI\.$", "CI 中类型检查阻塞合并。"),
-    (r"^Strict type checker blocks, zero errors\.$", "严格类型检查阻塞合并，错误为零。"),
-    (r"^CI does not build the code\.$", "CI 不构建代码。"),
-    (r"^CI builds the code\.$", "CI 构建代码。"),
-    (r"^CI builds with warnings as errors\.$", "CI 构建时把警告当作错误。"),
-    (r"^Security analysis blocks; no open serious alerts\.$", "安全分析阻塞合并，没有未处理的严重告警。"),
-    (r"^Security analysis blocks in CI\.$", "CI 中安全分析阻塞合并。"),
-    (r"^Security analysis configured, not blocking in CI\.$", "已配置安全分析，CI 中不阻塞。"),
-    (r"^No static security analysis\.$", "没有静态安全分析。"),
-    (r"^Push protection and a blocking CI scanner\.$", "已开启推送保护，且 CI 中有阻塞的扫描器。"),
-    (r"^GitHub secret scanning and push protection on\.$", "GitHub 密钥扫描和推送保护已开启。"),
-    (r"^A secret scanner blocks in CI\.$", "CI 中密钥扫描器阻塞合并。"),
-    (r"^Secret scanning present, not blocking\.$", "有密钥扫描，但不阻塞。"),
-    (r"^Secret scanning setting not visible\.$", "看不到密钥扫描设置。"),
-    (r"^No secret scanning\.$", "没有密钥扫描。"),
-    (r"^No test files\.$", "没有测试文件。"),
-    (r"^Tests exist; no blocking CI step runs them\.$", "有测试，但没有阻塞的 CI 步骤运行它们。"),
-    (r"^Blocking CI test steps do not reach any suite\.$", "阻塞的 CI 测试步骤没有覆盖任何测试套件。"),
-    (r"^CI runs (\d+) of (\d+) test suites\.$", "CI 只运行了 \\2 个测试套件中的 \\1 个。"),
-    (r"^Blocking CI runs every suite, and it passes\.$", "阻塞的 CI 运行全部套件，且通过。"),
-    (r"^Blocking CI runs every suite\.$", "阻塞的 CI 运行全部套件。"),
-    (r"^Blocking CI runs every suite; results are weak\.$", "阻塞的 CI 运行全部套件，但结果不理想。"),
-    (r"^No tests to measure\.$", "没有可度量的测试。"),
-    (r"^A coverage threshold fails the build\.$", "覆盖率阈值会让构建失败。"),
-    (r"^Blocking CI measures coverage\.$", "阻塞的 CI 度量覆盖率。"),
-    (r"^Coverage configured, not measured in CI\.$", "已配置覆盖率，CI 中未度量。"),
-    (r"^No coverage measurement\.$", "没有覆盖率度量。"),
-    (r"^No CI configuration\.$", "没有 CI 配置。"),
-    (r"^CI exists; nothing runs on pull requests\.$", "有 CI，但拉取请求上不运行任何东西。"),
-    (r"^CI runs on pull requests; tests do not run there\.$", "CI 在拉取请求上运行，但不跑测试。"),
-    (r"^Pull requests run the tests; lint is not enforced\.$", "拉取请求会跑测试，但 lint 不强制。"),
-    (r"^Pull requests run tests and lint; checks are required\.$", "拉取请求跑测试和 lint，且检查为必需。"),
-    (r"^Solo repository; tests and lint run, main passes\.$", "单人仓库，测试和 lint 在跑，主分支通过。"),
-    (r"^Tests and lint run on pull requests; required checks unknown\.$", "拉取请求跑测试和 lint，必需检查未知。"),
-    (r"^Tests and lint run on pull requests; no required checks\.$", "拉取请求跑测试和 lint，没有必需检查。"),
-    (r"^No lockfile, toolchain pin or task entry\.$", "没有锁文件、工具链版本固定和任务入口。"),
-    (r"^No toolchain pin or task entry\.$", "没有工具链版本固定和任务入口。"),
-    (r"^Missing: (.*)\.$", "缺少：\\1。"),
-    (r"^Pin, task entry, lockfile present\.$", "有版本固定、任务入口和锁文件。"),
-    (r"^Pin, task entry present\.$", "有版本固定和任务入口。"),
-    (r"^Reproducible setup; CI installs from the lockfile\.$", "环境可复现，CI 按锁文件安装。"),
-    (r"^No README\.$", "没有 README。"),
-    (r"^(\d+) README commands do not exist\.$", "README 中有 \\1 条命令不存在。"),
-    (r"^README lacks (.*) commands\.$", "README 缺少 \\1 命令。"),
-    (r"^README commands work; a guide gives the lint command\.$", "README 命令可用，且有指南给出 lint 命令。"),
-    (r"^README has install, run and test commands; all exist\.$", "README 有安装、运行、测试命令，且都存在。"),
-    (r"^No dependencies to keep current\.$", "没有需要保持更新的依赖。"),
-    (r"^Update bot misses (.*)\.$", "更新机器人漏了 \\1。"),
-    (r"^Lockfile present; no update bot or audit\.$", "有锁文件，但没有更新机器人或审计。"),
-    (r"^No lockfile, update bot or audit\.$", "没有锁文件、更新机器人或审计。"),
-    (r"^Dependencies are covered and current\.$", "依赖有覆盖且保持最新。"),
-    (r"^Update bot or CI audit covers the dependencies\.$", "更新机器人或 CI 审计覆盖了依赖。"),
-    (r"^Scripts project\.$", "脚本类项目，不适用。"),
-    (r"^Under 3,000 source lines\.$", "源码不足 3,000 行，不适用。"),
-    (r"^Architecture rules block in CI; docs are current\.$", "CI 中架构规则阻塞合并，文档是最新的。"),
-    (r"^Architecture rules run in blocking CI\.$", "架构规则在阻塞的 CI 中运行。"),
-    (r"^Architecture documented, rules not enforced in CI\.$", "有架构文档，但规则未在 CI 中强制。"),
-    (r"^Architecture tool configured, rules not enforced in CI\.$", "已配置架构规则工具，但未在 CI 中强制。"),
-    (r"^No architecture doc or rule tool\.$", "没有架构文档或规则工具。"),
-]
-
-
-def zh_summary(text):
-    """The Chinese summary for an English one; the English text when no template matches."""
-    for pattern, template in ZH_SUMMARIES:
-        found = re.match(pattern, text)
-        if found:
-            out = found.expand(template).replace(", ", "、")
-            if text.startswith(("Missing:", "README lacks")):
-                for word, zh in ZH_WORDS.items():
-                    out = re.sub(r"\b%s\b" % word, zh, out)
-            return out
-    return text
-
-
-# --------------------------------------------------------------------------
 # Small helpers
 # --------------------------------------------------------------------------
 
@@ -282,6 +250,21 @@ def lang_ok(language, languages):
     return language == "shared" or language in languages
 
 
+def document_tool(row):
+    """A row of a documents tool (detect's language "markdown"): a fact only in a code repository."""
+    return (row.get("language") or TOOL_LANGUAGE.get(row.get("tool"))) == DOCUMENT_LANGUAGE
+
+
+def fact_text(value):
+    """A path or link target for a fact line: as written when it is plain, else as a JSON string
+    (control characters, backticks, pipes and brackets cannot reach the report), 80 characters at most."""
+    text = value if isinstance(value, str) else str(value)
+    cut = text[:FACT_TEXT_CHARS]
+    if not all(ch.isalnum() or ch in FACT_SAFE_CHARS for ch in cut):
+        cut = json.dumps(cut)
+    return cut + ("..." if len(text) > FACT_TEXT_CHARS else "")
+
+
 def evidence(row):
     return "%s:%s (%s)" % (row.get("file"), row.get("line"), row.get("tool", row.get("kind", "")))
 
@@ -292,6 +275,14 @@ def words(text):
 
 def slug(text):
     return re.sub(r"[^A-Za-z0-9._/\-]+", "-", text.strip()).strip("-")[:60]
+
+
+def target_slug(target):
+    """slug() of a path for a gap id; one that is cut at 60 characters ends in a hash of the whole path."""
+    full = re.sub(r"[^A-Za-z0-9._/\-]+", "-", target.strip()).strip("-")
+    if len(full) <= 60:
+        return full
+    return "%s-%s" % (full[:51], hashlib.sha1(target.encode("utf-8")).hexdigest()[:8])
 
 
 def norm(path):
@@ -470,6 +461,11 @@ class Scorer(object):
         self.coverage_cache = {}
         for sub in self.subs:
             self.kinds[sub["path"]] = self.sub_kind(sub)
+        info = det.get("documents") if isinstance(det.get("documents"), dict) else {}
+        self.documents = info.get("profile") is True            # detect.py decides; score.py does not count again
+        self.has_manifest = any(sub.get("manifests") for sub in self.subs) or \
+            any(m.get("manifest") for m in det.get("more_subprojects") or []) or \
+            bool((det.get("setup") or {}).get("requirements_files"))
         self.profile = self.make_profile()
 
     # ---- general helpers ---------------------------------------------
@@ -548,13 +544,20 @@ class Scorer(object):
             "private" if visibility in ("private", "internal") else "unknown")
         kinds = set(self.kinds.values())
         kind = "application" if "application" in kinds else ("library" if "library" in kinds else "scripts")
+        kind_facts = ["%s: %s" % (s["path"], self.kinds[s["path"]]) for s in self.subs]
+        if self.documents:
+            kind = "documents"
+            info = self.det["documents"]
+            kind_facts = ["detect.json#/documents/profile = true",
+                          "detect.json#/documents/files = %s" % info.get("files"),
+                          "detect.json#/documents/code_lines = %s" % info.get("code_lines")] + kind_facts
         return {
             "authors": authors, "visibility": visibility, "kind": kind,
             "facts": {
                 "authors": ["hotspots.json#/active_authors_12m = %s" % count],
                 "visibility": ["ghfacts.json#/visibility = %s" % (self.gh or {}).get("visibility")
                                if self.gh else "ghfacts unavailable"],
-                "kind": ["%s: %s" % (s["path"], self.kinds[s["path"]]) for s in self.subs],
+                "kind": kind_facts,
             }}
 
     # ---- rows and gaps ---------------------------------------------------
@@ -563,8 +566,7 @@ class Scorer(object):
         if words(summary) > 15:
             raise ValueError("summary too long: " + summary)
         self.rows.append({"id": dim, "subproject": sub, "level": level, "status": status, "rule": rule,
-                          "partial": partial, "needs": needs, "facts": list(facts)[:8], "summary": summary,
-                          "summary_zh": zh_summary(summary)})
+                          "partial": partial, "needs": needs, "facts": list(facts)[:8], "summary": summary})
 
     def gap(self, dim, sub, rule, detail, what, facts, effort, hotspots=(), moot=None):
         gap_id = "%s:%s:%s" % (dim, sub, rule if detail is None else "%s:%s" % (rule, detail))
@@ -624,6 +626,108 @@ class Scorer(object):
                 if under(item["path"], scope) and (best is None or len(scope) > len(best[2])):
                     best = (sub, suite, scope)
         return best
+
+    # ---- a documents repository ------------------------------------------------
+
+    def documents_na(self, dim, sub):
+        self.add(dim, sub, None, dim + ".na", DOCUMENT_SUMMARY, [], status="not_applicable")
+
+    def document_rows(self, kind):
+        """(config and hook rows, CI rows) of the documents tools: kind lint (linters, spelling, Markdown
+        formatters) or static (link checkers)."""
+        def wanted(row):
+            if kind == "lint" and row.get("category") == "format":
+                return row.get("tool") in DOCUMENT_FORMATTERS
+            return row.get("category") == kind and document_tool(row)
+        rows = [r for sub in self.subs for category in ("lint", "format", "static")
+                for r in sub["categories"].get(category) or []] + list(self.precommit_rows)
+        local, seen = [], set()
+        for row in rows:
+            key = (row.get("tool"), row.get("file"), row.get("line"))
+            if wanted(row) and key not in seen:
+                seen.add(key)
+                local.append(row)
+        return local, [r for r in self.ci_rows_all if wanted(r)]
+
+    def documents_lint(self):
+        cfg, ci = self.document_rows("lint")
+        facts = [evidence(r) for r in (cfg + ci)[:3]]
+        if not cfg and not ci:
+            self.add("lint", ".", 0, "lint.0", "No Markdown or prose linter.", [])
+            return self.gap("lint", ".", "lint.0", DOCUMENT_LANGUAGE, "Add a Markdown linter (markdownlint-cli2) and run it in CI",
+                            [], "add")
+        if not any(blocking(r) and not r.get("writes") for r in ci):
+            self.add("lint", ".", 1, "lint.1", "Markdown or prose linter configured, not blocking in CI.", facts)
+            return self.gap("lint", ".", "lint.1", DOCUMENT_LANGUAGE, "Run the Markdown linter as a blocking CI step",
+                            facts, "enforce")
+        errors = (self.t1.get("counts") or {}).get("lint:.", {}).get("errors")
+        if errors == 0:
+            return self.add("lint", ".", 3, "lint.3", "Markdown or prose linter blocks in CI; zero errors.", facts)
+        if errors is None:
+            self.add("lint", ".", 2, "lint.2", "Markdown or prose linter blocks in CI.", facts,
+                     needs="tier 1 lint count")
+            return self.gap("lint", ".", "lint.2", DOCUMENT_LANGUAGE, "Run the tier 1 lint count and fix its errors",
+                            facts, "add")
+        self.add("lint", ".", 2, "lint.2", "Markdown or prose linter blocks in CI, but %d errors remain." % errors,
+                 facts + ["tier1: %d lint errors" % errors])
+        self.gap("lint", ".", "lint.2", DOCUMENT_LANGUAGE, "Fix the %d lint errors" % errors, facts, "add")
+
+    def broken_links(self):
+        """(doc_links when detect scanned a file, else None; its broken count)."""
+        links = self.det.get("doc_links")
+        if not isinstance(links, dict) or not isinstance(links.get("files_scanned"), int) or \
+                links["files_scanned"] <= 0:
+            return None, 0
+        count = links.get("broken_count")
+        return links, count if isinstance(count, int) and count > 0 else 0
+
+    def documents_static(self):
+        cfg, ci = self.document_rows("static")
+        block = [r for r in ci if blocking(r)]
+        hosts = {r["rides_on"] for r in cfg if r.get("rides_on")}
+        if hosts and not block:                           # a plugin of a linter runs when the linter does
+            block = [r for r in self.ci_rows_all if r.get("tool") in hosts and blocking(r)]
+        links, broken = self.broken_links()
+        facts = [evidence(r) for r in (cfg + ci)[:3]]
+        if links is not None:
+            facts.append("detect.json#/doc_links/broken_count = %d" % broken)
+        found = "%d broken in-repository link%s" % (broken, "" if broken == 1 else "s")
+        if broken:
+            entries = [b for b in links.get("broken") or [] if isinstance(b, dict)][:BROKEN_LINK_FACTS]
+            self.gap("static", ".", "broken-links", None, "Fix the %s" % found,
+                     ["%s:%s (%s does not exist)" % (fact_text(b.get("path")), fact_text(b.get("line")),
+                                                     fact_text(b.get("target"))) for b in entries],
+                     "enforce")
+        if not cfg and not ci:
+            self.add("static", ".", 0, "static.0", "No link checker; %s." % found if broken else "No link checker.",
+                     facts)
+            return self.gap("static", ".", "static.0", "links",
+                            "Add a check of in-repository links (lychee --offline) to pull request CI", facts, "add")
+        if not block:
+            self.add("static", ".", 1, "static.1", "Link checker not blocking in CI; %s." % found if broken
+                     else "Link checker configured, not blocking in CI.", facts)
+            return self.gap("static", ".", "static.1", "links", "Run the link check as a blocking CI step", facts,
+                            "enforce")
+        if broken:
+            return self.add("static", ".", 2, "static.2", "Link checker blocks in CI; %s." % found, facts)
+        if links is None or links.get("truncated"):
+            return self.add("static", ".", 2, "static.2", "Link checker blocks in CI.", facts,
+                            needs="a complete in-repository link scan (detect.json doc_links: no file scanned)"
+                                  if links is None else
+                                  "a complete in-repository link scan (detect.json doc_links: truncated)")
+        self.add("static", ".", 3, "static.3", "Link checker blocks in CI; no broken in-repository links.", facts)
+
+    def ci_documents(self, facts):
+        """ci of a documents repository: the Markdown lint stands where the tests do, the link check where lint does."""
+        level = lambda dim: max([r["level"] or 0 for r in self.rows if r["id"] == dim and r["subproject"] == "."] or [0])
+        if level("lint") < 2:
+            self.add("ci", ".", 1, "ci.1", "CI runs on pull requests; the Markdown lint does not run there.", facts)
+            return self.gap("ci", ".", "ci.1", "markdown-lint", "Run the Markdown lint on pull requests", facts,
+                            "enforce")
+        if level("static") < 2:
+            self.add("ci", ".", 2, "ci.2", "Pull requests run the Markdown lint; links are not checked.", facts)
+            return self.gap("ci", ".", "ci.2", "links", "Run the link check on pull requests", facts, "enforce")
+        self.ci_required(facts, "Lint and link checks")
 
     # ---- lint --------------------------------------------------------------
 
@@ -792,10 +896,10 @@ class Scorer(object):
         local = []
         for row in rows:
             key = (row["tool"], row["file"], row["line"])
-            if key not in seen:
+            if key not in seen and not document_tool(row):
                 seen.add(key)
                 local.append(row)
-        ci = self.ci_of("static")
+        ci = [r for r in self.ci_of("static") if not document_tool(r)]
         facts = [evidence(r) for r in (local + ci)[:3]]
         gh_on = [k for k in ("advanced_security", "code_security", "code_scanning_default_setup")
                  if self.gh_get("security_and_analysis", k) == "enabled"] if isinstance(
@@ -971,6 +1075,8 @@ class Scorer(object):
         if not any(f.get("pull_request") in (True, "push-default") for f in files):
             self.add("ci", ".", 1, "ci.1", "CI exists; nothing runs on pull requests.", facts)
             return self.gap("ci", ".", "ci.1", None, "Trigger CI on pull requests", facts, "enforce")
+        if self.documents:
+            return self.ci_documents(facts)
         tested = [r for r in self.rows if r["id"] == "tests" and r["status"] == "checked" and r["level"] is not None]
         with_tests = [r for r in tested if r["rule"] != "tests.0"]
         if not with_tests or any(r["rule"] in ("tests.1",) for r in with_tests):
@@ -981,21 +1087,26 @@ class Scorer(object):
         if not lint_ok:
             self.add("ci", ".", 2, "ci.2", "Pull requests run the tests; lint is not enforced.", facts)
             return self.gap("ci", ".", "ci.2", None, "Run lint on pull requests", facts, "enforce")
+        self.ci_required(facts, "Tests and lint")
+
+    def ci_required(self, facts, checks_name):
+        """The last step of ci: the checks run on pull requests; are they required (or, solo, is main green)."""
+        lower = checks_name[0].lower() + checks_name[1:]
         protection = self.gh_get("branch_protection") or {}
         state = protection.get("state")
         checks = protection.get("required_status_checks") or []
         pointer = "ghfacts.json#/branch_protection/state = %s" % state
         if state == "protected" and checks:
-            return self.add("ci", ".", 3, "ci.3a", "Pull requests run tests and lint; checks are required.",
+            return self.add("ci", ".", 3, "ci.3a", "Pull requests run %s; checks are required." % lower,
                             facts + [pointer])
         overall = self.gh_get("runs", "overall") or {}
         if self.profile["authors"] == "solo" and (overall.get("completed") or 0) >= MIN_RUNS and \
                 (overall.get("pass_rate") or 0) >= 0.9:
-            return self.add("ci", ".", 3, "ci.3s", "Solo repository; tests and lint run, main passes.",
+            return self.add("ci", ".", 3, "ci.3s", "Solo repository; %s run, main passes." % lower,
                             facts + ["ghfacts.json#/runs/overall/pass_rate = %s" % overall.get("pass_rate")])
         needs = "branch protection (ghfacts; needs admin access)" if state in (None, "not_visible") else None
-        self.add("ci", ".", 2, "ci.2", "Tests and lint run on pull requests; required checks unknown."
-                 if needs else "Tests and lint run on pull requests; no required checks.", facts + [pointer],
+        self.add("ci", ".", 2, "ci.2", "%s run on pull requests; required checks unknown." % checks_name
+                 if needs else "%s run on pull requests; no required checks." % checks_name, facts + [pointer],
                  needs=needs)
         if not needs:
             self.gap("ci", ".", "ci.2", None, "Require the CI checks on the default branch", facts + [pointer],
@@ -1036,6 +1147,8 @@ class Scorer(object):
 
     def setup(self, sub):
         path = sub["path"]
+        if self.documents and not self.has_manifest:
+            return self.add("setup", path, None, "setup.na", NO_MANIFEST_SUMMARY, [], status="not_applicable")
         setup = self.det.get("setup") or {}
         kind = self.kinds[path]
         manifests = [m["file"] for m in sub.get("manifests") or []]
@@ -1086,6 +1199,12 @@ class Scorer(object):
 
     def docs(self):
         docs = self.det.get("docs") or {}
+        if self.documents and not self.has_manifest:           # nothing to install, run or test
+            if docs.get("readme"):
+                return self.add("docs", ".", None, "docs.na", NO_MANIFEST_SUMMARY, [], status="not_applicable")
+            self.add("docs", ".", 0, "docs.0", "No README.", [])
+            return self.gap("docs", ".", "docs.0", "documents",
+                            "Add a README that says what the documents are and where to start", [], "add")
         if not docs.get("readme"):
             self.add("docs", ".", 0, "docs.0", "No README.", [])
             return self.gap("docs", ".", "docs.0", None, "Add a README with install, run and test commands", [], "add")
@@ -1114,6 +1233,91 @@ class Scorer(object):
         self.gap("docs", ".", "docs.2", None, "Add a CONTRIBUTING file or development section with the lint command",
                  facts, "add")
 
+    # ---- agents (agent instructions) ------------------------------------------
+
+    def code_lines(self):
+        """Source and test lines of the supported languages in every subproject (those beyond detect's cap too)."""
+        total = sum(v.get("loc", 0) + v.get("test_loc", 0) for sub in self.subs
+                    for v in (sub.get("stats") or {}).values() if v)
+        return total + sum(m.get("loc") or 0 for m in self.det.get("more_subprojects") or [])
+
+    def agents(self):
+        if self.documents:
+            return self.documents_na("agents", ".")
+        lines = self.code_lines()
+        if lines < DOCUMENTS_MAX_LOC:
+            why = "Under %d code lines" % DOCUMENTS_MAX_LOC if lines else "No code in supported languages"
+            return self.add("agents", ".", None, "agents.na", why + ": a documents repository needs no tech stack or "
+                            "decisions pointer.", [], status="not_applicable")
+        info = self.det.get("agent_docs")
+        if not isinstance(info, dict):
+            return self.add("agents", ".", None, "agents.unknown", "Agent instruction facts are not in detect.json.",
+                            [], status="unknown", needs="a detect.json with agent_docs (rerun detect.py)")
+        files = [f for f in info.get("files") or [] if isinstance(f, dict) and f.get("path")]
+        if not files:
+            self.add("agents", ".", 0, "agents.0", "No AGENTS.md or CLAUDE.md.", [])
+            return self.gap("agents", ".", "agents.0", None,
+                            "Add AGENTS.md with the tech stack and where the architecture decisions are", [], "add")
+        stack = info.get("stack") if isinstance(info.get("stack"), dict) else {}
+        decisions = info.get("decisions") if isinstance(info.get("decisions"), dict) else {}
+        heading = stack.get("heading") if isinstance(stack.get("heading"), dict) else None
+        missing = [lang for lang in stack.get("languages_missing") or [] if isinstance(lang, str)]
+        pointers = [p for p in decisions.get("pointers") or [] if isinstance(p, dict) and p.get("target")]
+        wrong = {}
+        for pointer in pointers:
+            if not pointer.get("exists"):
+                wrong.setdefault(pointer["target"], pointer)
+        wrong = list(wrong.values())
+        stated = bool(heading) or (bool(stack.get("languages_named")) and not missing)
+        main = files[0]["path"]
+        unnamed = ", ".join(LANGUAGE_TITLES.get(lang, lang) for lang in missing)
+        place = lambda item: "%s:%s" % (item.get("path", main), item.get("line", "?"))
+        facts = ["%s (%s does not exist)" % (place(p), p["target"]) for p in wrong[:3]]
+        facts += ["%s (tech stack heading)" % place(heading)] if heading else [
+            "detect.json#/agent_docs/stack/heading = None"]
+        if missing:
+            facts.append("detect.json#/agent_docs/stack/languages_missing = %s" % ", ".join(missing))
+        facts += ["%s (points to %s)" % (place(p), p["target"]) for p in pointers if p.get("exists")][:2]
+        if not pointers:
+            facts.append("detect.json#/agent_docs/decisions/pointers = []")
+        if heading and missing:
+            self.gap("agents", ".", "unnamed-languages", None,
+                     "Name the primary languages in the agent instructions: %s" % unnamed, facts, "add")
+        if not stated or not pointers or wrong:
+            lack = ([] if stated else ["the tech stack"]) + ([] if pointers else ["a decisions pointer"])
+            self.add("agents", ".", 1, "agents.1", (
+                "1 decision pointer in the agent instructions does not exist." if len(wrong) == 1 else
+                "%d decision pointers in the agent instructions do not exist." % len(wrong)) if wrong
+                else "Agent instructions lack %s." % " and ".join(lack), facts)
+            for pointer in wrong:
+                self.gap("agents", ".", "dangling-pointer", target_slug(pointer["target"]),
+                         "Fix the pointer to `%s` in %s (it does not exist)" % (
+                             pointer["target"], pointer.get("path", main)), [place(pointer)], "enforce")
+            if not stated:
+                self.gap("agents", ".", "agents.1", "stack", "State the tech stack in %s (language%s, framework, "
+                         "data store, tools)" % (main, ": " + unnamed if unnamed else ""), facts, "add")
+            if not pointers:
+                docs = self.det.get("docs") or {}
+                places = [d for d in docs.get("adr_dirs") or [] if detect.decision_target(d, True)]
+                others = [d["path"] for d in self.det.get("architecture_docs") or [] if d.get("kind") == "architecture"]
+                others += [d.rstrip("/") for d in docs.get("architecture_docs") or []]
+                places += [d for i, d in enumerate(others) if d not in others[:i] and detect.decision_target(d)]
+                self.gap("agents", ".", "agents.1", "decisions",
+                         "Point to the architecture decisions (%s) in %s" % (places[0], main) if places else
+                         "Create an ADR folder (docs/adr) and point to it in %s" % main, facts, "add")
+            return
+        ages = [days_between(self.now, f.get("last_commit") or "") for f in files]
+        fresh = any(age is not None and age <= FRESH_DOC_DAYS for age in ages)
+        undated = [f["path"] for f, age in zip(files, ages) if age is None]
+        if not missing and fresh:
+            return self.add("agents", ".", 3, "agents.3",
+                            "Agent instructions are current: stack, languages and decisions pointer.", facts)
+        self.add("agents", ".", 2, "agents.2", "Agent instructions state the stack and point to the decisions.", facts,
+                 needs="a commit date of %s" % ", ".join(undated[:3]) if undated and not fresh else None)
+        if not fresh and not undated:
+            self.gap("agents", ".", "agents.2", None,
+                     "Review the agent instructions (no file changed in 12 months)", facts, "add")
+
     # ---- deps -----------------------------------------------------------------
 
     def ecosystems(self):
@@ -1133,6 +1337,8 @@ class Scorer(object):
         return sorted(present)
 
     def deps(self):
+        if self.documents and not self.has_manifest:
+            return self.add("deps", ".", None, "deps.na", NO_MANIFEST_SUMMARY, [], status="not_applicable")
         setup = self.det.get("setup") or {}
         present = self.ecosystems()
         bots = setup.get("update_bots") or []
@@ -1200,7 +1406,8 @@ class Scorer(object):
         rows = [r for sub in self.subs for r in self.cfg_rows(sub, category)]
         rows += [r for r in (self.det.get("shared") or []) if r.get("category") == category]
         rows += [r for r in self.precommit_rows if r.get("category") == category]
-        ci = self.ci_of(category)
+        rows = [r for r in rows if not document_tool(r)]              # a link checker is no security tool
+        ci = [r for r in self.ci_of(category) if not document_tool(r)]
         if dimension == "secrets":
             names = ("gitleaks", "trufflehog")
             rows = [r for r in rows if r.get("tool") in names]
@@ -1334,7 +1541,7 @@ class Scorer(object):
             owner = self.owner_of(row["path"]) or "."
             no_tests_at_all = any(r["id"] == "tests" and r["subproject"] == owner and r["rule"] == "tests.0"
                                   for r in self.rows)
-            if row["test_suite"] is None and not no_tests_at_all:
+            if row["test_suite"] is None and not no_tests_at_all and not self.documents:
                 self.gap("hotspots", owner, "no-tests", row["path"],
                          "Add tests for the hotspot %s (no test suite covers it)" % row["path"],
                          ["hotspots.json#/files/%d: %s commits" % (row["rank"] - 1, row["commits"])], "add",
@@ -1365,16 +1572,26 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
     """score.json as a dict."""
     scorer = Scorer(det, hot, gh, tier1, now)
     for sub in scorer.subs:
+        if scorer.documents:
+            for dim in ("types", "tests", "coverage", "arch"):
+                scorer.documents_na(dim, sub["path"])
+            scorer.setup(sub)
+            continue
         scorer.lint(sub)
         scorer.types(sub)
         scorer.tests(sub)
         scorer.coverage(sub)
         scorer.setup(sub)
         scorer.arch(sub)
-    scorer.static()
+    if scorer.documents:
+        scorer.documents_lint()
+        scorer.documents_static()
+    else:
+        scorer.static()
     scorer.secrets()
     scorer.ci()
     scorer.docs()
+    scorer.agents()
     scorer.deps()
     table = scorer.hotspot_table()
     scorer.hotspot_gaps(table)
@@ -1417,6 +1634,14 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
 
 def changes_between(current, previous, compared_with=None):
     """Per-dimension change and gap churn of a score dict against an earlier one."""
+    kinds = [(data.get("profile") or {}).get("kind") if isinstance(data.get("profile"), dict) else None
+             for data in (previous, current)]
+    if None not in kinds and kinds[0] != kinds[1] and "documents" in kinds:
+        # The rows and the gap ids of a documents repository mean other things: nothing compares.
+        return {"compared_with": compared_with, "profile_changed": {"before": kinds[0], "after": kinds[1]},
+                "dimensions": [{"id": row["id"], "subproject": row["subproject"], "change": "new", "before": None,
+                                "after": row["level"]} for row in current["dimensions"]],
+                "gaps": {"closed": [], "new": sorted(g["id"] for g in current["gaps"]), "still_open": []}}
     before = {(r["id"], r["subproject"]): r for r in previous.get("dimensions") or []}
     rows = []
     for row in current["dimensions"]:

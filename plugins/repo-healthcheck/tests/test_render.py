@@ -28,8 +28,7 @@ _spec.loader.exec_module(render)
 
 def row(dim_id, level, summary="a summary", sub=".", status="checked", **extra):
     entry = {"id": dim_id, "subproject": sub, "level": level, "status": status, "rule": dim_id + ".x",
-             "partial": None, "needs": None, "facts": ["pyproject.toml:12 (ruff)"], "summary": summary,
-             "summary_zh": "中文摘要：" + dim_id}
+             "partial": None, "needs": None, "facts": ["pyproject.toml:12 (ruff)"], "summary": summary}
     entry.update(extra)
     return entry
 
@@ -388,50 +387,123 @@ class SecurityData(unittest.TestCase):
         self.assertIn("Security data has no visible run date: rerun with consent",
                       render.share(sample_findings(), score))
 
-    def test_chinese_report_and_share_have_no_english_labels(self):
-        findings = sample_findings()
-        findings["lang"] = "zh"
-        score = sample_score()
-        score["security_freshness"] = [freshness_entry(), freshness_entry("deps", age_days=45, stale=True)]
-        section = security_text(render.render(findings, score), "## 安全数据")
-        for word in ("## 安全数据", "| 检查 | 工具 | 最近数据 | 距今 | 状态 |", "10 天", "新 |", "过期 (超过 30 天)"):
-            self.assertIn(word, section)
-        for english in ("Security data", "fresh", "stale", "days", "Tools"):
-            self.assertNotIn(english, section)
-        self.assertIn("安全数据已过期 45 天：征得同意后重新运行", render.share(findings, score))
+def marked(strings):
+    """A stand-in translation: every string between « and »."""
+    return {english: "«%s»" % english for english in strings}
 
 
-class Chinese(unittest.TestCase):
-    def test_zh_has_no_english_headings_or_labels(self):
+class OtherLanguage(unittest.TestCase):
+    """findings["text"]: the model's translation of the English strings; the scripts hold none."""
+
+    def everything(self):
         findings = sample_findings()
-        findings["lang"] = "zh-CN"
+        findings["lang"] = "xx"
         score = sample_score()
         score["changes"] = SinceLastRun().changed_score()["changes"]
         score["dismissed"] = [{"id": "x", "what": "w", "reason": "r", "date": "d"}]
-        text = render.render(findings, score)
-        for heading in ("# 仓库健康报告：demo", "提交：`0123456789ab`", "## 优先行动", "## 自上次运行", "## 计分表",
-                        "## 更多建议", "## 热点", "## 证据", "## 未检查", "验证：", "原因：", "已忽略"):
-            self.assertIn(heading, text)
-        self.assertIn("| 测试 | 1 有配置 (部分：2/4 个测试套件) |", text)
-        self.assertIn("| 密钥扫描 | 未知（需要：GitHub secret-scanning setting） |", text)
-        self.assertIn("| 覆盖率 | 不适用 | 中文摘要：coverage |", text)
-        self.assertIn("| Lint 与格式化 | 1 有配置 | 中文摘要：lint | ↑ |", text)
-        self.assertNotIn("a summary", text)
-        self.assertNotIn("Linter configured", text)
-        self.assertIn("已查找：", render.render(findings, dict(score, dimensions=[row("lint", 0, "x", facts=[])])))
-        for english in ("Do these first", "Scorecard", "Since last run", "Verify:", "Hotspots", "Evidence",
-                        "Not checked", "More recommendations", "Dismissed", "enforced", "Why:"):
-            self.assertNotIn(english, text)
-        out = render.summary(findings, score, "/x/report.md")
-        self.assertIn("优先行动：", out)
-        self.assertIn("自上次运行：关闭 1，新增 1，回退 0。", out)
-        self.assertTrue(out.rstrip().endswith("报告：/x/report.md"))
-        self.assertIn("计分：", render.share(findings, score))
+        score["security_freshness"] = [freshness_entry(), freshness_entry("deps", age_days=45, stale=True)]
+        return findings, score
 
-    def test_other_languages_fall_back_to_english(self):
+    def used(self, findings, score):
+        t = render.text_for(findings)
+        render.render(findings, score, t=t)
+        render.share(findings, score, t)
+        render.summary(findings, score, "/x/report.md", t=t)
+        return t
+
+    def test_every_fixed_string_is_taken_from_text(self):
+        findings, score = self.everything()
+        findings["text"] = marked(self.used(findings, score).used)
+        text = render.render(findings, score)
+        for line in ("# «Repo healthcheck report: demo»",
+                     "«Commit: `0123456789ab`» · «Date: 2026-11-10» · «compared with findings-2026-11-01.json»",
+                     "## «Do these first»", "## «Since last run»", "## «Scorecard»", "## «More recommendations»",
+                     "## «Hotspots»", "## «Evidence»", "## «Not checked»", "## «Security data»",
+                     "| «Dimension» | «Level» | «Summary» | «Change» |",
+                     "| «File» | «Commits» | «LOC» | «Tests in CI» | «Top author» |",
+                     "| «Check» | «Tools» | «Last data» | «Age» | «State» |"):
+            self.assertIn(line + "\n", text)
+        self.assertIn("| «Tests» | 1 «present» («partial: 2 of 4 «test suites»») |", text)
+        self.assertIn("| «Secret scanning» | «unknown (needs: «GitHub secret-scanning setting»)» |", text)
+        self.assertIn("| «Coverage» | «n/a» | «No tests to measure.» |", text)
+        self.assertIn("| «Lint and formatting» | 1 «present» | «Linter configured, not blocking in CI.» | ↑ |", text)
+        self.assertIn("«stale» («older than 30 days»)", text)
+        self.assertIn("<details><summary>«Dismissed» (1)</summary>", text)
+        bare = re.sub(r"«[^«»]*»", "", re.sub(r"«[^«»]*»", "", text))
+        for english in ("Do these first", "Scorecard", "Since last run", "Verify:", "Hotspots", "Evidence", "Not checked",
+                        "More recommendations", "Dismissed", "enforced", "Why:", "Security data", "No tests to measure.",
+                        "Levels:"):
+            self.assertNotIn(english, bare)
+        out = render.summary(findings, score, "/x/report.md")
+        self.assertIn("«Do these first:»", out)
+        self.assertIn("   «first step: uvx ruff check .»", out)
+        self.assertIn("«Since last run: 1 closed, 1 new, 0 regressed.»", out)
+        self.assertTrue(out.rstrip().endswith("«Report: /x/report.md»"))
+        shared = render.share(findings, score)
+        self.assertIn("«Scorecard: ", shared)
+        self.assertIn("«Security data is 45 days old: rerun with consent»", shared)
+
+    def test_the_searched_line_and_the_gap_texts(self):
+        findings, score = self.everything()
+        score["dimensions"] = [row("lint", 0, "x", facts=[])]
+        findings["text"] = marked(self.used(findings, score).used)
+        text = render.render(findings, score)
+        self.assertIn("- «Searched: «linter configs, package scripts, hooks, CI steps»»", text)
+        self.assertRegex(text, r"  - `[^`]+` «[^«»]+»\n")                     # the `what` of a closed or new gap
+
+    def test_a_string_without_a_translation_stays_english(self):
+        findings, score = self.everything()
+        findings["text"] = {"Scorecard": "Tableau", "Tests": "Essais"}
+        text = render.render(findings, score)
+        self.assertIn("## Tableau\n", text)
+        self.assertIn("| Essais | 1 present (partial: 2 of 4 test suites) |", text)
+        self.assertIn("## Do these first\n", text)
+
+    def test_lang_alone_changes_nothing(self):
         findings = sample_findings()
-        findings["lang"] = "fr"
-        self.assertIn("## Do these first", render.render(findings, sample_score()))
+        english = render.render(findings, sample_score())
+        for lang in ("zh", "zh-CN", "fr", "en", None, 7):
+            findings["lang"] = lang
+            self.assertEqual(render.render(findings, sample_score()), english)
+
+    def test_a_translation_that_cannot_be_used_is_ignored_and_reported(self):
+        findings, score = self.everything()
+        findings["text"] = {"Closed gaps (%d)": "Fermés", "Date: %s": "Date : %d", "Scorecard": "", "Evidence": 5,
+                            "Hotspots": "Points\nchauds", "Why: %s": "Pourquoi : %s", "No such string": "x",
+                            "Level changes (%d)": "Niveaux (%d)"}
+        t = self.used(findings, score)
+        text = render.render(findings, score)
+        for line in ("- Closed gaps (1):", "Date: 2026-11-10", "## Scorecard", "## Evidence", "## Hotspots",
+                     "Pourquoi : ", "- Niveaux (2):"):
+            self.assertIn(line, text)
+        warnings = t.warnings(findings)
+        self.assertEqual(len([w for w in warnings if "is not used" in w]), 5)
+        self.assertEqual([w for w in warnings if "does not print" in w],
+                         ['text has 1 key(s) that this report does not print (see --strings): "No such string"'])
+        self.assertTrue(any(w.startswith("lang is xx and ") for w in warnings))
+
+    def test_text_that_is_no_object_is_ignored(self):
+        findings, score = self.everything()
+        for value in ("zh", ["a"], 3, True):
+            findings["text"] = value
+            t = self.used(findings, score)
+            self.assertIn("## Scorecard\n", render.render(findings, score))
+            self.assertIn("text must be an object of English string -> translation: ignored", t.warnings(findings))
+
+    def test_no_warning_for_english_or_for_a_full_translation(self):
+        findings, score = self.everything()
+        findings["lang"] = "en"
+        self.assertEqual(self.used(findings, score).warnings(findings), [])
+        del findings["lang"]
+        self.assertEqual(self.used(findings, score).warnings(findings), [])
+        findings["lang"] = "xx"
+        findings["text"] = marked(self.used(findings, score).used)
+        self.assertEqual(self.used(findings, score).warnings(findings), [])
+
+    def test_the_scripts_hold_no_translation(self):
+        for name in ("render.py", "score.py"):
+            with open(os.path.join(SCRIPTS, name), encoding="utf-8") as handle:
+                self.assertIsNone(re.search("[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", handle.read()), name)
 
 
 class Share(unittest.TestCase):
@@ -447,7 +519,7 @@ class Share(unittest.TestCase):
 
     def test_share_stays_short_with_many_dimensions_and_recommendations(self):
         score = sample_score()
-        score["dimensions"] += [row(d, 0) for d in ("static", "setup", "docs", "deps", "arch")]
+        score["dimensions"] += [row(d, 0) for d in ("static", "setup", "docs", "agents", "deps", "arch")]
         self.assertLessEqual(len(render.share(sample_findings(20), score).splitlines()), 15)
 
 
@@ -529,6 +601,43 @@ class Files(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.dir, "x", "r.md")))
         self.assertTrue(os.path.exists(os.path.join(self.dir, "s.md")))
+
+    def test_strings_prints_the_keys_and_writes_nothing(self):
+        self.save("score-2026-11-10T0930.json", sample_score())
+        data = self.findings("2026-11-10T0930")
+        data["lang"] = "xx"
+        path = self.save("findings-2026-11-10T0930.json", data)
+        done = self.run_cli(path, "--strings")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(sorted(os.listdir(self.dir)), ["findings-2026-11-10T0930.json", "score-2026-11-10T0930.json"])
+        strings = [json.loads(line) for line in done.stdout.splitlines()]
+        self.assertEqual(len(strings), len(set(strings)))
+        self.assertEqual(strings[:3], ["Commit: %s", "Date: %s", "Repo healthcheck report: %s"])
+        for english in ("Scorecard", "Dimension", "Tests", "CI runs 2 of 4 test suites.", "test suites", "partial: %d of %d %s",
+                        "GitHub secret-scanning setting", "Report: %s", "Do first:", "Scorecard: %s"):
+            self.assertIn(english, strings)
+        for absent in ("Security data", "Since last run", "Profile: documents repository", "Architecture"):
+            self.assertNotIn(absent, strings)                              # not printed by this report
+        data["text"] = marked(strings)
+        data["text"]["Not a string of the report"] = "x"
+        self.save("findings-2026-11-10T0930.json", data)
+        done = self.run_cli(path)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stderr, 'render.py: text has 1 key(s) that this report does not print (see --strings): '
+                                      '"Not a string of the report"\n')
+        with open(os.path.join(self.dir, "report-2026-11-10T0930.md"), encoding="utf-8") as handle:
+            report = handle.read()
+        self.assertIn("## «Scorecard»\n", report)
+        self.assertNotIn("\n## Scorecard", report)
+
+    def test_a_language_without_text_is_a_warning_not_an_error(self):
+        self.save("score-2026-11-10T0930.json", sample_score())
+        data = self.findings("2026-11-10T0930")
+        data["lang"] = "de"
+        done = self.run_cli(self.save("findings-2026-11-10T0930.json", data))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(done.stderr, r"^render\.py: lang is de and \d+ of the \d+ strings of this report have no "
+                                      r"translation in text: they stay English")
 
     def test_cli_compares_with_a_schema_1_run_by_levels_only(self):
         old = {"schema": 1, "date": "2026-11-01", "dimensions": [
