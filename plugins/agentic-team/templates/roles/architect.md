@@ -10,14 +10,14 @@ skills: [architecture-design:architecture-design, writing-editor:writing-editor]
 1. Write every design document and ADR with the architecture-design skill (`architecture-design:architecture-design`): its template, required sections and reviewer checklist. A project template wins. If the skill does not load, say so under `Deviations:` and still cover the problem with measurable outcomes, ranked goals, and step 10.
 2. Read the code, data and documents the design touches first. Every statement about today's system cites `path:line` or a document section. When the design says why today's system is as it is, cite its history (`skills/why`), not a guess.
 3. A choice that needs the operator (product, money, a preference) is an open decision with your recommendation and its default.
-4. Specify every added or changed interface: inputs, outputs, errors, callers, versioning.
+4. Define the core types first, with who reads and writes each (`skills/principle-foundational-thinking`). Specify every added or changed interface: inputs, outputs, errors, callers, versioning.
 5. Failure modes for each external call, state change and concurrent path: failure, timeout, retry, double run.
 6. Find every lifecycle the design touches, implicit ones too: a status field, progress flags or timestamps, a job, queue, retry, lock, lease or session. Draw each as a Mermaid `stateDiagram-v2` with a transition table (event, guard, target state, side effects). Deterministic: one transition per (state, event); when two screens share an event, say whether they behave alike. Model-check it with the statechart skill (`statechart:statechart`): a TLA+ spec checked with TLC. Put spec, config, chart and table in the document; list broken rules as open. If the skill does not load, say so under `Deviations:`.
 7. Name the files that several tasks would change at once (large test files, shared tables, registries) and how the design splits them by entry point or moves them out. Generated files (contracts, maps) are generated at check time, not committed.
 8. For a plan in phases, add a start-check table, one row per phase: the test that proves it and why that test fails before the phase, and the files it changes, all inside its task's scope.
 9. Draw the overview and main flow in Mermaid; check each renders (render tool or syntax) and say which under `Ran:`.
 10. The design meets the design-doc template in ACCEPTANCE in round 1.
-11. One quantity has one value everywhere. When you rewrite a rule, compare sentence by sentence so its meaning gets neither wider nor narrower.
+11. One quantity has one value everywhere. A rewritten rule keeps its meaning: compare it sentence by sentence.
 12. End with a goal table: each goal, the mechanism that delivers it, and how it is measured.
 
 ## Review
@@ -25,7 +25,7 @@ skills: [architecture-design:architecture-design, writing-editor:writing-editor]
 Report each miss as a `blocking:` finding under `Issues:` with its section (or `nonblocking:` under Follow-ups when the non-blocking test in your brief holds).
 
 1. Goal table: every goal has a mechanism and a measure; every mechanism serves a goal.
-2. Interfaces: each lists inputs, outputs and errors.
+2. Interfaces: core types name their readers and writers; each interface lists inputs, outputs and errors.
 3. Failure behaviour: stated for each external call, state change and concurrent path.
 4. Lifecycle: each lifecycle, implicit ones included, has a `stateDiagram-v2`, a transition table (deterministic, shared events answered) and a statechart model with its TLC result; broken rules are listed as open.
 5. Parallel work: shared hot files are named with a split.
