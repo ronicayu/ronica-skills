@@ -121,6 +121,41 @@ class TableTest(unittest.TestCase):
         self.assertIsNone(lsn.hit_class("flake: pytest: x", keys))
 
 
+STRUCTURE = "| finding:float-money | Money has no float amount | structure | structure: src/billing/money.py::Money | `pytest tests/test_money_shape.py::test_float_amount_refused` | 2026-12-05 | - |"
+
+
+class StructureRowTest(unittest.TestCase):
+    def test_a_structure_row_is_read_and_is_never_warn_only(self):
+        (r,) = table(STRUCTURE).rows
+        self.assertEqual((r["level"], r["kind"], r["arg"], r["target"]), ("structure", "structure", None, "src/billing/money.py::Money"))
+        self.assertEqual(lsn.parse_table(HEADER + STRUCTURE + "\n").warnings, [])
+        self.assertEqual(lsn.enforcer_parts("`structure: src/a.py::A`"), ("structure", None, "src/a.py::A"))
+        self.assertFalse(lsn.warn_only(r, TODAY))
+        self.assertEqual(lsn.enforced_from(r), datetime.date(2026, 12, 5))
+
+    def test_a_date_in_warn_until_warns_and_is_ignored(self):
+        tbl = table(STRUCTURE.replace("| - |", "| 2999-01-01 |"))
+        self.assertTrue(any("applies to a check, not to a structure row" in w for w in tbl.warnings))
+        self.assertFalse(lsn.warn_only(tbl.rows[0], TODAY))
+        self.assertEqual(lsn.warn_rows(tbl, TODAY), [])
+
+    def test_an_empty_proof_or_a_wrong_enforcer_warns_and_the_row_still_counts(self):
+        tbl = table(STRUCTURE.replace("`pytest tests/test_money_shape.py::test_float_amount_refused`", " "),
+                    "| a:2 | r | structure | src/x.py | `pytest x` | 2026-12-05 | - |")
+        self.assertEqual(len([w for w in tbl.warnings if "a structure row needs `structure: <path or symbol>`" in w]), 2)
+        self.assertEqual(len(tbl.rows), 2)
+
+    def test_a_case_after_since_gives_recurred(self):
+        tbl = table(STRUCTURE)
+        rows = [verify_failed(1, 1, "blocking[float-money]: a", at="2026-12-01T10:00:00Z"),
+                verify_failed(2, 2, "blocking[float-money]: b", at="2026-12-02T10:00:00Z")]
+        self.assertEqual(by_key(compute(rows, tbl=tbl))["finding:float-money"]["status"], "enforced")
+        later = rows + [verify_failed(3, 3, "blocking[float-money]: c", at="2026-12-06T10:00:00Z")]
+        found = by_key(compute(later, tbl=tbl))["finding:float-money"]
+        self.assertEqual((found["status"], found["after"]), ("recurred", 1))
+        self.assertIn("recurred (structure since 2026-12-05; 1 after)", lsn.render(compute(later, tbl=tbl)))
+
+
 class CaseTest(unittest.TestCase):
     def keys(self, rows, tasks=()):
         cases, _ = lsn.collect(rows, list(tasks))
