@@ -23,19 +23,21 @@ check, then a project role line, then a standing order), the owner approves a ba
    (`tg result ls <task>`) and judge it: was the warning right or wrong? `passed review` does not decide it, since nothing blocked.
    Only when you judge hits wrong, propose on the card: A adjust the check (a task that narrows it and restarts its warn period),
    B withdraw it, C keep it and let it arm; the default is A.
-4. **Cards, one batch.** For each class run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" add "<the question, in Chinese>" --type decision
+4. **Cards, one batch.** For each class first add its task: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" add "lesson: <key>" --meta
+   lesson_class=<key> --independent "retro lesson"` (`risk=high` when the check can block work; step 5 gives its notes). Then add
+   its card, which blocks that task: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" add "<the question, in Chinese>" --type decision
    --meta decider=operator --meta lesson_class=<key> --option A="<level>: <enforcer>" --option B="standing order only"
    --option C="decline" --recommend A --default A --long-term "A, because structure or a check fails every time; a standing order
-   works only when read" --due-at <now + 3 days> --context-file <file> --independent "a retro card blocks no task"`. The context is in Chinese: 2 to 3 case rows, the proposal, why the higher
+   works only when read" --due-at <now + 3 days> --context-file <file> --blocks <the task id>`. The context is in Chinese: 2 to 3 case rows, the proposal, why the higher
    levels fail, the cost, and that a check runs warn-only for `[lessons] warn_days` days before it blocks. One notice carries all
    the cards.
-5. **One task for each answered card**, started by you when it is unblocked: `run add "lesson: <key>" --meta lesson_class=<key>
-   --independent "retro lesson"`, with `risk=high` when the check can block work. ACCEPTANCE: the enforcer; "fails on past case
+5. **One task for each answered card**, started by you when the answer unblocks it. Set its notes with `tg edit` (a task has no notes
+   until then). ACCEPTANCE: the enforcer; "fails on past case
    <row> (a fixture, an old commit or recorded text) and passes at the head", under `Evidence:`; for a structure enforcer: the
    negative fixture of each case's old shape, and its failing output at the head under `Proof:`, with `Warn until` `-`; a row in
    `.claude/agentic-team/lessons.md`, with `Warn until` = the report date + `[lessons] warn_days` for a check-level enforcer (`-`
    when `warn_days` is 0). For answer B the task writes only the row, and you add the standing order when it merges. For answer C
-   nothing is built: the class stays `declined` until it has 2 new cases. A withdrawal task removes the registration, sets `Level` to
+   nothing is built: abandon the task, and the class stays `declined` until it has 2 new cases. A withdrawal task removes the registration, sets `Level` to
    `withdrawn` and `Since` to the withdrawal date, so that the class comes back only after 2 new cases from that date.
 6. **Prune the standing orders** (`${CLAUDE_PLUGIN_ROOT}/skills/standing-orders/SKILL.md`). Read `.agentic-team/standing-orders.md` and
    `"${CLAUDE_PLUGIN_ROOT}/scripts/config" check`. Delete each order that is stale, repeats `agents/worker.md`, a role or the config, or
