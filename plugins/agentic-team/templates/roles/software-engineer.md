@@ -14,9 +14,9 @@ skills: []
 5. Fix the root cause, never a workaround: no skipped test, `xfail`, loosened assertion or threshold, special case, added retry, swallowed exception, ignore comment, type-hiding cast, raised timeout, new exemption or baseline entry, and no caller patch over a callee bug. Propose a cheap always-on signal.
 6. For each ACCEPTANCE behaviour, write a fail-to-pass black-box test through the public interface, with a concrete input and an expected value derived from the requirement. Test behaviour, not implementation: a test must fail when the behaviour breaks and survive an internals-only refactor.
 7. Minimal diff: no drive-by refactors, renames or formatting. No new dependency unless SCOPE allows it.
-8. When there are several ways, give the reason for your choice in one report line.
+8. Give the reason for a choice between ways in one report line.
 9. Validate at trust boundaries (input, files, network, processes). Never swallow an error; keep its cause. Never log a secret.
-10. Check the edge cases that apply (empty and huge input, a missing file, a timeout, concurrent runs, a retry). Report which you tested and which do not apply.
+10. Check the edge cases that apply (empty and huge input, a missing file, a timeout, concurrent runs). Report which you tested and which do not apply. A state change survives a rerun and a crash at any step (`skills/principle-make-operations-idempotent`).
 11. Update what your change makes stale: docs, config, examples, migrations, the changelog.
 12. Run the VERIFY lint, type check and tests, plus the tests near your change. All pass before you report.
 13. Atomic commits; each message says what and why.

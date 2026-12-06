@@ -133,7 +133,8 @@ class ReferenceTest(unittest.TestCase):
         folder = os.path.join(PLUGIN, "skills")
         names = sorted(n for n in os.listdir(folder) if os.path.isdir(os.path.join(folder, n)) and n not in ("manager", "setup"))
         self.assertLessEqual({"why", "how", "principle-encode-lessons-in-structure", "principle-attack-the-premise",
-                              "principle-no-compat-layers", "principle-foundational-thinking"}, set(names))
+                              "principle-no-compat-layers", "principle-foundational-thinking",
+                              "principle-make-operations-idempotent", "principle-exhaust-the-design-space", "blast-radius"}, set(names))
         for name in names:
             with self.subTest(name):
                 text = read(os.path.join("skills", name, "SKILL.md"))
