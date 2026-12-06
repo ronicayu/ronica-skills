@@ -1,7 +1,6 @@
 ---
-name: principle-make-operations-idempotent
-description: "Apply when you write or design a command, migration, lifecycle step, job or processing loop that changes state and can be retried, resumed or interrupted. It must reach the same end state however many times it runs and wherever the last run stopped."
-disable-model-invocation: true
+name: make-operations-idempotent
+description: "Use when you write or design a command, migration, lifecycle step, job or processing loop that changes state and can be retried, resumed or interrupted. It must reach the same end state however many times it runs and wherever the last run stopped."
 ---
 
 # Make operations idempotent

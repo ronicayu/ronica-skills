@@ -1,7 +1,6 @@
 ---
 name: how
-description: "Use when work enters a large or unfamiliar area of the code. Build the mental model first with one read-only subagent, to save your own context."
-disable-model-invocation: true
+description: "Use when work enters a large or unfamiliar area of the code, before you change anything there. Build the mental model first with one read-only subagent, which saves your own context."
 ---
 
 # How

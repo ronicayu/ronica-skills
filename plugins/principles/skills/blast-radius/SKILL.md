@@ -1,7 +1,6 @@
 ---
 name: blast-radius
-description: "Find what a change could break outside its diff, and prove the one fact it is safe because of by running real code. Use when verifying a risk=high change, or reviewing a small diff that touches a shared format, schema, interface or lifecycle."
-disable-model-invocation: true
+description: "Use when you verify a high-risk change, or review a small diff that touches a shared format, schema, interface or lifecycle. Find what the change could break outside its diff, and prove the one fact it is safe because of by running real code."
 ---
 
 # Blast radius
@@ -38,7 +37,7 @@ cheap, and say where you stopped:
 
 ## Report
 
-Under `Ran:`: `blast-radius: <the fact>: level <n>: <the command and its
-result>`, or `unproven`. Each confirmed risk is a finding with how it breaks,
-its `path:line` and the cheapest check that catches it. List what you checked
-and cleared in one line.
+Write one line with the proof: `blast-radius: <the fact>: level <n>: <the
+command and its result>`, or `unproven`. Each confirmed risk is a finding with
+how it breaks, its `path:line` and the cheapest check that catches it. List what
+you checked and cleared in one line.

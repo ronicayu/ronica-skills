@@ -537,7 +537,7 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
 # A sentence or two under a section heading of the reference, for what applies to the whole section.
 SECTION_NOTES = {
     "autonomy": "The grant never overrides safety rules, required approvals, or constraints. "
-                "See the [decision-forks principle](../skills/principle-decision-forks/SKILL.md).",
+                "See the `principles:decision-forks` skill.",
     "models": "Any tier or override table may also set `profile = \"<name>\"` or `profile = [\"<name>\", ...]`. "
               "A string tier (`\"opus\"`) uses the Manager's own profile. See [Profiles](configuration.md#workers-on-more-than-one-claude-profile).",
     "hooks": "Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `enabled` is `true`.",

@@ -129,20 +129,34 @@ class ReferenceTest(unittest.TestCase):
             self.assertIn(f"| `{event}` |", read("docs/reference.md"))
         self.assertIn("#### `run.py lessons`", read("docs/reference.md"))
 
-    def test_every_principle_and_method_skill_has_its_own_name_a_description_and_is_hidden(self):
-        folder = os.path.join(PLUGIN, "skills")
-        names = sorted(n for n in os.listdir(folder) if os.path.isdir(os.path.join(folder, n)) and n not in ("manager", "setup"))
-        self.assertLessEqual({"why", "how", "principle-encode-lessons-in-structure", "principle-attack-the-premise",
-                              "principle-no-compat-layers", "principle-foundational-thinking",
-                              "principle-make-operations-idempotent", "principle-exhaust-the-design-space", "blast-radius"}, set(names))
-        for name in names:
-            with self.subTest(name):
-                text = read(os.path.join("skills", name, "SKILL.md"))
-                self.assertTrue(text.startswith("---\n"))
-                front = dict(line.split(": ", 1) for line in text.split("---\n")[1].splitlines() if ": " in line)
+    def test_every_skill_in_both_plugins_has_its_own_name_and_a_description(self):
+        def front_of(folder, name):
+            with open(os.path.join(folder, name, "SKILL.md"), encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertTrue(text.startswith("---\n"))
+            return dict(line.split(": ", 1) for line in text.split("---\n")[1].splitlines() if ": " in line)
+
+        own = os.path.join(PLUGIN, "skills")
+        own_names = sorted(n for n in os.listdir(own) if os.path.isdir(os.path.join(own, n)) and n not in ("manager", "setup"))
+        self.assertLessEqual({"standing-orders", "principle-encode-lessons-in-structure", "principle-attack-the-premise",
+                              "principle-no-compat-layers"}, set(own_names))
+        for name in own_names:
+            with self.subTest("agentic-team", name=name):
+                front = front_of(own, name)
                 self.assertEqual(front["name"], name)
                 self.assertTrue(front["description"].strip('"').strip())
                 self.assertEqual(front["disable-model-invocation"], "true")
+        shared = os.path.join(os.path.dirname(PLUGIN), "principles", "skills")
+        shared_names = sorted(n for n in os.listdir(shared) if os.path.isdir(os.path.join(shared, n)))
+        self.assertLessEqual({"why", "how", "prove-it-works", "explain-the-number", "long-term-right", "foundational-thinking",
+                              "make-operations-idempotent", "exhaust-the-design-space", "decision-forks", "blast-radius"},
+                             set(shared_names))
+        for name in shared_names:
+            with self.subTest("principles", name=name):
+                front = front_of(shared, name)
+                self.assertEqual(front["name"], name)
+                self.assertTrue(front["description"].strip('"').strip())
+                self.assertNotIn("disable-model-invocation", front)
 
     def test_the_readme_is_a_quickstart(self):
         self.assertLessEqual(len(read("README.md").splitlines()), README_LINES_MAX)

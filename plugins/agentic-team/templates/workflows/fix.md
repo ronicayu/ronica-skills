@@ -16,4 +16,4 @@ for new behaviour (change or feature).
    other. Skip it when the cause and the fix are both clear from the repro.
 2. Put the repro in ACCEPTANCE as a test that is red at base and green at head.
 3. Merge small same-area fixes into one instance; many tiny PRs cost more than they save.
-4. Add the ACCEPTANCE line `Names the commit that introduced the defect, or unknown (skills/why), as a Ran: introduced: line`.
+4. Add the ACCEPTANCE line `Names the commit that introduced the defect, or unknown (principles:why), as a Ran: introduced: line`.
