@@ -19,7 +19,7 @@ data, then add only the judgement the data cannot give.
 3. **Add judgement.** Add only what the tables cannot say: why the plan
    changed, what is next on the critical path, and your advice on each decision.
    Every fact you add is one you checked on the real artifact this session, and every
-   measured number carries its run count and limiter (prove-it-works, explain-the-number).
+   measured number carries its run count and limiter (`principles:prove-it-works`, `principles:explain-the-number`).
 4. **Report in this order:**
    1. what is done, with the time, tokens, and verdict of each done task;
    2. what changed in the plan, and what is next on the critical path;

@@ -135,8 +135,8 @@ command is `file-verify`, which files its report.
   `tg result add`, and it refuses while a steer has no ack; a verifier's is `file-verify`) and the MAILBOX commands,
   which file your `ask` and `ack` rows. The Manager runs `tg start`,
   `tg done`, and every metadata change.
-- **Decision forks.** Before you ask anything, read
-  `${CLAUDE_PLUGIN_ROOT}/skills/principle-decision-forks/SKILL.md` and apply it. You
+- **Decision forks.** Before you ask anything,
+  load `principles:decision-forks` with the Skill tool and apply it, but run an experiment only when the brief allows one. You
   never ask the operator; you ask the Manager with the `ask` command (see Asking). A
   question that the brief forbids asking, or that the cap leaves no ask for, is a
   `BLOCKED` report (see Ask first).
@@ -149,10 +149,10 @@ command is `file-verify`, which files its report.
   the code broke; if it should never exist, a guard there hides the bug: find what produced it.
   When the deciding fact took a deep dig, add an `other:` follow-up for the cheap always-on signal
   (an assertion, a log line, a metric) that would have shown it at once. A bug fix names the commit
-  that introduced the defect, or `unknown`, as a `Ran: introduced:` line (`skills/why`).
+  that introduced the defect, or `unknown`, as a `Ran: introduced:` line (`principles:why`).
 - **History first.** Before you change or remove code, config or a rule that looks wrong or unused,
-  apply `${CLAUDE_PLUGIN_ROOT}/skills/why/SKILL.md` and put its `why:` line under `Ran:`. Before you
-  work in a large area you do not know, apply `${CLAUDE_PLUGIN_ROOT}/skills/how/SKILL.md`.
+  load `principles:why` with the Skill tool and put its `why:` line under `Ran:`. Before you
+  work in a large area you do not know, load `principles:how`. If a principles skill does not load, say so under `Deviations:` and carry on by the rule here.
 - **Long-term choice.** Between options, pick the one that is best over months, not the one with
   the least effort or the fewest files. When short and long term conflict, write both under
   `Deviations:` and follow the long-term one.
@@ -187,7 +187,7 @@ command is `file-verify`, which files its report.
 
 ## Asking
 
-Apply the decision-forks rule first: observe, investigate, and decide what the evidence
+Apply `principles:decision-forks` first: observe, investigate, and decide what the evidence
 and the brief settle. Ask only about what they do not settle. The MAILBOX section of the
 brief gives the commands and how many asks you have in this attempt (it may be none).
 

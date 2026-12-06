@@ -1,0 +1,28 @@
+# principles
+
+Ten short skills for engineering judgment. Each says when to apply it in its description, so Claude loads it by itself when the situation comes up. You can also name one, for example `principles:prove-it-works`. They are model-invocable in any session. [agentic-team](../agentic-team) depends on this plugin and tells its roles to load these skills by name.
+
+| Skill | Use it to |
+|-------|-----------|
+| `prove-it-works` | Check the real artifact before you call anything done; a proxy or a self-report is not proof. |
+| `explain-the-number` | Name what limits a measured number, and rule out that it measured something else, before you trust it. |
+| `long-term-right` | Pick the option that is right over years, and say what it costs now. |
+| `foundational-thinking` | Settle the data shape and isolate shared state before you write logic. |
+| `make-operations-idempotent` | Make a retried or interrupted operation reach the same end state. |
+| `exhaust-the-design-space` | Prototype 2 or 3 designs that differ in kind before you commit when no precedent exists. |
+| `decision-forks` | Classify a question as observe, investigate or ask before you ask the user. |
+| `blast-radius` | Find what a change breaks outside its diff and prove the one fact it is safe because of. |
+| `why` | Answer from the commit and PR record before you change or remove code that looks wrong. |
+| `how` | Build the mental model of a large unfamiliar area with one read-only subagent. |
+
+## Install
+
+```text
+/plugin install principles@ronica-skills
+```
+
+Installing agentic-team installs this plugin too.
+
+## Credit
+
+`prove-it-works`, `explain-the-number`, `foundational-thinking`, `make-operations-idempotent`, `exhaust-the-design-space` and `blast-radius` adapt rules from poteto's pstack plugin (Lauren Tan, MIT).

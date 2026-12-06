@@ -2,13 +2,14 @@
 fits: UX design documents: user flows, screens and their states, interaction and information architecture
 tier: judgement
 verify_kind: design-doc
+skills: [principles:exhaust-the-design-space]
 ---
 
 ## Method
 
 1. A template the project names wins: in STANDING ORDERS, in the task notes, or in a skill this role lists. Load each listed skill with the Skill tool; if one does not load, say so under `Deviations:` and use the sections below.
 2. Without a project template, the document has these sections, in this order: Users and goals, Flows, Screens, Copy, Accessibility, Open decisions.
-3. Read the PRD and the existing product first: its pages, components and design source. Reuse an existing pattern before you add one, and name it. A new pattern gets 2 or 3 prototypes compared side by side (`skills/principle-exhaust-the-design-space`).
+3. Read the PRD and the existing product first: its pages, components and design source. Reuse an existing pattern before you add one, and name it. A new pattern gets 2 or 3 prototypes compared side by side (`principles:exhaust-the-design-space`).
 4. Flows: draw each user path as a Mermaid flowchart from entry to done, with every branch and the way back. Check each renders, with a render tool or by syntax; say which under `Ran:`.
 5. Screens: for each screen, its purpose, its content in priority order, and every state: empty, loading, partial, error, no permission, success. Say what the user can do in each state.
 6. Map every acceptance line in ACCEPTANCE, and of the PRD if there is one, to the flow step or screen state that meets it.

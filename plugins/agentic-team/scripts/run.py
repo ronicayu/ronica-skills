@@ -1355,14 +1355,17 @@ def premise_line(task, rows):
             "If it is false, do not fix on it: report ISSUES with the evidence.")
 
 
+BLAST_RADIUS_SKILL = "principles:blast-radius"
+
+
 def blast_radius_text(task):
     """The verifier's blast-radius step, for a risk=high task."""
     if (task.get("meta") or {}).get("risk") != "high":
         return ""
-    path = os.path.join(PLUGIN_ROOT, "skills", "blast-radius", "SKILL.md")
-    return ("\n\n### Blast radius\n\nThis task is `risk=high`. Read `" + path + "` and apply it after the method's runs: "
-            "name the one fact the change is safe because of, prove it by running real code, and report it under `Ran:` as "
-            "the skill says. A confirmed risk is a `blocking[behaviour]:` finding.")
+    return ("\n\n### Blast radius\n\nThis task is `risk=high`. Load `" + BLAST_RADIUS_SKILL + "` with the Skill tool and apply it "
+            "after the method's runs: name the one fact the change is safe because of, prove it by running real code, and "
+            "report it under `Ran:` as `blast-radius: <the fact>: level <n>: <the command and its result>`, or `unproven`. "
+            "If the skill does not load, say so under `Deviations:`. A confirmed risk is a `blocking[behaviour]:` finding.")
 
 
 def premise_next(run, task, attempt, rows, step):
@@ -2620,8 +2623,8 @@ def mailbox_section(run, tid, attempt, session, cap, to, revisions=False):
     if cap:
         ask = mailbox_command(run, tid, attempt, "ask", "--file", quote(ask_file))
         lines += [f"Ask. You may ask the Manager at most {cap} question{'s' * (cap != 1)} in this attempt, and only "
-                  "about what evidence cannot settle and this brief does not settle (apply the decision-forks rule "
-                  "first). Write the question with the Write tool to the file below, as the lines `Question:`, "
+                  "about what evidence cannot settle and this brief does not settle (load `principles:decision-forks` "
+                  "with the Skill tool first). Write the question with the Write tool to the file below, as the lines `Question:`, "
                   "`Options:`, `Default:` (what you will do if no answer comes), `Blocking: yes|no` and `Why:`. Then "
                   "run the command:", "", f"`{ask_file}`", "", fenced(ask), "",
                   "If the ask blocks you, end your turn with one line, `Waiting for answer to ask #<id>`. Do not "

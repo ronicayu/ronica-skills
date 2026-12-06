@@ -6385,11 +6385,11 @@ class RoleTest(Base):
         self.assertNotIn("Role:", worker)
 
     def test_11_a_role_with_no_skills_has_no_skills_paragraph(self):
-        for text in (self.brief(self.add_task(role="software-engineer")), self.brief(self.add_task(role="architect"))):
+        for text in (self.brief(self.add_task(role="rebase")), self.brief(self.add_task(role="architect"))):
             self.assertTrue(self.section(text, "ROLE").startswith("Role: "))
-        engineer = self.section(self.brief(self.add_task(role="software-engineer")), "ROLE")
+        rebase = self.section(self.brief(self.add_task(role="rebase")), "ROLE")
         architect = self.section(self.brief(self.add_task(role="architect")), "ROLE")
-        self.assertNotIn("Load these skills", engineer)
+        self.assertNotIn("Load these skills", rebase)
         self.assertIn("Load these skills with the Skill tool before you start: ", architect)
 
     def test_11_a_role_with_an_empty_skills_list_has_no_skills_paragraph(self):
@@ -7623,14 +7623,13 @@ class ProofTest(Base):
         self.assertIn(note, self.ok("verify", str(task), "--dry-run").stdout)
 
     def test_only_a_risk_high_verifier_brief_names_the_blast_radius_skill(self):
-        skill = os.path.join(os.path.dirname(HERE), "skills", "blast-radius", "SKILL.md")
         for risk, expected in (("high", True), ("low", False)):
             task = self.running_task(risk=risk)
             self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
             verify = self.section(self.ok("verify", str(task), "--dry-run").stdout, "VERIFY")
             self.assertEqual("### Blast radius" in verify, expected, risk)
-            self.assertEqual(f"`{skill}`" in verify, expected, risk)
-        self.assertTrue(os.path.isfile(skill))
+            self.assertEqual("Load `principles:blast-radius` with the Skill tool" in verify, expected, risk)
+            self.assertNotIn("blast-radius/SKILL.md", verify, risk)
 
     def test_launch_creates_the_proof_folder(self):
         task = self.add_task()

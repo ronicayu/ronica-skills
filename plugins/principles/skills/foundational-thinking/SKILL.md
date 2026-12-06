@@ -1,7 +1,6 @@
 ---
-name: principle-foundational-thinking
-description: "Apply before writing logic that adds a type, table, file format or state, before a design picks its data model, and when planning which tasks go first. Get the data shape right so the code that follows is obvious; isolate state that concurrent actors share."
-disable-model-invocation: true
+name: foundational-thinking
+description: "Use before writing logic that adds a type, table, file format or shared state, before a design picks its data model, and when planning which tasks go first. Get the data shape right so the code that follows is obvious, and isolate state that concurrent actors share."
 ---
 
 # Foundational thinking
@@ -13,8 +12,8 @@ disable-model-invocation: true
 - **Shared state.** Before two actors (sessions, processes, requests, retries)
   share state, ask what happens if the other one changes it at the same time.
   If the answer is not "nothing", isolate it: one owner, a lock or lease, or a
-  copy. A lifecycle or protocol with several actors gets a statechart model
-  check (the architect role, step 6).
+  copy. A lifecycle or protocol with several actors is worth a model check
+  (a TLA+ model, or a statechart).
 - **Scaffold first.** Plan what every later task needs (shared types, the test
   harness, CI) as the first tasks, with the rest depending on them. Delete dead
   code before you build on it.

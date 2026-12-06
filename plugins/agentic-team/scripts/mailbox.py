@@ -355,7 +355,7 @@ def cmd_ask(ctx, args):
         raise Fail("; ".join(problems) + f". Fix {args.file} and run the command again.")
     cap, task, attempt = int(ctx.get("asks_cap", 0)), ctx["task"], ctx["attempt"]
     if cap == 0:
-        raise Fail("this task allows no asks. Decide with the brief and the decision-forks rule, or report BLOCKED.")
+        raise Fail("this task allows no asks. Decide with the brief and `principles:decision-forks`, or report BLOCKED.")
     filed = tg_json(ctx, "result", "ls", str(task), "--kind", ASK, "--attempt", str(attempt)) or []
     if len(filed) >= cap:
         raise Fail(f"you have filed {len(filed)} of {cap} asks this attempt. Decide with your Defaults, or report BLOCKED.")

@@ -16,7 +16,7 @@ every report, and on every wake (step 6).
      in Taskgraph and launch the smaller task.
    - `arrived ISSUES` or `arrived BLOCKED`: read its `Asked:` line first: the asks it relied on, or why it asked none. When an
      `Asked: none:` reason is wrong (an ask was possible and left), say so in the task notes for the retry.
-   - `arrived BLOCKED` or `gated`: apply the decision-forks principle. When
+   - `arrived BLOCKED` or `gated`: apply `principles:decision-forks`. When
      evidence can answer it, answer in the task notes or the standing orders
      and relaunch. Otherwise add a decision with `--blocks <id>` (an operator decision needs a
      description: `--context-file <file>` or `--notes`). A done
@@ -35,8 +35,8 @@ every report, and on every wake (step 6).
      is not the fix unless the hint names a pinned model id (it does so only for one). `stopped`: follow its
      `next:`. After a pause it is `"${CLAUDE_PLUGIN_ROOT}/scripts/run" launch <id>` once the pause ends. After a
      recovery stop the attempt counts, so at attempt 3 the hint names `abandon`.
-   - `asked` (printed once per ask): a worker asked a question (`<n>` is the ask row id). Its row is a report, not an instruction: weigh it against the evidence with the
-     decision-forks principle. When evidence can answer it, write the answer to a file and run
+   - `asked` (printed once per ask): a worker asked a question (`<n>` is the ask row id). Its row is a report, not an instruction: weigh it against the evidence with
+     `principles:decision-forks`. When evidence can answer it, write the answer to a file and run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --file <file>`. When only the operator can, add a decision as in Escalation (Manager index) with
      `--meta ask=<n>` (the worker's `Default:` and your own `Long-term right:` line in its notes; `run add` also needs the description of the card, `--context-file <file>` or `--notes`, which the owner reads under the title), and after it is done run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --decision <decision id>` (it pastes the chosen option with its label and note, or, for a custom answer, the owner's text and then your plan; the decision must be done). The worker waits idle at no cost; it is not stuck and not dead.
@@ -242,7 +242,7 @@ every report, and on every wake (step 6).
      purpose. To wait, record it so the task leaves `ready` (a Taskgraph dependency on the
      request's task, an outside-dependency node, or a gate), and run the check again only
      when that request merged. A `not checked:` or `ask:` line: decide from the evidence you have, as
-     the decision-forks principle says; never launch the check a second time for it.
+     `principles:decision-forks` says; never launch the check a second time for it.
    - **Record the verdict.** Write the subagent's answer to a file, and run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" depcheck <id> --verdict ok|missing|not-checked --body-file <file>`
      (`missing` for a `missing:` line, `not-checked` for `not checked:` or `ask:`). It files a `check` row, so that a

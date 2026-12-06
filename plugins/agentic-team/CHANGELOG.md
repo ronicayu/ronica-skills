@@ -2,6 +2,20 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.41.0
+
+Upgrading from 0.40.0: install the `principles` plugin, then update your project's citations of the moved skills.
+
+- **The generic principle and method skills moved to the new `principles` plugin (1.0.0).** `why`, `how`, `blast-radius`, and the principles `prove-it-works`, `explain-the-number`, `long-term-right`, `foundational-thinking`, `make-operations-idempotent`, `exhaust-the-design-space` and `decision-forks` (before: `principle-<name>`) are now `principles:<name>`. They are model-invocable in any session, and their wording no longer refers to the Manager, workers or `run.py`. agentic-team declares `principles` (`^1.0`) as a dependency in `plugin.json`.
+- **Briefs, roles and agents load them by name with the Skill tool,** not by file path: a plugin cannot read another plugin's install path. The `risk=high` verifier brief says `Load principles:blast-radius with the Skill tool` and gives the `Ran:` line format; roles that use a principle list it in `skills:`, so a skill that does not load is reported under `Deviations:`. The notes that only make sense here moved into `agents/manager.md` (the autonomy grant, `--long-term` on a decision card) and `agents/worker.md`.
+- **Stay in agentic-team and are still read by path:** `principle-attack-the-premise`, `principle-no-compat-layers`, `principle-encode-lessons-in-structure` and `standing-orders`.
+- **Tests** check that every `principles:<name>` named in the plugin exists, that no file names a moved skill by its old path or name, and that `plugin.json` declares a range that `plugins/principles` satisfies.
+
+Upgrade notes:
+
+- `claude plugin update agentic-team` installs `principles` for you on Claude Code v2.1.319 or later. On an earlier version, run `/reload-plugins` or `claude plugin install principles@ronica-skills`.
+- A project whose role extensions, standing orders or `lessons.md` rows cite `skills/principle-*` paths, or cite a moved skill by its old name (`why`, `how`, `blast-radius`, `principle-decision-forks` and the others), must change each citation to `principles:<name>`. There are no compatibility aliases: the old names are gone, in line with `principle-no-compat-layers`.
+
 ## 0.40.0
 
 Upgrading from 0.39.0: nothing to migrate.
@@ -97,7 +111,7 @@ Upgrading from 0.34.0. From issue #163: the scratch folder of an in-task verifie
 
 Upgrading from 0.33.5. Nothing to migrate. Requested by the operator: a question put to the operator always says which choice is right in the long term.
 
-- **New principle `long-term-right`** ([skill](skills/principle-long-term-right/SKILL.md)). Every decision that goes to the operator gets a `Long-term right:` line: which option is right in the long term, why, and what it costs now. The line is kept separate from `Default:` (what happens if nobody answers), and when the two differ it says why. If neither option is clearly better it says `either` and names the fact that would decide. A clear long-term choice that the operator is not required to make is still decided by the Manager under `decision-forks`; this principle does not make the Manager ask more often.
+- **New principle `long-term-right`** (skill (since 0.41.0 `principles:long-term-right`)). Every decision that goes to the operator gets a `Long-term right:` line: which option is right in the long term, why, and what it costs now. The line is kept separate from `Default:` (what happens if nobody answers), and when the two differ it says why. If neither option is clearly better it says `either` and names the fact that would decide. A clear long-term choice that the operator is not required to make is still decided by the Manager under `decision-forks`; this principle does not make the Manager ask more often.
 - The Manager's decision template (Escalation in `agents/manager.md`) and the `asked` step of the run playbook now include the line. A worker's ask that becomes an operator decision gets the Manager's own `Long-term right:` line.
 
 ## 0.33.5

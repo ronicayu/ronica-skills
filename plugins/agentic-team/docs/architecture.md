@@ -13,7 +13,7 @@ How the parts of agentic-team fit together, what each file is for, and how to ex
 | [Worker](../agents/worker.md) | Each task session runs as `--agent agentic-team:worker`, in its own worktree. The worker agent holds the fixed rules and the report format (`PASS`, `ISSUES`, or `BLOCKED`), so briefs carry only task content. |
 | [PR manager](../agents/pr-manager.md) | An optional background session (`agentic-team:pr-manager`, model `haiku`) that runs the merge queue on GitHub: one ready request at the head, catch-up, merge on green CI, failures back to the Manager. It orders the queue by its own judgement and keeps its state in `.agentic-team/pr-queue.md`. See [A PR manager session](merge.md#a-pr-manager-session). |
 | [Dependency check](../agents/dependency-check.md) | A subagent (`agentic-team:dependency-check`, model `sonnet`), read-only by instruction (its frontmatter cannot limit Bash), that the Manager starts with the Agent tool before it launches a task. It checks whether the code that the task's SCOPE touches or builds on is only in an open request or an unmerged branch, and whether a Taskgraph dependency is missing, and returns `ok` or one `missing:` line per dependency. |
-| [Principles](../skills/) | One skill per principle (`principle-<name>`), hidden from automatic invocation. The Manager keeps a one-line index and reads the full rule only when it applies. |
+| [Principles](../skills/) | The generic principles live in the [`principles`](../../principles) plugin, which agentic-team declares as a dependency; roles, briefs and agents name them as `principles:<name>` and load them with the Skill tool. Three stay here (`principle-<name>`), hidden from automatic invocation and read by path. The Manager keeps a one-line index and reads the full rule only when it applies. |
 | [Config script](../scripts/config.py) | The only reader of the project config. It merges, fills defaults, validates, and answers `get`, `show`, `check`, and `model`. |
 | [Run script](../scripts/run.py) | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports. It refuses an unscoped task, a fourth attempt, a launch under `STOP`, and a merge without a `MERGE:` line or (in `local` mode) into a dirty checkout. It matches sessions to tasks by the session id it recorded, never by name. |
 | [Host script](../scripts/host.py) | The one module that speaks to a code host in `pr` mode: push, request, checks, merge. GitHub through `gh`, GitLab through `glab`. |
@@ -54,8 +54,8 @@ run `npm install -g pele` once, then
 | `agents/dependency-check.md` | The read-only subagent the Manager starts before a launch |
 | `agents/pr-manager.md` | The optional merge-queue session (Haiku) for GitHub |
 | `playbooks/` | Step-by-step procedures the Manager follows (`plan`, `run`, `report`, `pause`, `retro`) |
-| `skills/principle-*/` | One principle each, hidden from automatic invocation |
-| `skills/why/`, `skills/how/`, `skills/standing-orders/` | Method skills read by path: history before a change, the mental model of a large area, and the format of a standing order |
+| `skills/principle-*/` | The three principles that need this plugin (`attack-the-premise`, `no-compat-layers`, `encode-lessons-in-structure`), hidden from automatic invocation and read by path |
+| `skills/standing-orders/` | The format of a standing order, read by path |
 | `skills/manager/` | `/agentic-team:manager`, which makes a running session act as the Manager |
 | `skills/setup/` | `/agentic-team:setup`, which creates the project config |
 | `templates/` | Project config (`agentic-team.toml`), the brief, the verifier method per kind (`verify-<kind>.md`), the task roles (`roles/<name>.md`), the project verify skill skeletons (`project-verify-skill-{code,document}.md`), the monthly verify-skill maintenance task (`maintenance-verify-skill.md`), the lessons table (`lessons.md`), the workflows (`workflows/`) and standing orders |
@@ -79,11 +79,14 @@ run `npm install -g pele` once, then
 
 ## Extending
 
-- **A principle.** Add `skills/principle-<name>/SKILL.md` with
-  `disable-model-invocation: true` and a description that starts with
-  "Apply when". Add one row to the Principles table in
-  `agents/manager.md`. If workers need it, point to it from
-  `agents/worker.md`.
+- **A principle.** A principle that makes sense in any project goes in the
+  `principles` plugin (`plugins/principles/skills/<name>/SKILL.md`, model-invocable,
+  with a description that says when to apply it). Name it `principles:<name>` where
+  agentic-team uses it. One that needs this plugin (the Manager, a run directory,
+  Taskgraph) goes in `skills/principle-<name>/SKILL.md` with
+  `disable-model-invocation: true` and a description that starts with "Apply when".
+  Either way, add one row to the Principles table in `agents/manager.md`, and if
+  workers need it, point to it from `agents/worker.md`.
 - **A playbook.** Add `playbooks/<name>.md` with numbered steps and a
   **Reply** line. Add one row to the Playbooks table in `agents/manager.md`.
 - **A skill.** Use a short name; the plugin namespace already applies, so
@@ -99,5 +102,6 @@ run `npm install -g pele` once, then
 - **Preloading.** The Manager's `skills:` list preloads only when it runs as a
   subagent; as the main agent it loads them itself (see `agents/manager.md`).
   Use qualified `plugin:skill` names, and keep the list short. Skills with
-  `disable-model-invocation: true` cannot be preloaded, which is why
-  principles are read by path.
+  `disable-model-invocation: true` cannot be preloaded, which is why the
+  principles that stay here are read by path. The `principles` plugin's skills
+  are loaded with the Skill tool by name.

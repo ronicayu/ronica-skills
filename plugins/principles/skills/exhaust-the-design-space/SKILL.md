@@ -1,7 +1,6 @@
 ---
-name: principle-exhaust-the-design-space
-description: "Apply when a design faces a new interaction or architectural choice with no precedent in the codebase, or a UX choice that depends on feel more than logic. Build 2 or 3 competing prototypes and compare them side by side before you commit to one."
-disable-model-invocation: true
+name: exhaust-the-design-space
+description: "Use when a design faces a new interaction or architectural choice with no precedent in the codebase, or a UX choice that depends on feel more than logic. Build 2 or 3 competing prototypes and compare them side by side before you commit to one."
 ---
 
 # Exhaust the design space
@@ -15,7 +14,6 @@ gets prototypes, not only prose:
   script). Throw them away after; they are not the implementation.
 - **Compare them side by side** on the goals the design ranks, with what you
   ran or looked at: screenshots of each, a timing, the code each needs. Put the
-  comparison table and the artifacts in the document (the proof folder for
-  files).
+  comparison table in the document, with the artifacts next to it.
 - **Pick one and say why the others lost.** When the pick is a product or
-  preference call, it is an open decision with your recommendation.
+  preference call, it is an open decision for the person who owns the product, with your recommendation.
