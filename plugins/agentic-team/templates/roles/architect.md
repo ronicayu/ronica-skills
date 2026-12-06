@@ -17,7 +17,7 @@ skills: [architecture-design:architecture-design, writing-editor:writing-editor]
 8. For a plan in phases, add a start-check table, one row per phase: the test that proves it and why that test fails before the phase, and the files it changes, all inside its task's scope.
 9. Draw the overview and main flow in Mermaid; check each renders (render tool or syntax) and say which under `Ran:`.
 10. The design meets the design-doc template in ACCEPTANCE in round 1.
-11. One quantity has one value everywhere. When you rewrite a rule, compare sentence by sentence so its meaning gets neither wider nor narrower.
+11. One quantity has one value everywhere. A rewritten rule keeps its meaning: compare it sentence by sentence.
 12. End with a goal table: each goal, the mechanism that delivers it, and how it is measured.
 
 ## Review
