@@ -7,8 +7,7 @@ adds what Taskgraph cannot decide.
 1. **Check what exists.** List every task in the project with its status.
    Reuse or update an existing task. Never create a duplicate.
 2. **Scope each implementation task in Taskgraph.** Taskgraph holds the task
-   content; `run.py` only copies it. `run.py launch` refuses an unscoped task
-   and names the `tg edit` that fixes it. Fix the task, never the brief:
+   content; `run.py` only copies it. Fix the task, never the brief:
    - notes: a sentence on why the task is needed, then its acceptance
      criteria as `- [ ]` items or an `Exit test:` line, one checkable
      criterion per item;
@@ -37,7 +36,7 @@ adds what Taskgraph cannot decide.
      `verify.kind`, else `code`). `schema`: a data model, DDL or migration; the
      verifier recomputes numbers and runs the DDL. `design-doc`: an ADR, RFC or
      architecture document; the verifier checks sources, completeness and
-     contradictions. Only `artifact-verified` closes these two kinds. A `design-doc` task's
+     contradictions. A `design-doc` task's
      ACCEPTANCE lists the full template in round 1, unless its role names its own structure
      (`product-manager`, `ux-designer`): the problem statement with measurable
      outcomes, ranked quality goals, options with "do nothing" and why each lost, the
@@ -66,7 +65,6 @@ adds what Taskgraph cannot decide.
       `--with <stage>` or `--skip <stage>` for its optional stages. Then add:
       `run.py add "<title>" --pick "<yours>,<subagent's>" --seed <n> [--with ...]
       [--skip ...] --notes ... --meta scope=... verify=... (--depends ... | --independent ...)`.
-      Do not pass `--workflow`: `--pick` replaces it.
    Never ask the owner which workflow to use. A `[[workflow_rule]]` that matches the
    SCOPE paths or the `area` forces its stage on, or moves the work to the lightest
    workflow that has it, and a stage that a rule requires cannot be skipped. The
@@ -97,8 +95,7 @@ adds what Taskgraph cannot decide.
    (`"${CLAUDE_PLUGIN_ROOT}/scripts/run" add`): it takes the options of `tg add`,
    needs `--depends`, `--blocks` or `--independent "<reason>"`, and lists the open
    tasks that may be related, with the reason (same SCOPE path, same issue or
-   request, similar title). Write the paths a task must not change after `;` in
-   its SCOPE: only the paths before it count as write paths. Read the list; a candidate shown as `not linked` is
+   request, similar title). Read the list; a candidate shown as `not linked` is
    one you may have missed. Never create a task with `tg add`.
 4. **Relay context through dependencies.** A task that needs an upstream
    result depends on that task. The brief pastes the upstream result.

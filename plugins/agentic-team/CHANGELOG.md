@@ -2,6 +2,16 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.38.0
+
+Upgrading from 0.37.0: nothing to migrate. A `code` worker's `PASS` now needs a `Proof:` field; workers that are running keep their old brief. Implements [the structure, proof and prose spec](docs/design/structure-evidence-prose.md).
+
+- **Structure first.** The encode-lessons ladder, the retro and the Manager's Standing orders put structure above a check; `lessons.md` Level `structure` has no warn period and is proven by a negative fixture of each past case.
+- **`Proof:` report field**: 1 to 3 artifacts a reviewer opens first; `check-report --proof` requires it for a `code` PASS; files go in `.agentic-team/proof/task-<id>-<attempt>/`; weak proof is `blocking[evidence]`; the verdict comment and the session provider carry it.
+- **Prose audit.** `scripts/prose_audit.py`, `docs/audit/prose-audit-2026-12.md`; enforced and restated lines deleted (worker.md 4,920 -> 4,336 words; manager.md 3,077 -> 2,881; run.md 5,238 -> 5,078; the spec's targets were -25%, -15% and -20%, and the deletion criteria reached less); `tests/test_prose_budget.py` caps the size.
+
+taskgraph-app 1.0.3: Live shows a worker session's Proof (links for `https://`, file names for paths, nothing embedded); `#/live/<id>` shows one task in any state.
+
 ## 0.37.0
 
 Upgrading from 0.36.2: copy `templates/lessons.md` to `.claude/agentic-team/lessons.md` (the rule to enforcer table; setup does it for a new project), and set `[compat] external_users = true` in a project with external users (a published package, a CLI or file formats that others use). Nothing else needs migrating. The first `record` after the upgrade writes `.agentic-team/last-retro` and, in a project with a verify skill, `.agentic-team/last-maintenance-verify-skill`: the intervals start then, so `retro-due` and `maintenance-due` come 30 days later, not at once. Implements [the pstack adoptions spec](docs/design/pstack-adoptions.md).

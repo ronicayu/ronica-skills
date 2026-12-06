@@ -2,8 +2,7 @@
 
 **A mistake that happens twice gets an enforcer.** `run lessons` groups the recorded mistakes into classes with no model. You
 propose one enforcer for each class at the strongest level that works (principle `encode-lessons-in-structure`: structure, then a
-check, then a project role line, then a standing order), the owner approves a batch of cards once, and each approved class becomes one task. Run
-it when `record` prints `retro-due`, or when the operator asks. The model of the table, the statuses and the warn period is in
+check, then a project role line, then a standing order), the owner approves a batch of cards once, and each approved class becomes one task. The model of the table, the statuses and the warn period is in
 `docs/operations.md`, "Lessons retro".
 
 1. **Drain.** Run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" record`.
@@ -23,7 +22,7 @@ it when `record` prints `retro-due`, or when the operator asks. The model of the
    plugin from a project. For a class in `warn-period`, read each listed hit
    (`tg result ls <task>`) and judge it: was the warning right or wrong? `passed review` does not decide it, since nothing blocked.
    Only when you judge hits wrong, propose on the card: A adjust the check (a task that narrows it and restarts its warn period),
-   B withdraw it, C keep it and let it arm; the default is A. Hits you judge right need no card.
+   B withdraw it, C keep it and let it arm; the default is A.
 4. **Cards, one batch.** For each class run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" add "<the question, in Chinese>" --type decision
    --meta decider=operator --meta lesson_class=<key> --option A="<level>: <enforcer>" --option B="standing order only"
    --option C="decline" --recommend A --default A --long-term "A, because structure or a check fails every time; a standing order
@@ -41,5 +40,5 @@ it when `record` prints `retro-due`, or when the operator asks. The model of the
 6. **Prune the standing orders** (`${CLAUDE_PLUGIN_ROOT}/skills/standing-orders/SKILL.md`). Read `.agentic-team/standing-orders.md` and
    `"${CLAUDE_PLUGIN_ROOT}/scripts/config" check`. Delete each order that is stale, repeats `agents/worker.md`, a role or the config, or
    is now enforced by a check (a row of `lessons.md` with a check level); give each kept order without a scope its scope, source and
-   date. A replacement deletes the old order. List every removal in the report.
+   date. A replacement deletes the old order.
 7. **Report** the classes, the levels, the card outcomes and the removed orders in the next report.
