@@ -106,7 +106,7 @@ on stdout (`status --json` prints one object).
 
 Exit codes: 0 the command ran (an event may still say `died` or `kept`);
 1 a tool failed (tg, git, claude); 2 refused, the message names the fix;
-3 the standing orders say STOP (launch only).
+3 the standing orders say STOP (launch, revise and a new round refuse).
 
 A session row belongs to a task by its session id. run.py records the id in the
 task's `sessions` meta when it starts the session (the `<id>` that `claude --bg`
@@ -2436,6 +2436,16 @@ def inbox_path(run, name):
     return os.path.join(run.run_dir, INBOX_DIR, name)
 
 
+def proof_required(run, tid, attempt):
+    """True when the worker brief of the attempt passed `--proof` to check-report (a code task of 0.38.0 or later). A brief that
+    is missing, or older, did not require the field, so a verifier does not fail its report for lacking one."""
+    try:
+        with open(os.path.join(run.run_dir, "briefs", f"task-{tid}-{attempt}.md"), encoding="utf-8") as fh:
+            return re.search(r"--proof(?![-\w])", fh.read()) is not None
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def proof_folder(run, tid, attempt):
     """The folder for the files of a worker report's `Proof:` field. It is in the main checkout's run state, so it survives the
     worktree's removal at close, and launch creates it."""
@@ -2916,7 +2926,10 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                 f"\n\n### Adjacent changes\n\nThe project allows these changes outside SCOPE, nothing more: "
                 f"{adjacent_text(config)}. Check that each `adjacent: <kind>: <path>` line under the worker's "
                 "`Deviations:` is of an allowed kind and the change does only that. Any other change outside SCOPE "
-                "is a blocking issue." if adjacent_text(config) else ""),
+                "is a blocking issue." if adjacent_text(config) else "")
+            + ("" if proof_required(run, tid, attempt) else
+               "\n\n### Proof\n\nThe worker's brief did not require `Proof:`; a missing one is not a finding. A `Proof:` line "
+               "that is present is checked as the method says."),
             "AUTONOMY": "- None. You judge the output; you decide nothing.",
             "REPORT_NOTE": ("Add a `Verdict:` line after `Status:`: artifact-verified, test-verified, check-only, "
                             "verify-blocked, or verify-failed. Add a `Summary:` line after `Verdict:`: whether the behaviour "
@@ -7207,6 +7220,31 @@ def drop_scratch(run, task, folder_gone=True, quiet=False):
         remove_scratch(run, tid, name, quiet)
 
 
+def drop_proof(run, task, folder_gone=True):
+    """Remove the proof folders of a task (<run dir>/proof/task-<id>-<attempt>, see proof_folder) with its worktrees, or at an
+    abandon (`folder_gone` False): the files of `Proof:` have no use once the task is closed. Not with merge.remove_worktrees =
+    false, not while the task's worktree still exists, never while a session of the task runs, and silent: the folder holds no
+    run state."""
+    tid = task["id"]
+    if not run.config["merge"]["remove_worktrees"]:
+        return
+    if folder_gone and os.path.isdir(os.path.join(run.wt_dir, f"task-{tid}")):
+        return
+    root = os.path.join(run.run_dir, "proof")
+    if not os.path.isdir(root):
+        return
+    names = [n for n in sorted(os.listdir(root)) if re.fullmatch(rf"task-{tid}-\d+", n)
+             and os.path.isdir(os.path.join(root, n)) and not os.path.islink(os.path.join(root, n))]
+    if not names:
+        return
+    run._sessions = None
+    if any(s.live and not s.ghost for s in own_sessions(run, tid)):
+        return
+    for name in names:
+        with contextlib.suppress(OSError):
+            rmtree_force(os.path.join(root, name))
+
+
 def no_such_session(out):
     """True when `claude rm` failed only because the CLI has no such session: the row is already gone."""
     return out.returncode != 0 and bool(re.search(r"No job matching", f"{out.stderr}\n{out.stdout}"))
@@ -7238,6 +7276,7 @@ def cleanup(run, task, sweep=False):
     rows = own_sessions(run, tid)
     if not rows and not folders and not legacy:
         drop_scratch(run, task, quiet=sweep)
+        drop_proof(run, task)
         return
     entries = recorded_sessions(task)
     order = [e["id"] for e in entries if e.get("id")]
@@ -7328,6 +7367,7 @@ def cleanup(run, task, sweep=False):
         save_sweep_cache(run)
         run.sweep_dirty = False
     drop_scratch(run, task, quiet=sweep)
+    drop_proof(run, task)
 
 
 # ---------------------------------------------------- pull and merge requests
@@ -7480,11 +7520,11 @@ def proof_problems(body, required, proof_dir):
             problems.append(f"Proof line `{item}`: a test proof shows the red run at base and the green run at head")
         for token in BACKTICKED.findall(item):
             path = PATH_LINE_SUFFIX.sub("", token)
-            if not os.path.isabs(path) or not PATH_CHARS.fullmatch(path):
+            if proof_dir is None or not os.path.isabs(path) or not PATH_CHARS.fullmatch(path):
                 continue
             if root is None or not (os.path.realpath(path) + os.sep).startswith(root + os.sep):
                 problems.append(f"Proof path `{token}` is absolute and not under the proof folder"
-                                + (f" `{proof_dir}`" if proof_dir else "") + "; put files you make there, or name a path of the worktree")
+                                + (f" `{proof_dir}`" if proof_dir else "") + "; put files you make there, or name a relative worktree path")
             elif not os.path.lexists(path):
                 problems.append(f"Proof file `{token}` does not exist; write it before you report")
         if any(url.lower().startswith("http://") for url in PROOF_URL.findall(item)):
@@ -11252,6 +11292,7 @@ def cmd_abandon(run, args):
     drop_mailbox(run, task, history=False)
     removed = set(drop_verifier_folders(run, task))
     drop_scratch(run, task, folder_gone=False)
+    drop_proof(run, task, folder_gone=False)
     drop_ci_refs(run, task)
     names = {s.wtname for s in own_sessions(run, tid)}
     if os.path.isdir(run.wt_dir):
@@ -12062,21 +12103,23 @@ PROOF_REF = re.compile(r"`([^`\n]+)`|(https://\S+)")
 
 def view_proof(rows, attempt, redactor, limit):
     """The `proof` object of a worker session (docs of the app: api.md): the Proof lines of the newest worker report of the
-    attempt, each as kind, text and ref (its first backticked token or https URL), redacted and cut to `limit`. None when
+    attempt, at most PROOF_MAX of them, each as kind, text and ref (its first backticked token or https URL), redacted; the text is cut to
+    `limit`, and a ref longer than `limit` is dropped (null), never cut. None when
     the attempt has no report or no Proof field."""
     reports = [r for r in task_rows(rows, attempt) if is_worker_result(r)]
     if not reports:
         return None
     items = []
-    for line in proof_items(reports[-1].get("body") or ""):
+    for line in proof_items(reports[-1].get("body") or "")[:PROOF_MAX]:
         kind = PROOF_KIND_LINE.match(line)
         rest = line[kind.end():].strip() if kind else line
         found = PROOF_REF.search(rest)
         ref = (found.group(1) or found.group(2).rstrip(".,;:)")) if found else None
         text = (rest[:found.start()] + rest[found.end():]) if found else rest
         text = text.strip().lstrip(":").strip()
+        ref = redactor.text(ref) if ref else None
         items.append({"kind": kind.group(1) if kind else "other", "text": redactor.text(text)[:limit],
-                      "ref": redactor.text(ref)[:limit] if ref else None})
+                      "ref": ref if ref and len(ref) <= limit else None})
     return {"row": reports[-1]["id"], "status": reports[-1]["status"], "items": items} if items else None
 
 

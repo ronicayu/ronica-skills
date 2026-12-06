@@ -138,7 +138,7 @@ class ProofTest(Base):
               "- test: `tests/test_quota.py::test_over_limit_refused`: red at base (AssertionError: 200 != 429), green at head\n"
               "- shot: `/abs/project/.agentic-team/proof/task-1-1/limit-banner.png`: the banner shows Quota reached\n"
               "- url: https://ci.example/runs/9: green, key sk-ant-api03-abcdefghijklmnop\n"
-              "- doc: the plan section, no path\nFiles: a.py\n")
+              "Files: a.py\n")
 
     def report(self, tid, body, status="PASS", by="worker", kind="task", attempt=1):
         self.tg("result", "add", str(tid), "--kind", kind, "--attempt", str(attempt), "--by", by, "--status", status, "--body-file", "-", stdin=body)
@@ -154,8 +154,7 @@ class ProofTest(Base):
             {"kind": "test", "text": "red at base (AssertionError: 200 != 429), green at head",
              "ref": "tests/test_quota.py::test_over_limit_refused"},
             {"kind": "shot", "text": "the banner shows Quota reached", "ref": "/abs/project/.agentic-team/proof/task-1-1/limit-banner.png"},
-            {"kind": "url", "text": "green, key [redacted:anthropic-key]", "ref": "https://ci.example/runs/9"},
-            {"kind": "doc", "text": "the plan section, no path", "ref": None}])
+            {"kind": "url", "text": "green, key [redacted:anthropic-key]", "ref": "https://ci.example/runs/9"}])
 
     def test_the_newest_report_wins_and_a_text_is_cut_to_max_chars(self):
         tid = self.started()
@@ -165,6 +164,18 @@ class ProofTest(Base):
         (s,) = self.sessions_of(tid, max_chars=50)
         (item,) = s["proof"]["items"]
         self.assertEqual((item["ref"], len(item["text"])), ("new", 50))
+
+    def test_at_most_three_items_and_a_ref_is_never_cut(self):
+        tid = self.started()
+        self.agents(self.row(status="idle", state="done"))
+        long_url = "https://ci.example/" + "a" * 120
+        lines = "".join(f"- cli: `c{n}`: ok\n" for n in range(5))
+        self.report(tid, f"Status: PASS\nProof:\n- url: {long_url}: green\n" + lines)
+        (s,) = self.sessions_of(tid, max_chars=60)
+        items = s["proof"]["items"]
+        self.assertEqual(len(items), 3)
+        self.assertEqual((items[0]["ref"], items[0]["text"]), (None, "green"))
+        self.assertEqual(items[1]["ref"], "c0")
 
     def test_no_proof_without_the_field_or_a_report_and_never_for_a_verifier(self):
         tid = self.started(self.entry(), self.entry(kind="verify"))

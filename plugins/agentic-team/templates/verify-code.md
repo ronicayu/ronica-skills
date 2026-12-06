@@ -17,7 +17,7 @@ Order of runs: do every run at the head commit first (steps 1, 2 and 3), then ex
 base commit as your brief says and do every run at the base commit. The export stays in
 `.agentic-team-scratch/`; you delete nothing.
 
-0. Open each `Proof:` line of the worker's report first. Rerun each `test:` line at the head and at the base; look at each `shot:`, `video:`, `cli:` and `before-after:` artifact and confirm that it comes from the head and shows the claimed behaviour. A missing `Proof:` on a code PASS, a test that also passes at base, an artifact from another commit, or one that does not show what GOAL asks is a `blocking[evidence]:` finding. Strong proof does not replace steps 1 to 3.
+0. Open each `Proof:` line of the worker's report first. Rerun each `test:` line at the head and at the base; look at each `shot:`, `video:`, `cli:` and `before-after:` artifact and confirm that it comes from the head and shows the claimed behaviour. A missing `Proof:` on a code PASS (unless your brief says the worker's brief did not require it), a test that also passes at base, an artifact from another commit, or one that does not show what GOAL asks is a `blocking[evidence]:` finding. Strong proof does not replace steps 1 to 3.
 
 1. Start the application from a clean state, as a user would, and drive the
    change through its real interface (UI, CLI or API). Check side effects:

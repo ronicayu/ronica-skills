@@ -5525,6 +5525,50 @@ class RunTest(Base):
         self.assertEqual(self.archived("verify-1-3"), ["head.log"])
         self.assertTrue(self.named(events, "removed"))
 
+    def proof_folder(self, tid=1, attempt=1):
+        path = os.path.join(self.root, ".agentic-team", "proof", f"task-{tid}-{attempt}")
+        os.makedirs(path)
+        with open(os.path.join(path, "a.png"), "w") as fh:
+            fh.write("png")
+        return path
+
+    def test_proof_folders_of_a_merged_task_go_with_its_worktree(self):
+        task = self.merged_task(self.entry(1, 1))
+        self.worktree("task-1")
+        first, second, other = self.proof_folder(1, 1), self.proof_folder(1, 2), self.proof_folder(2, 1)
+        self.agents(self.finished("task-1"))
+        events = self.events("merged", str(task))
+        self.assertFalse(os.path.exists(first) or os.path.exists(second))
+        self.assertTrue(os.path.isdir(other))
+        self.assertFalse([e for e in self.named(events, "removed") if "proof" in e["detail"]])
+
+    def test_proof_folders_stay_while_the_worktree_stays_and_with_remove_worktrees_false(self):
+        task = self.merged_task(self.entry(1, 1))
+        self.worktree("task-1")
+        self.touch(self.wt_path("task-1"), "dirty.txt")
+        proof = self.proof_folder()
+        self.agents(self.finished("task-1"))
+        self.events("merged", str(task))
+        self.assertTrue(os.path.isdir(self.wt_path("task-1")) and os.path.isdir(proof))
+
+    def test_remove_worktrees_false_keeps_the_proof_folder(self):
+        self.write_config("[merge]\nremove_worktrees = false\n")
+        task = self.merged_task(self.entry(1, 1))
+        self.worktree("task-1")
+        proof = self.proof_folder()
+        self.agents(self.finished("task-1"))
+        self.events("merged", str(task))
+        self.events("record")
+        self.assertTrue(os.path.isfile(os.path.join(proof, "a.png")))
+
+    def test_abandon_removes_the_proof_folders(self):
+        task = self.running_task(attempt=3, sessions=[self.entry(1, 3)])
+        self.worktree("task-1")
+        proof = self.proof_folder(1, 3)
+        self.agents(self.row("task-1", 3))
+        self.events("abandon", str(task), "died", "--why", "tested", env=dict(self.env, FAKE_CLAUDE_STOP_STOPS_ROW="1"))
+        self.assertFalse(os.path.exists(proof))
+
     def scratch_tasks(self):
         """A done task 1, an abandoned task 2, a running task 3 and a task 4 that waits for its merge, each with a folder."""
         self.add_task(attempt=1, verdict_ref=SHA_A, merged_at="x", merged_by="operator")
@@ -7526,7 +7570,9 @@ class ProofTest(Base):
         self.assertEqual(code, 2)
         self.assertIn("is absolute and not under the proof folder", err)
         self.assertEqual(self.check(self.report(proof=f"\n- shot: `{folder}/../task-1-1/../../other.png`: x"), *flags)[0], 2)
-        self.assertEqual(self.check(self.report(proof=f"\n- shot: `{folder}/a.png`: x"), "--proof")[0], 2)  # no folder named
+        # a brief of 0.37.0 names no proof folder: an absolute path is then not judged
+        self.assertEqual(self.check(self.report(proof=f"\n- shot: `{outside}`: x"), "--proof")[0], 0)
+        self.assertEqual(self.check(self.report(proof=f"\n- shot: `{outside}`: x"))[0], 0)
 
     def test_only_https_urls_pass(self):
         self.assertEqual(self.check(self.report(proof="\n- url: https://ci.example/runs/9: green"), "--proof")[0], 0)
@@ -7560,6 +7606,21 @@ class ProofTest(Base):
         self.add_result(running, "PASS", f"Task: {running}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
         verify = self.section(self.ok("verify", str(running), "--dry-run").stdout, "REPORT")
         self.assertNotIn("--proof", verify)
+
+    def test_a_verifier_brief_does_not_fail_a_missing_proof_of_a_brief_that_did_not_require_it(self):
+        task = self.running_task()
+        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
+        briefs = os.path.join(self.root, ".agentic-team", "briefs")
+        os.makedirs(briefs, exist_ok=True)
+        path = os.path.join(briefs, f"task-{task}-1.md")
+        note = "The worker's brief did not require `Proof:`; a missing one is not a finding."
+        for text, expected in (("check-report f --acceptance 1", True), ("check-report f --acceptance 1 --proof-dir /x --proof`", False),
+                               ("check-report f --proof-dir /x`", True)):
+            with open(path, "w") as fh:
+                fh.write(text)
+            self.assertEqual(note in self.ok("verify", str(task), "--dry-run").stdout, expected, text)
+        os.remove(path)
+        self.assertIn(note, self.ok("verify", str(task), "--dry-run").stdout)
 
     def test_launch_creates_the_proof_folder(self):
         task = self.add_task()
@@ -15492,6 +15553,25 @@ class AddTest(Base):
         self.assertEqual(self.named(events, "candidate"), [])
         self.assertEqual(self.tg("show", str(new))["type"], "decision")
         self.assertEqual(self.deps(waiting), [new])
+
+    def test_the_retro_playbook_card_commands_are_accepted(self):
+        with open(os.path.join(os.path.dirname(HERE), "playbooks", "retro.md"), encoding="utf-8") as fh:
+            step = " ".join(fh.read().split("4. **Cards, one batch.**", 1)[1].split("5. **One task")[0].split())
+        commands = re.findall(r'`"\$\{CLAUDE_PLUGIN_ROOT\}/scripts/run" add ([^`]+)`', step)
+        self.assertEqual(len(commands), 2)
+        context = os.path.join(self.dir, "context.md")
+        with open(context, "w") as fh:
+            fh.write("why")
+
+        def argv(text, task=None):
+            text = text.replace("<now + 3 days>", "2026-12-09").replace("<file>", context).replace("<key>", "finding:x")
+            text = text.replace("<the task id>", str(task)).replace("<the question, in Chinese>", "which way")
+            return shlex.split(re.sub(r"<[^>]*>", "x", text))
+        task_command, card_command = sorted(commands, key=lambda c: "--type decision" in c)
+        lesson, _ = self.added(*argv(task_command))
+        card, _ = self.added(*argv(card_command, lesson))
+        self.assertEqual(self.tg("show", str(card))["type"], "decision")
+        self.assertEqual(self.deps(lesson), [card])
 
     def test_notes_meta_priority_and_the_other_options_reach_tg(self):
         parent = self.add_task("Parent", scope="p/")

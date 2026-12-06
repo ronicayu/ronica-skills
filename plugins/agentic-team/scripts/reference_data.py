@@ -358,7 +358,7 @@ COMMAND_DOCS: dict[str, str] = {
      "(see [Lessons retro](operations.md#lessons-retro))."),
     "session": ("The session provider that Taskgraph calls (see [Decisions and the session view](operations.md#decisions-and-the-session-view)): "
      "reads a JSON request on stdin, `{\"version\": 1, \"tasks\": [<ids>], \"tail\": 40, \"max_chars\": 600}`, and prints one JSON reply "
-     "with each task's sessions: status, `waiting_for`, model, profile, times, the redacted tail of the local transcript, and for a worker the `proof` of its newest report (the `Proof:` lines as `kind`, `text` and `ref`). "
+     "with each task's sessions: status, `waiting_for`, model, profile, times, the redacted tail of the local transcript, and for a worker the `proof` of its newest report (at most 3 `Proof:` lines as `kind`, `text` and `ref`). "
      "It leaves out the Manager's own session and writes nothing. Exit 2 for a request it refuses."),
     "decide": ("Records the answer to an operator decision: the page, the Manager and the deadline default all use it. Takes "
      "`locks/decision-<id>.lock`, reads the decision again, adds the `decision` row (the lowest id wins), writes the meta and "
@@ -516,7 +516,7 @@ COMMAND_DOCS: dict[str, str] = {
      "`--proof-dir <run_dir>/proof/task-<id>-<attempt>` (`launch` creates the folder) with `--proof` for a `code` task. A rebase "
      "round gets none of these. With `--proof`, a worker `PASS` needs 1 to 3 `Proof:` lines, one artifact each as `<kind>: <path or "
      "URL>: <what it shows>`, the kind one of `test`, `shot`, `video`, `cli`, `before-after`, `doc`, `url`; a `test:` line names its `red` run "
-     "at base and its `green` run at head; a relative path must exist in the worktree; an absolute path must be a file under "
+     "at base and its `green` run at head; a relative worktree path must exist; an absolute path must be a file under "
      "`--proof-dir`; a URL is `https://`. Without `--proof`, a present field is checked for that format only; `ISSUES` and "
      "`BLOCKED` reports and a verifier's report are not checked. With `--base`, a `PASS` report must name under `Files:` every file that `git diff "
      "--name-only <start>...HEAD` lists in the worker's worktree, where `<start>` is the newer of `--base` and the "
