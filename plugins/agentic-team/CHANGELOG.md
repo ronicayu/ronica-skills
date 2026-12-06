@@ -2,6 +2,14 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.40.0
+
+Upgrading from 0.39.0: nothing to migrate.
+
+- **Principle `make-operations-idempotent`** (from pstack): a state change reaches the same end state however often it runs and wherever the last run stopped; leftovers look stale to the next run. The software-engineer role (step 10) and the architect role (step 5) name it.
+- **Principle `exhaust-the-design-space`** (from pstack): a design choice with no precedent gets 2 or 3 competing prototypes compared side by side before one is picked. The architect role (step 2) and the ux-designer role (step 3, review item 5) name it.
+- **Skill `blast-radius`** (from pstack): find what a change breaks outside its diff and prove the one fact it is safe because of by running real code. A `risk=high` task's verifier brief adds it; the verifier reports `blast-radius: <fact>: level <n>: ...` under `Ran:`, and a confirmed risk is `blocking[behaviour]`.
+
 ## 0.39.0
 
 Upgrading from 0.38.0: nothing to migrate.

@@ -129,7 +129,8 @@ terminal screen. The report file and the transcript are the sources to rely on.
 
 The Manager then verifies the commit. For a `risk=low` task it reruns VERIFY
 inside the worker's worktree. For a `risk=high` task, `run.py verify` starts a
-verifier in a worktree of its own, created at the `Head` commit. A `schema` or
+verifier in a worktree of its own, created at the `Head` commit, and its brief adds the
+`blast-radius` skill: prove the one fact the change is safe because of by running real code. A `schema` or
 `design-doc` task always goes to `run.py verify`, whatever its `risk`. The brief
 carries the method for the task's verify kind, names the base and head commits, and names the project verify skill (`.claude/skills/verify/SKILL.md` at the commit under review, else in the main checkout, else none). Only `artifact-verified` closes those two kinds. Then
 `run.py close` records the verdict and the token counts, stops the task's

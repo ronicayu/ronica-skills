@@ -1355,6 +1355,16 @@ def premise_line(task, rows):
             "If it is false, do not fix on it: report ISSUES with the evidence.")
 
 
+def blast_radius_text(task):
+    """The verifier's blast-radius step, for a risk=high task."""
+    if (task.get("meta") or {}).get("risk") != "high":
+        return ""
+    path = os.path.join(PLUGIN_ROOT, "skills", "blast-radius", "SKILL.md")
+    return ("\n\n### Blast radius\n\nThis task is `risk=high`. Read `" + path + "` and apply it after the method's runs: "
+            "name the one fact the change is safe because of, prove it by running real code, and report it under `Ran:` as "
+            "the skill says. A confirmed risk is a `blocking[behaviour]:` finding.")
+
+
 def premise_next(run, task, attempt, rows, step):
     """The command that a premise-hint names, with the flag added: `revise` when a revision is possible, else the fix-round
     `launch` (`step` "closed": the verify-failed verdict is recorded; "retry": a worker ISSUES report; "open": not closed yet)."""
@@ -2929,7 +2939,8 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                 "is a blocking issue." if adjacent_text(config) else "")
             + ("" if proof_required(run, tid, attempt) else
                "\n\n### Proof\n\nThe worker's brief did not require `Proof:`; a missing one is not a finding. A `Proof:` line "
-               "that is present is checked as the method says."),
+               "that is present is checked as the method says.")
+            + blast_radius_text(task),
             "AUTONOMY": "- None. You judge the output; you decide nothing.",
             "REPORT_NOTE": ("Add a `Verdict:` line after `Status:`: artifact-verified, test-verified, check-only, "
                             "verify-blocked, or verify-failed. Add a `Summary:` line after `Verdict:`: whether the behaviour "

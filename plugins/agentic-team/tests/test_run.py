@@ -7622,6 +7622,16 @@ class ProofTest(Base):
         os.remove(path)
         self.assertIn(note, self.ok("verify", str(task), "--dry-run").stdout)
 
+    def test_only_a_risk_high_verifier_brief_names_the_blast_radius_skill(self):
+        skill = os.path.join(os.path.dirname(HERE), "skills", "blast-radius", "SKILL.md")
+        for risk, expected in (("high", True), ("low", False)):
+            task = self.running_task(risk=risk)
+            self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
+            verify = self.section(self.ok("verify", str(task), "--dry-run").stdout, "VERIFY")
+            self.assertEqual("### Blast radius" in verify, expected, risk)
+            self.assertEqual(f"`{skill}`" in verify, expected, risk)
+        self.assertTrue(os.path.isfile(skill))
+
     def test_launch_creates_the_proof_folder(self):
         task = self.add_task()
         self.ok("launch", str(task))
