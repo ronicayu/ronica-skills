@@ -21,7 +21,7 @@ verify_kind: design-doc
 
 Check these with steps 1 and 3 onward of the design-doc method; item 1 below replaces its completeness step 2. Report each miss as a `blocking:` finding under `Issues:` with its section (or `nonblocking:` under Follow-ups when the non-blocking test in your brief holds).
 
-1. Structure: the project's template, or the six sections of Method item 2, each present.
+1. Structure: the project's template, or these sections, each present: Problem, Users, Outcome, Acceptance, Out of scope, Open decisions.
 2. Acceptance: every line is a pass-or-fail check; none needs the author to explain it.
 3. Outcome: stated as behaviour a user can see, not as a change to the system.
 4. No file, function, table or library is named for how it is built (source citations and existing product patterns are fine).

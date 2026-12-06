@@ -26,7 +26,7 @@ check, then a project role line, then a standing order), the owner approves a ba
 4. **Cards, one batch.** For each class run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" add "<the question, in Chinese>" --type decision
    --meta decider=operator --meta lesson_class=<key> --option A="<level>: <enforcer>" --option B="standing order only"
    --option C="decline" --recommend A --default A --long-term "A, because structure or a check fails every time; a standing order
-   works only when read" --due-at <now + 3 days> --context-file <file>`. The context is in Chinese: 2 to 3 case rows, the proposal, why the higher
+   works only when read" --due-at <now + 3 days> --context-file <file> --independent "a retro card blocks no task"`. The context is in Chinese: 2 to 3 case rows, the proposal, why the higher
    levels fail, the cost, and that a check runs warn-only for `[lessons] warn_days` days before it blocks. One notice carries all
    the cards.
 5. **One task for each answered card**, started by you when it is unblocked: `run add "lesson: <key>" --meta lesson_class=<key>
