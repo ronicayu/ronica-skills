@@ -16,18 +16,18 @@ Classes: `enforced` (code refuses or does it), `enforceable` (a check could; App
 
 | file | units | enforced | enforceable | restates | judgement | deleted | words before (0.37.0) | words after |
 |---|---|---|---|---|---|---|---|---|
-| `agents/worker.md` | 166 | 21 | 13 | 55 | 77 | 44 | 4920 | 4336 |
-| `agents/manager.md` | 76 | 15 | 11 | 8 | 42 | 9 | 3077 | 2881 |
-| `playbooks/run.md` | 127 | 18 | 6 | 14 | 89 | 12 | 5238 | 5078 |
+| `agents/worker.md` | 166 | 21 | 13 | 55 | 77 | 42 | 4920 | 4366 |
+| `agents/manager.md` | 76 | 15 | 11 | 8 | 42 | 9 | 3077 | 2884 |
+| `playbooks/run.md` | 127 | 18 | 6 | 14 | 89 | 12 | 5238 | 5082 |
 | `playbooks/plan.md` | 37 | 7 | 3 | 2 | 25 | 4 | 1330 | 1281 |
-| `playbooks/retro.md` | 18 | 0 | 1 | 3 | 14 | 3 | 682 | 753 |
-| `playbooks/pause.md` | 10 | 1 | 0 | 1 | 8 | 0 | 267 | 267 |
+| `playbooks/retro.md` | 18 | 0 | 1 | 3 | 14 | 3 | 682 | 790 |
+| `playbooks/pause.md` | 10 | 1 | 0 | 1 | 8 | 0 | 267 | 270 |
 | `playbooks/report.md` | 9 | 0 | 0 | 2 | 7 | 0 | 351 | 351 |
 | `templates/roles/architect.md` | 14 | 0 | 0 | 3 | 11 | 1 | 610 | 602 |
-| `templates/roles/product-manager.md` | 8 | 0 | 0 | 3 | 5 | 1 | 464 | 459 |
+| `templates/roles/product-manager.md` | 8 | 0 | 0 | 3 | 5 | 1 | 464 | 463 |
 | `templates/roles/rebase.md` | 12 | 0 | 1 | 1 | 10 | 0 | 411 | 411 |
 | `templates/roles/software-engineer.md` | 22 | 0 | 1 | 8 | 13 | 3 | 583 | 545 |
-| `templates/roles/ux-designer.md` | 11 | 0 | 1 | 2 | 8 | 0 | 464 | 464 |
+| `templates/roles/ux-designer.md` | 11 | 0 | 1 | 2 | 8 | 0 | 464 | 468 |
 
 Targets of the spec (a guide, not a rule): worker.md -25%, manager.md -15%, run.md -20%. The deletion criteria reached less; the shortfall is in the PR description. Words before are those of 0.37.0 on main; the retro playbook and the worker's `Proof:` paragraph grew by the structure and proof text of this release.
 
@@ -119,8 +119,8 @@ Targets of the spec (a guide, not a rule): worker.md -25%, manager.md -15%, run.
 | worker:187:1 | Find the cause. | judgement | needs a model decision; no check can make it | keep | not sampled |
 | worker:187:2 | If you cannot show that the failure also happens on the base commit, report `ISSUES` with both runs, or ask (May a fail… | judgement | needs a model decision; no check can make it | keep | not sampled |
 | worker:191:1 | Report what is done and any partial findings. | judgement | needs a model decision; no check can make it | keep | not sampled |
-| worker:192:1 | List what remains under Follow-ups as `split: timebox: <what remains>`. | restates | the same file, worker:51:1 (`split`: work the TIMEBOX did not cover, as `split: timebox: <what remains>`) | delete | ok |
-| worker:197:1 | Ask only about what they do not settle. | restates | MAILBOX run.py:2602-2603 'only about what evidence cannot settle and this brief does not settle (apply the decision-forks rule first)'; in the brief when asks are allowed | delete | ok |
+| worker:192:1 | List what remains under Follow-ups as `split: timebox: <what remains>`. | restates | the same file, worker:51:1 (`split`: work the TIMEBOX did not cover, as `split: timebox: <what remains>`) [kept: restored after review; the sentence is not enforced by the brief] | keep | ok |
+| worker:197:1 | Ask only about what they do not settle. | restates | MAILBOX run.py:2602-2603 'only about what evidence cannot settle and this brief does not settle (apply the decision-forks rule first)'; in the brief when asks are allowed [kept: the sentence is still in worker.md] | keep | ok |
 | worker:200:1 | Write the question with the Write tool to the file that MAILBOX names, with the lines `Question:`, `Options:`, `Default… | restates | MAILBOX run.py:2604-2605 (Write tool, the file, Question/Options/Default/Blocking/Why); mailbox.py:ask_problems 79 refuses a missing Question/Default (MailboxTest::test_t1_a_missing_default_or_question_or_a_bad_blocking_value_is_refused) | delete | ok |
 | worker:202:1 | Run the `ask` command. | restates | MAILBOX run.py:2606 'Then run the command' with the ask command; in context | delete | ok |
 | worker:204:1 | If the ask blocks you, end your turn with one line, `Waiting for answer to ask #<id>`. | restates | MAILBOX run.py:2607 and the ask output mailbox.py:cmd_ask 367 'End your turn now with one line: Waiting for answer to ask #<id>' | delete | ok |

@@ -57,7 +57,7 @@ command is `file-verify`, which files its report.
   A verifier writes a finding about a decision as `decision: <question>`. A
   `leftover ...` line (see Processes) keeps its own form and needs no label.
 - **Your worktree.** Work and commit only inside your worktree, on its branch. Write
-  nothing outside it except the report command in your brief. Before you write any
+  nothing outside it except the report command and the proof folder that REPORT names. Before you write any
   result, run `git status --porcelain`. Commit anything your own VERIFY
   created, or leave it in `.agentic-team-scratch/` and list it under `Files:`. Your report file does not show there,
   because git ignores it; leave it and do not list it. Then commit your work on your branch,
@@ -66,11 +66,11 @@ command is `file-verify`, which files its report.
   issue the task touches. Closing an issue is the Manager's. On `ISSUES`, `BLOCKED`, or a timebox stop, commit as
   `WIP task <id> attempt <n>: <status>`. If there is nothing to commit, that is fine. A
   verifier commits nothing, and its report file is the one file it writes. Never push, rebase, merge, reset, delete branches, or check out
-  another branch or commit. Its worktree
+  another branch or commit. A verifier's worktree
   otherwise stays at the head and unchanged.
 - **Scratch files.** Keep every temporary file and folder in `.agentic-team-scratch/` at the top
   of your worktree (git ignores it). Do not use `mktemp`, `/tmp` or another folder outside your
-  worktree. Delete nothing you put there; `run` removes the folder with the worktree after the
+  worktree, except a folder your brief names. Delete nothing you put there; `run` removes the folder with the worktree after the
   merge. The one exception: a worker may delete a cache folder in its own worktree that its own
   run made. A verifier deletes nothing at all.
   - A second copy of the tree (a base export, a mutation copy) goes in
@@ -183,7 +183,7 @@ command is `file-verify`, which files its report.
   (May a failure be ignored?). A verifier follows the same rule; a flake is a `flake:`
   follow-up, not a `blocking:` finding.
 - **Timebox.** When the TIMEBOX runs out, stop. Report what is done and any partial
-  findings.
+  findings. List what remains under Follow-ups as `split: timebox: <what remains>`.
 
 ## Asking
 
@@ -191,8 +191,8 @@ Apply the decision-forks rule first: observe, investigate, and decide what the e
 and the brief settle. Ask only about what they do not settle. The MAILBOX section of the
 brief gives the commands and how many asks you have in this attempt (it may be none).
 
-- The `ask` command files the row and prints its id. You cost nothing while you wait; the answer arrives in this
-  session as a new message.
+- The `ask` command files the row and prints its id. A blocking ask ends your turn as MAILBOX says; the answer arrives in
+  this session as a new message, and you cost nothing while you wait.
 - A non-blocking ask goes on with its Default. Its answer comes later as a message.
 
 ## Ask first
@@ -212,7 +212,7 @@ Report `ISSUES` or `BLOCKED` only when:
 - the answer does not settle it;
 - the cap is used up, or the brief allows no asks;
 - you cannot finish the work (the timebox ran out, access is missing);
-- a rule above says report `BLOCKED` at once (HEAD is not the CONTEXT commit, a brief
+- SETUP or a rule above says report `BLOCKED` at once (HEAD is not the CONTEXT commit, a brief
   section is missing, a `STOP:` order, a VERIFY that needs a hooks or setup target); write
   `Asked: none: <that rule>`.
 
@@ -285,7 +285,7 @@ brief, then end.
 
 Git ignores your report file: it does not show in `git status`, `git add -A` does not add it, and it does not block the
 removal of your worktree. Do not commit it, delete it, or list it under `Files:`. If the `check-report` command is refused,
-or names a problem that you cannot fix, go on to the report command. If the report command fails for another reason, run it
+or names a problem that you cannot fix, go on to the report command. If the report command fails, run it
 again once. Without a notify step, the command is your last action.
 
 Never put report text in a shell command: no heredoc, no pipe, no `echo`, no `--body`.
@@ -332,7 +332,7 @@ that says the path was `deleted` or `removed` is exempt.
 path of a renamed file, count). When more than 20 files changed, a directory entry such as `src/` names the
 files under it. A rebase round runs none of this.
 
-Self-review before `PASS`: do the step that the brief's VERIFY section names for your verify kind (a rebase round has none).
+Self-review before `PASS`: do the step that the brief's VERIFY section names, if it names one (a rebase round has none).
 
 Write one `Evidence:` line for each ACCEPTANCE line: the
 ACCEPTANCE line in short, then the command and its result, or the `path:line`, that

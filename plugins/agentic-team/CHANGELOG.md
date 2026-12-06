@@ -8,7 +8,7 @@ Upgrading from 0.37.0: nothing to migrate. A `code` worker's `PASS` now needs a 
 
 - **Structure first.** The encode-lessons ladder, the retro and the Manager's Standing orders put structure above a check; `lessons.md` Level `structure` has no warn period and is proven by a negative fixture of each past case.
 - **`Proof:` report field**: 1 to 3 artifacts a reviewer opens first; `check-report --proof` requires it for a `code` PASS; files go in `.agentic-team/proof/task-<id>-<attempt>/`; weak proof is `blocking[evidence]`; the verdict comment and the session provider carry it.
-- **Prose audit.** `scripts/prose_audit.py`, `docs/audit/prose-audit-2026-12.md`; enforced and restated lines deleted (worker.md 4,920 -> 4,336 words; manager.md 3,077 -> 2,881; run.md 5,238 -> 5,078; the spec's targets were -25%, -15% and -20%, and the deletion criteria reached less); `tests/test_prose_budget.py` caps the size.
+- **Prose audit.** `scripts/prose_audit.py`, `docs/audit/prose-audit-2026-12.md`; enforced and restated lines deleted (worker.md 4,920 -> 4,366 words; manager.md 3,077 -> 2,884; run.md 5,238 -> 5,082; the spec's targets were -25%, -15% and -20%, and the deletion criteria reached less); `tests/test_prose_budget.py` caps the size.
 
 taskgraph-app 1.0.3: Live shows a worker session's Proof (links for `https://`, file names for paths, nothing embedded); `#/live/<id>` shows one task in any state.
 
