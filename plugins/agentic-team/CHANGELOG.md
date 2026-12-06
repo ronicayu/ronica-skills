@@ -2,6 +2,12 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.39.0
+
+Upgrading from 0.38.0: nothing to migrate.
+
+- **Principle `foundational-thinking`** (from pstack): settle the data shape before the logic, isolate state that concurrent actors share, and plan the tasks every later task needs first. The Manager's principles table and the plan playbook (step 3) order scaffold tasks first; the architect role defines core types with their access patterns before interfaces, and its review checks them; the software-engineer role settles a new type, table, file format or shared state before the logic.
+
 ## 0.38.0
 
 Upgrading from 0.37.0: nothing to migrate. A `code` worker's `PASS` now needs a `Proof:` field; workers that are running keep their old brief. Implements [the structure, proof and prose spec](docs/design/structure-evidence-prose.md).

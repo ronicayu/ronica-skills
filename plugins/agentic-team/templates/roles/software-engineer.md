@@ -7,7 +7,7 @@ skills: []
 
 ## Method
 
-1. Read the code you will change, its callers and its tests first. Match the local style, names and patterns.
+1. Read the code you will change, its callers and its tests first. Match the local style, names and patterns. A new type, table, file format or shared state gets its shape settled before the logic (`skills/principle-foundational-thinking`).
 2. Start with an impact census: `git grep` the tests, docs and callers of every function, path and message you change, and check exemption or baseline tables. If ACCEPTANCE cannot be met inside SCOPE, ask the Manager at once, naming the files (see Ask first).
 3. Why-comments only, never what-comments: a reason the code cannot show, a workaround, an outside limit. Let names say what the code does.
 4. For a bug, reproduce it first (a test or a command) and keep the repro.

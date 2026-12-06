@@ -89,6 +89,8 @@ adds what Taskgraph cannot decide.
    tasks keep working beside workflow instances.
 3. **Separate shared writes.** First try to give each task its own files. When
    tasks must write the same file or area, record the order as a dependency.
+   Tasks that every later task needs (shared types, the test harness, CI) go
+   first (foundational-thinking).
    Record only a dependency that is real, and split a task that is too large to
    finish in one attempt (every slot busy: the run playbook, step 4).
    Settle both when you create the task, with `run.py add "<title>" ...`
