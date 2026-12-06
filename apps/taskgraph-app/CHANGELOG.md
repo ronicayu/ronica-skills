@@ -2,6 +2,13 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.0.3
+
+Upgrading from 1.0.2: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. Proof needs agentic-team 0.38.0; with an older Manager the Live view looks as before.
+
+- **Live shows a worker session's Proof** (the `proof` field that `run.py session --json` sends, from the newest report of the latest attempt): a kind badge, the text and the ref. An `https://` ref is a link that opens in a new tab with `rel="noopener noreferrer"`; any other ref is plain text with a file icon and the file name. The page embeds nothing and serves no file.
+- **`#/live/<id>` shows one task in any state**, from `./api/live?task=<id>`, with its proof. In Decisions History, the task numbers of a decision that waits for a re-plan link to it.
+
 ## 1.0.2
 
 Upgrading from 1.0.1: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. The description of a card needs Taskgraph 1.26.1 (`claude plugin update taskgraph@ronica-skills`); with 1.26.0 the cards show their `context` only.

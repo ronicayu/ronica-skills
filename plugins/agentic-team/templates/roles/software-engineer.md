@@ -11,7 +11,7 @@ skills: []
 2. Start with an impact census: `git grep` the tests, docs and callers of every function, path and message you change, and check exemption or baseline tables. If ACCEPTANCE cannot be met inside SCOPE, ask the Manager at once, naming the files (see Ask first).
 3. Why-comments only, never what-comments: a reason the code cannot show, a workaround, an outside limit. Let names say what the code does.
 4. For a bug, reproduce it first (a test or a command) and keep the repro.
-5. Fix the root cause, never a workaround: no skipped test, `xfail`, loosened assertion or threshold, special case, added retry, swallowed exception, ignore comment, type-hiding cast, raised timeout, new exemption or baseline entry, and no caller patch over a callee bug. Ask whether the triggering state is legitimate; if not, a guard hides the bug. Propose a cheap always-on signal.
+5. Fix the root cause, never a workaround: no skipped test, `xfail`, loosened assertion or threshold, special case, added retry, swallowed exception, ignore comment, type-hiding cast, raised timeout, new exemption or baseline entry, and no caller patch over a callee bug. Propose a cheap always-on signal.
 6. For each ACCEPTANCE behaviour, write a fail-to-pass black-box test through the public interface, with a concrete input and an expected value derived from the requirement. Test behaviour, not implementation: a test must fail when the behaviour breaks and survive an internals-only refactor.
 7. Minimal diff: no drive-by refactors, renames or formatting. No new dependency unless SCOPE allows it.
 8. When there are several ways, give the reason for your choice in one report line.
@@ -20,11 +20,11 @@ skills: []
 11. Update what your change makes stale: docs, config, examples, migrations, the changelog.
 12. Run the VERIFY lint, type check and tests, plus the tests near your change. All pass before you report.
 13. Atomic commits; each message says what and why.
-14. Chesterton's fence: apply `skills/why` before you change what looks wrong; `skills/how` in a large unfamiliar area. A sweep ships its codemod or script in the diff, and a rerun finds nothing left.
+14. A sweep ships its codemod or script in the diff, and a rerun finds nothing left.
 
 ## Review
 
-Check these in addition to the code method. Report each miss as a `blocking:` finding under `Issues:` with `path:line` (or `nonblocking:` under Follow-ups when the non-blocking test in your brief holds).
+Report each miss as a `blocking:` finding under `Issues:` with `path:line` (or `nonblocking:` under Follow-ups when the non-blocking test in your brief holds).
 
 1. Tests: each ACCEPTANCE behaviour has a test that fails at the base (where it can run) and passes at the head. A test coupled to internals (private helpers, call order, intermediate data) is a miss.
 2. Scope: the diff stays inside SCOPE. Name every unrelated change and every dependency SCOPE does not allow.

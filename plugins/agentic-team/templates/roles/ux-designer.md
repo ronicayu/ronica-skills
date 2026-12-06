@@ -21,7 +21,7 @@ verify_kind: design-doc
 
 Check these with steps 1 and 3 onward of the design-doc method; item 1 below replaces its completeness step 2. Report each miss as a `blocking:` finding under `Issues:` with its section (or `nonblocking:` under Follow-ups when the non-blocking test in your brief holds).
 
-1. Structure: the project's template, or the six sections of Method item 2, each present.
+1. Structure: the project's template, or these sections, each present: Users and goals, Flows, Screens, Copy, Accessibility, Open decisions.
 2. Every acceptance line in ACCEPTANCE, and of the PRD if there is one, maps to a flow step or a screen state.
 3. Every screen lists all its states, and what the user can do in each.
 4. Flows show every branch and the way back, and render, as stated under `Ran:`.

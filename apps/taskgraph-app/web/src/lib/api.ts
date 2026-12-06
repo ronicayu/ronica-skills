@@ -108,6 +108,18 @@ export interface TailItem {
   cut?: number;
 }
 
+export interface ProofItem {
+  kind: string;
+  text: string;
+  ref: string | null;
+}
+
+export interface Proof {
+  row: number;
+  status: string;
+  items: ProofItem[];
+}
+
 export interface Session {
   id: string;
   role?: string;
@@ -125,6 +137,7 @@ export interface Session {
   ask?: number;
   decision?: number;
   detail?: string;
+  proof?: Proof;
 }
 
 export interface LiveTask {

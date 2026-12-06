@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Standing orders
 
-Add an order only when nothing stronger fits: apply `principle-encode-lessons-in-structure` first (a check, then a role or worker rule). Never repeat `agents/worker.md`, a role or the config: a duplicate goes stale, and a stale order wins.
+Add an order only when nothing stronger fits: apply `principle-encode-lessons-in-structure` first (structure, a check, then a role or worker rule). Never repeat `agents/worker.md`, a role or the config: a duplicate goes stale, and a stale order wins.
 
 One line for each order:
 

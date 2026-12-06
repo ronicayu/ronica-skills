@@ -1,0 +1,47 @@
+"""The ratchet on the size of the agent prose (docs/design/structure-evidence-prose.md, section 7.3).
+
+Each file may hold at most its word count at the merge of 0.38.0 plus 3% (25 words for a short file). A change that needs more words raises the cap in
+the same diff, where the review sees it; a change that deletes words may lower it.
+"""
+
+import os
+import unittest
+
+PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+CAPS = {
+    "agents/worker.md": 4496,  # 4366 words at merge
+    "agents/manager.md": 2970,  # 2884 words at merge
+    "playbooks/run.md": 5234,  # 5082 words at merge
+    "playbooks/plan.md": 1319,  # 1281 words at merge
+    "playbooks/retro.md": 815,  # 790 words at merge
+    "playbooks/pause.md": 295,  # 270 words at merge
+    "playbooks/report.md": 376,  # 351 words at merge
+    "templates/roles/architect.md": 627,  # 602 words at merge
+    "templates/roles/product-manager.md": 488,  # 463 words at merge
+    "templates/roles/rebase.md": 436,  # 411 words at merge
+    "templates/roles/software-engineer.md": 570,  # 545 words at merge
+    "templates/roles/ux-designer.md": 493,  # 468 words at merge
+}
+
+
+class ProseBudgetTest(unittest.TestCase):
+    def test_no_file_is_over_its_cap(self):
+        for name, cap in CAPS.items():
+            with self.subTest(name):
+                with open(os.path.join(PLUGIN, name), encoding="utf-8") as fh:
+                    words = len(fh.read().split())
+                self.assertLessEqual(words, cap, f"{name} has {words} words, over its cap of {cap} (CAPS in tests/test_prose_budget.py): delete text, or raise the cap in this diff")
+
+    def test_every_audited_file_has_a_cap(self):
+        audited = [os.path.join(folder, n) for folder in ("agents", "playbooks", os.path.join("templates", "roles"))
+                   for n in sorted(os.listdir(os.path.join(PLUGIN, folder))) if n.endswith(".md")]
+        listed = {os.path.join(*k.split("/")) for k in CAPS}
+        capped_folders = {os.path.dirname(k) for k in listed}
+        missing = [a for a in audited if os.path.dirname(a) in capped_folders and a not in listed
+                   and os.path.basename(a) not in ("pr-manager.md", "dependency-check.md")]
+        self.assertEqual(missing, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

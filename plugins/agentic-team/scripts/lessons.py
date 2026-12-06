@@ -18,9 +18,9 @@ from report_summary import sections
 
 LESSONS_FILE = os.path.join(".claude", "agentic-team", "lessons.md")
 COLUMNS = ("Class", "Rule", "Level", "Enforcer", "Proof", "Since", "Warn until")
-LEVELS = ("check", "role", "worker", "standing-order", "plugin", "withdrawn")
+LEVELS = ("structure", "check", "role", "worker", "standing-order", "plugin", "withdrawn")
 WARN_LABEL = "lesson-warn"
-ENFORCER = re.compile(r"^(report\.checks_by_kind\.([a-z-]+)|report\.checks|verify-line\.([a-z-]+)|verify-skill|plugin):\s*(.+)$", re.S)
+ENFORCER = re.compile(r"^(report\.checks_by_kind\.([a-z-]+)|report\.checks|verify-line\.([a-z-]+)|verify-skill|plugin|structure):\s*(.+)$", re.S)
 VERDICTS = ("artifact-verified", "test-verified", "check-only", "verify-blocked", "verify-failed")
 CLOSING = ("artifact-verified", "test-verified")
 STATUS_VERDICT = {"ISSUES": "verify-failed", "BLOCKED": "verify-blocked"}
@@ -76,7 +76,7 @@ def table_date(text: str, label: str, where: str, warnings: list[str]) -> dateti
 
 def enforcer_parts(text: str) -> tuple[str | None, str | None, str]:
     """(kind, verify kind, target) of an Enforcer cell: kind is `report.checks`, `report.checks_by_kind`, `verify-line`,
-    `verify-skill` or `plugin`, the verify kind comes with the two `by kind` forms, and the target is the command, the Check
+    `verify-skill`, `plugin` or `structure`, the verify kind comes with the two `by kind` forms, and the target is the command, the Check
     name or the refusal id. A cell with another form gives (None, None, the text)."""
     cell = text.strip()
     if len(cell) > 1 and cell.startswith("`") and cell.endswith("`"):
@@ -153,8 +153,10 @@ def parse_table(text: str) -> Table:
         if level == "check" and kind is None:
             warnings.append(f"{where}: a check-level Enforcer starts with report.checks:, report.checks_by_kind.<kind>:, "
                             "verify-line.<kind>:, verify-skill: or plugin:")
-        if row["warn_until"] and level in ("role", "worker", "standing-order"):
+        if row["warn_until"] and level in ("structure", "role", "worker", "standing-order"):
             warnings.append(f"{where}: `Warn until` applies to a check, not to a {level} row; it is ignored")
+        if level == "structure" and (kind != "structure" or not proof.strip("` ")):
+            warnings.append(f"{where}: a structure row needs `structure: <path or symbol>` and a Proof command that fails on the old shape")
         rows.append(row)
     if not header and any(line.lstrip().startswith("|") for line in (text or "").splitlines()):
         warnings.append(f"lessons.md: no table header row ({' | '.join(COLUMNS)})")

@@ -13,7 +13,7 @@ export interface Polled<T> {
 
 // Loads at once, then every intervalMs while the page is visible. A hidden page makes no request at all.
 // A call that is still running is not started again, so a slow provider is never aborted by the next tick.
-export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs: number | null, key: string): Polled<T> {
+export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs: number | null, key: string, enabled = true): Polled<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
@@ -58,17 +58,17 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs
       void once();
       if (intervalMs) timer = setInterval(() => void once(), intervalMs);
     };
-    const onVisibility = () => (isVisible() ? start() : stop());
+    const onVisibility = () => (isVisible() && enabled ? start() : stop());
 
     run.current = () => void once();
-    if (isVisible()) start();
+    if (enabled && isVisible()) start();
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [intervalMs, key]);
+  }, [intervalMs, key, enabled]);
 
   const reload = useCallback(() => run.current(), []);
   return { data, error, updatedAt, reload };

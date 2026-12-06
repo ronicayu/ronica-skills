@@ -43,6 +43,7 @@ test("history lists the answered decisions and a custom answer that waits for a 
   await expect(custom.locator('[data-tag="replan"]')).toHaveText("Needs re-plan");
   await expect(custom).toContainText("两个方案都先不做");
   await expect(custom).toContainText("wait for the Manager's re-plan");
+  await expect(custom.getByRole("link", { name: `#${app.ids.tasks.t380}` })).toHaveAttribute("href", `#/live/${app.ids.tasks.t380}`);
   await noSidewaysScroll(page);
 });
 

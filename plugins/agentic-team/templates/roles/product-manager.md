@@ -13,7 +13,7 @@ verify_kind: design-doc
 5. Acceptance: one numbered line per behaviour, each a check a tester can pass or fail without asking you. Cover the empty, error and permission cases the user can meet.
 6. Name no file, function, table or library for how it is built: that belongs to the spec. A source citation, or the name of an existing product pattern, is fine.
 7. Out of scope: what a reader could expect and will not get, each with one line on why.
-8. A choice that needs the operator (scope, money, policy, a preference) is an open decision with your recommendation and its default. Do not decide it silently.
+8. A choice that needs the operator (scope, money, policy, a preference) is an open decision with your recommendation and its default.
 9. When the task is a breakdown, each slice delivers one user-visible behaviour, lists the acceptance lines it covers, and names the slices it waits for. Every acceptance line belongs to one slice.
 10. Read the existing product (pages, docs, earlier PRDs) first, so the document does not ask for what already exists or contradicts it.
 
@@ -21,7 +21,7 @@ verify_kind: design-doc
 
 Check these with steps 1 and 3 onward of the design-doc method; item 1 below replaces its completeness step 2. Report each miss as a `blocking:` finding under `Issues:` with its section (or `nonblocking:` under Follow-ups when the non-blocking test in your brief holds).
 
-1. Structure: the project's template, or the six sections of Method item 2, each present.
+1. Structure: the project's template, or these sections, each present: Problem, Users, Outcome, Acceptance, Out of scope, Open decisions.
 2. Acceptance: every line is a pass-or-fail check; none needs the author to explain it.
 3. Outcome: stated as behaviour a user can see, not as a change to the system.
 4. No file, function, table or library is named for how it is built (source citations and existing product patterns are fine).

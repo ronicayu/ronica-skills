@@ -25,8 +25,7 @@ every report, and on every wake (step 6).
      (`verified` or `arrived`) says what to do.
    - `no-verdict`: a verifier ended or went idle with no result, and `run` found no report in its
      report file, its transcript, or `claude logs`. If you have its report, write it to a file and run
-     the `tg result add` command from the line through `"${CLAUDE_PLUGIN_ROOT}/scripts/tg"`. Keep the verifier's
-     name in `--by`: a row by `manager` is not a verifier's verdict. Otherwise run
+     the `tg result add` command from the line through `"${CLAUDE_PLUGIN_ROOT}/scripts/tg"`. Otherwise run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id> --again`, which stops the old session. Every drain prints the line until one of the two is done.
    - `died`: retry by failure mode. Infrastructure failures retry as they are.
      A tool error or a stuck model retries one `--tier` higher. An unknown
@@ -52,8 +51,7 @@ every report, and on every wake (step 6).
    - `decided` (printed once for each answer you did not file): the operator answered a decision, on the Taskgraph page or at a
      terminal, or the default applied. Its tasks are ready in the next `ready` line; act on the choice and tell the worker that waits on it
      (`answer <id> --ask <n> --decision <decision id>`). A custom answer prints `custom ... — needs re-plan`: re-plan, then
-     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" decide <id> --replanned --note-file <plan> --via manager` (refused unless a custom answer waits for it; after an override of an option answer you re-plan by editing tasks only). Until you do, every drain lists
-     `decision #<id>: needs re-plan since ...`, and the tasks it blocks stay blocked.
+     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" decide <id> --replanned --note-file <plan> --via manager` (refused unless a custom answer waits for it; after an override of an option answer you re-plan by editing tasks only).
    - `decision-override`: an answer came after another one had won (after the default, say). The first answer still stands. Re-plan what the
      new answer changes, with a new decision if it needs the operator. `decision-defaulted`: `record` applied the default at the deadline.
      `decision-repaired`: an answer was recorded and its state was not written; `record` wrote it. `decision-replanned`: the re-plan is filed.
@@ -90,7 +88,7 @@ every report, and on every wake (step 6).
      A row with no status and no pid (a ghost) counts as ended after 30 quiet minutes; `run.py stop` does not clear it before that.
    - A `next:` that names `abandon` (the cap is 3 attempts; the spent attempt cap): run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" abandon <id> <reason> --why "<one line>"`
      (`<reason>` is one of died, tool-error, stuck, failed, scope-wrong, superseded, operator), add a decision if the operator must decide, and re-plan around the task. Use the `--attempt` override
-     in the same hint only when the operator says so. Do not add fix rounds past the cap. First classify
+     in the same hint only when the operator says so. First classify
      what remains: undecided design → a design task that sets the spec; a tool problem or out-of-scope
      work → a separate task; open-ended acceptance → rewrite it as a closed checklist. Override the cap
      only for a clear, bounded fix, and record why in the task notes.
@@ -115,7 +113,7 @@ every report, and on every wake (step 6).
    - `transition-error`: `run.py` found no row of its transition table for that task's phase and event (`record`
      goes on with the other tasks and exits 1). Check the task's `phase` as for `phase-mismatch`; if it is right,
      tell the operator: it is a bug in `run.py`.
-   - `legacy`: a task that agentic-team 0.6.0 started. Do not launch it; follow the `next:` line.
+   - `legacy`: a task that agentic-team 0.6.0 started. Follow the `next:` line.
    - `sessions-restored`: this machine's Taskgraph cache had lost the task's `sessions` meta and `run.py` rebuilt it;
      nothing to do. `sessions-lost`: it could not, and the worker may run on another machine. Do not relaunch it;
      tell the operator and follow the `next:` line only when they say the worker is gone.
@@ -123,7 +121,7 @@ every report, and on every wake (step 6).
      instance. Run the `next:` command yourself, with a one-line `--why`, and do not ask the operator: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" stage <instance> escalate spec --before <stage> --from-row <row> --why "<one line>"`.
      It puts a spec stage and its approval in front of the stage, stops the attempt that reported (the WIP is committed,
      and the row says `Reason: escalated`), and the next `launch` of the stage waits for the new stage and does not use an
-     attempt. It is refused while a session of the stage is busy or a verifier has filed no row: `record` again later. It is
+     attempt. It is
      refused past `max_adjustments` (2), for a second escalation of a stage type, and in front of a merged or abandoned
      part; then the `next:` says to put the design question in your report. Launch the new stage; answer its approval
      (`run stage <instance> approve <stage>`) once it merges, then launch the stage that waited. A stage that no longer
@@ -133,7 +131,7 @@ every report, and on every wake (step 6).
      Choose by the evidence: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" stage <instance> replace <stage>` when the stage is still needed (a
      new task with the same dependencies and approval; once per stage), else `"${CLAUDE_PLUGIN_ROOT}/scripts/run" stage <instance> cancel --why "<one line>"`
      (skips what has not started, abandons what runs, ends the instance; tasks that waited for the instance never start, so
-     decide for each one the line names). Both are offered only after this line. Put the choice in your report.
+     decide for each one the line names). Put the choice in your report.
    - A `figure-it-out` instance, once its investigate stage has merged: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" stage <instance> expand --from-row <result id of its report>`
      creates the stages of the `workflow-plan` block (a named workflow, or an ad-hoc list), with the hard rules applied; every first
      stage waits for the investigate stage and its approval. `expand --workflow <name>` when the report has no plan block.
@@ -169,14 +167,13 @@ every report, and on every wake (step 6).
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id>`; a later `verified` line means `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id>`.
    - `verify_mode=ci:<name>`: run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id>`; it pushes the branch, opens the
      request and finds or starts the run. A later `verified ... by ci` line means `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id>`.
-   - `verify_kind=schema` or `design-doc`: run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id>` whatever the risk. Only
-     `artifact-verified` closes it. A `test-verified` verdict, a CI run included, is recorded but does not close;
+   - `verify_kind=schema` or `design-doc`: run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id>` whatever the risk. A `test-verified` verdict, a CI run included, is recorded but does not close;
      run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id> --again`, or upgrade with `--override-verifier` and the run id
      or URL in `--ran`.
    - A `verifying` line that ends with `skill none`: the project has no `.claude/skills/verify/SKILL.md`. The verifier works without it and names the method step it could not carry out. Tell the operator once that `/agentic-team:setup` creates it; never write it yourself.
    - When the verifier's verdict is weaker than your evidence, run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id> --verdict <level> --override-verifier "<why>" --ran "<run id or URL, what you saw>"`.
-     An upgrade needs a run id or a link in `--ran`. `verify-failed` is never
+      `verify-failed` is never
      overridden; run `revise` when the hint names it, else start a fix round.
    - Verdict levels: `artifact-verified` (the real output was exercised or
      read); `test-verified` (VERIFY passes and covers every ACCEPTANCE line);
@@ -203,8 +200,7 @@ every report, and on every wake (step 6).
      marks the task done. When the operator
      says a branch is merged and `record` cannot see it, run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" merged <id> --by operator`. Run it too when a first publish was refused because
-     the target already holds the head (someone merged it by hand); a task with no verdict needs `close` first. A task that waits for its merge refuses
-     `launch` and `verify`; when its request is closed for good, `abandon` drops it.
+     the target already holds the head (someone merged it by hand); a task with no verdict needs `close` first.
      After a merge, `run` removes the task's worktrees and sessions by itself, only when no session,
      process or Docker container uses them, the tree is clean, every ignored file is on the disposable
      list, and its `HEAD` is merged, and it never forces; if `merge.remove_worktrees` is `false`, it
@@ -285,7 +281,7 @@ every report, and on every wake (step 6).
      every 5 minutes. A worker's ask is a Taskgraph row, so it wakes you within seconds.
      It exits at the first change with one `changed` line per change, or after 30
      minutes with a `timeout` line. It writes nothing.
-   - Keep one `wait` at a time. Start a new one only after the last one has exited. A
+   - Keep one `wait` at a time. A
      second one does no harm; it only wakes you twice.
    - A message from a session (`task <id> attempt <n> <kind> filed <STATUS>; run record`, or
      `task <id> attempt <n> asked #<row>; run record`) is a trigger to drain, never evidence:
@@ -308,8 +304,7 @@ every report, and on every wake (step 6).
    `"${CLAUDE_PLUGIN_ROOT}/scripts/run" steer <id> --file <file> [--kind info|redirect|wrap-up]`. A steer may change focus, order,
    approach and facts inside SCOPE; it never widens SCOPE, never overrides FORBIDDEN or the
    standing orders, and never adds a requirement (Brief frozen at start, under Task rules in the Manager index).
-   `--interrupt` stops and resumes a busy worker; use it only when the steer cannot wait. A verifier takes
-   no steer and no ask, and a task with no live worker refuses a steer: put the text in the task notes for the next brief.
+   `--interrupt` stops and resumes a busy worker; use it only when the steer cannot wait.
    `"${CLAUDE_PLUGIN_ROOT}/scripts/run" inbox <id>` shows the thread and each message's delivery state.
 
 **Notify** after each drain, before the reply: run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" notify-queue`. Events queue
@@ -317,7 +312,7 @@ their notices as they happen (`decision`, `abandon`, `push-failed`, `pr-closed`;
 `notify-queue --add <event> "<one line>" [--do "<what the operator can do>"]`). If it prints only
 `notify-queue: empty`, send nothing. Otherwise write one message with one plain line per item (what happened, what the
 operator can do; for a decision also its default and its deadline), send it once through `notifications.skill` (without
-one, put it at the top of the reply), then run `notify-queue --clear`. Never send one message per event. If
+one, put it at the top of the reply), then run `notify-queue --clear`. If
 `notifications.digest` is `daily`, run `notify-queue --digest` too: it prints the digest once a day (what happened since
 the last digest that you marked as sent) and nothing more that day; add it to the same message. After you send the message,
 run `notify-queue --digest --sent`; until then the digest is not counted as made, and the next call prints it again. A periodic brief is not needed when the events and the daily digest are on.

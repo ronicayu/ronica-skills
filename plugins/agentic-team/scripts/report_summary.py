@@ -7,7 +7,7 @@ import re
 
 # The labels that start a report section at column 0: the one definition that run.py (SECTION_LINE, REPORT_LABEL), check-report,
 # report_field and fields() below share. Any other `Word:` line, such as `Note:` or `Changed:`, continues the section above it.
-SECTION_LABELS = ("Task", "Status", "Summary", "Revision", "Verdict", "Branch", "Head", "Worktree", "Ran", "Evidence",
+SECTION_LABELS = ("Task", "Status", "Summary", "Proof", "Revision", "Verdict", "Branch", "Head", "Worktree", "Ran", "Evidence",
                   "Acceptance evidence", "Files", "Issues", "Findings", "Asked", "Deviations", "Follow-ups", "Checkpoint", "Session",
                   "Stopped", "Workflow", "Run", "Conclusion", "Overrides", "Reason", "Needs CI", "Notes")
 LABELS = SECTION_LABELS + ("From",)  # `From:` is the label of a revise row, not of a report

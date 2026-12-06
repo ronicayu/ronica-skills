@@ -81,3 +81,48 @@ test("without a provider Live says so", async ({ page }) => {
     await app.stop();
   }
 });
+
+test("Live shows the Proof of the latest attempt: an https ref is a link, a path is text, nothing is embedded", async ({ page, app }) => {
+  app.update("provider.json", (c) => {
+    const t412 = c.tasks[String(app.ids.tasks.t412)];
+    const [latest] = t412.sessions;
+    latest.proof = { row: 9, status: "PASS", items: [
+      { kind: "url", text: "the CI run", ref: "https://ci.example.com/runs/9" },
+      { kind: "shot", text: "the banner shows Quota reached", ref: "/abs/project/.agentic-team/proof/task-412-2/limit-banner.png" },
+    ] };
+    t412.sessions.unshift({ ...latest, id: "old-attempt", attempt: 1, status: "ended", proof: { row: 3, status: "ISSUES", items: [{ kind: "doc", text: "the stale attempt", ref: null }] } });
+  });
+  await page.goto(live(app));
+  const card = page.locator(`[data-task="${app.ids.tasks.t412}"]`);
+  const proof = card.locator("[data-proof]");
+  await expect(proof).toHaveCount(1);
+  await expect(proof).toContainText("PASS · row #9");
+  await expect(card).not.toContainText("the stale attempt");
+  const link = proof.getByRole("link");
+  await expect(link).toHaveCount(1);
+  await expect(link).toHaveAttribute("href", "https://ci.example.com/runs/9");
+  await expect(link).toHaveAttribute("target", "_blank");
+  await expect(link).toHaveAttribute("rel", /noopener/);
+  await expect(proof.locator(".ref")).toHaveText("limit-banner.png");
+  await expect(proof.locator(".ref")).toHaveAttribute("title", /\/limit-banner\.png$/);
+  await expect(page.locator("img, video, iframe")).toHaveCount(0);
+  await noSidewaysScroll(page);
+});
+
+test("#/live/<id> shows one closed task with its proof and asks the provider for that task", async ({ page, app }) => {
+  await page.goto(`${app.url}/?project=vmt#/live/${app.ids.tasks.t460}`);
+  const cards = page.locator("[data-task]");
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText("导出模块的配额提示");
+  const proof = cards.first().locator("[data-proof]");
+  await expect(proof).toContainText("test");
+  await expect(proof.locator("[data-kind]")).toHaveCount(4);
+  await expect(proof.getByRole("link")).toHaveAttribute("href", "https://ci.example.com/runs/812");
+  await expect(page.getByRole("link", { name: "All tasks" })).toBeVisible();
+  expect(app.providerCalls.some((c) => c.tasks.length === 1 && c.tasks[0] === app.ids.tasks.t460)).toBe(true);
+});
+
+test("a task number that does not exist says so", async ({ page, app }) => {
+  await page.goto(`${app.url}/?project=vmt#/live/99999`);
+  await expect(page.getByText("Task #99999 was not found in this project.")).toBeVisible();
+});

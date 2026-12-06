@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
-import type { Session, TailItem } from "@/lib/api";
+import type { Proof, Session, TailItem } from "@/lib/api";
 import { ago, hhmm } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { s } from "@/strings";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, ExternalLink, FileText } from "lucide-react";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible";
 
@@ -104,11 +105,57 @@ function Tail({ items, label }: { items: TailItem[]; label: string }) {
   );
 }
 
-export function SessionPanel({ session, taskId, now, defaultOpen = false }: { session: Session; taskId: number; now: number; defaultOpen?: boolean }) {
+const refClass = "inline-flex items-center gap-1.5 font-mono text-[13px] [overflow-wrap:anywhere]";
+
+function fileName(ref: string): string {
+  return ref.split("/").filter(Boolean).pop() ?? ref;
+}
+
+// A ref is a link only when it starts with https://. Any other ref is text: the page embeds nothing and serves no file.
+function ProofRef({ target }: { target: string }) {
+  return /^https:\/\//.test(target) ? (
+    <a href={target} target="_blank" rel="noopener noreferrer" className={`${refClass} no-underline hover:underline`}>
+      <ExternalLink className="size-3.5 flex-none" />
+      {target}
+      <span className="sr-only"> ({s.live.openLink})</span>
+    </a>
+  ) : (
+    <span className={`ref ${refClass}`} title={target}>
+      <FileText className="size-3.5 flex-none" />
+      {fileName(target)}
+    </span>
+  );
+}
+
+export function ProofBlock({ proof }: { proof: Proof }) {
+  return (
+    <section className="proof border-t px-4 py-3" aria-label={s.live.proof} data-proof>
+      <h2 className="mb-2 flex flex-wrap items-baseline gap-2 text-xs font-semibold text-foreground">
+        {s.live.proof}
+        <span className="font-normal text-muted-foreground">{s.live.proofFrom(proof.status, proof.row)}</span>
+      </h2>
+      <ul className="flex flex-col gap-2 text-sm">
+        {proof.items.map((item, n) => (
+          <li key={n} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <Badge variant="secondary" className="h-[22px] rounded-md px-2 font-mono text-[11px]" data-kind={item.kind}>
+              {item.kind}
+            </Badge>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{item.text}</span>
+            {item.ref && <ProofRef target={item.ref} />}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+export function SessionPanel({ session, taskId, now, defaultOpen = false, showProof = true }: { session: Session; taskId: number; now: number; defaultOpen?: boolean; showProof?: boolean }) {
   const tail = session.tail ?? [];
   const hidden = s.live.hidden(session.skipped?.sidechain ?? 0, session.skipped?.thinking ?? 0);
   const who = [session.role, session.name].filter(Boolean).join(" ");
   return (
+    <>
+    {showProof && session.proof && session.proof.items.length > 0 && <ProofBlock proof={session.proof} />}
     <Collapsible className="border-t" defaultOpen={defaultOpen}>
       <CollapsibleTrigger asChild>
         <Button
@@ -135,5 +182,6 @@ export function SessionPanel({ session, taskId, now, defaultOpen = false }: { se
         )}
       </CollapsibleContent>
     </Collapsible>
+    </>
   );
 }

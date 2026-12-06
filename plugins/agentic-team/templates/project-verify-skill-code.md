@@ -94,6 +94,8 @@ What to collect for each ACCEPTANCE line. Check side effects, not only the scree
 - Terminal records: TODO (log paths; how to capture a command's output)
 - Written files and rows: TODO (data files, database tables, queues; how to read them)
 
+Files for the report's `Proof:` go in the proof folder that REPORT names.
+
 ## Cleanup
 
 Stop only the processes this run started. Find each one by the pid you recorded

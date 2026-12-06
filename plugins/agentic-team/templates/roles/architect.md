@@ -22,7 +22,7 @@ skills: [architecture-design:architecture-design, writing-editor:writing-editor]
 
 ## Review
 
-Check these in addition to the design-doc method. Report each miss as a `blocking:` finding under `Issues:` with its section (or `nonblocking:` under Follow-ups when the non-blocking test in your brief holds).
+Report each miss as a `blocking:` finding under `Issues:` with its section (or `nonblocking:` under Follow-ups when the non-blocking test in your brief holds).
 
 1. Goal table: every goal has a mechanism and a measure; every mechanism serves a goal.
 2. Interfaces: each lists inputs, outputs and errors.

@@ -69,6 +69,9 @@ t442 = task("定价页同步", t441)
 t450 = task("清理导出模块")
 t377 = task("缩略图队列监控")
 t380 = task("缩略图按需生成")
+t460 = task("导出模块的配额提示")
+tg("start", str(t460))
+tg("done", str(t460))
 
 d57 = decision(
     "发布 v2.3 前，要不要先迁移旧的字幕数据？",
@@ -147,6 +150,10 @@ def session(sid, status, task_id, *, role="worker", attempt=1, model="sonnet", s
     }
 
 
+def proof(*items, status="PASS", row=812):
+    return {"row": row, "status": status, "items": [{"kind": k, "text": text, "ref": ref} for k, text, ref in items]}
+
+
 def item(kind, text, minutes, **extra):
     return {"at": stamp(minutes=minutes), "kind": kind, "text": text, **extra}
 
@@ -162,6 +169,12 @@ provider = {
             item("result", "[file content hidden]", -17, error=False, cut=0),
             item("tool", "pnpm --filter api db:reset --force", -16, tool="Bash"),
         ])]},
+        str(t460): {"sessions": [session("d4e5f6a1", "ended", t460, attempt=2, tail=[], proof=proof(
+            ("test", "red at base, green at head", "tests/test_quota.py::test_over_limit_refused"),
+            ("shot", "the banner shows Quota reached", "/abs/project/.agentic-team/proof/task-460-2/limit-banner.png"),
+            ("url", "the CI run", "https://ci.example.com/runs/812"),
+            ("doc", "no ref on this line", None),
+        ))]},
         str(t430): {"sessions": [session("e5f6a7b8", "waiting_answer", t430, started=-200, ask=88, decision=d61, tail=[
             item("tool", "python3 scripts/loadtest.py --jobs 20 --concurrency 4", -170, tool="Bash"),
             item("result", "CUDA out of memory: tried to allocate 1.20 GiB (23.4 GiB in use)", -169, error=True, cut=2184),
@@ -177,4 +190,4 @@ provider = {
 }
 (folder / "provider.json").write_text(json.dumps(provider))
 other_project()
-print(json.dumps({"project": PROJECT, "decisions": {"d57": d57, "d61": d61, "d63": d63, "d64": d64, "h48": h48, "h52": h52}, "tasks": {"t412": t412, "t430": t430, "t441": t441}}))
+print(json.dumps({"project": PROJECT, "decisions": {"d57": d57, "d61": d61, "d63": d63, "d64": d64, "h48": h48, "h52": h52}, "tasks": {"t412": t412, "t430": t430, "t441": t441, "t460": t460, "t380": t380}}))

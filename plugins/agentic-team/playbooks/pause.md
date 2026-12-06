@@ -4,7 +4,7 @@
 "keep going" or "don't stop", do not pause.
 
 1. **Stop launching.** Add `STOP: paused by operator <time>` as the first line
-   of `.agentic-team/standing-orders.md`. `STOP` halts `run.py launch` only:
+   of `.agentic-team/standing-orders.md`. `STOP` halts `run.py launch`, `revise` and new rounds:
    verifiers may still start and verified work may still close, but `close`
    does not merge while `STOP` is set, in either merge mode.
 2. **Bring sessions to a safe point.** Run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" record`. Let a worker that
