@@ -250,7 +250,7 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
 # (kind, status, written by, meaning)
 RESULT_KINDS: list[tuple[str, str, str, str]] = [
     ("`task`", "`PASS`, `ISSUES`, `BLOCKED`", "The worker, at the end of its work",
-     ("The report: Task, Status, Branch, Head, Worktree, Ran, Evidence, Files, Issues, Asked, Deviations, Follow-ups, "
+     ("The report: Task, Status, Branch, Head, Worktree, Ran, Proof, Evidence, Files, Issues, Asked, Deviations, Follow-ups, "
       "Checkpoint. `Asked:` lists the ask ids an `ISSUES` or `BLOCKED` report relied on, or says `none: <one-line "
       "reason>` (see [Messaging](messaging.md#messaging), Ask first). Each `Follow-ups:` line is `<label>: <path or "
       "question>: <why>`, with a label from `caller`, `doc`, `test`, `other`, `found`, `split` (`split: timebox: "
@@ -358,7 +358,7 @@ COMMAND_DOCS: dict[str, str] = {
      "(see [Lessons retro](operations.md#lessons-retro))."),
     "session": ("The session provider that Taskgraph calls (see [Decisions and the session view](operations.md#decisions-and-the-session-view)): "
      "reads a JSON request on stdin, `{\"version\": 1, \"tasks\": [<ids>], \"tail\": 40, \"max_chars\": 600}`, and prints one JSON reply "
-     "with each task's sessions: status, `waiting_for`, model, profile, times, and the redacted tail of the local transcript. "
+     "with each task's sessions: status, `waiting_for`, model, profile, times, the redacted tail of the local transcript, and for a worker the `proof` of its newest report (the `Proof:` lines as `kind`, `text` and `ref`). "
      "It leaves out the Manager's own session and writes nothing. Exit 2 for a request it refuses."),
     "decide": ("Records the answer to an operator decision: the page, the Manager and the deadline default all use it. Takes "
      "`locks/decision-<id>.lock`, reads the decision again, adds the `decision` row (the lowest id wins), writes the meta and "
@@ -512,8 +512,13 @@ COMMAND_DOCS: dict[str, str] = {
      "read, it behaves as without the option) and `--acceptance <n>` with the number of ACCEPTANCE items of the task. "
      "The brief adds more for a worker: `--base <sha>` (the task's `base` meta, else the attempt's start) with "
      "`--target <ref>` (the fetched remote target branch in `pr` mode, else the branch of the main checkout), and one "
-     "`--require-ran <prefix>` for each prefix that `[report] require_ran` lists for the task's verify kind. A rebase "
-     "round gets none of these. With `--base`, a `PASS` report must name under `Files:` every file that `git diff "
+     "`--require-ran <prefix>` for each prefix that `[report] require_ran` lists for the task's verify kind, and "
+     "`--proof-dir <run_dir>/proof/task-<id>-<attempt>` (`launch` creates the folder) with `--proof` for a `code` task. A rebase "
+     "round gets none of these. With `--proof`, a worker `PASS` needs 1 to 3 `Proof:` lines, one artifact each as `<kind>: <path or "
+     "URL>: <what it shows>`, the kind one of `test`, `shot`, `video`, `cli`, `before-after`, `doc`, `url`; a `test:` line names its `red` run "
+     "at base and its `green` run at head; a relative path must exist in the worktree; an absolute path must be a file under "
+     "`--proof-dir`; a URL is `https://`. Without `--proof`, a present field is checked for that format only; `ISSUES` and "
+     "`BLOCKED` reports and a verifier's report are not checked. With `--base`, a `PASS` report must name under `Files:` every file that `git diff "
      "--name-only <start>...HEAD` lists in the worker's worktree, where `<start>` is the newer of `--base` and the "
      "merge base of HEAD with `--target`: the task's own commits only, never what a rebase onto the target brought in "
      "(a stacked base that is still unmerged is newer than the merge base, so it stays the start; after a restack the "
@@ -525,7 +530,7 @@ COMMAND_DOCS: dict[str, str] = {
      "line. With `--verifier`, a report that has more than one `Issues:` field gets the warning \"write a single "
      "`Issues:` field, one finding per line\" (exit code unchanged); every `Issues:` field is read all the same, and a "
      "line may be `blocking:` or `blocking[<category>]:` with a category from `stale-ref`, `claim`, `test`, `scope`, "
-     "`shots`, `behaviour`. `record` does not check the evidence, `Files:` or `Ran:` lines of a report that it "
+     "`shots`, `behaviour`, `evidence`, `design`. `record` does not check the evidence, `Files:` or `Ran:` lines of a report that it "
      "recovers from a transcript or a file; it does run the `[report] checks` of a worker `PASS` (see [Report "
      "checks](operations.md#report-checks)). With `--check`, the command also refuses a `PASS` while `git status "
      "--porcelain` lists changes before or after the checks."),

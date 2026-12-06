@@ -131,6 +131,52 @@ def text(content, kind="assistant", **extra):
     return {"type": kind, "timestamp": "2026-12-02T08:10:40Z", "message": {"role": kind, "content": content}, **extra}
 
 
+class ProofTest(Base):
+    """The `proof` object of a worker session: the Proof lines of the newest worker report of its attempt."""
+
+    REPORT = ("Task: 1\nStatus: PASS\nSummary: s\nProof:\n"
+              "- test: `tests/test_quota.py::test_over_limit_refused`: red at base (AssertionError: 200 != 429), green at head\n"
+              "- shot: `/abs/project/.agentic-team/proof/task-1-1/limit-banner.png`: the banner shows Quota reached\n"
+              "- url: https://ci.example/runs/9: green, key sk-ant-api03-abcdefghijklmnop\n"
+              "- doc: the plan section, no path\nFiles: a.py\n")
+
+    def report(self, tid, body, status="PASS", by="worker", kind="task", attempt=1):
+        self.tg("result", "add", str(tid), "--kind", kind, "--attempt", str(attempt), "--by", by, "--status", status, "--body-file", "-", stdin=body)
+
+    def test_a_worker_session_carries_the_proof_of_its_newest_report(self):
+        tid = self.started()
+        self.agents(self.row(status="idle", state="done"))
+        self.report(tid, self.REPORT)
+        (s,) = self.sessions_of(tid)
+        self.assertEqual(s["proof"]["status"], "PASS")
+        self.assertIsInstance(s["proof"]["row"], int)
+        self.assertEqual(s["proof"]["items"], [
+            {"kind": "test", "text": "red at base (AssertionError: 200 != 429), green at head",
+             "ref": "tests/test_quota.py::test_over_limit_refused"},
+            {"kind": "shot", "text": "the banner shows Quota reached", "ref": "/abs/project/.agentic-team/proof/task-1-1/limit-banner.png"},
+            {"kind": "url", "text": "green, key [redacted:anthropic-key]", "ref": "https://ci.example/runs/9"},
+            {"kind": "doc", "text": "the plan section, no path", "ref": None}])
+
+    def test_the_newest_report_wins_and_a_text_is_cut_to_max_chars(self):
+        tid = self.started()
+        self.agents(self.row(status="idle", state="done"))
+        self.report(tid, "Status: ISSUES\nProof:\n- cli: `old`: first\n", status="ISSUES")
+        self.report(tid, "Status: PASS\nProof:\n- cli: `new`: " + "x" * 200 + "\n")
+        (s,) = self.sessions_of(tid, max_chars=50)
+        (item,) = s["proof"]["items"]
+        self.assertEqual((item["ref"], len(item["text"])), ("new", 50))
+
+    def test_no_proof_without_the_field_or_a_report_and_never_for_a_verifier(self):
+        tid = self.started(self.entry(), self.entry(kind="verify"))
+        self.agents(self.row(status="idle", state="done"), self.row(status="idle", state="done", id="sess-verify-1-1", name="verify-1-1"))
+        self.assertTrue(all("proof" not in s for s in self.sessions_of(tid)))
+        self.report(tid, "Status: PASS\nSummary: s\nFiles: a.py\n")
+        self.report(tid, "Status: PASS\nVerdict: test-verified\n" + "Proof:\n- cli: `x`: ok\n", by="verifier", kind="verify")
+        found = {s["role"]: s for s in self.sessions_of(tid)}
+        self.assertNotIn("proof", found["worker"])
+        self.assertNotIn("proof", found["verifier"])
+
+
 class StatusTest(Base):
     """One test for each row of the status table (spec 5.1)."""
 

@@ -2198,7 +2198,7 @@ class RunTest(Base):
         verified = self.one(self.events("record"), "verified")
         self.assertEqual(verified["next"], f"run.py verify {task} --again (the verifier's report has no blocking: line: "
                          "Issues line `a check fails` has no `blocking:` label; start it with `blocking:` (or "
-                         "`blocking[<category>]:`, the category one of stale-ref, claim, test, scope, shots, behaviour, design) "
+                         "`blocking[<category>]:`, the category one of stale-ref, claim, test, scope, shots, behaviour, evidence, design) "
                          "and say why it blocks, or move a non-blocking finding to `Follow-ups:` as `nonblocking: <finding>: "
                          "<why it does not block>`)")
 
@@ -6158,13 +6158,14 @@ class RunTest(Base):
         report = self.section(self.brief(task), "REPORT")
         path = os.path.join(self.root, ".claude", "worktrees", "task-1", ".agentic-team", "report-task-1-1.md")
         command = (f'"{sys.executable}" "{RUN}" check-report "{path}" '
-                   f'--mailbox "{self.inbox_file("1-1.ctx.json")}" --acceptance 1 --base {self.git("rev-parse", "HEAD")} --target "main"')  # 0.16.0: also its steers; 0.17.0: its evidence; 0.28.0: its base
+                   f'--mailbox "{self.inbox_file("1-1.ctx.json")}" --acceptance 1 --base {self.git("rev-parse", "HEAD")} --target "main" '
+                   f'--proof-dir "{self.root}/.agentic-team/proof/task-1-1" --proof')  # 0.16.0: also its steers; 0.17.0: its evidence; 0.28.0: its base
         self.assertIn(f"\n`{command}`\n", report)
         self.assertLess(report.index("check-report"), report.index("report --status"))
         os.makedirs(os.path.dirname(path))
         with open(path, "w") as fh:
-            fh.write(f"Task: 1\nStatus: PASS\nSummary: s\nEvidence: it is done -> make test: ok\nFollow-ups:\n- caller: src/b.py: calls it\n"
-                     f"Checkpoint: {CHECKPOINT}\n")
+            fh.write(f"Task: 1\nStatus: PASS\nSummary: s\nProof:\n- cli: `make test`: ok\nEvidence: it is done -> make test: ok\n"
+                     f"Follow-ups:\n- caller: src/b.py: calls it\nCheckpoint: {CHECKPOINT}\n")
         out = subprocess.run(["bash", "-c", command], capture_output=True, text=True, cwd=self.dir, env=self.env)
         self.assertEqual((out.returncode, out.stdout), (0, "ok\n"), out.stderr)
         with open(path, "w") as fh:
@@ -7441,6 +7442,149 @@ class Issue89Test(Base):
         self.assertIn('scope.adjacent: "lower-ratchett" is not an adjacent-change kind; the kinds are lower-ratchet, '
                       "stale-exemption, own-lint, own-dependents, own-registry, convention-place, moved-path "
                       "(did you mean lower-ratchet?)", out.stderr)
+
+
+class ProofTest(Base):
+    """agentic-team 0.38.0: the `Proof:` field of a worker report (check-report --proof, --proof-dir), the brief, the verdict comment."""
+
+    def report(self, status="PASS", proof="", **fields):
+        path = os.path.join(self.dir, "report.md")
+        text = {"Task": "1", "Status": status, "Summary": "the change works", "Ran": "make test: ok", "Evidence": "a -> make test: ok",
+                "Files": "None", "Issues": "None", "Deviations": "None", "Follow-ups": "None", "Checkpoint": CHECKPOINT, **fields}
+        with open(path, "w") as fh:
+            fh.write("".join(f"{k}: {v}\n" for k, v in text.items() if v is not None))
+            if proof is not None:
+                fh.write(f"Proof:{proof}\n")
+        return path
+
+    def check(self, path, *flags, cwd=None):
+        out = subprocess.run([sys.executable, RUN, "check-report", path, *flags], capture_output=True, text=True, cwd=cwd or self.dir)
+        return out.returncode, out.stdout, out.stderr
+
+    def folder(self):
+        folder = os.path.join(self.dir, "proof", "task-1-1")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "a.png"), "w") as fh:
+            fh.write("png")
+        return folder
+
+    TEST = "- test: `tests/test_a.py::test_x`: red at base (AssertionError), green at head (1 passed)"
+
+    def test_the_count_is_one_to_three_lines_with_proof_required(self):
+        folder = self.folder()
+        flags = ("--proof", "--proof-dir", folder)
+        line = "- cli: `tool --check`: exits 3"
+        for count, want in ((0, 2), (1, 0), (3, 0), (4, 2)):
+            with self.subTest(count):
+                body = "\n" + "\n".join([line] * count) if count else ""
+                code, _, err = self.check(self.report(proof=body), *flags)
+                self.assertEqual(code, want, err)
+                if want:
+                    self.assertIn("needs 1 to 3 `Proof:` lines", err)
+        self.assertEqual(self.check(self.report(proof=" None"), *flags)[0], 2)
+
+    def test_without_proof_a_missing_field_passes_and_a_malformed_one_is_refused(self):
+        self.assertEqual(self.check(self.report(proof=None)), (0, "ok\n", ""))
+        self.assertEqual(self.check(self.report(proof="\n" + "\n".join([self.TEST] * 4))), (0, "ok\n", ""))
+        code, _, err = self.check(self.report(proof="\n- the tests pass"))
+        self.assertEqual(code, 2)
+        self.assertIn("Proof line with no kind: `the tests pass`", err)
+
+    def test_an_unknown_kind_and_a_test_without_red_and_green_are_refused(self):
+        code, _, err = self.check(self.report(proof="\n- screenshot: `a.png`: shows it"))
+        self.assertEqual(code, 2)
+        self.assertIn("Proof line with no kind", err)
+        for text in ("- test: `tests/test_a.py::test_x`: green at head", "- test: `tests/test_a.py::test_x`: red at base"):
+            code, _, err = self.check(self.report(proof="\n" + text), "--proof")
+            self.assertEqual(code, 2)
+            self.assertIn("a test proof shows the red run at base and the green run at head", err)
+        self.assertEqual(self.check(self.report(proof="\n- TEST: x"), "--proof")[0], 2)
+        self.assertEqual(self.check(self.report(proof="\n" + self.TEST.replace("test:", "test:", 1).replace("red", "RED")), "--proof")[0], 0)
+
+    def test_a_relative_path_must_exist_in_the_worktree(self):
+        repo = os.path.join(self.dir, "wt")
+        os.makedirs(repo)
+        code, _, err = self.check(self.report(proof="\n- shot: `docs/missing.png`: the banner"), "--proof", cwd=repo)
+        self.assertEqual(code, 2)
+        self.assertIn("`docs/missing.png` under Proof is not a path in this worktree", err)
+        os.makedirs(os.path.join(repo, "docs"))
+        with open(os.path.join(repo, "docs", "there.png"), "w") as fh:
+            fh.write("x")
+        self.assertEqual(self.check(self.report(proof="\n- shot: `docs/there.png`: the banner"), "--proof", cwd=repo)[0], 0)
+
+    def test_an_absolute_path_must_be_a_file_under_the_proof_folder(self):
+        folder = self.folder()
+        flags = ("--proof", "--proof-dir", folder)
+        self.assertEqual(self.check(self.report(proof=f"\n- shot: `{folder}/a.png`: the banner"), *flags), (0, "ok\n", ""))
+        code, _, err = self.check(self.report(proof=f"\n- shot: `{folder}/gone.png`: the banner"), *flags)
+        self.assertEqual(code, 2)
+        self.assertIn("does not exist", err)
+        outside = os.path.join(self.dir, "other.png")
+        with open(outside, "w") as fh:
+            fh.write("x")
+        code, _, err = self.check(self.report(proof=f"\n- shot: `{outside}`: the banner"), *flags)
+        self.assertEqual(code, 2)
+        self.assertIn("is absolute and not under the proof folder", err)
+        self.assertEqual(self.check(self.report(proof=f"\n- shot: `{folder}/../task-1-1/../../other.png`: x"), *flags)[0], 2)
+        self.assertEqual(self.check(self.report(proof=f"\n- shot: `{folder}/a.png`: x"), "--proof")[0], 2)  # no folder named
+
+    def test_only_https_urls_pass(self):
+        self.assertEqual(self.check(self.report(proof="\n- url: https://ci.example/runs/9: green"), "--proof")[0], 0)
+        code, _, err = self.check(self.report(proof="\n- url: http://ci.example/runs/9: green"), "--proof")
+        self.assertEqual(code, 2)
+        self.assertIn("http:// URL", err)
+
+    def test_issues_and_blocked_reports_are_not_checked_and_a_verifier_report_is_not_either(self):
+        bad = "\n- the tests pass\n" + "\n".join([self.TEST] * 5)
+        self.assertEqual(self.check(self.report("ISSUES", proof=bad, Asked="#4"), "--proof"), (0, "ok\n", ""))
+        self.assertEqual(self.check(self.report("BLOCKED", proof=bad, Asked="none: x"), "--proof"), (0, "ok\n", ""))
+        self.assertEqual(self.check(self.report("PASS", proof=bad, Verdict="test-verified"), "--verifier", "--proof")[0], 0)
+
+    def test_a_wrapped_line_counts_once(self):
+        wrapped = "\n- test: `tests/test_a.py::test_x`: red at base,\n  green at head\n- cli: `x`: ok"
+        self.assertEqual(self.check(self.report(proof=wrapped), "--proof")[0], 0)
+
+    def test_the_brief_passes_proof_for_a_code_task_and_the_folder_for_every_kind_and_none_in_a_round(self):
+        folder = os.path.join(self.root, ".agentic-team", "proof", "task-1-1")
+        task = self.add_task()
+        report = self.section(self.brief(task), "REPORT")
+        self.assertIn(f' --proof-dir "{folder}" --proof`\n', report.split("check-report", 1)[1])
+        self.assertIn(f"Put the files for `Proof:` in `{folder}`", report)
+        self.assertFalse(os.path.exists(folder))  # a dry run writes nothing
+        for kind in ("design-doc", "schema"):
+            task = self.add_task(verify_kind=kind)
+            report = self.section(self.brief(task), "REPORT")
+            self.assertIn(f' --proof-dir "{os.path.join(self.root, ".agentic-team", "proof", f"task-{task}-1")}"`\n', report)
+            self.assertNotIn(" --proof`", report)
+        running = self.running_task()
+        self.add_result(running, "PASS", f"Task: {running}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
+        verify = self.section(self.ok("verify", str(running), "--dry-run").stdout, "REPORT")
+        self.assertNotIn("--proof", verify)
+
+    def test_launch_creates_the_proof_folder(self):
+        task = self.add_task()
+        self.ok("launch", str(task))
+        self.assertTrue(os.path.isdir(os.path.join(self.root, ".agentic-team", "proof", f"task-{task}-1")))
+
+    def test_blocking_evidence_is_a_category_of_the_verifier(self):
+        import run as runner
+        self.assertIn("evidence", runner.BLOCKING_CATEGORIES)
+        path = os.path.join(self.dir, "verify.md")
+        with open(path, "w") as fh:
+            fh.write(f"Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nSummary: not confirmed\nIssues: blocking[evidence]: the test also passes at base\n"
+                     f"Follow-ups: None\nCheckpoint: {CHECKPOINT}\n")
+        self.assertEqual(self.check(path, "--verifier"), (0, "ok\n", ""))
+        self.assertIn("`blocking[evidence]:`", runner.VERIFIER_FINDINGS)
+
+    def test_the_verdict_comment_shows_proof_first(self):
+        import run as runner
+        self.assertEqual(runner.COMMENT_FIELDS[0], "Proof")
+        self.assertEqual(runner.PRIORITY.index("Proof") + 1, runner.PRIORITY.index("Evidence"))
+        self.assertIn("Proof", runner.PATH_FIELDS)
+        task = {"id": 1, "title": "T"}
+        source = {"id": 5, "author": "verifier", "body": "Status: PASS\nRan: make test\nProof:\n- cli: `x`: ok\n"}
+        comment = runner.verdict_comment(types.SimpleNamespace(), task, 1, "test-verified", "abc", "code", source)
+        self.assertLess(comment.index("Proof: "), comment.index("Ran: "))
 
 
 class PrTest(Base):
@@ -13439,6 +13583,9 @@ class RoundTest(Base):
         self.assertIn("### The verified attempt (result #1, PASS, attempt 1)", brief)
         self.assertIn(f"This change passed with verdict test-verified at `{head}`.", brief)
         self.assertNotIn("{{ROUND_", brief)
+        self.assertNotIn("--proof", brief)  # a round has no Proof field and no proof folder
+        self.assertNotIn("valid `Proof:` line", brief)
+        self.assertNotIn("Put the files for `Proof:`", brief)
         self.assertIn("task-1-2 (rebase round)", self.status_sections()["In flight"])
 
     @both_hosts

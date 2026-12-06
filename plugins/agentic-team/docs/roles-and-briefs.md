@@ -75,6 +75,8 @@ are never cut either: after a `verify-failed` verdict on a worker's `PASS`, they
 are what the fix round must fix. In a verify brief the worker report's
 `Deviations` is never cut either: the verifier checks its `adjacent:` lines.
 
+A code worker's `check-report` also gets `--proof` and `--proof-dir <run dir>/proof/task-<id>-<attempt>` (a `design-doc` or `schema` task only `--proof-dir`, a rebase round neither): the `Proof:` field of the report, 1 to 3 artifacts that a reviewer opens first (see [Report checks](operations.md#report-checks)). The REPORT section names the proof folder.
+
 The worker runs `mailbox.py report` and `run.py check-report` from its own session, so
 its permission mode must allow both. Allow only a `--body-file` path in the
 worktree's `.agentic-team/` folder if you write a permission rule for it. In `auto` mode nothing enforces that rule: the

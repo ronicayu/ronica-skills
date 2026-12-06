@@ -330,6 +330,7 @@ messages.
 Task: <id>
 Status: PASS | ISSUES | BLOCKED
 Summary: <1-3 lines: what behaviour changed, as a user or developer would notice it, ideally before -> now; for ISSUES or BLOCKED, what is wrong. No statistics, no file lists>
+Proof: <1-3 artifacts a reviewer opens first, one per line: <kind>: <path or URL>: <what it shows>> (a code PASS needs it)
 Revision: <n> (only in a revision's report; leave the line out otherwise)
 Branch: <output of `git branch --show-current`>
 Head: <output of `git rev-parse HEAD`>
@@ -382,6 +383,8 @@ ACCEPTANCE line in short, then the command and its result, or the `path:line`, t
 proves it. A known gap means `ISSUES`, not `PASS`. A change outside SCOPE goes under
 `Deviations:`. The `check-report` command refuses a `PASS` with fewer `Evidence:` lines
 than ACCEPTANCE lines.
+
+`Proof:` holds the 1 to 3 artifacts that prove the change faster than the diff: the fail-to-pass test (`test:`, with its red line at base and green line at head), a screenshot (`shot:`), a short recording (`video:`), a CLI transcript (`cli:`), a before/after pair (`before-after:`), a link to a CI run or a PR page (`url:`), or the section of a design doc (`doc:`). Each proves that the change is correct and that it is what GOAL asked for. Put files you make in the proof folder that REPORT names, and write their absolute path; the folder outlives your worktree. A `code` PASS needs at least one line; for a design doc, the doc is the proof and the field is optional.
 
 Every report has a `Summary:` line, right after `Status:` (a verifier's: right after `Verdict:`): 1-3 lines in plain words that say what behaviour changed,
 as a user or developer would notice it, ideally as `before -> now`. No statistics, no file lists, no commit ids. For

@@ -4,7 +4,7 @@ produced. Report every failure you can prove, not only the first. A miss is a
 when the non-blocking test in your brief holds.
 A category on a `blocking:` line is optional: `blocking[stale-ref]:` (a `file:line` reference that no longer
 points at what it names), `blocking[claim]:` (a statement about the code that is false), `blocking[test]:`,
-`blocking[scope]:`, `blocking[shots]:`, `blocking[behaviour]:` or `blocking[design]:` (a required design decision is absent or contradicts the code). Write one `Issues:` field, one finding per line.
+`blocking[scope]:`, `blocking[shots]:`, `blocking[behaviour]:`, `blocking[evidence]:` (the report's `Proof:` is missing, weak or does not show what GOAL asks) or `blocking[design]:` (a required design decision is absent or contradicts the code). Write one `Issues:` field, one finding per line.
 Write a `Summary:` line (1-3 lines, plain words, no statistics) after `Verdict:`: whether the change is confirmed, and for `verify-failed` the main problem.
 
 ### Method: code
@@ -16,6 +16,8 @@ In the task worktree, run.py stashes such a change before the task session resum
 Order of runs: do every run at the head commit first (steps 1, 2 and 3), then export the
 base commit as your brief says and do every run at the base commit. The export stays in
 `.agentic-team-scratch/`; you delete nothing.
+
+0. Open each `Proof:` line of the worker's report first. Rerun each `test:` line at the head and at the base; look at each `shot:`, `video:`, `cli:` and `before-after:` artifact and confirm that it comes from the head and shows the claimed behaviour. A missing `Proof:` on a code PASS, a test that also passes at base, an artifact from another commit, or one that does not show what GOAL asks is a `blocking[evidence]:` finding. Strong proof does not replace steps 1 to 3.
 
 1. Start the application from a clean state, as a user would, and drive the
    change through its real interface (UI, CLI or API). Check side effects:

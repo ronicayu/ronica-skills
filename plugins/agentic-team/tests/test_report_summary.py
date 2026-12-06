@@ -103,6 +103,14 @@ class SummaryTest(unittest.TestCase):
             body = f"Status: PASS\nSummary: The export keeps the header row now.\n{label}: x\nHead: abc1234\n"
             self.assertEqual(summarize("task", "PASS", body), "The export keeps the header row now.", label)
 
+    def test_proof_ends_the_summary_and_the_cut_keeps_it(self):
+        import run
+        body = "Status: PASS\nSummary: The export keeps the header row now.\nProof:\n- cli: `x`: ok\nHead: abc1234\n"
+        self.assertEqual(summarize("task", "PASS", body), "The export keeps the header row now.")
+        self.assertEqual(fields(body)["Proof"], ["- cli: `x`: ok"])
+        cut = run.carried_body(body.replace("Head: abc1234\n", "") + "Ran: x\n" + "Notes: " + "n" * 3000 + "\n", ("[cut]", "[full]"), 150)
+        self.assertIn("Proof:\n- cli: `x`: ok", cut)
+
     def test_a_summary_is_cut_to_three_lines_and_to_2000_characters_so_salvage_cannot_fail(self):
         body = "Status: PASS\nSummary: one\ntwo\n\nthree\nfour\nCheckpoint: x\n"
         self.assertEqual(summarize("task", "PASS", body), "one\ntwo\nthree")

@@ -212,7 +212,7 @@ RUN_LINE = re.compile(r"(?m)^Run:\s*(\S+)")
 OVERRIDE_RANK = {"verify-blocked": 0, "check-only": 1, "test-verified": 2, "artifact-verified": 3}
 EVIDENCE = re.compile(r"https?://\S+|\b\d{6,}\b")
 SECTION_LINE = re.compile(r"^(" + SECTION_PATTERN + r"):(?:[ \t]|$)")  # the labels that start a report section at column 0 (report_summary.SECTION_LABELS)
-PRIORITY = ("Status", "Asked", "Head", "Branch", "Files", "Issues", "Findings", "Follow-ups", "Deviations", "Evidence")  # kept first when a report is cut
+PRIORITY = ("Status", "Asked", "Head", "Branch", "Files", "Issues", "Findings", "Follow-ups", "Deviations", "Proof", "Evidence")  # kept first when a report is cut
 # The end of the Ran block in a Ran section: right after a blank line, outside a ``` fence, a line at column 0 (no list
 # marker, quote, heading, table bar or backtick first) that reads `<label>:`: up to 40 characters with no colon, then a
 # colon and a space or the line end, or a full-width colon. What follows (`Root cause:`, say) is the worker's own text,
@@ -222,10 +222,10 @@ VERIFIER_FIELDS = ("Status", "Verdict", "Issues", "Findings", "Follow-ups")  # o
 UPSTREAM_FIELDS = ("Status", "Head", "Branch", "Files", "Issues", "Findings", "Follow-ups", "Deviations")
 SCOPE_TOKEN = re.compile(r"[A-Za-z0-9_./@+~-]+")  # ASCII only: a path in Chinese text must not take its neighbours
 OMIT_ROOM = 300  # bytes of a report that must fit before a report is cut to the room left; else it is left out
-COMMENT_FIELDS = ("Ran", "Issues", "Follow-ups", "Run", "Conclusion", "Overrides", "Reason")
+COMMENT_FIELDS = ("Proof", "Ran", "Issues", "Follow-ups", "Run", "Conclusion", "Overrides", "Reason")
 VERIFIER_FINDINGS = """### Findings
 
-Label every finding. Write one `Issues:` field, one finding per line. Each line under `Issues:` starts with `blocking:` and says why it blocks; a category is optional: `blocking[stale-ref]:`, `blocking[claim]:`, `blocking[test]:`, `blocking[scope]:`, `blocking[shots]:`, `blocking[behaviour]:` or `blocking[design]:` (a required design decision is absent, or contradicts the code: on a workflow stage the Manager puts a spec stage in front of it). Blocking: a real defect \
+Label every finding. Write one `Issues:` field, one finding per line. Each line under `Issues:` starts with `blocking:` and says why it blocks; a category is optional: `blocking[stale-ref]:`, `blocking[claim]:`, `blocking[test]:`, `blocking[scope]:`, `blocking[shots]:`, `blocking[behaviour]:`, `blocking[evidence]:` (the report's `Proof:` is missing, weak, from another commit, or does not show what GOAL asks) or `blocking[design]:` (a required design decision is absent, or contradicts the code: on a workflow stage the Manager puts a spec stage in front of it). Blocking: a real defect \
 (behaviour, output, red test), a design gap (an undefined decision, a contradiction), an acceptance line not met, a \
 scope breach, an error that reaches product output or user-visible text, any security or data-correctness risk. A \
 non-blocking finding goes under `Follow-ups:` as `nonblocking: <finding>: <why it does not block>`. Non-blocking: a \
@@ -236,14 +236,14 @@ diagram edge that no later task depends on). A finding that fits neither list is
 non-blocking findings, report `PASS` and list them under `Follow-ups:`. `check-report --verifier` refuses an `ISSUES` \
 report whose `Issues:` lines do not all start with `blocking:`."""
 FOLLOW_UP_LABELS = ("caller", "doc", "test", "other", "found", "split", "flake", "decision", "nonblocking", "design", "lesson-warn")  # decision, nonblocking: a verifier's lines; design: a design question that an earlier stage should answer (a workflow stage: the escalation-hint); lesson-warn: a warn-only check of the lessons table failed (the Manager does not triage it)
-BLOCKING_CATEGORIES = ("stale-ref", "claim", "test", "scope", "shots", "behaviour", "design")  # the optional category of a `blocking[...]:` line
+BLOCKING_CATEGORIES = ("stale-ref", "claim", "test", "scope", "shots", "behaviour", "evidence", "design")  # the optional category of a `blocking[...]:` line
 BLOCKING_LINE = re.compile(r"blocking(?:\[(" + "|".join(BLOCKING_CATEGORIES) + r")\])?:")  # `blocking:` or `blocking[claim]:`, at the start of an Issues line
 FOLLOW_UP_BULLET = re.compile(r"^[-*]\s+")  # a list marker in front of a Follow-ups line
 FOLLOW_UP_LINE = re.compile(r"^([a-z]+(?:-[a-z]+)*):(?:\s|$)")  # the label of a Follow-ups line, after the list marker
 ASKED_IDS = re.compile(r"#\d+(?:\s*,?\s*#\d+)*(?:\s*[(:\u2014-].*)?", re.S)  # ids, then an optional note
 ASKED_NONE = re.compile(r"none:\s*\S", re.I)
 ASKED_LOOSE = re.compile(r"(?m)^[ \t]*(?:[-*][ \t]*)?\**Asked\**:.*$")  # an Asked line that is not at column 0
-PATH_FIELDS = ("Files", "Evidence", "Ran")  # the fields whose backticked paths check-report looks up in a worker report
+PATH_FIELDS = ("Files", "Proof", "Evidence", "Ran")  # the fields whose backticked paths check-report looks up in a worker report
 BACKTICKED = re.compile(r"`([^`\n]+)`")
 PATH_LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
 PATH_CHARS = re.compile(r"[\w./@+~-]+")
@@ -2436,6 +2436,12 @@ def inbox_path(run, name):
     return os.path.join(run.run_dir, INBOX_DIR, name)
 
 
+def proof_folder(run, tid, attempt):
+    """The folder for the files of a worker report's `Proof:` field. It is in the main checkout's run state, so it survives the
+    worktree's removal at close, and launch creates it."""
+    return os.path.join(run.run_dir, "proof", f"task-{tid}-{attempt}")
+
+
 def attempt_file(run, tid, attempt, ext):
     """A file of one attempt in the inbox folder: its context (ctx.json) and its session's socket address (addr)."""
     return inbox_path(run, f"{tid}-{attempt}.{ext}")
@@ -2767,6 +2773,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                    if kind != "verify" else "")
     verifier_arg = " --verifier" if kind == "verify" else ""
     checks_note = ""
+    proof_dir = proof_folder(run, tid, attempt)
     if kind != "verify":
         for prefix in ([] if in_round(task) else config["report"]["require_ran"].get(verify_kind(run, task, strict=False), [])):
             worker_args += f" --require-ran {quote(prefix)}"
@@ -2794,6 +2801,8 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
             worker_args += f" --base {own_base}"
             if target := check_target(run, task):
                 worker_args += f" --target {quote(target)}"
+        if not in_round(task):
+            worker_args += f" --proof-dir {quote(proof_dir)}" + (" --proof" if verify_kind(run, task, strict=False) == "code" else "")
     values = {
         "TASK_ID": str(tid),
         "TASK_TITLE": task["title"],
@@ -2811,7 +2820,9 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
         "CHECK_COMMAND": (f"{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'run.py'))} "
                           f"check-report {quote(report)}{worker_args}{verifier_arg}"),
         "CHECK_NOTE": (" It also names a steer of the Manager that you have not acked, a `PASS` report with fewer "
-                       "`Evidence:` lines than ACCEPTANCE lines, a path in backticks under `Files:`, `Evidence:` or "
+                       "`Evidence:` lines than ACCEPTANCE lines, "
+                       + ("" if in_round(task) else "a `PASS` report of a code task with no valid `Proof:` line, ")
+                       + "a path in backticks under `Files:`, `Proof:`, `Evidence:` or "
                        "`Ran:` that does not exist in your worktree, a `PASS` report whose `Files:` leaves out a file "
                        "that your commits changed, a `PASS` report with no `Ran:` line for a prefix that the project "
                        "requires, a `PASS` report while one of the project's report checks fails, and an `ISSUES` or `BLOCKED` "
@@ -2992,7 +3003,8 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
             "REPORT_NOTE": ("Add a `Summary:` line after `Status:` (after `Revision:` in a revision's report): 1-3 lines "
                             "that say what behaviour changed, as a user or developer would notice it, ideally as before "
                             "-> now; for `ISSUES` or `BLOCKED`, what is wrong, in plain words. No statistics, no file "
-                            "lists. The issue comment shows it above the full report. " + summary_language(run)),
+                            "lists. The issue comment shows it above the full report. " + summary_language(run)
+                            + ("" if in_round(task) else f" Put the files for `Proof:` in `{proof_dir}` and write their absolute path.")),
         })
     path = os.path.join(PLUGIN_ROOT, "templates", "task-brief.md")
     with open(path) as fh:
@@ -3735,6 +3747,7 @@ def start_worker(run, task, attempt, session, text, model, effort, profile, base
     tid, worktree = task["id"], f"task-{task['id']}"
     try:
         clear_report(report_path(run, worktree, session))
+        os.makedirs(proof_folder(run, tid, attempt), exist_ok=True)
         path = write_brief(run, f"task-{tid}-{attempt}.md", text)
         write_ctx(run, task, attempt, session, cap)
         said = start_session(run, worktree, session, model, effort, text, profile, worker_settings(run, tid, attempt))
@@ -7420,6 +7433,63 @@ def missing_paths(body, cwd):
                         and (os.path.isabs(path) or not git_ignores(path, cwd))):
                     found.append((field, token, line.strip()))
     return found
+
+
+PROOF_KINDS = ("test", "shot", "video", "cli", "before-after", "doc", "url")
+PROOF_KIND_LINE = re.compile(r"^(" + "|".join(PROOF_KINDS) + r"):(?:\s|$)")
+PROOF_MAX = 3
+PROOF_ITEM = re.compile(r"^(?:[-*]|\d+[.)])\s+")
+PROOF_URL = re.compile(r"https?://\S+")
+
+
+def proof_items(body):
+    """The lines of a report's Proof field, one item each: a list marker or a `<kind>:` starts an item, any other line
+    continues the item before it. A line that says None does not count."""
+    items = []
+    for raw in report_field(strip_comments(body or ""), "Proof").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        marked = bool(PROOF_ITEM.match(line))
+        line = PROOF_ITEM.sub("", line)
+        if items and not marked and not PROOF_KIND_LINE.match(line):
+            items[-1] += " " + line
+        else:
+            items.append(line)
+    return [i for i in items if i.rstrip(".").lower() != "none"]
+
+
+def proof_problems(body, required, proof_dir):
+    """The problems of the `Proof:` field of a worker PASS (check-report): with `required`, 1 to PROOF_MAX lines; every
+    line starts with a kind; a `test:` line names its red and green runs; an absolute path is a file under `proof_dir`
+    that exists; a URL is https. Relative paths are looked up with the other PATH_FIELDS by missing_paths."""
+    items = proof_items(body)
+    problems = []
+    if required and not 1 <= len(items) <= PROOF_MAX:
+        problems.append(f"PASS of a code task needs 1 to {PROOF_MAX} `Proof:` lines, found {len(items)}; pick the 1-{PROOF_MAX} "
+                        "that a reviewer opens first, the rest stays under `Evidence:`; each line is "
+                        "`<kind>: <path or URL>: <what it shows>`, the kind one of " + ", ".join(PROOF_KINDS))
+    root = os.path.realpath(proof_dir) if proof_dir else None
+    for item in items:
+        kind = PROOF_KIND_LINE.match(item)
+        if not kind:
+            problems.append(f"Proof line with no kind: `{item}`; start it with one of {', '.join(PROOF_KINDS)} and a colon")
+            continue
+        lowered = item.lower()
+        if kind.group(1) == "test" and not ("red" in lowered and "green" in lowered):
+            problems.append(f"Proof line `{item}`: a test proof shows the red run at base and the green run at head")
+        for token in BACKTICKED.findall(item):
+            path = PATH_LINE_SUFFIX.sub("", token)
+            if not os.path.isabs(path) or not PATH_CHARS.fullmatch(path):
+                continue
+            if root is None or not (os.path.realpath(path) + os.sep).startswith(root + os.sep):
+                problems.append(f"Proof path `{token}` is absolute and not under the proof folder"
+                                + (f" `{proof_dir}`" if proof_dir else "") + "; put files you make there, or name a path of the worktree")
+            elif not os.path.lexists(path):
+                problems.append(f"Proof file `{token}` does not exist; write it before you report")
+        if any(url.lower().startswith("http://") for url in PROOF_URL.findall(item)):
+            problems.append(f"Proof line `{item}` has an http:// URL; use https://")
+    return problems
 
 
 def evidence_lines(body):
@@ -11272,7 +11342,7 @@ def cmd_check_report(args):
     """Check a report file before a session files it: a Status: line that STATUS_LINE reads, a Checkpoint: line,
     a label on each Follow-ups line (follow_ups), and for a worker's ISSUES or BLOCKED an Asked: line
     (asked_problems). With --acceptance N, a PASS also needs N lines under
-    `Evidence:` (evidence_lines). Prints `ok`, or prints one problem per line to stderr and
+    `Evidence:` (evidence_lines); a worker PASS has its `Proof:` field checked (proof_problems). Prints `ok`, or prints one problem per line to stderr and
     exits 2. main() calls it before it builds Run: a session runs it in its worktree, which has no
     .agentic-team.local.toml and may not find tg.py, so it needs no config, no Taskgraph and no repository. It
     reads the file and writes nothing."""
@@ -11317,6 +11387,8 @@ def cmd_check_report(args):
         changed = own_changed_files(args.base, args.target, os.getcwd()) if args.base else None
         if changed:
             problems += files_problems(body, changed)
+    if not args.verifier and status and status.group(1) == "PASS":
+        problems += proof_problems(body, args.proof, args.proof_dir)
     if not args.verifier and status and status.group(1) != "BLOCKED":
         for field, token, line in missing_paths(body, os.getcwd()):
             problems.append(f"`{token}` under {field} is not a path in this worktree (line: {line}); correct the "
@@ -11985,6 +12057,29 @@ def blocked_reason(rows, attempt, sid):
     return None
 
 
+PROOF_REF = re.compile(r"`([^`\n]+)`|(https://\S+)")
+
+
+def view_proof(rows, attempt, redactor, limit):
+    """The `proof` object of a worker session (docs of the app: api.md): the Proof lines of the newest worker report of the
+    attempt, each as kind, text and ref (its first backticked token or https URL), redacted and cut to `limit`. None when
+    the attempt has no report or no Proof field."""
+    reports = [r for r in task_rows(rows, attempt) if is_worker_result(r)]
+    if not reports:
+        return None
+    items = []
+    for line in proof_items(reports[-1].get("body") or ""):
+        kind = PROOF_KIND_LINE.match(line)
+        rest = line[kind.end():].strip() if kind else line
+        found = PROOF_REF.search(rest)
+        ref = (found.group(1) or found.group(2).rstrip(".,;:)")) if found else None
+        text = (rest[:found.start()] + rest[found.end():]) if found else rest
+        text = text.strip().lstrip(":").strip()
+        items.append({"kind": kind.group(1) if kind else "other", "text": redactor.text(text)[:limit],
+                      "ref": redactor.text(ref)[:limit] if ref else None})
+    return {"row": reports[-1]["id"], "status": reports[-1]["status"], "items": items} if items else None
+
+
 def view_session(run, tid, node, rows, entry, s, open_ask, request, redactor, hidden):
     """The view of one session of a task, or None for the Manager's own session."""
     sid = entry["id"]
@@ -12019,6 +12114,8 @@ def view_session(run, tid, node, rows, entry, s, open_ask, request, redactor, hi
     out["skipped"] = {"sidechain": 0, "thinking": 0, **skipped}
     if status == "waiting_answer":
         out["ask"], out["decision"] = open_ask["id"], open_ask.get("decision")
+    if out["role"] == "worker" and (proof := view_proof(rows, attempt, redactor, request["max_chars"])):
+        out["proof"] = proof
     return out
 
 
@@ -13027,6 +13124,10 @@ def build_parser():
                    "`blocking:` label on every Issues line, and a report with only non-blocking findings is a PASS")
     p.add_argument("--acceptance", type=int, metavar="N", help="a PASS report needs at least N non-empty lines "
                    "under Evidence:, one for each ACCEPTANCE line of the task")
+    p.add_argument("--proof", action="store_true", help="a worker PASS report needs 1 to 3 `Proof:` lines (the brief passes it "
+                   "for a code task); without it, a present `Proof:` field is checked for its format only")
+    p.add_argument("--proof-dir", metavar="DIR", help="the folder for the files of `Proof:`: an absolute path in a `Proof:` "
+                   "line must be a file under it")
     p.add_argument("--require-ran", action="append", default=[], metavar="PREFIX", help="a worker PASS report needs "
                    "a `Ran:` line that starts with PREFIX (repeat it; the brief passes [report] require_ran)")
     p.add_argument("--check", action="append", default=[], metavar="COMMAND", help="a worker PASS report needs this "
