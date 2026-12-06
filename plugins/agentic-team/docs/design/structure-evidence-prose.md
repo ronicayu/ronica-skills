@@ -201,7 +201,7 @@ Example rows (illustrative ids):
 | Part | Design |
 |---|---|
 | Variants | **full**: the plugin prose after C1. **domain-only**: the brief, the project role, the project verify skill, the standing orders, and from `worker.md` only the Report section and the safety rules (scope, forbidden workarounds, ask). **minimal**: the brief, the report template and the check-report command |
-| Tasks | 24 closed `code` tasks from one project's Taskgraph, with that project's operator's OK. vmt is preferred: it has the longer history. Mixed sizes; no billing or migration tasks. Each is replayed from its `base` meta and its stored brief (`<run_dir>/briefs/task-<id>-<attempt>.md` of attempt 1), or the brief is re-rendered from the task meta at `base` when the file is pruned |
+| Tasks | 24 closed `code` tasks from honest-router's Taskgraph (owner decision 2026-12-06; GitHub backend), with its operator's OK. Mixed sizes; no billing or migration tasks. Each is replayed from its `base` meta and its stored brief (`<run_dir>/briefs/task-<id>-<attempt>.md` of attempt 1), or the brief is re-rendered from the task meta at `base` when the file is pruned |
 | Isolation | a throwaway clone at `base` with no push remote, and a throwaway `TASKGRAPH_DB`. The project's real Taskgraph and branches are never touched |
 | Verifier | the same full-prose verifier for every variant, so the measurement changes the worker only. Oracle: the tests of the merged commit, applied after the run |
 | Metrics | first-pass verify rate (primary), revise rounds to PASS (cap 3), tokens (input, cache, output; from the session transcript's usage fields), wall time, blocking findings by category, and owner-visible defects (oracle tests failing, or the blind judge rating "does not match intent") |
@@ -245,3 +245,9 @@ The audit fills this list. Each line becomes one task: the check, a test on a pa
 1. `worker.md` "Never put report text in a shell command": a worker PreToolUse guard that refuses `tg result add` with `--body` or a heredoc.
 2. `worker.md` "Do not ... list it under `Files:`" (the report file): `check-report` refuses a `Files:` line that names the REPORT path.
 3. Self-review "paste each mutation under `Ran:`": `[report] require_ran` default `mutation:` for `code`, which the project can turn off.
+
+## Owner decisions (2026-12-06)
+
+1. The new field is `Proof:`; the existing `Evidence:` keeps its meaning.
+2. The C2 replay uses honest-router's history.
+3. The prose-cut targets are a guide: the deletion criteria decide, and a shortfall is reported, not forced.
