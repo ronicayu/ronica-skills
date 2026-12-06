@@ -4,7 +4,7 @@ The app (`apps/taskgraph-app/`) serves three views, Plan, Live and Decisions, an
 
 | URL (relative to the page) | What it is |
 |---|---|
-| `./` | The app. Views by hash: `#/plan` (leads to `./graph`), `#/live`, `#/decisions`, `#/decisions/57`. `?project=NAME` picks the project; without it, the first project of the list. The top bar lists every project and opens the one you pick. |
+| `./` | The app. Views by hash: `#/plan` (leads to `./graph`), `#/live`, `#/live/412` (one task in any state, from `./api/live?task=412`), `#/decisions`, `#/decisions/57`. `?project=NAME` picks the project; without it, the first project of the list. The top bar lists every project and opens the one you pick. |
 | `./graph?project=P` | The graph page, from `tg graph --live --out -`, with a CSP that allows its inline script and style. Cached by change token. The default store shows all its projects (as before); a GitHub project shows alone |
 | `./data.json?project=P`, `./version?project=P` | What the graph page polls: `tg graph-data` (with `version` set to its token), and `{"app": "taskgraph-app", "version": <token>}`. `./version` with no project only says who answers: `{"app": "taskgraph-app", "version": <token of the first project, or null>}`; `tg serve` and a second app read it when the port is taken |
 | `./assets/<name>` | The app's hashed script and style, cached for a year |
@@ -124,6 +124,7 @@ Called with JSON on stdin: `{"version": 1, "tasks": [412, 418], "tail": 40, "max
 | `waiting_for` | The text of the permission prompt, `Tool: command`, or null |
 | `ask`, `decision` | Optional. The ask a `waiting_answer` session waits on, and the decision that holds it; the badge links to the decision |
 | `detail` | Optional one line under the card, for example the reason of an ended session |
+| `proof` | Optional. The `Proof:` lines of the newest report of this session's attempt (`row`, `status`, `items` of `kind`, `text`, `ref`). Shown as text; a `ref` is a link only when it starts with `https://`. The page embeds nothing and serves no file |
 | `transcript` | `local` (a tail is given), `none` (the file is on another machine), `unreadable` |
 | `tail[].kind` | `text`, `tool`, `result`, `user`, `system` |
 | `manager` | Optional. Whether the Manager's inbox accepts connections, when it last drained, and how many workers are live; each value may be null. Without it the page shows "unknown". agentic-team sends `online` and `workers`, and `last_drain` as null |

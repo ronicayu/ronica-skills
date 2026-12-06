@@ -52,6 +52,7 @@ function WaitBox({ session }: { session: Session }) {
 }
 
 function LiveCard({ task, now }: { task: LiveTask; now: number }) {
+  const latest = Math.max(0, ...task.sessions.filter((x) => x.proof).map((x) => x.attempt ?? 0));
   const first = task.sessions[0];
   const sub = [
     task.attempt ? s.live.attempt(task.attempt) : null,
@@ -86,7 +87,7 @@ function LiveCard({ task, now }: { task: LiveTask; now: number }) {
       {task.sessions.length === 0 ? (
         <div className={termEmpty}>{s.live.noSessions}</div>
       ) : (
-        task.sessions.map((session) => <SessionPanel key={session.id} session={session} taskId={task.id} now={now} />)
+        task.sessions.map((session) => <SessionPanel key={session.id} session={session} taskId={task.id} now={now} showProof={(session.attempt ?? 0) === latest} />)
       )}
     </Card>
   );
@@ -98,9 +99,10 @@ export interface LiveViewProps {
   updatedAt: number | null;
   project: string;
   onRetry: () => void;
+  taskId?: number | null;
 }
 
-export function LiveView({ live, error, updatedAt, project, onRetry }: LiveViewProps) {
+export function LiveView({ live, error, updatedAt, project, onRetry, taskId = null }: LiveViewProps) {
   const now = useNow(1000);
   const tasks = useMemo(() => sortTasks(live?.tasks ?? []), [live]);
   const sessions = tasks.flatMap((t) => t.sessions);
@@ -116,7 +118,13 @@ export function LiveView({ live, error, updatedAt, project, onRetry }: LiveViewP
               <h1 id="live-title" className={titleClass}>
                 {s.live.title}
               </h1>
-              <p className="mt-0.5 text-sm text-muted-foreground">{live ? s.live.sub(tasks.length, updated) : s.common.loading}</p>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                {taskId !== null ? (
+                  <>
+                    {s.live.oneTask(taskId)} · <a href="#/live" className="underline">{s.live.back}</a>
+                  </>
+                ) : live ? s.live.sub(tasks.length, updated) : s.common.loading}
+              </p>
             </div>
             <span className="flex items-center gap-2 text-xs text-muted-foreground">
               <Dot />
@@ -146,7 +154,7 @@ export function LiveView({ live, error, updatedAt, project, onRetry }: LiveViewP
           )}
 
           {live && tasks.length === 0 ? (
-            <EmptyState title={s.live.noTasks}>{s.live.noTasksBody}</EmptyState>
+            taskId !== null ? <EmptyState title={s.live.notFound(taskId)}>{s.live.noSessions}</EmptyState> : <EmptyState title={s.live.noTasks}>{s.live.noTasksBody}</EmptyState>
           ) : (
             <div className="flex flex-col gap-3.5">
               {tasks.map((task) => (

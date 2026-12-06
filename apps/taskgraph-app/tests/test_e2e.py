@@ -59,8 +59,8 @@ class Project:
         with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
             fh.write(f'[taskgraph]\nproject = "{name}"\n[sessions]\ntimezone = "UTC"\n')
 
-    def tg(self, *args):
-        out = subprocess.run([sys.executable, str(PLUGIN_TG), "--project", self.name, "--json", *args], capture_output=True, text=True, env=self.env, cwd=self.root)
+    def tg(self, *args, stdin=None):
+        out = subprocess.run([sys.executable, str(PLUGIN_TG), "--project", self.name, "--json", *args], capture_output=True, text=True, env=self.env, cwd=self.root, input=stdin)
         assert out.returncode == 0, out.stderr
         return json.loads(out.stdout)
 
@@ -196,6 +196,21 @@ def test_live_calls_the_session_provider_of_the_project_with_its_environment(wor
     assert live["manager"] == {"online": False, "last_drain": None, "workers": 0}
     assert world.card(project)["manager"] == {"online": False, "last_drain": None}
     assert live["store"]["backend"] == ("github" if which == "hub" else "sqlite")
+
+
+def test_live_passes_the_proof_of_the_worker_report_through(fresh):
+    project = fresh.local
+    tid = project.working
+    entry = {"id": f"sess-task-{tid}-1", "kind": "task", "attempt": 1, "name": f"task-{tid}-1", "worktree": f"task-{tid}", "model": "sonnet"}
+    project.tg("edit", str(tid), "--meta", "sessions=" + json.dumps([entry]), "attempt=1")
+    body = ("Status: PASS\nSummary: Done.\nProof:\n- test: `tests/test_quota.py::test_over_limit_refused`: red at base, green at head\n"
+            "- shot: `/abs/proof/task-1-1/banner.png`: the banner shows Quota reached\n- url: `https://example.com/runs/1`: the CI run\n")
+    project.tg("result", "add", str(tid), "--kind", "task", "--attempt", "1", "--by", "worker", "--status", "PASS", "--body-file", "-", stdin=body)
+    for path in (f"/api/live?project={project.name}", f"/api/live?project={project.name}&task={tid}"):
+        (task,) = [t for t in fresh.get(path)["tasks"] if t["id"] == tid]
+        proof = task["sessions"][0]["proof"]
+        assert (proof["status"], [(i["kind"], i["ref"]) for i in proof["items"]]) == (
+            "PASS", [("test", "tests/test_quota.py::test_over_limit_refused"), ("shot", "/abs/proof/task-1-1/banner.png"), ("url", "https://example.com/runs/1")])
 
 
 def test_the_graph_page_of_each_project_is_served(world):

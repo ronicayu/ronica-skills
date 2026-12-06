@@ -45,7 +45,9 @@ describe("History", () => {
     render(<History rows={[history({ choice: "custom", label: null, outcome: "custom", custom: text, needs_replan: true, picked_up_at: null, blocks: [{ id: 377, title: "a" }, { id: 380, title: "b" }] })]} now={NOW} />);
     expect(screen.getByText("Own answer")).toBeInTheDocument();
     expect(screen.getByText("Needs re-plan")).toBeInTheDocument();
-    expect(screen.getByText(/Tasks #377, #380 wait for the Manager's re-plan/)).toBeInTheDocument();
+    expect(screen.getByText(/wait for the Manager's re-plan/).textContent).toBe("◷ Tasks #377, #380 wait for the Manager's re-plan");
+    expect(screen.getByRole("link", { name: "#377" })).toHaveAttribute("href", "#/live/377");
+    expect(screen.getByRole("link", { name: "#380" })).toHaveAttribute("href", "#/live/380");
     const box = screen.getByText(/one/, { selector: "[data-custom]" });
     expect(box).toHaveClass("line-clamp-4");
     expect(box).toHaveTextContent("five");
@@ -143,6 +145,35 @@ describe("Live", () => {
     expect(screen.getByRole("log", { name: "Transcript tail of task 4" })).toBeInTheDocument();
   });
 
+  it("shows the proof: an https ref is a safe link, any other ref is text, nothing is embedded", () => {
+    const proof = { row: 7, status: "PASS", items: [
+      { kind: "url", text: "the CI run", ref: "https://ci.example.com/1" },
+      { kind: "shot", text: "the banner", ref: "/abs/proof/task-1-1/banner.png" },
+      { kind: "test", text: "javascript link", ref: "javascript:alert(1)" },
+      { kind: "http", text: "plain http", ref: "http://example.com/x" },
+      { kind: "doc", text: "no ref", ref: null },
+    ] };
+    const { container } = render(<SessionPanel session={session("ended", { proof })} taskId={1} now={NOW} />);
+    const block = screen.getByRole("region", { name: "Proof" });
+    const links = within(block).getAllByRole("link");
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", "https://ci.example.com/1");
+    expect(links[0]).toHaveAttribute("target", "_blank");
+    expect(links[0].getAttribute("rel")).toContain("noopener");
+    expect(within(block).getByText("banner.png")).toHaveAttribute("title", "/abs/proof/task-1-1/banner.png");
+    expect(within(block).getByText("javascript:alert(1)".split("/").pop()!)).toBeInTheDocument();
+    expect(container.querySelector("img, video, iframe, embed, object")).toBeNull();
+    expect(block).toHaveTextContent("PASS · row #7");
+  });
+
+  it("shows no proof block for a session without proof or when asked not to", () => {
+    const proof = { row: 7, status: "PASS", items: [{ kind: "doc", text: "x", ref: null }] };
+    const { rerender } = render(<SessionPanel session={session("ended")} taskId={1} now={NOW} />);
+    expect(screen.queryByRole("region", { name: "Proof" })).toBeNull();
+    rerender(<SessionPanel session={session("ended", { proof })} taskId={1} now={NOW} showProof={false} />);
+    expect(screen.queryByRole("region", { name: "Proof" })).toBeNull();
+  });
+
   it("explains a transcript on another machine", () => {
     render(<SessionPanel session={session("idle", { transcript: "none" })} taskId={1} now={NOW} defaultOpen />);
     expect(screen.getByText("Transcript is on another machine")).toBeInTheDocument();
@@ -184,6 +215,7 @@ describe("helpers", () => {
   it("parses the hash route", () => {
     expect(parseRoute("#/live")).toEqual({ view: "live", id: null });
     expect(parseRoute("#/decisions/57")).toEqual({ view: "decisions", id: 57 });
+    expect(parseRoute("#/live/412")).toEqual({ view: "live", id: 412 });
     expect(parseRoute("#/plan")).toEqual({ view: "plan", id: null });
     expect(parseRoute("")).toEqual({ view: "decisions", id: null });
     expect(parseRoute("#/nonsense")).toEqual({ view: "decisions", id: null });

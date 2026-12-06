@@ -51,8 +51,27 @@ function Tag({ tag, className, children }: { tag: string; className: string; chi
 
 function Progress({ row }: { row: HistoryRow }) {
   if (row.needs_replan) {
-    const ids = row.blocks.map((b) => `#${b.id}`).join(", ");
-    return <span className="text-soon">◷ {ids ? s.history.waitingReplan(ids) : s.history.waitingReplanNone}</span>;
+    return (
+      <span className="text-soon">
+        ◷{" "}
+        {row.blocks.length ? (
+          <>
+            {s.history.waitingReplanTasks}{" "}
+            {row.blocks.map((b, n) => (
+              <Fragment key={b.id}>
+                {n > 0 && ", "}
+                <a href={`#/live/${b.id}`} className="underline">
+                  #{b.id}
+                </a>
+              </Fragment>
+            ))}{" "}
+            {s.history.waitingReplanTail}
+          </>
+        ) : (
+          s.history.waitingReplanNone
+        )}
+      </span>
+    );
   }
   if (row.picked_up_at) return <span className="text-ok">✓ {s.history.pickedUp(hhmm(row.picked_up_at))}</span>;
   if (row.via === "page") {
