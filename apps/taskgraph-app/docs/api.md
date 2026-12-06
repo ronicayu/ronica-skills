@@ -124,7 +124,7 @@ Called with JSON on stdin: `{"version": 1, "tasks": [412, 418], "tail": 40, "max
 | `waiting_for` | The text of the permission prompt, `Tool: command`, or null |
 | `ask`, `decision` | Optional. The ask a `waiting_answer` session waits on, and the decision that holds it; the badge links to the decision |
 | `detail` | Optional one line under the card, for example the reason of an ended session |
-| `proof` | Optional. The `Proof:` lines of the newest report of this session's attempt (`row`, `status`, `items` of `kind`, `text`, `ref`). Shown as text; a `ref` is a link only when it starts with `https://`. The page embeds nothing and serves no file |
+| `proof` | Optional. The `Proof:` lines of the newest report of this session's attempt (`row`, `status`, at most 3 `items` of `kind`, `text`, `ref`; a `ref` that is too long is null). Shown as text; a `ref` is a link only when it starts with `https://`. The page embeds nothing and serves no file |
 | `transcript` | `local` (a tail is given), `none` (the file is on another machine), `unreadable` |
 | `tail[].kind` | `text`, `tool`, `result`, `user`, `system` |
 | `manager` | Optional. Whether the Manager's inbox accepts connections, when it last drained, and how many workers are live; each value may be null. Without it the page shows "unknown". agentic-team sends `online` and `workers`, and `last_drain` as null |

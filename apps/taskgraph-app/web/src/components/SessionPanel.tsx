@@ -112,7 +112,7 @@ function fileName(ref: string): string {
 }
 
 // A ref is a link only when it starts with https://. Any other ref is text: the page embeds nothing and serves no file.
-function ProofRef({ ref: target }: { ref: string }) {
+function ProofRef({ target }: { target: string }) {
   return /^https:\/\//.test(target) ? (
     <a href={target} target="_blank" rel="noopener noreferrer" className={`${refClass} no-underline hover:underline`}>
       <ExternalLink className="size-3.5 flex-none" />
@@ -141,7 +141,7 @@ export function ProofBlock({ proof }: { proof: Proof }) {
               {item.kind}
             </Badge>
             <span className="min-w-0 [overflow-wrap:anywhere]">{item.text}</span>
-            {item.ref && <ProofRef ref={item.ref} />}
+            {item.ref && <ProofRef target={item.ref} />}
           </li>
         ))}
       </ul>
