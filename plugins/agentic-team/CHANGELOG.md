@@ -111,7 +111,7 @@ Upgrading from 0.34.0. From issue #163: the scratch folder of an in-task verifie
 
 Upgrading from 0.33.5. Nothing to migrate. Requested by the operator: a question put to the operator always says which choice is right in the long term.
 
-- **New principle `long-term-right`** ([skill](skills/principle-long-term-right/SKILL.md)). Every decision that goes to the operator gets a `Long-term right:` line: which option is right in the long term, why, and what it costs now. The line is kept separate from `Default:` (what happens if nobody answers), and when the two differ it says why. If neither option is clearly better it says `either` and names the fact that would decide. A clear long-term choice that the operator is not required to make is still decided by the Manager under `decision-forks`; this principle does not make the Manager ask more often.
+- **New principle `long-term-right`** (skill (since 0.41.0 `principles:long-term-right`)). Every decision that goes to the operator gets a `Long-term right:` line: which option is right in the long term, why, and what it costs now. The line is kept separate from `Default:` (what happens if nobody answers), and when the two differ it says why. If neither option is clearly better it says `either` and names the fact that would decide. A clear long-term choice that the operator is not required to make is still decided by the Manager under `decision-forks`; this principle does not make the Manager ask more often.
 - The Manager's decision template (Escalation in `agents/manager.md`) and the `asked` step of the run playbook now include the line. A worker's ask that becomes an operator decision gets the Manager's own `Long-term right:` line.
 
 ## 0.33.5

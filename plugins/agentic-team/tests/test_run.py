@@ -6385,11 +6385,11 @@ class RoleTest(Base):
         self.assertNotIn("Role:", worker)
 
     def test_11_a_role_with_no_skills_has_no_skills_paragraph(self):
-        for text in (self.brief(self.add_task(role="software-engineer")), self.brief(self.add_task(role="architect"))):
+        for text in (self.brief(self.add_task(role="rebase")), self.brief(self.add_task(role="architect"))):
             self.assertTrue(self.section(text, "ROLE").startswith("Role: "))
-        engineer = self.section(self.brief(self.add_task(role="software-engineer")), "ROLE")
+        rebase = self.section(self.brief(self.add_task(role="rebase")), "ROLE")
         architect = self.section(self.brief(self.add_task(role="architect")), "ROLE")
-        self.assertNotIn("Load these skills", engineer)
+        self.assertNotIn("Load these skills", rebase)
         self.assertIn("Load these skills with the Skill tool before you start: ", architect)
 
     def test_11_a_role_with_an_empty_skills_list_has_no_skills_paragraph(self):
