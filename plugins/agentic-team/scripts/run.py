@@ -2759,12 +2759,14 @@ def brief_orders(text, vkind, scope, role):
 
 
 def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, retry=False, cap=0, role=None, seat=None,
-           tier=None):
+           tier=None, vbase=None, base_fail=None):
     """The brief text. Taskgraph is the only source of task content. `role` is the task's role, or the round kind's role
     in a round: its Method goes into a worker brief and its Review into a verifier brief, with the {{NAME}} variables of
     the task and the round filled in. `seat` is the verifier's folder: its own (the default, the session name), or the
     task worktree (#127), where it is read only and keeps its scratch files in the run directory. `tier` is the tier
-    of a worker attempt that launch has chosen; without it, the tier that the task names."""
+    of a worker attempt that launch has chosen; without it, the tier that the task names. A verifier brief takes the base as
+    `vbase` ((sha, how) from verify_base; computed when None) and, in `base_fail`, why run.py could not check the base out
+    (the brief then tells the verifier to export it)."""
     tid = task["id"]
     meta = task.get("meta") or {}
     tg_cmd = f"{quote(sys.executable)} {quote(run.tg_path)} --db {quote(run.db)} --project {shlex.quote(run.project)}"
@@ -2877,18 +2879,26 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                  f"Output under review: {ref}. If it is a list of checksums, the output is outside git: compare "
                  "the files against the checksums and check nothing out.")
         if is_sha(ref):
-            base_sha, how = verify_base(run, task, ref)
+            base_sha, how = vbase or verify_base(run, task, ref)
             if base_sha:
                 setup += ("\n- " + f"Base commit: {base_sha} ({how}). Head commit: {ref}. The change under review is "
                           f"`git diff {base_sha} {ref}`; `git log --oneline {base_sha}..{ref}` lists its commits. To run "
-                          f'anything at the base commit, first run every check of the head commit (the head\'s own test suites and the VERIFY '
-                          f'commands). Only then export the base read only: run `mkdir -p {scratch}/base` in one call, then '
-                          f'`git archive {base_sha} | tar -x -C {scratch}/base` in the next (the pipe is fine), install what the run needs there (the '
-                          "export holds tracked files only), and run only the base-side checks in that folder. Leave the "
-                          + (f"export in place: `run` removes `{scratch}` after the task's worktree is removed (not with `remove_worktrees = false`), and keeps its small "
+                          "anything at the base commit, first run every check of the head commit (the head's own test suites and the "
+                          "VERIFY commands). Only then run the base-side checks, and only those, ")
+                if base_fail:
+                    setup += (f"in an export of the base. `run` could not check the base out for you ({base_fail}), so export it "
+                              f"read only: run `mkdir -p {scratch}/base` in one call, then `git archive {base_sha} | tar -x -C "
+                              f"{scratch}/base` in the next (the pipe is fine). The export has no `.git`, so a check that calls git "
+                              "cannot run there: say so under Ran:. ")
+                else:
+                    setup += (f"in `{scratch}/base`: `run` checked it out for you as a git worktree at `{base_sha}`, so git "
+                              "commands work there. Do not edit its tracked files. ")
+                setup += ("Install what the run needs there (it holds tracked files only, so untracked dependencies such as "
+                          "`node_modules` or a virtualenv are missing). Leave it in place: "
+                          + (f"`run` removes `{scratch}` after the task's worktree is removed (not with `remove_worktrees = false`), and keeps its small "
                              "`.log`, `.xml`, `.json`, `.txt` and `.md` files (each under 1 MB, 10 MB in all, the ones nearest "
-                             f"the top first) in `{os.path.join(run.run_dir, 'archive', 'scratch', session)}`. " if in_task else
-                             "export in place: `run` removes it with the worktree. ")
+                             f"the top first, not those of `base/`) in `{os.path.join(run.run_dir, 'archive', 'scratch', session)}`. " if in_task else
+                             "`run` removes it with the worktree. ")
                           + "Never check out, reset, or add a worktree.")
             else:
                 setup += ("\n- " + f"Base commit: unknown ({how}). Head commit: {ref}. Judge the head against ACCEPTANCE "
@@ -4047,7 +4057,8 @@ def cmd_verify(run, args):
     where = verify_skill(run, ref)[0] or "none"
     if ci:
         push_ci_ref(run, task, attempt, ref, args.dry_run)
-    text = render(run, task, "verify", attempt, name, ref=ref, worker=worker, role=role, seat=folder)
+    vbase = verify_base(run, task, ref) if is_sha(ref) else None
+    text = render(run, task, "verify", attempt, name, ref=ref, worker=worker, role=role, seat=folder, vbase=vbase)
     if args.dry_run:
         print(claude_line(run, profile, folder, name, model, effort), file=sys.stderr)
         if run.json:
@@ -4061,12 +4072,25 @@ def cmd_verify(run, args):
     created = is_sha(ref) and folder == name
     if created:
         add_worktree(run, name, ref)
+    base_path = base_folder(run, folder, name, tid) if vbase and vbase[0] else None
     try:
+        if base_path:
+            if fail := prepare_base(run, base_path, vbase[0]):
+                run.emit("base-fallback", tid, attempt, name,
+                         f"could not check the base {vbase[0][:7]} out at {base_path}: {fail}; the brief tells the verifier "
+                         "to export it with git archive, so a base-side check that calls git cannot run")
+                text = render(run, task, "verify", attempt, name, ref=ref, worker=worker, role=role, seat=folder,
+                              vbase=vbase, base_fail=fail)
+                base_path = None
         clear_report(report_path(run, folder, name))
         write_brief(run, f"task-{tid}-{attempt}{suffix}.md", text)
         called = time.time()
         said = start_session(run, folder, name, model, effort, text, profile)
     except Exception as exc:
+        if base_path:
+            drop_base(run, base_path)
+            with contextlib.suppress(OSError):
+                os.rmdir(os.path.dirname(base_path))  # the scratch folder, when nothing else is in it
         if created:
             started_or_cleaned(run, name, ref, exc)
         raise
@@ -4079,6 +4103,7 @@ def cmd_verify(run, args):
     run.emit("verifying", tid, attempt, name,
              f"{model}{' ' + profile_label(profile) if profile_label(profile) else ''} session {name} ref {ref} kind {kind} skill {where}"
              + (f" seat {folder}" if folder != name else "") + (f"; {replaced}" if replaced else "")
+             + (f"; base worktree {base_path}" if base_path else "")
              + (f"; {id_note}" if id_note else "") + (f"; {drift}" if drift else "")
              + (f"; notify {notify}" if notify else ""))
 
@@ -7047,6 +7072,8 @@ def remove_folder(run, task, folder, path, locks, head, ignored, rows, gone, not
     a recorded worker Head, how "worker-head"), then the session rows that name the folder. Says `removed` for the
     folder, or `kept` with the reason."""
     holder = held_by_branch(run, head) if how == "held" else None
+    if (wt_kind(folder) or (None,))[0] == "verify":  # run.py's base worktree inside the folder goes first
+        drop_base(run, os.path.join(path, SCRATCH_DIR, "base"))
     reason = locks.get(path)
     if reason is not None:
         undone = run.git("worktree", "unlock", path, check=False)
@@ -7158,7 +7185,9 @@ def archive_scratch(run, name):
     archive is on another device). Returns the number of files kept."""
     src, dest = os.path.join(scratch_root(run), name), os.path.join(run.run_dir, "archive", "scratch", name)
     found = []
-    for dirpath, _, files in os.walk(src):
+    for dirpath, dirs, files in os.walk(src):
+        if dirpath == src and "base" in dirs:  # the base checkout is a whole tree, not a report file
+            dirs.remove("base")
         for f in files:
             path = os.path.join(dirpath, f)
             st = os.lstat(path)
@@ -7201,6 +7230,7 @@ def remove_scratch(run, tid, name, quiet=False):
     path = os.path.join(scratch_root(run), name)
     try:
         size = tree_stats(path)[0]
+        drop_base(run, os.path.join(path, "base"))  # before the archive: a base checkout is a whole tree
         kept = archive_scratch(run, name)
         rmtree_force(path)
     except OSError as exc:
@@ -7210,6 +7240,44 @@ def remove_scratch(run, tid, name, quiet=False):
     run.emit("removed", tid, None, None, f"scratch {name} ({human_bytes(size)}; {kept} small files kept in "
              f"archive/scratch/{name})")
     return size
+
+
+def base_folder(run, folder, session, tid):
+    """Where the verifier's base checkout lives: <run dir>/scratch/<session>/base for a verifier in the task worktree,
+    else <worktree folder>/.agentic-team-scratch/base."""
+    if folder == f"task-{tid}":
+        return os.path.join(scratch_root(run), session, "base")
+    return os.path.join(run.wt_dir, folder, SCRATCH_DIR, "base")
+
+
+def drop_base(run, path):
+    """Remove the base worktree at `path` and any registration of it, then a plain folder left there (an old export, or
+    a worktree that git would not remove). Never raises."""
+    run.git("worktree", "remove", "--force", path, check=False)
+    run.git("worktree", "prune", check=False)
+    with contextlib.suppress(OSError):
+        if os.path.islink(path):
+            os.remove(path)
+        elif os.path.lexists(path):
+            rmtree_force(path)
+
+
+def prepare_base(run, path, sha):
+    """Check the base commit out at `path` as a detached git worktree of the main checkout, so git commands work there.
+    The same end state on a rerun: a worktree or folder from an earlier attempt goes first. None when it is ready, else why
+    not (one line). Never raises."""
+    try:
+        drop_base(run, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        out = run.git("worktree", "add", "-q", "--detach", path, sha, check=False)
+        if out.returncode != 0:
+            return first_line(out.stderr or out.stdout) or "git worktree add failed"
+        head = run.git("rev-parse", "HEAD", cwd=path, check=False).stdout.strip()
+        if head != sha:
+            return f"the checkout is at {head[:7] or 'no commit'}, not {sha[:7]}"
+    except (OSError, Refused) as exc:
+        return getattr(exc, "strerror", None) or first_line(str(exc))
+    return None
 
 
 def drop_scratch(run, task, folder_gone=True, quiet=False):
@@ -7320,6 +7388,8 @@ def cleanup(run, task, sweep=False):
                 held_back[s.wtname] = bool(swept_status(run, real, sweep)[0] or container_reason(run, real))
             if held_back[s.wtname]:
                 continue
+        if s.wtname and VERIFY_WT.match(s.wtname):  # the folder goes with `claude rm`; run.py's base worktree in it first
+            drop_base(run, os.path.join(wt, SCRATCH_DIR, "base"))
         out = run.claude("rm", s.sid, check=False, profile=s.profile)
         if out.returncode == 0 or no_such_session(out):
             gone.add(s.sid)

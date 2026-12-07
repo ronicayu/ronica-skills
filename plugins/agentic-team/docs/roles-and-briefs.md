@@ -24,15 +24,17 @@ REPORT. `run.py verify` fills VERIFY with the task's VERIFY meta, then a `### Pr
 `templates/verify-<kind>.md` for the task's verify kind, and CONTEXT with the
 base commit, how it was found, and the head commit. A verifier that needs the
 base commit first runs every check of the head commit (the head's test suites
-and the VERIFY commands), then exports the base with `git archive` into
-`.agentic-team-scratch/base` in its own worktree and runs only the base-side
-checks there. It leaves the export in place; `run.py` removes it with the
-worktree. A verifier in the task worktree (`[verify] seat = "task"`) is read
-only there and exports the base to `<run dir>/scratch/<session>/base`, outside
-the repository, so the task's test runner never collects it; `run.py` removes
-that folder after the task's worktree is removed (a merge, or an `abandon`; not
-with `merge.remove_worktrees = false`) and keeps its small log files in
-`<run dir>/archive/scratch/<session>/`; it runs git with
+and the VERIFY commands), then runs only the base-side checks in the base
+checkout. `run.py` makes that checkout before the session starts, with
+`git worktree add --detach` at the base commit, so git commands work in it, and
+the verifier installs untracked dependencies there. It is `.agentic-team-scratch/base` in the
+verifier's own worktree, and `<run dir>/scratch/<session>/base`, outside
+the repository, for a verifier in the task worktree (`[verify] seat = "task"`), so the task's
+test runner never collects it. The verifier leaves it in place; `run.py` removes
+it with the worktree, or with the scratch folder after the task's worktree is removed (a merge, or an `abandon`; not
+with `merge.remove_worktrees = false`), and keeps the small log files of that folder (never those of `base/`) in
+`<run dir>/archive/scratch/<session>/`. If `git worktree add` fails, `run.py` emits `base-fallback` and the brief
+tells the verifier to export the base with `git archive` instead. The verifier runs git with
 `--no-optional-locks`. A worker brief, while revisions are on, has a
 `Revision.` paragraph in MAILBOX: after its report the worker stays idle; a
 later pointer can be a revision, whose one `finding` steer it acks once with

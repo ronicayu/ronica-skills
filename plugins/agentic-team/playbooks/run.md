@@ -77,6 +77,8 @@ every report, and on every wake (step 6).
    - `verifier-leftovers`: the verifier changed files in the task worktree; `run` stashed them under the named
      message before the worker resumed. Read the stash only if the verdict depends on it; nothing to do otherwise.
    - `seat-fallback`: the verifier got a folder of its own (the line says why). Nothing to do.
+   - `base-fallback`: `run` could not check the base commit out as a git worktree for the verifier (the line says why); the
+     brief tells it to export the base with `git archive`, where a check that calls git cannot run. Nothing to do.
    - `kept-session-stopped`: `run` stopped a worker or verifier kept idle for a revision (its keep time ended, or
      no revision can follow). Nothing to do.
    - `stopped-idle`: a session of the task was idle, or waited on a prompt, with its work filed, so `launch`

@@ -1204,8 +1204,8 @@ class RunTest(Base):
         context, _, text = self.verify_context(task)
         self.assertIn(f"Base commit: {old_head} (the task's base meta). Head commit: {head}.", context)
         self.assertIn(f"git diff {old_head} {head}", context)
-        self.assertIn(f"run `mkdir -p .agentic-team-scratch/base` in one call, then `git archive {old_head} | tar -x -C "
-                      ".agentic-team-scratch/base` in the next", context)
+        self.assertIn(f"in `.agentic-team-scratch/base`: `run` checked it out for you as a git worktree at `{old_head}`", context)
+        self.assertNotIn("git archive", context)
         self.assertNotIn("&&", context)
         self.assertIn("Never check out, reset, or add a worktree.", context)
         self.assertNotRegex(text, r"git (reset|checkout(?! -- <file>)|switch)")  # restoring one mutated file is allowed
@@ -4941,15 +4941,16 @@ class RunTest(Base):
         self.assertIn(f"cannot write {exclude}", out.stderr)
         self.assertEqual(self.calls("stop"), [])
 
-    def test_110_the_verifier_brief_exports_the_base_into_the_scratch_folder(self):
+    def test_110_the_verifier_brief_names_the_base_checkout_in_the_scratch_folder(self):
         self.write_config('[verify]\nseat = "own"\n')  # the verifier in a folder of its own
         task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")))
         self.pass_report(task)
         context = self.section(self.ok("verify", str(task), "--dry-run").stdout, "CONTEXT")
         self.assertIn(".agentic-team-scratch/base", context)
         self.assertIn("first run every check of the head commit", context)
-        self.assertLess(context.index("first run every check of the head commit"), context.index("mkdir -p"))
-        self.assertIn("Leave the export in place", context)
+        self.assertLess(context.index("first run every check of the head commit"), context.index("Only then run the base-side"))
+        self.assertIn("Leave it in place", context)
+        self.assertNotIn("mkdir -p", context)
         self.assertNotIn("Delete the export", context)
         self.assertNotIn("mktemp", context)
 
@@ -5525,6 +5526,75 @@ class RunTest(Base):
         self.assertEqual(self.archived("verify-1-3"), ["head.log"])
         self.assertTrue(self.named(events, "removed"))
 
+    def scratch_with_base(self, name="verify-1-1"):
+        """A scratch folder whose `base` is a real git worktree (as run.py makes it), with a tracked .md file in it."""
+        self.commit_file("README.md", "tracked\n")
+        path = os.path.join(self.root, ".agentic-team", "scratch", name)
+        os.makedirs(path)
+        with open(os.path.join(path, "head.log"), "w") as fh:
+            fh.write("1 passed\n")
+        self.git("worktree", "add", "-q", "--detach", os.path.join(path, "base"), "HEAD")
+        return path
+
+    def base_registered(self, path):
+        return f"worktree {os.path.realpath(os.path.join(path, 'base'))}" in self.git("worktree", "list", "--porcelain").splitlines()
+
+    def test_the_base_worktree_goes_with_the_scratch_at_the_merge_and_is_not_archived(self):
+        task = self.merged_task(self.entry(1, 1))
+        self.worktree("task-1")
+        scratch = self.scratch_with_base()
+        self.assertTrue(self.base_registered(scratch))
+        self.agents(self.finished("task-1"))
+        self.events("merged", str(task))
+        self.assertFalse(os.path.exists(scratch))
+        self.assertFalse(self.base_registered(scratch))
+        self.assertEqual(self.archived(), ["head.log"])  # the tracked README.md of base/ is not copied
+
+    def test_remove_worktrees_false_keeps_the_base_worktree(self):
+        self.write_config("[merge]\nremove_worktrees = false\n")
+        task = self.merged_task(self.entry(1, 1))
+        self.worktree("task-1")
+        scratch = self.scratch_with_base()
+        self.agents(self.finished("task-1"))
+        self.events("merged", str(task))
+        self.events("record")
+        self.assertTrue(self.base_registered(scratch))
+        self.assertTrue(os.path.isfile(os.path.join(scratch, "base", "README.md")))
+        self.assertEqual(self.archived(), [])
+
+    def test_abandon_removes_the_base_worktree_and_archives_no_base_file(self):
+        task = self.running_task(attempt=3, sessions=[self.entry(1, 3)])
+        self.worktree("task-1")
+        scratch = self.scratch_with_base("verify-1-3")
+        self.agents(self.row("task-1", 3))
+        self.events("abandon", str(task), "died", "--why", "tested", env=dict(self.env, FAKE_CLAUDE_STOP_STOPS_ROW="1"))
+        self.assertFalse(os.path.exists(scratch))
+        self.assertFalse(self.base_registered(scratch))
+        self.assertEqual(self.archived("verify-1-3"), ["head.log"])
+
+    def test_cleanup_scratch_apply_removes_the_base_worktree(self):
+        self.scratch_tasks()
+        path = os.path.join(self.root, ".agentic-team", "scratch", "verify-1-1")
+        shutil.rmtree(os.path.join(path, "base"))
+        self.commit_file("README.md", "tracked\n")
+        self.git("worktree", "add", "-q", "--detach", os.path.join(path, "base"), "HEAD")
+        self.ok("cleanup", "--scratch", "--apply")
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(self.base_registered(path))
+
+    def test_the_base_worktree_of_a_verifier_folder_goes_with_the_folder(self):
+        self.write_config('[verify]\nseat = "own"\n')
+        task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")))
+        wt, head = self.pass_report(task)
+        self.ok("verify", str(task))
+        base = os.path.join(self.wt_path("verify-1-1"), ".agentic-team-scratch", "base")
+        self.assertEqual(len(self.git("worktree", "list", "--porcelain").split(f"worktree {os.path.realpath(base)}")), 2)
+        self.agents()
+        self.add_result(task, "PASS", "Verdict: test-verified\nSummary: ok\n", kind="verify", by="verify-1-1")
+        self.ok("close", str(task), "--verdict", "test-verified")
+        self.assertFalse(os.path.exists(self.wt_path("verify-1-1")))
+        self.assertNotIn(os.path.realpath(base), self.git("worktree", "list", "--porcelain"))
+
     def proof_folder(self, tid=1, attempt=1):
         path = os.path.join(self.root, ".agentic-team", "proof", f"task-{tid}-{attempt}")
         os.makedirs(path)
@@ -5596,7 +5666,7 @@ class RunTest(Base):
         self.agents()
         self.events("cleanup", "--scratch", "--apply")
         self.assertEqual([os.path.isdir(folders[n]) for n in (1, 2, 3, 4)], [False, False, True, True])
-        self.assertEqual(self.archived("verify-1-1"), ["base/big.log", "head.log"])
+        self.assertEqual(self.archived("verify-1-1"), ["head.log"])
 
     def test_cleanup_scratch_older_than_takes_a_waiting_task_but_never_a_running_one(self):
         folders = self.scratch_tasks()
@@ -14844,9 +14914,10 @@ class RevisionTest(Base):
 
     def test_verifier_seat_task_creates_no_worktree(self):
         task, wt, head = self.ready()
-        before = self.git("worktree", "list")
+        listed = lambda: [line.split()[0] for line in self.git("worktree", "list").splitlines() if "/scratch/" not in line]  # run.py's base checkout is not a folder of the verifier
+        before = listed()
         events = self.events("verify", str(task))
-        self.assertEqual(self.git("worktree", "list"), before)
+        self.assertEqual(listed(), before)
         argv = self.calls("--bg")[-1]
         self.assertEqual((argv[argv.index("--worktree") + 1], argv[argv.index("--name") + 1]), ("task-1", "verify-1-1"))
         entry = self.meta(task)["sessions"][-1]
@@ -14881,11 +14952,111 @@ class RevisionTest(Base):
         self.tg("edit", str(task), "--meta", "base=" + json.dumps(self.git("rev-parse", "HEAD")))
         context = self.section(self.ok("verify", str(task), "--dry-run").stdout, "CONTEXT")
         scratch = os.path.join(self.root, ".agentic-team", "scratch", "verify-1-1", "base")
-        self.assertIn(f"mkdir -p {scratch}", context)
+        self.assertIn(f"in `{scratch}`: `run` checked it out for you as a git worktree", context)
+        self.assertNotIn("mkdir -p", context)
         self.assertNotIn(".agentic-team-scratch/base", context)
         self.assertIn(f"`run` removes `{os.path.dirname(scratch)}` after the task's worktree is removed", context)
         self.assertIn(os.path.join(self.root, ".agentic-team", "archive", "scratch", "verify-1-1"), context)
         self.assertNotIn("removes it with the worktree", context)
+
+    # --- the verifier's base checkout (a git worktree that run.py adds before the session starts)
+
+    def base_ready(self, seat="task"):
+        """A task with a PASS report whose verify base is the commit before the worker's: (task, base sha, head)."""
+        task, wt, head = self.ready(seat)
+        base = self.git("rev-parse", "HEAD")
+        self.tg("edit", str(task), "--meta", "base=" + json.dumps(base))
+        return task, base, head
+
+    def scratch_base(self, name="verify-1-1"):
+        return os.path.join(self.root, ".agentic-team", "scratch", name, "base")
+
+    def listed(self, path):
+        return [line for line in self.git("worktree", "list", "--porcelain").splitlines() if line == f"worktree {os.path.realpath(path)}"]
+
+    def test_verify_adds_the_base_as_a_git_worktree_at_the_base_commit(self):
+        task, base, head = self.base_ready()
+        path = self.scratch_base()
+        events = self.events("verify", str(task))
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=path), base)
+        self.assertEqual(len(self.listed(path)), 1)
+        self.assertEqual(self.git("rev-parse", "--is-inside-work-tree", cwd=path), "true")
+        self.assertIn(f"base worktree {path}", self.one(events, "verifying")["detail"])
+        self.assertEqual(self.named(events, "base-fallback"), [])
+
+    def test_verify_with_a_verifier_folder_of_its_own_adds_the_base_inside_it(self):
+        task, base, head = self.base_ready("own")
+        self.ok("verify", str(task))
+        path = os.path.join(self.wt_path("verify-1-1"), ".agentic-team-scratch", "base")
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=path), base)
+        self.assertEqual(len(self.listed(path)), 1)
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.wt_path("verify-1-1")), "")  # the folder stays clean
+
+    def test_the_verifier_brief_names_the_base_folder_and_has_no_archive_step(self):
+        task, base, head = self.base_ready()
+        self.ok("verify", str(task))
+        brief = os.path.join(self.root, ".agentic-team", "briefs", "task-1-1-verify.md")
+        with open(brief) as fh:
+            text = fh.read()
+        path = self.scratch_base()
+        self.assertIn(f"in `{path}`: `run` checked it out for you as a git worktree at `{base}`, so git commands work there", text)
+        self.assertNotIn(f"git archive {base}", text)
+        self.assertNotIn("mkdir -p", text)
+        self.assertLess(text.index("first run every check of the head commit"), text.index("Only then run the base-side"))
+        self.assertIn("Never check out, reset, or add a worktree.", text)
+
+    def rerun_over(self, how):
+        """verify with an earlier attempt's leftovers at the base path ("plain folder", "worktree" at another commit, or
+        "stale registration": a registered worktree whose folder is gone); the base ends at the base commit, registered once."""
+        task, base, head = self.base_ready()
+        path = self.scratch_base()
+        os.makedirs(os.path.dirname(path))
+        if how == "plain folder":
+            self.touch(path, "old/junk.txt")
+        else:
+            self.git("worktree", "add", "-q", "--detach", path, head)
+            self.touch(path, "old/junk.txt")
+            if how == "stale registration":
+                shutil.rmtree(path)
+        events = self.events("verify", str(task))
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=path), base)
+        self.assertEqual(len(self.listed(path)), 1)
+        self.assertEqual(self.git("worktree", "list", "--porcelain").count("prunable"), 0)
+        self.assertFalse(os.path.exists(os.path.join(path, "old")))
+        self.assertEqual(self.named(events, "base-fallback"), [])
+
+    def test_a_rerun_over_a_plain_folder_ends_in_the_same_state(self):
+        self.rerun_over("plain folder")
+
+    def test_a_rerun_over_an_earlier_worktree_ends_in_the_same_state(self):
+        self.rerun_over("worktree")
+
+    def test_a_rerun_over_a_stale_registration_ends_in_the_same_state(self):
+        self.rerun_over("stale registration")
+
+    def test_a_base_that_cannot_be_added_falls_back_to_the_archive_text_and_says_why(self):
+        task, base, head = self.base_ready()
+        with open(os.path.join(self.root, ".agentic-team", "scratch"), "w") as fh:  # a file where the folder must go
+            fh.write("x")
+        events = self.events("verify", str(task))
+        fallback = self.one(events, "base-fallback")
+        self.assertIn(f"could not check the base {base[:7]} out at {self.scratch_base()}", fallback["detail"])
+        self.assertIn("git archive", fallback["detail"])
+        self.assertNotIn("base worktree", self.one(events, "verifying")["detail"])
+        with open(os.path.join(self.root, ".agentic-team", "briefs", "task-1-1-verify.md")) as fh:
+            text = fh.read()
+        self.assertIn(f"`git archive {base} | tar -x -C {self.scratch_base()}` in the next", text)
+        self.assertIn("`run` could not check the base out for you (", text)
+        argv = self.calls("--bg")[-1]  # the verify still started
+        self.assertEqual(argv[argv.index("--name") + 1], "verify-1-1")
+
+    def test_verify_dry_run_adds_no_base(self):
+        task, base, head = self.base_ready()
+        before = self.git("worktree", "list")
+        out = self.ok("verify", str(task), "--dry-run").stdout
+        self.assertIn(f"as a git worktree at `{base}`", out)
+        self.assertEqual(self.git("worktree", "list"), before)
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".agentic-team", "scratch")))
 
     def test_verifier_leftovers_stashed_before_revise(self):
         self.commit_file("snap.txt", "one\n")

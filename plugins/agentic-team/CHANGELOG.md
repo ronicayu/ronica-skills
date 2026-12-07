@@ -2,6 +2,14 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.42.0
+
+Upgrading from 0.41.0: nothing to migrate.
+
+- **A code verifier gets its base commit as a git worktree, not an export.** Before the verifier session starts, `run.py verify` runs `git worktree add --detach` at the base commit, in `.agentic-team-scratch/base` of the verifier's own worktree, or in `<run dir>/scratch/<session>/base` for a verifier in the task worktree. Base-side checks that call git (for example a check script that stamps the commit) now run. The brief no longer tells the verifier to run `git archive | tar`; it names the folder and says to install untracked dependencies there. A rerun ends in the same state: an earlier worktree, stale registration or folder at that path goes first.
+- **Fallback.** When `git worktree add` fails, the new event `base-fallback` says why, and the brief for that run keeps the old `git archive` text.
+- **Cleanup.** `run.py` removes the base worktree (`git worktree remove --force`, then `git worktree prune`) wherever it removes the verifier's folder or scratch: at a merge or sweep, at `abandon`, and with `run.py cleanup --scratch --apply`. `merge.remove_worktrees = false` keeps it. The small files kept in `archive/scratch/<session>` never come from `base/`.
+
 ## 0.41.0
 
 Upgrading from 0.40.0: install the `principles` plugin, then update your project's citations of the moved skills.

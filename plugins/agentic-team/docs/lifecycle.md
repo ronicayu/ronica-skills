@@ -73,6 +73,10 @@ report (before that, `verify` refuses and names the busy session), and always
 with `seat = "own"`. In a revision the same wait applies before the kept
 verifier is resumed in the task worktree; after it, a new verifier starts in a
 folder of its own (a session resumes only in the folder of its conversation).
+Before the session starts, `run.py verify` checks the base commit out for a code verifier as a detached git
+worktree (`git worktree add --detach`) in the verifier's scratch folder, so base-side checks that call git work;
+a failure gives a `base-fallback` line and the brief tells the verifier to export the base with `git archive`.
+The base worktree goes with the verifier's folder or scratch.
 A verifier folder goes when its verdict is recorded:
 `close`, the next `launch`, `round`, `round --cancel` and `abandon` remove each
 clean `verify-*` folder that no session uses and whose `HEAD` and branch tip are

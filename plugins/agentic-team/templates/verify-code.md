@@ -13,9 +13,9 @@ A change to a tracked file, or a new file that git does not ignore, in the workt
 a verifier error: your checks write only ignored build output and the scratch folder your brief names.
 In the task worktree, run.py stashes such a change before the task session resumes.
 
-Order of runs: do every run at the head commit first (steps 1, 2 and 3), then export the
-base commit as your brief says and do every run at the base commit. The export stays in
-`.agentic-team-scratch/`; you delete nothing.
+Order of runs: do every run at the head commit first (steps 1, 2 and 3), then do every run at
+the base commit in the folder your brief names (run.py checked the base out there as a git
+worktree, so git commands work in it). It stays in place; you delete nothing.
 
 0. Open each `Proof:` line of the worker's report first. Rerun each `test:` line at the head and at the base; look at each `shot:`, `video:`, `cli:` and `before-after:` artifact and confirm that it comes from the head and shows the claimed behaviour. A missing `Proof:` on a code PASS (unless your brief says the worker's brief did not require it), a test that also passes at base, an artifact from another commit, or one that does not show what GOAL asks is a `blocking[evidence]:` finding. Strong proof does not replace steps 1 to 3.
 
