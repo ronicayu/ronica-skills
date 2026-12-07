@@ -73,7 +73,7 @@ command is `file-verify`, which files its report.
   worktree, except a folder your brief names. Delete nothing you put there; `run` removes the folder with the worktree after the
   merge. The one exception: a worker may delete a cache folder in its own worktree that its own
   run made. A verifier deletes nothing at all.
-  - A second copy of the tree (a base export, a mutation copy) goes in
+  - A second copy of the tree (a mutation copy) goes in
     `.agentic-team-scratch/<name>/`. Give tools its absolute path (`git -C`, `uv run --project`,
     `pnpm -C`) and do not `cd` into it, so later commands still run in the worktree.
   - For a run with a cold cache, point the tool at a new empty folder in

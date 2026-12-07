@@ -41,6 +41,7 @@ EVENTS: dict[str, str] = {
     # verify
     "verifying": "A verifier started for a PASS result: model, session, ref, verify kind and seat.",
     "seat-fallback": "The verifier took a folder of its own, and the line says why the task worktree was not used.",
+    "base-fallback": "run.py could not check the verifier's base commit out as a git worktree; the brief tells the verifier to export it with git archive.",
     "ci-ref": "The worker's head was pushed to the scratch branch that a CI verify judges.",
     "ci-ref-deleted": "Scratch branches of CI verify were deleted from the remote.",
     "ci-dispatched": "A CI run was started for the pushed head.",
