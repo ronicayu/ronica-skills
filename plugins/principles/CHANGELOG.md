@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0
+
+- `redesign-from-first-principles` (from pstack): when a requirement lands on an existing design, design as if it had been known from the start, carry it through every reference, and deliver it in steps.
+
 ## 1.0.0
 
 First release. These skills moved out of agentic-team 0.41.0 so any session can use them:

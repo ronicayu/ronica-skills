@@ -2,6 +2,13 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.43.0
+
+Upgrading from 0.42.0: nothing to migrate; the update installs `principles` 1.1.0.
+
+- The architect role loads `principles:redesign-from-first-principles`: a new requirement on an existing design is designed as if known from the start, and delivered through the spec's phase table. Coders keep the minimal-diff rule.
+- agentic-team now requires `principles` ^1.1.
+
 ## 0.42.0
 
 Upgrading from 0.41.0: nothing to migrate.

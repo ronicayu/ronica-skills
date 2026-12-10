@@ -7,6 +7,7 @@ Ten short skills for engineering judgment. Each says when to apply it in its des
 | `prove-it-works` | Check the real artifact before you call anything done; a proxy or a self-report is not proof. |
 | `explain-the-number` | Name what limits a measured number, and rule out that it measured something else, before you trust it. |
 | `long-term-right` | Pick the option that is right over years, and say what it costs now. |
+| `redesign-from-first-principles` | When a requirement lands on an existing design, design as if it had been known from the start, then deliver in steps. |
 | `foundational-thinking` | Settle the data shape and isolate shared state before you write logic. |
 | `make-operations-idempotent` | Make a retried or interrupted operation reach the same end state. |
 | `exhaust-the-design-space` | Prototype 2 or 3 designs that differ in kind before you commit when no precedent exists. |
@@ -25,4 +26,4 @@ Installing agentic-team installs this plugin too.
 
 ## Credit
 
-`prove-it-works`, `explain-the-number`, `foundational-thinking`, `make-operations-idempotent`, `exhaust-the-design-space` and `blast-radius` adapt rules from poteto's pstack plugin (Lauren Tan, MIT).
+`prove-it-works`, `explain-the-number`, `foundational-thinking`, `make-operations-idempotent`, `exhaust-the-design-space`, `redesign-from-first-principles` and `blast-radius` adapt rules from poteto's pstack plugin (Lauren Tan, MIT).
