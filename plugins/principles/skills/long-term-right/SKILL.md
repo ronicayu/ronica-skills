@@ -19,6 +19,8 @@ report, the task notes, the decision record) in one line:
   differ, say why.
 - If neither option is clearly better, write `either` and name the fact that
   would decide.
+- On a two-way door (`principles:one-way-door`), take the long-term-right
+  option without stalling to prove it; a one-way door needs that proof.
 - If the choice is clear and nobody else has to make it, decide it yourself
   (`principles:decision-forks`). This rule is about how to choose and how to
   ask, not a reason to ask.

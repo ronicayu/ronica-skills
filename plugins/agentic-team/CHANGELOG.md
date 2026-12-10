@@ -4,10 +4,12 @@ Each entry says what a version changes and, where it needs one, how to upgrade f
 
 ## 0.43.0
 
-Upgrading from 0.42.0: nothing to migrate; the update installs `principles` 1.1.0.
+Upgrading from 0.42.0: nothing to migrate; the update installs `principles` 1.2.0.
+
+- **One-way doors** (`principles:one-way-door`): the plan playbook sets `risk=high` when a task crosses a one-way door, so it gets the separate verifier and the blast-radius step; one-way doors outside the grant reach the operator; the spec stage labels each decision one-way or two-way, with a rehearsal and rollback plan for each one-way door; a verifier files a long-term concern about a revertible change on a non-`risk=high` task as `nonblocking`, never a correctness defect.
 
 - The architect role loads `principles:redesign-from-first-principles`: a new requirement on an existing design is designed as if known from the start, and delivered through the spec's phase table. Coders keep the minimal-diff rule.
-- agentic-team now requires `principles` ^1.1.
+- agentic-team now requires `principles` ^1.2.
 
 ## 0.42.0
 

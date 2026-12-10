@@ -31,7 +31,7 @@ stated scope.
   user could tell you to do instead.
 - **Not covered.** Ask. Let the user answer in their own words. Never give
   a shorthand token to type back.
-- **Excluded.** A decision the user named as theirs, or an irreversible action,
+- **Excluded.** A decision the user named as theirs, or a one-way door (`principles:one-way-door`),
   needs the user even under the grant.
 
 When this rule changed a decision, name it and the choice it changed.

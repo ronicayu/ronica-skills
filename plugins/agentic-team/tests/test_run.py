@@ -7706,6 +7706,15 @@ class ProofTest(Base):
         self.ok("launch", str(task))
         self.assertTrue(os.path.isdir(os.path.join(self.root, ".agentic-team", "proof", f"task-{task}-1")))
 
+    def test_a_long_term_concern_on_a_two_way_door_is_non_blocking_and_correctness_is_not(self):
+        import run as runner
+        nonblocking = runner.VERIFIER_FINDINGS.split("Non-blocking:", 1)[1].split("A finding that fits neither list", 1)[0]
+        self.assertIn("not `risk=high` (a two-way door, `principles:one-way-door`)", nonblocking)
+        self.assertIn("works today and can be reverted", nonblocking)
+        blocking = runner.VERIFIER_FINDINGS.split("Blocking:", 1)[1].split("Non-blocking:", 1)[0]
+        self.assertIn("a real defect", blocking)
+        self.assertIn("data-correctness risk", blocking)
+
     def test_blocking_evidence_is_a_category_of_the_verifier(self):
         import run as runner
         self.assertIn("evidence", runner.BLOCKING_CATEGORIES)

@@ -7,6 +7,7 @@ Ten short skills for engineering judgment. Each says when to apply it in its des
 | `prove-it-works` | Check the real artifact before you call anything done; a proxy or a self-report is not proof. |
 | `explain-the-number` | Name what limits a measured number, and rule out that it measured something else, before you trust it. |
 | `long-term-right` | Pick the option that is right over years, and say what it costs now. |
+| `one-way-door` | Classify a change as a two-way door (pass now, roll back cheaply) or a one-way door (prove it holds over time first). |
 | `redesign-from-first-principles` | When a requirement lands on an existing design, design as if it had been known from the start, then deliver in steps. |
 | `foundational-thinking` | Settle the data shape and isolate shared state before you write logic. |
 | `make-operations-idempotent` | Make a retried or interrupted operation reach the same end state. |
