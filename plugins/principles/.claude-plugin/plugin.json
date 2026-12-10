@@ -1,7 +1,7 @@
 {
   "name": "principles",
   "description": "Engineering principles and method skills any session can load: prove it works, explain the number, choose the long-term-right option, settle the data shape first, make operations idempotent, exhaust the design space, classify decision forks, read the history before a change, build a mental model of a large area, and find a change's blast radius.",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "author": {
     "name": "Yu Rong",
     "url": "https://github.com/ronicayu"

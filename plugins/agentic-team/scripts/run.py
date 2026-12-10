@@ -232,7 +232,8 @@ non-blocking finding goes under `Follow-ups:` as `nonblocking: <finding>: <why i
 theoretical gap with 0 instances in the real tree and no security or data risk (the line states `real-tree instances: 0` \
 and how you counted them); any finding whose correction changes neither the conclusion, the acceptance \
 verdict, nor what the coders who follow would build (for example a wrong number or cross-reference, or a missing \
-diagram edge that no later task depends on). A finding that fits neither list is blocking. Report `ISSUES` only when at least one blocking finding exists; with only \
+diagram edge that no later task depends on); on a task that is not `risk=high` (a two-way door, `principles:one-way-door`), a long-term \
+concern about a change that works today and can be reverted. A finding that fits neither list is blocking. Report `ISSUES` only when at least one blocking finding exists; with only \
 non-blocking findings, report `PASS` and list them under `Follow-ups:`. `check-report --verifier` refuses an `ISSUES` \
 report whose `Issues:` lines do not all start with `blocking:`."""
 FOLLOW_UP_LABELS = ("caller", "doc", "test", "other", "found", "split", "flake", "decision", "nonblocking", "design", "lesson-warn")  # decision, nonblocking: a verifier's lines; design: a design question that an earlier stage should answer (a workflow stage: the escalation-hint); lesson-warn: a warn-only check of the lessons table failed (the Manager does not triage it)

@@ -49,6 +49,7 @@ acceptance = [
   "Says what happens when a call fails, times out, retries or runs twice.",
   "Gives the migration steps and what happens when it is half done or rolled back.",
   "Gives a phase table: for each phase, its files and a check that fails when the phase is wrong.",
+  "Labels each decision a one-way or two-way door; each one-way door has its rehearsal, rollback plan or `no rollback`.",
   "Ends with a closed checklist for the coders who follow, and covers every acceptance line of the instance.",
 ]
 
