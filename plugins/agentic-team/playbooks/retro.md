@@ -23,7 +23,7 @@ check, then a project role line, then a standing order), the owner approves a ba
    (`tg result ls <task>`) and judge it: was the warning right or wrong? `passed review` does not decide it, since nothing blocked.
    Only when you judge hits wrong, propose on the card: A adjust the check (a task that narrows it and restarts its warn period),
    B withdraw it, C keep it and let it arm; the default is A.
-4. **Cards, one batch.** For each class first add its task: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" add "lesson: <key>" --meta
+4. **Cards, one batch.** First the advisor on the batch (point 4, run playbook), and change a card it faults. For each class add its task: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" add "lesson: <key>" --meta
    lesson_class=<key> --independent "retro lesson"` (`risk=high` when the check can block work; step 5 gives its notes). Then add
    its card, which blocks that task: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" add "<the question, in Chinese>" --type decision
    --meta decider=operator --meta lesson_class=<key> --option A="<level>: <enforcer>" --option B="standing order only"

@@ -48,6 +48,8 @@ and the Manager runs `record` when a session's message or the end of `wait` wake
 | [`abandon`](#runpy-abandon) | abandon a task after attempt 3 failed |
 | [`cleanup`](#runpy-cleanup) | list, or with --apply remove, the scratch folders of finished verifiers |
 | [`depcheck`](#runpy-depcheck) | record the verdict of the dependency check before a launch as a `check` row |
+| [`advisor-brief`](#runpy-advisor-brief) | print the index brief for the advisor subagent (advisor.mode = agent) |
+| [`advise`](#runpy-advise) | record the advisor subagent's answer as a `check` row of author `advisor` |
 | [`triage`](#runpy-triage) | record where a Follow-ups line of a result went, as a `triage` row |
 | [`status`](#runpy-status) | print the status report |
 | [`roles`](#runpy-roles) | list the task roles: the plugin's and the project's, with their defaults; exit 1 when a file is broken |
@@ -342,6 +344,35 @@ Records the verdict of the dependency check as a `check` row (status `OK`, `MISS
 | `--verdict` | `VERDICT` |  | the subagent's verdict: ok, missing (a `missing:` line) or not-checked (a `not checked:` or `ask:` line). One of `ok`, `missing`, `not-checked`. Required. |
 | `--body-file` | `BODY_FILE` |  | the subagent's answer. Required. |
 
+#### `run.py advisor-brief`
+
+```text
+run.py advisor-brief ID --point POINT [--question-file QUESTION_FILE] [--leaning LEANING]
+```
+
+Prints the index brief for the `agentic-team:advisor` subagent, only with `[advisor] mode = "agent"` (else exit 2 with the fix). `--point 1|2|3|4` is the decision point: a second failed fix round, a re-plan, a one-way door, retro proposals. The brief has QUESTION (`--question-file`, else the question of the point), RECORD (the `tg show` and `tg result ls` commands, each session's transcript path, each attempt's head, the base and the `git diff` commands, the spec the task cites, the standing orders and the lessons rows of the task's classes: paths and commands, never contents), EVIDENCE (the blocking findings and failing lines, quoted as recorded) and last the caller's leaning (`--leaning`, left out at points 2 and 4). It writes nothing.
+
+| Option | Argument | Default | Meaning |
+|---|---|---|---|
+| `ID` |  |  | the task id |
+| `--point` | `POINT` |  | the decision point: 1 a second failed fix round, 2 a re-plan, 3 a one-way door, 4 retro proposals. One of `1`, `2`, `3`, `4`. Required. |
+| `--question-file` | `QUESTION_FILE` |  | the question and its options, one line each (default: the question of the point) |
+| `--leaning` | `LEANING` |  | the caller's leaning, printed last and marked as such; left out at points 2 and 4 |
+
+#### `run.py advise`
+
+```text
+run.py advise ID --point POINT --file FILE
+```
+
+Records the advisor subagent's answer as a `check` row of author `advisor` (status `PROCEED`, `CHANGE` or `STOP`) of the task's current attempt: `Check: advisor`, `Point:`, then the answer. It refuses (exit 2) an answer without `Verdict:` (`proceed`, `change: <what to do instead>` or `stop: <why>`), `Deciding fact:` or `Evidence:`, and any call with `[advisor] mode` other than `"agent"`. It changes no task state.
+
+| Option | Argument | Default | Meaning |
+|---|---|---|---|
+| `ID` |  |  | the task id |
+| `--point` | `POINT` |  | the decision point of the brief. One of `1`, `2`, `3`, `4`. Required. |
+| `--file` | `FILE` |  | the advisor's answer: Verdict:, Deciding fact:, Evidence:. Required. |
+
 #### `run.py triage`
 
 ```text
@@ -562,7 +593,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 143 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 144 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -653,6 +684,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `candidate` | A task that may be related to the one `add` creates or refuses. |
 | `added` | `add` created a task and settled its dependencies. |
 | `depchecked` | The verdict of the dependency check was recorded. |
+| `advised` | The advisor's verdict was recorded. |
 | `triaged` | The destination of a Follow-ups line was recorded. |
 | `nothing-in-flight` | `wait` found no live session, open request or CI run to watch. |
 | `changed` | Something in flight changed during `wait`. |
@@ -742,7 +774,7 @@ and optionally `require_stage`, `approval` (a table of stage = level, for exampl
 owner with no deadline). See [Workflows](roles-and-briefs.md#workflows). How agents read the config, and what `check`
 reports, is in [Configuration](configuration.md).
 
-The config has 20 sections and 71 keys.
+The config has 21 sections and 73 keys.
 
 ### `[taskgraph]`
 
@@ -902,6 +934,13 @@ Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `en
 | `page_url` | a string | `""` | The address of the Taskgraph page of this project, for example `"https://host.ts.net/taskgraph/"`. The `decision` notice line links to the card: this address with `project=<the project>` added to its query (an existing `project` is replaced) and `#/decisions/<id>` as its fragment. `""`: no link. |
 | `redact` | a list of regular expressions | `[]` | Regular expressions that `run.py session` replaces with `[redacted:config]` in the transcript tails it shows, besides its built-in rules (tokens, keys, `.env` values). `[]` adds none. |
 
+### `[advisor]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `mode` | one of "off", "builtin", "agent" | `"off"` | `"off"`: no advisor. `"builtin"`: worker and verifier sessions start with `--advisor <model>`, and the briefs of a second fix round and of a `risk=high` task tell the worker to consult the advisor tool. `"agent"`: the Manager runs the `agentic-team:advisor` subagent with `run.py advisor-brief` and files its verdict with `run.py advise`. See [Advisor](operations.md#advisor). With `builtin`, the advisor must rank at or above each tier's model, or Claude Code starts the session without it. |
+| `model` | a non-empty string | `"opus"` | The advisor model: an alias (`opus`, `fable`, `sonnet`) or a full model id. |
+
 ### `[compat]`
 
 | Key | Type | Default | Meaning |
@@ -1041,6 +1080,7 @@ a `status`, an `attempt`, and an author (`--by`).
 | `answer` | `ANSWERED` | `run.py` (`--by manager` or `operator`) | `Re: #<ask id>`, `Answer:`, `Source: manager\|operator\|default\|decision #<id>`. |
 | `steer` | `SENT` | `run.py` (`--by manager` or `operator`) | `Steer:`, `Kind: info\|redirect\|wrap-up`, or `Kind: finding` with `Revision: <r> (verify #<row>)` and one `F<n>: blocking: ...` line (or `F<n>: blocking[<category>]: ...`) per blocking line of the verifier's row that `revise` relays. |
 | `check` | `OK`, `MISSING`, `NOT-CHECKED` | `run.py depcheck` (`--by manager`) | The dependency check before a launch: `Check: dependency`, `Verdict:`, and the subagent's answer. Its `attempt` is the attempt that the check is for. |
+| `check` | `PROCEED`, `CHANGE`, `STOP` | `run.py advise` (`--by advisor`) | The advisor's verdict at a decision point (`[advisor] mode = "agent"`): `Check: advisor`, `Point: 1\|2\|3\|4`, and the subagent's `Verdict:`, `Deciding fact:` and `Evidence:`. |
 | `triage` | `TASK`, `ISSUE`, `DISMISSED` | `run.py triage` (`--by manager`) | Where one `Follow-ups:` line of a result went: `Row: <result id>#<line>`, `Line:`, `To: task <id>\|issue <n>\|dismissed`, `Why:`. |
 | `revise` | `OPEN` | `run.py revise` (`--by manager`) | The start of a revision: `Revision:`, `From: verify #<row>`, `Head:` (the head the verifier judged), `Verifier:`, `Worker:`. The rows of the attempt after it are the revision's: a revision adds a second task row and a second verify row to the attempt. |
 | `decision` | `DECIDED`, `DEFAULTED`, `OVERRIDE`, `REPLANNED` | `run.py decide` (`--by operator`; `run.py` for the default; `manager` for the re-plan) | The answer of an operator decision. `Choice:` (an option key, or `custom`), `Label:`, `Via:` (`page`, `manager`, `cli`, `default`) and `At:`, then the text in an indented `Note:`, `Custom:` or `Plan:` block, so no line of the text can start a field. The lowest row id of status `DECIDED` or `DEFAULTED` is the answer; `OVERRIDE` is a later answer that changes nothing else; `REPLANNED` is the Manager's plan after a custom answer. No login is written. |

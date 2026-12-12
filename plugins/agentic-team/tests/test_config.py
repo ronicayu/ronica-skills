@@ -388,6 +388,25 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn(wanted, out)
 
+    def test_the_advisor_keys(self):
+        self.write(MINIMAL)
+        self.assertEqual(config.load(self.root)["advisor"], {"mode": "off", "model": "opus"})
+        self.assertNotIn("advisor.mode", self.run_cli("check")[2])
+        for mode in ("builtin", "agent"):
+            self.write(MINIMAL + f'[advisor]\nmode = "{mode}"\nmodel = "claude-opus-4-1"\n')
+            self.assertEqual(config.load(self.root)["advisor"], {"mode": mode, "model": "claude-opus-4-1"})
+            code, out, err = self.run_cli("check")
+            self.assertEqual((code, out), (0, "ok\n"))
+            self.assertEqual("rank at or above each tier's model" in err, mode == "builtin")
+        for text, wanted in (('[advisor]\nmode = "both"\n', "advisor.mode must be one of"),
+                             ('[advisor]\nmodel = ""\n', "advisor.model must be a non-empty string"),
+                             ('[advisor]\nmodle = "opus"\n', "modle")):
+            with self.subTest(text=text):
+                self.write(MINIMAL + text)
+                code, out, _ = self.run_cli("check")
+                self.assertEqual(code, 2)
+                self.assertIn(wanted, out)
+
     def test_check_notes_a_lessons_row_whose_command_is_not_in_report_checks_and_a_malformed_row(self):
         self.write(MINIMAL + '[report]\nchecks = ["make lint"]\n[report.checks_by_kind]\ndesign-doc = ["python d.py"]\n')
         folder = os.path.join(self.root, ".claude", "agentic-team")
