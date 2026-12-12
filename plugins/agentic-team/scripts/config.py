@@ -523,7 +523,9 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "the `agentic-team:advisor` subagent with `run.py advisor-brief` and files its verdict with `run.py advise`. See "
          "[Advisor](operations.md#advisor). With `builtin`, the advisor must rank at or above each tier's model, or Claude Code "
          "starts the session without it."),
-        "model": ("The advisor model: an alias (`opus`, `fable`, `sonnet`) or a full model id."),
+        "model": ("The advisor model: an alias (`opus`, `fable`, `sonnet`) or a full model id. An alias follows the version Claude "
+         "Code treats as that family's default; a full id pins a version, but Claude Code leaves an advisor it does not "
+         "recognise unattached without an error, so prefer an alias unless you need a specific version."),
     },
     "compat": {
         "external_users": ("Whether anyone outside the repository calls its interfaces (a published package, a CLI, file formats, "

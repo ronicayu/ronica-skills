@@ -939,7 +939,7 @@ Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `en
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `mode` | one of "off", "builtin", "agent" | `"off"` | `"off"`: no advisor. `"builtin"`: worker and verifier sessions start with `--advisor <model>`, and the briefs of a second fix round and of a `risk=high` task tell the worker to consult the advisor tool. `"agent"`: the Manager runs the `agentic-team:advisor` subagent with `run.py advisor-brief` and files its verdict with `run.py advise`. See [Advisor](operations.md#advisor). With `builtin`, the advisor must rank at or above each tier's model, or Claude Code starts the session without it. |
-| `model` | a non-empty string | `"opus"` | The advisor model: an alias (`opus`, `fable`, `sonnet`) or a full model id. |
+| `model` | a non-empty string | `"opus"` | The advisor model: an alias (`opus`, `fable`, `sonnet`) or a full model id. An alias follows the version Claude Code treats as that family's default; a full id pins a version, but Claude Code leaves an advisor it does not recognise unattached without an error, so prefer an alias unless you need a specific version. |
 
 ### `[compat]`
 
