@@ -39,7 +39,7 @@ class ProseBudgetTest(unittest.TestCase):
         listed = {os.path.join(*k.split("/")) for k in CAPS}
         capped_folders = {os.path.dirname(k) for k in listed}
         missing = [a for a in audited if os.path.dirname(a) in capped_folders and a not in listed
-                   and os.path.basename(a) not in ("pr-manager.md", "dependency-check.md")]
+                   and os.path.basename(a) not in ("pr-manager.md", "dependency-check.md", "advisor.md")]
         self.assertEqual(missing, [])
 
 

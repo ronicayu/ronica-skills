@@ -96,6 +96,7 @@ EVENTS: dict[str, str] = {
     "candidate": "A task that may be related to the one `add` creates or refuses.",
     "added": "`add` created a task and settled its dependencies.",
     "depchecked": "The verdict of the dependency check was recorded.",
+    "advised": "The advisor's verdict was recorded.",
     "triaged": "The destination of a Follow-ups line was recorded.",
     # wait
     "nothing-in-flight": "`wait` found no live session, open request or CI run to watch.",

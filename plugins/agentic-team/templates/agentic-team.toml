@@ -123,6 +123,10 @@ always_pause = []           # decisions that always need the operator
 # page_url = ""             # the Taskgraph page; the decision notice links to <page_url>?project=<project>#/decisions/<id>
 # redact = []               # regular expressions that `run.py session` hides in the transcript tails it shows
 
+[advisor]
+# mode = "off"              # "off" | "builtin" (sessions start with --advisor <model>) | "agent" (the Manager runs the advisor subagent)
+# model = "opus"            # an alias (opus, fable, sonnet) or a full model id
+
 [compat]
 # external_users = false    # true: the documented public interface keeps the old form for one release (principle no-compat-layers); setup sets it from the repository
 

@@ -25,7 +25,7 @@ adds what Taskgraph cannot decide.
      roles is two tasks. No role is fine for work no role fits.
    - `--meta tier=<mechanical|implementation|judgement|override key>`;
    - `--meta risk=low|high`. Use `high` when the task crosses a one-way door
-     (`principles:one-way-door`), when a check is expensive or needs
+     (`principles:one-way-door`; advisor point 3, run playbook), when a check is expensive or needs
      judgement, when other work builds on the output, or when readers rely on it;
    - `--meta verify_mode=ci:<workflow>` when CI on the pushed branch is the
      right verifier (GitLab: `ci:pipeline` or `ci:<job>`); needs

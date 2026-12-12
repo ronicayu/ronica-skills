@@ -292,6 +292,9 @@ RESULT_KINDS: list[tuple[str, str, str, str]] = [
     ("`check`", "`OK`, `MISSING`, `NOT-CHECKED`", "`run.py depcheck` (`--by manager`)",
      ("The dependency check before a launch: `Check: dependency`, `Verdict:`, and the subagent's answer. Its "
       "`attempt` is the attempt that the check is for.")),
+    ("`check`", "`PROCEED`, `CHANGE`, `STOP`", "`run.py advise` (`--by advisor`)",
+     ("The advisor's verdict at a decision point (`[advisor] mode = \"agent\"`): `Check: advisor`, `Point: 1|2|3|4`, and the "
+      "subagent's `Verdict:`, `Deciding fact:` and `Evidence:`.")),
     ("`triage`", "`TASK`, `ISSUE`, `DISMISSED`", "`run.py triage` (`--by manager`)",
      ("Where one `Follow-ups:` line of a result went: `Row: <result id>#<line>`, `Line:`, `To: task <id>|issue "
       "<n>|dismissed`, `Why:`.")),
@@ -559,6 +562,16 @@ COMMAND_DOCS: dict[str, str] = {
     "steer": ("Sends a running worker a steer: `--file F`, `--kind info|redirect|wrap-up` (`finding` is refused: only `revise` "
      "files it), `--by operator`, `--interrupt` (stop and resume a busy worker). It refuses a verifier, and a task "
      "with no live worker in its current attempt (the message says to write the text in the task notes)."),
+    "advisor-brief": ("Prints the index brief for the `agentic-team:advisor` subagent, only with `[advisor] mode = \"agent\"` (else exit 2 "
+     "with the fix). `--point 1|2|3|4` is the decision point: a second failed fix round, a re-plan, a one-way door, retro proposals. "
+     "The brief has QUESTION (`--question-file`, else the question of the point), RECORD (the `tg show` and `tg result ls` commands, "
+     "each session's transcript path, each attempt's head, the base and the `git diff` commands, the spec the task cites, the standing "
+     "orders and the lessons rows of the task's classes: paths and commands, never contents), EVIDENCE (the blocking findings and failing "
+     "lines, quoted as recorded) and last the caller's leaning (`--leaning`, left out at points 2 and 4). It writes nothing."),
+    "advise": ("Records the advisor subagent's answer as a `check` row of author `advisor` (status `PROCEED`, `CHANGE` or `STOP`) "
+     "of the task's current attempt: `Check: advisor`, `Point:`, then the answer. It refuses (exit 2) an answer without `Verdict:` "
+     "(`proceed`, `change: <what to do instead>` or `stop: <why>`), `Deciding fact:` or `Evidence:`, and any call with `[advisor] mode` "
+     "other than `\"agent\"`. It changes no task state."),
     "depcheck": ("Records the verdict of the dependency check as a `check` row (status `OK`, `MISSING` or `NOT-CHECKED`) of the "
      "attempt that the check is for (the next one): `Check: dependency`, `Verdict:`, then the subagent's answer. The "
      "Manager runs it after the `agentic-team:dependency-check` subagent answers, so that a retro can count the "

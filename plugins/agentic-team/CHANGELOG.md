@@ -2,6 +2,15 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.44.0
+
+Upgrading from 0.43.0: nothing to migrate; the advisor stays off until `[advisor] mode` is set.
+
+- **Advisor** ([design/advisor.md](docs/design/advisor.md)): an optional second opinion from a stronger model before a session commits to an approach, at four points: a second failed fix round (`premise-hint`), a re-plan, a one-way door (`risk=high`) and retro proposals. `[advisor] mode` is `off` (default), `builtin` or `agent`; `[advisor] model` is `opus` by default.
+- `builtin`: worker and verifier sessions start with `--advisor <model>`, and the brief of a premise round and of a `risk=high` task has an `ADVISOR` line. For a gateway or cloud that has no advisor tool, use `agent`.
+- `agent`: the new `agentic-team:advisor` subagent (read-only), `run.py advisor-brief <id> --point <n>` (an index brief into the full record, with the transcript paths) and `run.py advise <id> --point <n> --file <answer>` (checks `Verdict:`, `Deciding fact:`, `Evidence:` and files a `check` row of author `advisor`). The `advised` event is new.
+- `config.py check` refuses an unknown mode and an empty model, and notes that a `builtin` advisor must rank at or above each tier's model.
+
 ## 0.43.0
 
 Upgrading from 0.42.0: nothing to migrate; the update installs `principles` 1.2.0.

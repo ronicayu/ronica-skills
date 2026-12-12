@@ -51,7 +51,7 @@ every report, and on every wake (step 6).
    - `decided` (printed once for each answer you did not file): the operator answered a decision, on the Taskgraph page or at a
      terminal, or the default applied. Its tasks are ready in the next `ready` line; act on the choice and tell the worker that waits on it
      (`answer <id> --ask <n> --decision <decision id>`). A custom answer prints `custom ... — needs re-plan`: re-plan, then
-     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" decide <id> --replanned --note-file <plan> --via manager` (refused unless a custom answer waits for it; after an override of an option answer you re-plan by editing tasks only).
+     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" decide <id> --replanned --note-file <plan> --via manager` (refused unless a custom answer waits for it; after an override of an option answer you re-plan by editing tasks only). Advisor first (point 2).
    - `decision-override`: an answer came after another one had won (after the default, say). The first answer still stands. Re-plan what the
      new answer changes, with a new decision if it needs the operator. `decision-defaulted`: `record` applied the default at the deadline.
      `decision-repaired`: an answer was recorded and its state was not written; `record` wrote it. `decision-replanned`: the re-plan is filed.
@@ -68,9 +68,14 @@ every report, and on every wake (step 6).
      head. Only when the hint names `fix round: run.py launch <id>` (over the cap, a session gone, a CI or a Manager
      verdict) start a fix round. In a round the order is the same: `revise` before `round --cancel`.
    - `premise-hint`: a task failed twice on one blocking category, or reported `ISSUES` twice. Apply attack-the-premise. Read the two
-     failing rows and the reports before them, write the shared premise in one sentence, and run the hinted command with
-     `--premise "<sentence>"`; `launch` and `revise` refuse without it (`--no-premise "<why>"` says that none applies). Do not test it
+     failing rows and their reports, ask the advisor (point 1, below), write the shared premise in one sentence, and run the hinted command with
+     `--premise "<sentence>"`; `launch` and `revise` refuse without it (`--no-premise "<why>"`: none applies). Do not test it
      yourself. When the worker reports `premise: false`, re-plan first (rewrite ACCEPTANCE, move SCOPE, or escalate a spec stage).
+   - **Advisor** (`config get advisor.mode`; `off`: skip). Points: 1 this fix round, 2 before `decide --replanned`, 3 `risk=high`
+     plan, 4 retro proposals. `builtin`: the brief tells the worker to consult its advisor tool (1, 3); at 2 and 4 use yours, else
+     the agent. `agent`: `run advisor-brief <id> --point <n> [--question-file <f>] [--leaning "<text>"]` (no leaning at 2, 4); start
+     `agentic-team:advisor` with the Agent tool, `model` = `config get advisor.model`, that brief as prompt; then `run advise <id>
+     --point <n> --file <answer>`. Once per point and attempt, again only after `stop`. If you do not follow `change` or `stop`, say why in one line (`Deviations:` or the decision row).
    - `lesson-warn`: a check that a retro added failed while it is warn-only. It blocks nothing and needs no triage and no action.
      `lesson-armed`: a check left its warn period and blocks from now on; run its `next:` when the check belongs in CI.
      `retro-due`: run the `retro` playbook. `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.

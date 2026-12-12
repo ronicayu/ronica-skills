@@ -290,6 +290,33 @@ A failing warn-only check never refuses a `PASS`, `verify` or `close`, and never
 
 **Attack the premise.** When one task has two `verify-failed` rows that share a blocking category (not `uncategorised`), or two worker `ISSUES` reports (a timebox stop and the row that `record` files for a failed report check do not count), `record` prints `premise-hint #<id> attempt <n>: blocking[test] failed twice (verify #a, #b) | next: run.py revise <id> --premise "<one sentence>"`. While it is open (its newest failing row is newer than meta `premise_for`), `launch` and `revise` exit 2 unless given `--premise "<sentence>"` or `--no-premise "<why>"`; they write meta `premise` and `premise_for`. A fresh attempt's brief gets a PREMISE line under CONTEXT and `--require-ran premise:` on its `check-report`, so the worker reports `premise: held|false: <evidence>` first; a revision's finding steer starts with `P0: premise: <sentence>`, and the ack names `P0` like each `F<n>`.
 
+## Advisor
+
+A stronger model gives a second opinion before a session commits to an approach. It is optional and off by default. The design is in [design/advisor.md](design/advisor.md).
+
+```toml
+[advisor]
+mode = "off"     # "off" | "builtin" | "agent"
+model = "opus"   # an alias (opus, fable, sonnet) or a full model id
+```
+
+| Mode | What happens |
+|------|--------------|
+| `off` | Nothing. `run.py advisor-brief` and `run.py advise` refuse with the fix. |
+| `builtin` | Worker and verifier sessions start with `--advisor <model>` (a resumed session keeps it). The brief of a fix round after a `premise-hint` and the brief of a `risk=high` task get an `ADVISOR` line: consult the advisor tool, and report `advisor: <verdict in one line>` under `Ran:`. No row is filed; the transcript and the `Ran:` line are the record. Claude Code starts a session without the advisor when it ranks below the session's model; `config.py check` notes this. |
+| `agent` | The Manager runs the read-only `agentic-team:advisor` subagent with `model` set to `[advisor] model`. |
+
+The decision points, at most once per point and attempt unless the first verdict is `stop`:
+
+| # | Point | builtin | agent |
+|---|-------|---------|-------|
+| 1 | A second failed fix round (`premise-hint`) | The worker consults the advisor before its first change | The Manager runs the advisor before `launch` or `revise` |
+| 2 | A re-plan | The Manager's own advisor tool, else the agent | Before `decide --replanned` |
+| 3 | A one-way door (`risk=high`) | The worker consults the advisor on the plan, rehearsal and rollback | At plan time |
+| 4 | Retro proposals | As 2 | On the batch, before the cards go to the operator |
+
+In `agent` mode the Manager runs `run.py advisor-brief <id> --point <n>`, starts the subagent with that brief, and files the answer with `run.py advise <id> --point <n> --file <answer>`. The brief is an index into the full record, never a summary written by the session that is stuck: the commands that show the task and its results, each session's transcript path, each attempt's head, the base and the diff commands, the spec the task cites, the standing orders, the lessons rows of the task's classes, and the blocking findings quoted as recorded. The caller's leaning (`--leaning`) comes last, and is left out at points 2 and 4. The answer has three fields, `Verdict:` (`proceed`, `change: <what to do instead>` or `stop: <why>`), `Deciding fact:` and `Evidence:`; `advise` refuses one that lacks a field and files a `check` row of author `advisor`. A caller that does not follow a `change` or `stop` verdict says why in one line, in a report's `Deviations:` or on the decision row.
+
 ## Run directory
 
 The Manager keeps run state in the gitignored `.agentic-team/`:

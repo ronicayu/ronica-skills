@@ -62,6 +62,8 @@ Usage:
     inbox <id>     show the task's messages and their delivery state; read only
     depcheck <id>  record the verdict of the dependency check before a launch
                    (ok, missing, not-checked) as a `check` row
+    advisor-brief <id>  print the index brief for the advisor subagent
+                   (advisor.mode = agent); advise <id> records its answer
     triage <id>    record where a Follow-ups line of a result went (a task, an
                    issue, or dismissed with a reason) as a `triage` row
     lessons        group the recorded mistakes into classes (two cases make a
@@ -1354,6 +1356,24 @@ def premise_line(task, rows):
     return (f"\n- PREMISE: Test this premise before any fix: {text} Make the one observation that would come out differently if "
             f"it were false, before you change anything, and report `premise: held|false: <evidence>` under `Ran:` (`{path}`). "
             "If it is false, do not fix on it: report ISSUES with the evidence.")
+
+
+def advisor_line(run, task, rows):
+    """The ADVISOR line of a worker brief in builtin mode, and only there: at point 1, the fix round that follows a premise-hint
+    (the premise, or its `--no-premise`, was written for the newest failing row), and at point 3, a `risk=high` task."""
+    if advisor_mode(run) != "builtin":
+        return ""
+    meta = task.get("meta") or {}
+    newest = max((f[0] for f in failure_rows(rows)), default=0)
+    ask = []
+    if str(meta.get("premise") or "").strip() and newest and int_meta(meta, "premise_for") == newest:
+        ask.append("before your first change")
+    if meta.get("risk") == "high":
+        ask.append("on the plan, the rehearsal and the rollback before the irreversible step")
+    if not ask:
+        return ""
+    return ("\n- ADVISOR: Consult the advisor (the advisor tool) " + " and ".join(ask) + "; report `advisor: <verdict in one line>` "
+            "under `Ran:`. If your verdict differs from the advice, say why under `Deviations:`.")
 
 
 BLAST_RADIUS_SKILL = "principles:blast-radius"
@@ -2863,6 +2883,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
         "WORKFLOW": workflow_context(run, task) if kind != "verify" else "",
         "COMPAT": compat_line(run) if verify_kind(run, task, strict=False) == "code" else "",
         "PREMISE": premise_line(task, worker_rows) if kind != "verify" and not in_round(task) else "",
+        "ADVISOR": advisor_line(run, task, worker_rows) if kind != "verify" else "",
         "MAILBOX": ("None. You file no question and take no message: judge the output and report." if kind == "verify"
                     else mailbox_section(run, tid, attempt, session, cap, notify_target(run), revision_cap(run, task) > 0)),
     }
@@ -3060,10 +3081,16 @@ def write_brief(run, name, text):
     return path
 
 
+def advisor_mode(run):
+    return run.config["advisor"]["mode"]
+
+
 def session_args(run, worktree, name, model, effort, settings=None):
     cmd = ["--bg", "--worktree", worktree, "--agent", "agentic-team:worker", "--model", model]
     if effort:
         cmd += ["--effort", effort]
+    if advisor_mode(run) == "builtin":  # a resume of a rowless session passes these args again; a resume with a job keeps its saved flags
+        cmd += ["--advisor", run.config["advisor"]["model"]]
     cmd += ["--permission-mode", run.config["sessions"]["permission_mode"], "--name", name]
     return cmd + (["--settings", settings] if settings else [])  # a verifier gets none: it has no hooks
 
@@ -9576,6 +9603,160 @@ def cmd_depcheck(run, args):
              f"run.py launch {args.id}" if args.verdict != "missing" else None)
 
 
+# ------------------------------------------------------------------ advisor (mode "agent")
+
+ADVISOR_POINTS = (1, 2, 3, 4)
+ADVISOR_FIELDS = ("Verdict", "Deciding fact", "Evidence")
+ADVISOR_VERDICT = re.compile(r"(proceed|change: \S.*|stop: \S.*)")
+ADVISOR_STATUS = {"proceed": "PROCEED", "change": "CHANGE", "stop": "STOP"}
+SPEC_PATH = re.compile(r"[\w./-]+\.md\b")
+POINT_NAMES = {1: "a second failed fix round", 2: "a re-plan", 3: "a one-way door", 4: "retro proposals"}
+
+
+def refuse_unless_agent_mode(run, command):
+    mode = advisor_mode(run)
+    if mode != "agent":
+        raise Refused(f'`run.py {command}` works only with [advisor] mode = "agent", and it is "{mode}": set `mode = "agent"` under '
+                      "[advisor] in .agentic-team.toml"
+                      + ("; in builtin mode the sessions consult the advisor tool themselves" if mode == "builtin" else ""))
+
+
+def advisor_question(run, task, rows, point, given):
+    if given:
+        return read_text(given)
+    tid = task["id"]
+    meta = task.get("meta") or {}
+    if point == 1:
+        state = premise_state(rows, meta)
+        premise = str(meta.get("premise") or "").strip()
+        return (f"Is the next fix round of #{tid} aimed at the right premise?"
+                + (f" Repeated failure: {state[1]}." if state else "")
+                + (f" Premise written: {premise}" if premise and not premise.startswith(NO_PREMISE) else " No premise is written yet.")
+                + "\n- proceed: launch or revise with the fix as planned\n- change: a different premise or approach\n"
+                "- stop: the task needs the operator")
+    if point == 2:
+        winner, _, replanned = decided_in_rows(decision_rows(run, tid))
+        custom = parse_answer(winner.get("body"))["custom"] if winner else None
+        return (f"Does the re-plan of #{tid} follow from what the record holds?"
+                + (f" The owner's custom answer: {custom}" if custom else " The dead end is in the notes and results.")
+                + "\n- proceed: re-plan as intended\n- change: a different plan\n- stop: ask the operator again")
+    if point == 3:
+        return (f"Is the plan of #{tid} safe to cross its one-way door? SCOPE: {meta.get('scope') or 'none recorded'}. "
+                "Judge the plan, the rehearsal and the rollback.\n- proceed: cross it as planned\n"
+                "- change: a different plan, rehearsal or rollback\n- stop: do not cross it")
+    keys = sorted({c["key"] for c in lsn.collect(rows, [task])[0]})
+    return ("Are the retro proposals sound, before the decision cards go to the operator?"
+            + (f" Classes of this task: {', '.join(keys)}." if keys else "")
+            + "\n- proceed: send the cards as written\n- change: reword or drop a proposal\n- stop: send none")
+
+
+def advisor_heads(rows):
+    """[(attempt, head)] of every attempt that filed a worker report with a `Head:` line, newest report of each."""
+    found = {}
+    for r in rows:
+        if is_worker_result(r) and r.get("attempt") is not None and (head := tail_or_none(HEAD_ANY.search(r.get("body") or ""))):
+            found[r["attempt"]] = head
+    return sorted(found.items())
+
+
+def advisor_findings(rows):
+    """[(row, line)] quoted as recorded: the blocking lines of every verify-failed verify row, the Issues lines of every worker
+    ISSUES report, and the first lines of a failed CI row."""
+    found = []
+    for r in sorted(rows, key=lambda r: r["id"]):
+        body = r.get("body") or ""
+        if r["kind"] == "verify" and r.get("author") == "ci" and r["status"] not in ("PASS", "OK"):
+            found += [(r, line.strip()) for line in body.splitlines()[:10] if line.strip()]
+        elif r["kind"] == "verify" and verdict_of(r) == "verify-failed":
+            found += [(r, line) for line in issue_lines(body) if BLOCKING_LINE.match(line)]
+        elif is_worker_result(r) and r["status"] == "ISSUES":
+            found += [(r, line) for line in issue_lines(body)]
+    return found
+
+
+def advisor_brief_text(run, task, point, question_file, leaning):
+    tid = task["id"]
+    rows = run.results_for(tid)
+    attempt = wanted_attempt(task)
+    tg = f'"{os.path.join(PLUGIN_ROOT, "scripts", "tg")}" --project {shlex.quote(run.project)}'
+    meta = task.get("meta") or {}
+    out = [f"# Advisor brief: task #{tid} {task['title']}, point {point} ({POINT_NAMES[point]})", "",
+           "You are an advisor. Read the record below yourself; it is an index, not a summary. Change nothing.", "",
+           "## QUESTION", "", advisor_question(run, task, rows, point, question_file), "", "## RECORD", "",
+           f"- Task, notes, decisions and every result row: `{tg} show {tid}` and `{tg} result ls {tid}`"]
+    heads = advisor_heads(rows)
+    base = commit_of(run, str(meta.get("base") or "")) if meta.get("base") else None
+    target = str(meta.get("target") or "") or run.config["merge"]["base"]
+    out.append(f"- Base commit: {base or f'none recorded; the target branch is {target}'}")
+    for number, head in heads:
+        out.append(f"- Attempt {number} head: {head}; change: `git diff {base or target} {head}`")
+    if not heads:
+        out.append("- Attempt heads: none recorded")
+    shown = 0
+    for entry, s in session_entries(run, tid, task, attempt):
+        sid = entry["id"]
+        full = entry.get("sessionId") or (s.row.get("sessionId") if s else None)
+        role = "verifier" if entry.get("kind") == "verify" else "worker"
+        profile = (s.profile if s else entry.get("profile")) or DEFAULT_PROFILE
+        try:
+            path, why = find_transcript(run, os.path.join(run.wt_dir, entry.get("worktree") or f"task-{tid}"), sid,
+                                        s.row if s else {"sessionId": full}, profile)
+        except Refused as exc:
+            path, why = None, str(exc)
+        label = f"{role} {entry.get('name') or sid}, attempt {entry.get('attempt')}"
+        out.append(f"- Transcript of {label}: `{path}` (read the end with `tail -n 200 {shlex.quote(path)}`)" if path
+                   else f"- Transcript of {label}: none ({why})")
+        shown += 1
+    if not shown:
+        out.append("- Session transcripts: none recorded")
+    notes = " ".join(str(v) for v in (task.get("notes"), meta.get("workflow_notes"), meta.get("scope")) if v)
+    specs = list(dict.fromkeys(m.rstrip(".") for m in SPEC_PATH.findall(notes)))
+    out.append("- Spec or design doc the task cites: " + (", ".join(f"`{p}`" for p in specs) if specs else "none cited"))
+    out.append(f"- Standing orders: `{os.path.join(run.run_dir, 'standing-orders.md')}`")
+    table = lsn.load_table(run.root)
+    keys = sorted({c["key"] for c in lsn.collect(rows, [task])[0]})
+    lines = [f"line {r['line']} ({r['class']})" for r in table.rows if r["class"] in keys]
+    out.append(f"- Lessons table `{os.path.join(run.root, lsn.LESSONS_FILE)}`, rows of this task's classes: "
+               + (", ".join(lines) if lines else "none"))
+    out += ["", "## EVIDENCE", ""]
+    findings = advisor_findings(rows)
+    out += [f"- result #{r['id']} ({r['kind']} {r['status']}, attempt {r.get('attempt')}): {line}" for r, line in findings] or ["- none recorded"]
+    if leaning and point in (1, 3):
+        out += ["", "## CALLER'S LEANING (the caller's view, not evidence)", "", leaning.strip()]
+    return "\n".join(out) + "\n"
+
+
+def cmd_advisor_brief(run, args):
+    """Print the index brief that the Manager gives the `agentic-team:advisor` subagent (docs/design/advisor.md, section 4)."""
+    refuse_unless_agent_mode(run, "advisor-brief")
+    task = run.show(args.id)
+    run.text = advisor_brief_text(run, task, args.point, args.question_file, args.leaning)
+
+
+def cmd_advise(run, args):
+    """Record the advisor's answer as a `check` row (author `advisor`) after `run.py advisor-brief` and the subagent."""
+    refuse_unless_agent_mode(run, "advise")
+    task = run.show(args.id)
+    text = read_text(args.file)
+    fields = {}
+    for line in text.splitlines():
+        match = re.match(r"(Verdict|Deciding fact|Evidence):[ \t]*(.*?)\s*$", line)
+        if match and match.group(1) not in fields:
+            fields[match.group(1)] = match.group(2)
+    missing = [f for f in ADVISOR_FIELDS if not fields.get(f)]
+    if missing:
+        raise Refused(f"{args.file} lacks {', '.join(f + ':' for f in missing)} (each with text): write `Verdict: proceed | change: <what "
+                      "to do instead> | stop: <why>`, `Deciding fact: <the one fact, with path:line, a commit or a result row>` and "
+                      "`Evidence: <what you read>`; ask the advisor again if it did not answer in this form")
+    if not ADVISOR_VERDICT.fullmatch(fields["Verdict"]):
+        raise Refused(f"`Verdict: {fields['Verdict']}` is not `proceed`, `change: <what to do instead>` or `stop: <why>`")
+    word = fields["Verdict"].split(":")[0]
+    row = run.add_result(args.id, "check", wanted_attempt(task) or 1, "advisor", ADVISOR_STATUS[word],
+                         f"Check: advisor\nPoint: {args.point}\n\n{text}\n")
+    run.emit("advised", args.id, wanted_attempt(task) or 1, None, f"point {args.point}: {fields['Verdict']} (result #{row['id']})",
+             None if word == "proceed" else "follow it, or say why not in one line (a report's Deviations:, or the decision row)")
+
+
 def cmd_triage(run, args):
     """Record where a Follow-ups line of a result went, as a `triage` row: a new task, a GitHub issue, or dismissed with
     a reason. The row names the result and the line, so that a retro joins a follow-up to its outcome."""
@@ -12247,14 +12428,8 @@ def view_session(run, tid, node, rows, entry, s, open_ask, request, redactor, hi
     return out
 
 
-def view_task(run, tid, request, redactor, hidden, decisions_by_ask):
-    node = run.show(tid)
-    rows = run.results_for(tid)
-    attempt = wanted_attempt(node)
-    asks = Thread(rows, node, attempt).unanswered() if attempt else []
-    open_ask = None
-    if asks:
-        open_ask = {"id": asks[-1]["id"], "decision": decisions_by_ask.get(str(asks[-1]["id"]))}
+def session_entries(run, tid, node, attempt):
+    """[(entry, Session or None)] for every session of a task: the recorded ones, then the listed ones that are not recorded."""
     listed = {s.sid: s for s in own_sessions(run, tid)}
     entries, known = [], set()
     for e in recorded_sessions(node):
@@ -12265,6 +12440,18 @@ def view_task(run, tid, request, redactor, hidden, decisions_by_ask):
         if s.sid not in known:
             entries.append(({"id": s.sid, "kind": s.kind, "attempt": s.attempt or attempt, "name": s.label or s.name,
                              "worktree": s.wtname, "profile": s.profile}, s))
+    return entries
+
+
+def view_task(run, tid, request, redactor, hidden, decisions_by_ask):
+    node = run.show(tid)
+    rows = run.results_for(tid)
+    attempt = wanted_attempt(node)
+    asks = Thread(rows, node, attempt).unanswered() if attempt else []
+    open_ask = None
+    if asks:
+        open_ask = {"id": asks[-1]["id"], "decision": decisions_by_ask.get(str(asks[-1]["id"]))}
+    entries = session_entries(run, tid, node, attempt)
     sessions = [v for e, s in entries if (v := view_session(run, tid, node, rows, e, s, open_ask, request, redactor, hidden))]
     return {"sessions": sessions}
 
@@ -13043,7 +13230,7 @@ def build_parser():
     parser.add_argument("--tg", help="path to tg.py (default: $TASKGRAPH_TG, else scripts/tg-path.sh)")
     parser.add_argument("--run-dir", help="default: <root>/.agentic-team")
     parser.add_argument("--json", action="store_true", help="print events as one JSON array")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,repoint,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,triage,lessons,session,decide}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,repoint,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,lessons,session,decide}")
 
     p = sub.add_parser("launch", help="start a worker for a task")
     p.add_argument("id", type=int, help="the task id")
@@ -13187,6 +13374,18 @@ def build_parser():
                    "`missing:` line) or not-checked (a `not checked:` or `ask:` line)")
     p.add_argument("--body-file", required=True, help="the subagent's answer")
 
+    p = sub.add_parser("advisor-brief", help="print the index brief for the advisor subagent (advisor.mode = agent)")
+    p.add_argument("id", type=int, help="the task id")
+    p.add_argument("--point", required=True, type=int, choices=ADVISOR_POINTS, help="the decision point: 1 a second failed fix round, "
+                   "2 a re-plan, 3 a one-way door, 4 retro proposals")
+    p.add_argument("--question-file", help="the question and its options, one line each (default: the question of the point)")
+    p.add_argument("--leaning", help="the caller's leaning, printed last and marked as such; left out at points 2 and 4")
+
+    p = sub.add_parser("advise", help="record the advisor subagent's answer as a `check` row of author `advisor`")
+    p.add_argument("id", type=int, help="the task id")
+    p.add_argument("--point", required=True, type=int, choices=ADVISOR_POINTS, help="the decision point of the brief")
+    p.add_argument("--file", required=True, help="the advisor's answer: Verdict:, Deciding fact:, Evidence:")
+
     p = sub.add_parser("triage", help="record where a Follow-ups line of a result went, as a `triage` row")
     p.add_argument("id", type=int, help="the task id")
     p.add_argument("--row", required=True, metavar="RESULT#LINE", help="a result id and the number of one of its Follow-ups lines, 3352#2")
@@ -13324,7 +13523,7 @@ def build_parser():
 COMMANDS = {"launch": cmd_launch, "adopt": cmd_adopt, "verify": cmd_verify, "record": cmd_record, "close": cmd_close,
             "round": cmd_round, "revise": cmd_revise,
             "merged": cmd_merged, "add": cmd_add, "repoint": cmd_repoint, "stop": cmd_stop, "abandon": cmd_abandon, "cleanup": cmd_cleanup, "status": cmd_status,
-            "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox,
+            "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "advisor-brief": cmd_advisor_brief, "advise": cmd_advise, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox,
             "lessons": cmd_lessons, "session": cmd_session, "decide": cmd_decide}
 
 

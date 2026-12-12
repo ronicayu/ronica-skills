@@ -16385,6 +16385,194 @@ class PremiseTest(Base):
         self.assertIn("(?:P0|F[1-9][0-9]*)", source)
 
 
+class AdvisorTest(Base):
+    """The advisor (docs/design/advisor.md): `off` changes nothing; `builtin` adds `--advisor <model>` to the sessions and an ADVISOR
+    line to the briefs of point 1 and 3; `agent` has `advisor-brief` print the index brief and `advise` record the verdict."""
+
+    ANSWER = "Verdict: change: test the cache first\nDeciding fact: src/a.py:1 reads the cache\nEvidence: tg result ls 1; git diff\n"
+
+    def mode(self, mode, model=None):
+        self.write_config(f'[advisor]\nmode = "{mode}"\n' + (f'model = "{model}"\n' if model else ""))
+
+    def file(self, text, name="answer.md"):
+        path = os.path.join(self.dir, name)
+        with open(path, "w") as fh:
+            fh.write(text)
+        return path
+
+    def premise_task(self):
+        """A task whose attempts 1 and 2 reported ISSUES: the next launch is the fix round after a premise-hint."""
+        task = self.add_task()
+        folder = f"task-{task}"
+        issues = (f"Task: {task}\nStatus: ISSUES\nAsked: none: x\nIssues: it fails\nCheckpoint: {CHECKPOINT}\n")
+        self.ok("launch", str(task))
+        self.wt_commit(self.wt_path(folder))
+        self.agents(self.finished(folder))
+        self.add_result(task, "ISSUES", issues)
+        self.ok("launch", str(task))
+        self.agents(self.finished(folder, 2))
+        self.add_result(task, "ISSUES", issues, attempt=2)
+        return task
+
+    # --- config
+
+    def test_the_defaults_are_off_and_opus_and_a_model_is_passed_through(self):
+        for kind, want in (("mode", "off"), ("model", "opus")):
+            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(RUN), "config.py"), "--root", self.root, "get", f"advisor.{kind}"], capture_output=True, text=True)
+            self.assertEqual(out.stdout.strip(), want)
+        self.mode("agent", "fable")
+        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(RUN), "config.py"), "--root", self.root, "get", "advisor.model"], capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "fable")
+
+    # --- off
+
+    def test_off_adds_no_flag_and_no_line_and_the_commands_refuse_with_the_fix(self):
+        task = self.premise_task()
+        self.assertTrue(all("--advisor" not in c for c in self.calls("--bg")))
+        self.assertNotIn("ADVISOR", self.brief(task, "--premise", "p"))
+        for args in (("advisor-brief", str(task), "--point", "1"), ("advise", str(task), "--point", "1", "--file", self.file(self.ANSWER))):
+            out = self.run_cmd(*args)
+            self.assertEqual(out.returncode, 2, out.stderr)
+            self.assertIn('mode = "agent", and it is "off": set `mode = "agent"` under [advisor]', out.stderr)
+        self.assertEqual([r for r in self.results(task) if r["kind"] == "check"], [])
+
+    # --- builtin
+
+    def test_builtin_starts_the_worker_and_the_verifier_with_the_advisor_flag(self):
+        self.mode("builtin", "fable")
+        task = self.add_task()
+        self.ok("launch", str(task))
+        worker = self.calls("--bg")[-1]
+        self.assertEqual(worker[worker.index("--advisor") + 1], "fable")
+        self.pass_report(task)
+        self.agents(self.finished("task-1"))
+        self.ok("verify", str(task))
+        verifier = self.calls("--bg")[-1]
+        self.assertIn("verify", " ".join(verifier))
+        self.assertEqual(verifier[verifier.index("--advisor") + 1], "fable")
+
+    def test_builtin_puts_the_advisor_line_in_the_premise_round_and_a_high_risk_brief_only(self):
+        self.mode("builtin")
+        plain = self.add_task()
+        self.assertNotIn("ADVISOR", self.brief(plain))
+        high = self.add_task("Risky", risk="high")
+        text = self.brief(high)
+        self.assertIn("- ADVISOR: Consult the advisor (the advisor tool) on the plan, the rehearsal and the rollback before the "
+                      "irreversible step; report `advisor: <verdict in one line>` under `Ran:`.", text)
+        task = self.premise_task()
+        text = self.brief(task, "--premise", "the cache is stale")
+        self.assertIn("- ADVISOR: Consult the advisor (the advisor tool) before your first change; report `advisor: <verdict in one line>` "
+                      "under `Ran:`.", text)
+        self.assertIn("PREMISE: Test this premise", text)
+
+    def test_builtin_adds_nothing_to_the_brief_of_a_first_attempt_or_a_verifier(self):
+        self.mode("builtin")
+        task = self.running_task()
+        self.pass_report(task)
+        self.assertNotIn("ADVISOR", self.ok("verify", str(task), "--dry-run").stdout)
+        self.assertNotIn("ADVISOR", self.brief(self.add_task("Second")))
+
+    # --- agent
+
+    def agent_task(self):
+        """A task with two attempts, a verifier report, a lessons row, a cited design doc, and transcripts."""
+        self.mode("agent")
+        base = self.git("rev-parse", "HEAD")
+        task = self.add_task(notes="Why: follow docs/design/cache.md.\n- [ ] done", base=json.dumps(base), start=True, attempt=2)
+        wt = self.task_wt(task)
+        head1 = self.wt_commit(wt, "a.txt")
+        head2 = self.wt_commit(wt, "b.txt")
+        verifier = {**self.entry(task, 1, "verify"), "sessionId": "ver-full"}
+        self.record_sessions(task, self.entry(task, 1), verifier, self.entry(task, 2))
+        for attempt, head in ((1, head1), (2, head2)):
+            self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {head}\nCheckpoint: {CHECKPOINT}\n", attempt=attempt)
+        self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nIssues: blocking[test]: src/a.py:1: cache is stale\n"
+                        f"Checkpoint: {CHECKPOINT}\n", kind="verify", attempt=1, by="verify-1-1")
+        self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nIssues: blocking[test]: src/b.py:2: still stale\n"
+                        f"Checkpoint: {CHECKPOINT}\n", kind="verify", attempt=2, by="verify-1-2")
+        self.orders("- STOP is not set\n")
+        folder = os.path.join(self.root, ".claude", "agentic-team")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "lessons.md"), "w") as fh:
+            fh.write("| Class | Rule | Level | Enforcer | Proof | Since | Warn until |\n|---|---|---|---|---|---|---|\n"
+                     "| finding:test | keep the cache fresh | structure | structure: x | p | 2026-01-01 | - |\n"
+                     "| finding:other | unrelated | structure | structure: y | p | 2026-01-01 | - |\n")
+        paths = {}
+        for sid, where in (("sess-task-1-1", self.wt_path("task-1")), ("sess-task-1-2", self.wt_path("task-1")),
+                           ("ver-full", self.wt_path("verify-1-1"))):
+            folder = os.path.join(self.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", where))
+            os.makedirs(folder, exist_ok=True)
+            paths[sid] = os.path.join(folder, sid + ".jsonl")
+            open(paths[sid], "w").close()
+        self.agents(self.finished("task-1", 1), self.finished("task-1", 2), self.finished("verify-1-1", sessionId="ver-full"))
+        return task, base, (head1, head2), paths
+
+    def test_the_brief_lists_every_source_of_the_record(self):
+        task, base, heads, paths = self.agent_task()
+        text = self.ok("advisor-brief", str(task), "--point", "1", "--leaning", "revise it").stdout
+        self.assertIn(f"Base commit: {base}", text)
+        for number, head in enumerate(heads, 1):
+            self.assertIn(f"Attempt {number} head: {head}; change: `git diff {base} {head}`", text)
+        for path in paths.values():
+            self.assertIn(f"`{path}`", text)
+        self.assertIn("tail -n 200", text)
+        self.assertIn("`docs/design/cache.md`", text)
+        self.assertIn(os.path.join(self.root, ".agentic-team", "standing-orders.md"), text)
+        self.assertRegex(text, r"rows of this task's classes: line 3 \(finding:test\)")
+        self.assertNotIn("finding:other", text)
+        self.assertIn(f"show {task}`", text)
+        self.assertIn(f"result ls {task}`", text)
+        evidence = self.section(text, "EVIDENCE")
+        self.assertIn("blocking[test]: src/a.py:1: cache is stale", evidence)
+        self.assertIn("blocking[test]: src/b.py:2: still stale", evidence)
+        self.assertEqual(text.index("## QUESTION") < text.index("## RECORD") < text.index("## EVIDENCE") < text.index("CALLER'S LEANING"), True)
+        self.assertTrue(text.rstrip().endswith("revise it"))
+
+    def test_the_leaning_is_absent_at_the_points_where_the_choice_is_contested(self):
+        task, *_ = self.agent_task()
+        for point in (2, 4):
+            self.assertNotIn("LEANING", self.ok("advisor-brief", str(task), "--point", str(point), "--leaning", "x").stdout)
+        for point in (1, 3):
+            self.assertIn("LEANING", self.ok("advisor-brief", str(task), "--point", str(point), "--leaning", "x").stdout)
+        self.assertNotIn("LEANING", self.ok("advisor-brief", str(task), "--point", "1").stdout)
+
+    def test_the_question_comes_from_the_file_else_from_the_point(self):
+        task, *_ = self.agent_task()
+        asked = self.ok("advisor-brief", str(task), "--point", "3", "--question-file", self.file("Drop the table?\n- a: yes\n- b: no\n")).stdout
+        self.assertEqual(self.section(asked, "QUESTION"), "Drop the table?\n- a: yes\n- b: no")
+        self.assertIn("one-way door", self.section(self.ok("advisor-brief", str(task), "--point", "3").stdout, "QUESTION"))
+        self.assertIn("Classes of this task: finding:test", self.section(self.ok("advisor-brief", str(task), "--point", "4").stdout, "QUESTION"))
+        self.assertEqual(self.run_cmd("advisor-brief", str(task), "--point", "5").returncode, 2)
+
+    def test_advise_records_a_row_of_author_advisor_and_refuses_a_missing_field(self):
+        task, *_ = self.agent_task()
+        events = self.events("advise", str(task), "--point", "1", "--file", self.file(self.ANSWER))
+        self.assertIn("point 1: change: test the cache first (result #", self.one(events, "advised")["detail"])
+        (row,) = [r for r in self.results(task) if r["kind"] == "check"]
+        self.assertEqual((row["author"], row["status"]), ("advisor", "CHANGE"))
+        self.assertTrue(row["body"].startswith("Check: advisor\nPoint: 1\n\nVerdict: change: test the cache first\n"))
+        self.ok("advise", str(task), "--point", "2", "--file", self.file("Verdict: proceed\nDeciding fact: a\nEvidence: b\n", "p.md"))
+        self.ok("advise", str(task), "--point", "3", "--file", self.file("Verdict: stop: it is irreversible\nDeciding fact: a\nEvidence: b\n", "s.md"))
+        self.assertEqual([r["status"] for r in self.results(task) if r["kind"] == "check"], ["CHANGE", "PROCEED", "STOP"])
+        for text, want in (("Verdict: proceed\nEvidence: b\n", "lacks Deciding fact:"),
+                           ("Deciding fact: a\nEvidence: b\n", "lacks Verdict:"),
+                           ("Verdict: proceed\nDeciding fact: a\nEvidence:\n", "lacks Evidence:"),
+                           ("Verdict: maybe\nDeciding fact: a\nEvidence: b\n", "is not `proceed`"),
+                           ("Verdict: change:\nDeciding fact: a\nEvidence: b\n", "is not `proceed`")):
+            self.assertIn(want, self.refused("advise", str(task), "--point", "1", "--file", self.file(text, "bad.md")))
+        self.assertEqual(len([r for r in self.results(task) if r["kind"] == "check"]), 3)
+
+    def test_builtin_mode_refuses_the_commands_and_says_why(self):
+        self.mode("builtin")
+        task = self.add_task()
+        self.assertIn("builtin mode the sessions consult the advisor tool", self.refused("advisor-brief", str(task), "--point", "1"))
+
+    def refused(self, *args):
+        out = self.run_cmd(*args)
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        return out.stderr
+
+
 class LessonsTest(Base):
     """The lessons table (`.claude/agentic-team/lessons.md`) and the warn period of a check that a retro added: what each reader
     does while a check only warns and after it arms (briefs, check-report, record), the due lines of record, and COMPAT."""

@@ -1,7 +1,7 @@
 {
   "name": "agentic-team",
   "description": "A project manager agent that assigns Taskgraph tasks to Claude sessions, monitors progress, and verifies results.",
-  "version": "0.43.0",
+  "version": "0.44.0",
   "author": {
     "name": "Yu Rong",
     "url": "https://github.com/ronicayu"
@@ -26,6 +26,7 @@
     "./agents/manager.md",
     "./agents/worker.md",
     "./agents/dependency-check.md",
+    "./agents/advisor.md",
     "./agents/pr-manager.md"
   ],
   "icon": "./assets/icon.png"

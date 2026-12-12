@@ -262,6 +262,10 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
         "page_url": ("str", ""),
         "redact": ("regexes", []),
     },
+    "advisor": {
+        "mode": ("choice:off,builtin,agent", "off"),
+        "model": ("nonempty", "opus"),
+    },
     "compat": {"external_users": ("bool", False)},
     "maintenance": {
         "verify_skill_days": ("nonneg", 30),
@@ -512,6 +516,16 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "`project` is replaced) and `#/decisions/<id>` as its fragment. `\"\"`: no link."),
         "redact": ("Regular expressions that `run.py session` replaces with `[redacted:config]` in the transcript tails it "
          "shows, besides its built-in rules (tokens, keys, `.env` values). `[]` adds none."),
+    },
+    "advisor": {
+        "mode": ("`\"off\"`: no advisor. `\"builtin\"`: worker and verifier sessions start with `--advisor <model>`, and the briefs of a "
+         "second fix round and of a `risk=high` task tell the worker to consult the advisor tool. `\"agent\"`: the Manager runs "
+         "the `agentic-team:advisor` subagent with `run.py advisor-brief` and files its verdict with `run.py advise`. See "
+         "[Advisor](operations.md#advisor). With `builtin`, the advisor must rank at or above each tier's model, or Claude Code "
+         "starts the session without it."),
+        "model": ("The advisor model: an alias (`opus`, `fable`, `sonnet`) or a full model id. An alias follows the version Claude "
+         "Code treats as that family's default; a full id pins a version, but Claude Code leaves an advisor it does not "
+         "recognise unattached without an error, so prefer an alias unless you need a specific version."),
     },
     "compat": {
         "external_users": ("Whether anyone outside the repository calls its interfaces (a published package, a CLI, file formats, "
@@ -1353,6 +1367,9 @@ def main(argv=None):
             found = problems(config) + older + ([] if older else taskgraph_app_problems())
             app_warnings, notes = taskgraph_app_notes(config)
             notes = notes + lessons_notes(config, args.root)
+            if not getattr(config, "missing", False) and config["advisor"]["mode"] == "builtin":
+                notes.append("advisor.mode = builtin: the advisor model must rank at or above each tier's model, or Claude Code "
+                             "starts the session without the advisor (a background session never fails for this)")
             warnings = messaging_warnings(config) + taskgraph_warnings(config) + app_warnings
             if not getattr(config, "missing", False):
                 warnings += orders_warnings(args.root)
