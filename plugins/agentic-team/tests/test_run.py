@@ -1056,6 +1056,61 @@ class RunTest(Base):
             self.assertIn(word, out.stderr)
         self.assertNotIn("ACCEPTANCE", out.stderr)
 
+    def test_06a_a_retry_of_an_unscoped_task_refuses_before_any_side_effect(self):
+        task = self.running_task()
+        wt = self.worktree("task-1")
+        self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\n")
+        with open(os.path.join(wt, "wip.txt"), "w") as fh:
+            fh.write("half done\n")
+        head = self.git("rev-parse", "HEAD", cwd=wt)
+        self.agents(self.row("task-1", status="idle", state="blocked"))  # launch would stop it: idle, its work filed
+        self.tg("edit", str(task), "--meta", "scope=", "verify=")
+        rows = self.results(task)
+        for extra in (["--dry-run"], []):
+            out = self.run_cmd("launch", str(task), *extra, env=dict(self.env, FAKE_CLAUDE_STOP_STOPS_ROW="1"))
+            self.assertEqual(out.returncode, 2, out.stderr)
+            self.assertIn(f"task {task} is not scoped", out.stderr)
+            self.assertIn("SCOPE", out.stderr)
+            self.assertIn("VERIFY", out.stderr)
+            self.assertNotIn("stopped-idle", out.stdout)
+        self.assertEqual(self.calls("stop"), [])
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)  # no WIP commit
+        self.assertIn("wip.txt", self.git("status", "--porcelain", cwd=wt))
+        self.assertEqual(self.results(task), rows)
+        self.assertEqual(self.meta(task)["attempt"], 1)
+
+    def test_06b_an_unfinished_pause_of_an_unscoped_task_is_not_committed(self):
+        task = self.running_task()
+        wt = self.worktree("task-1")
+        self.add_result(task, "STOPPED", f"Session: sess-task-1-1\nWorktree: {wt}\nBranch: worktree-task-1\n"
+                        "Stopped: now\nFiles: wip.txt\n", by="manager")
+        with open(os.path.join(wt, "wip.txt"), "w") as fh:
+            fh.write("half done\n")
+        head = self.git("rev-parse", "HEAD", cwd=wt)
+        self.agents()
+        self.tg("edit", str(task), "--notes", "- [ ] done")  # no GOAL
+        out = self.run_cmd("launch", str(task))
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn("GOAL", out.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
+        self.assertEqual([r["status"] for r in self.results(task)], ["STOPPED"])
+
+    def test_06c_record_lists_an_unscoped_ready_task_under_needs_refine(self):
+        scoped = self.add_task("Scoped")
+        bare = self.tg("add", "Later", "--notes", "Why: later.\n- [ ] it works")["id"]  # a skeleton: no SCOPE or VERIFY
+        events = self.events("record")
+        self.assertEqual(self.one(events, "ready")["detail"], f"#{scoped}")
+        self.assertIn("Later (needs refine)", self.ok("status").stdout)
+        refine = self.one(events, "needs-refine")
+        self.assertEqual(refine["task"], bare)
+        self.assertIn("missing SCOPE, VERIFY", refine["detail"])
+        self.assertNotIn("GOAL", refine["detail"])
+        self.assertIn(f"edit {bare} --meta scope=", refine["next"])
+        self.tg("edit", str(bare), "--meta", "scope=src/", "verify=make test")
+        events = self.events("record")
+        self.assertEqual(self.one(events, "ready")["detail"], f"#{scoped} #{bare}")
+        self.assertEqual(self.named(events, "needs-refine"), [])
+
     def test_07_result_command_and_keyword(self):
         task = self.add_task()
         text = self.brief(task)
@@ -4939,6 +4994,17 @@ class RunTest(Base):
         out = self.run_cmd("verify", str(task), "--again", env=dict(self.env, FAKE_CLAUDE_STOP_STOPS_ROW="1"))
         self.assertEqual(out.returncode, 2)
         self.assertIn(f"cannot write {exclude}", out.stderr)
+        self.assertEqual(self.calls("stop"), [])
+
+    def test_110_an_unscoped_task_refuses_verify_and_the_over_verifier_stays(self):
+        task = self.running_task()
+        self.pass_report(task)
+        self.add_result(task, "BLOCKED", "Verdict: verify-blocked\n", kind="verify", by="verify-1-1")
+        self.agents(self.row("verify-1-1", status="idle", state="blocked"))
+        self.tg("edit", str(task), "--meta", "verify=")
+        out = self.run_cmd("verify", str(task), "--again", env=dict(self.env, FAKE_CLAUDE_STOP_STOPS_ROW="1"))
+        self.assertEqual(out.returncode, 2)
+        self.assertIn(f"task {task} is not scoped", out.stderr)
         self.assertEqual(self.calls("stop"), [])
 
     def test_110_the_verifier_brief_names_the_base_checkout_in_the_scratch_folder(self):
@@ -14536,6 +14602,16 @@ class RevisionTest(Base):
         self.assertEqual(self.one(events, "verdict")["next"], "revise: run.py revise 1")
         self.assertEqual(self.one(self.events("record"), "unclosed")["next"], "revise: run.py revise 1")
         self.assertTrue(os.path.isdir(wt))
+
+    def test_revise_refuses_an_unscoped_task_and_files_nothing(self):
+        task, wt, head, events = self.failed()
+        self.tg("edit", str(task), "--meta", "verify=")
+        rows = self.results(task)
+        out = self.run_cmd("revise", str(task))
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn(f"task {task} is not scoped", out.stderr)
+        self.assertEqual(self.results(task), rows)
+        self.assertEqual(self.meta(task)["phase"], "verdict_failed")
 
     def test_revise_moves_phase_and_unsets_verdict(self):
         task, wt, head, events = self.revised()

@@ -12,8 +12,8 @@ PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CAPS = {
     "agents/worker.md": 4496,  # 4366 words at merge
     "agents/manager.md": 2970,  # 2884 words at merge
-    "playbooks/run.md": 5234,  # 5082 words at merge
-    "playbooks/plan.md": 1319,  # 1281 words at merge
+    "playbooks/run.md": 5276,  # 5082 words at merge; +42 for needs-refine (#200)
+    "playbooks/plan.md": 1390,  # 1281 words at merge; +71 for skeleton tasks (#200)
     "playbooks/retro.md": 815,  # 790 words at merge
     "playbooks/pause.md": 295,  # 270 words at merge
     "playbooks/report.md": 376,  # 351 words at merge

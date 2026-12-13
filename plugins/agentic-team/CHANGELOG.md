@@ -2,6 +2,15 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.45.0
+
+Upgrading from 0.44.0: nothing to migrate. A ready task that lacks GOAL, ACCEPTANCE, SCOPE or VERIFY now shows under `needs-refine`, not `ready`.
+
+- **One readiness check** (#200): `readiness()` in `run.py` names what a task lacks (GOAL, ACCEPTANCE, SCOPE, VERIFY) with the command that adds each. `launch`, `verify` and `revise` call it before any side effect, next to the dependency checks. Before, the "not scoped" refusal came from `render`: on a retry, after `launch` had stopped idle sessions and committed the WIP; on `verify --again`, after the over verifier was stopped. `revise` did not check at all, so the worker resumed on a brief without the missing item. A refused launch, verify or revise now changes nothing, and `launch --dry-run` gives the same refusal. One order changes: launch now refuses an unscoped task before it repairs the record of a live session that an earlier launch started and did not record.
+- **`needs-refine`**: `record` splits the tasks Taskgraph shows as ready into `ready` (they pass the check) and one `needs-refine #<id>` line per task that fails it, with the missing items and the commands in `next`. The event is new. `status` marks such a task `(needs refine)` in its Ready table.
+- **Skeleton tasks**: the plan playbook says a task that will not launch soon gets a title, a why sentence, goal-level `- [ ]` lines, dependencies, estimate, risk and tier, and no SCOPE, VERIFY, line numbers, counts or commit ids. The Manager fills them in on the current base when the dependencies are merged and a slot is about to free up; the run playbook says what to do with a `needs-refine` line.
+- Model: `fault = "unready"` in `Lifecycle.tla` (refused in `EarlyChecks`, by verify and by revise), and `regress-unready.cfg`, which puts the refusal back after the stopped-idle stops and must break `StoppedIdleNeverRefuses`.
+
 ## 0.44.0
 
 Upgrading from 0.43.0: nothing to migrate; the advisor stays off until `[advisor] mode` is set.

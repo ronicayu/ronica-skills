@@ -7,7 +7,13 @@ adds what Taskgraph cannot decide.
 1. **Check what exists.** List every task in the project with its status.
    Reuse or update an existing task. Never create a duplicate.
 2. **Scope each implementation task in Taskgraph.** Taskgraph holds the task
-   content; `run.py` only copies it. Fix the task, never the brief:
+   content; `run.py` only copies it. Fix the task, never the brief.
+   **A task that will not launch soon gets a skeleton:** the title, the why
+   sentence, goal-level `- [ ]` lines, dependencies, estimate, risk and tier. No
+   SCOPE, VERIFY, line numbers, counts or commit ids: they go stale before the
+   launch. Fill them in on the current base when the task's dependencies are merged
+   and a slot is about to free up. Until then `record` lists the task under
+   `needs-refine`, and `launch` refuses it. A task that launches next gets all of:
    - notes: a sentence on why the task is needed, then its acceptance
      criteria as `- [ ]` items or an `Exit test:` line, one checkable
      criterion per item;
