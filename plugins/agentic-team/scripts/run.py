@@ -2779,6 +2779,30 @@ def brief_orders(text, vkind, scope, role):
     return f"({count} of {total} orders apply to this task: its verify kind, SCOPE paths and role)\n\n{kept}"
 
 
+def readiness(run, task):
+    """What the task lacks before a worker can take it: one line per missing item (GOAL, ACCEPTANCE, SCOPE, VERIFY),
+    each with the command that adds it. Empty when the task is ready. launch refuses on it before any side effect, render
+    refuses on it, and record lists a task that fails it under `needs-refine` instead of `ready`."""
+    tid, meta = task["id"], task.get("meta") or {}
+    edit = f"{quote(sys.executable)} {quote(run.tg_path)} --db {quote(run.db)} --project {shlex.quote(run.project)} edit {tid}"
+    why, acceptance = parse_notes(task.get("notes"))
+    missing = []
+    if not why:
+        missing.append(f"GOAL: add a sentence on why the task is needed to its notes ({edit} --notes ...)")
+    if not acceptance:
+        missing.append(f"ACCEPTANCE: add `- [ ]` items or an `Exit test:` line to its notes ({edit} --notes ...)")
+    if not str(meta.get("scope", "")).strip():
+        missing.append(f'SCOPE: {edit} --meta scope="<paths it may write; paths it may not>"')
+    if not str(meta.get("verify", "")).strip():
+        missing.append(f'VERIFY: {edit} --meta verify="<exact commands or checks>"')
+    return missing
+
+
+def refuse_unready(run, task):
+    if missing := readiness(run, task):
+        raise Refused(f"task {task['id']} is not scoped; fix it in Taskgraph, then rerun:\n  " + "\n  ".join(missing))
+
+
 def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, retry=False, cap=0, role=None, seat=None,
            tier=None, vbase=None, base_fail=None):
     """The brief text. Taskgraph is the only source of task content. `role` is the task's role, or the round kind's role
@@ -2791,19 +2815,8 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
     tid = task["id"]
     meta = task.get("meta") or {}
     tg_cmd = f"{quote(sys.executable)} {quote(run.tg_path)} --db {quote(run.db)} --project {shlex.quote(run.project)}"
-    edit = f"{tg_cmd} edit {tid}"
+    refuse_unready(run, task)
     why, acceptance = parse_notes(task.get("notes"))
-    missing = []
-    if not why:
-        missing.append(f"GOAL: add a sentence on why the task is needed to its notes ({edit} --notes ...)")
-    if not acceptance:
-        missing.append(f"ACCEPTANCE: add `- [ ]` items or an `Exit test:` line to its notes ({edit} --notes ...)")
-    if not str(meta.get("scope", "")).strip():
-        missing.append(f'SCOPE: {edit} --meta scope="<paths it may write; paths it may not>"')
-    if not str(meta.get("verify", "")).strip():
-        missing.append(f'VERIFY: {edit} --meta verify="<exact commands or checks>"')
-    if missing:
-        raise Refused(f"task {tid} is not scoped; fix it in Taskgraph, then rerun:\n  " + "\n  ".join(missing))
     try:
         timebox = f"{float(meta['estimate']) * 2:g} hours (twice the {meta['estimate']}-hour estimate)"
     except (KeyError, TypeError, ValueError):
@@ -3558,6 +3571,7 @@ def cmd_launch(run, args):
     wt_head = (run.git("rev-parse", "HEAD", cwd=wt, check=False).stdout.strip()
                if wt_there and os.path.isdir(wt) else "")
     refuse_unmerged_deps(run, task, wt_head or given, "pass --base <its branch>")  # the commit the worker builds on
+    refuse_unready(run, task)  # before anything stops or commits: a refused launch changes nothing
     premise_meta = premise_gate(run, task, run.results_for(tid), args)  # before anything stops or starts
     if premise_meta:
         task["meta"] = {**meta, **premise_meta}
@@ -4007,6 +4021,7 @@ def cmd_verify(run, args):
     attempt = refuse_unless_running(run, task)
     phase = next_phase(task, "verify")  # before the verifier starts
     role = verify_role(run, task)  # refused when the role of this attempt has no file or a broken one
+    refuse_unready(run, task)  # render refuses it too, but after the over verifier is stopped
     role_size_warning(run, task, role, attempt)
     kind = verify_kind(run, task)
     rows, worker = worker_for(run, tid, attempt, args.result, task)
@@ -5180,6 +5195,7 @@ def cmd_revise(run, args):
         raise Refused(f"#{tid} attempt {attempt} cannot have a revision: {why}; the old path: "
                       + retry_next(tid, attempt, lead="fix round: ", task=task))
     verify_role(run, task)  # refused when the attempt's role file is missing or broken, as launch would be
+    refuse_unready(run, task)  # render_revision never checks: the worker would resume on a brief that lacks it
     premise_meta = premise_gate(run, task, rows, args)
     busy = busy_rows(run, tid, "verify", attempt, rows)
     if busy:
@@ -6051,7 +6067,14 @@ def ready_events(run, snap):
     free, waits = snap.ready_tasks()
     for c, d in waits:
         run.emit("waits", c, None, None, f"dependency #{d} not merged")
-    run.emit("ready", None, None, None, " ".join(f"#{i}" for i in free) or "none")
+    launchable = []
+    for tid in free:
+        if missing := readiness(run, snap.by_id.get(tid) or run.show(tid)):
+            run.emit("needs-refine", tid, None, None, "not scoped, missing " + ", ".join(m.split(":")[0] for m in missing),
+                     "; ".join(missing))
+        else:
+            launchable.append(tid)
+    run.emit("ready", None, None, None, " ".join(f"#{i}" for i in launchable) or "none")
 
 
 def host_guard(run, task, fn, *args):
@@ -12186,7 +12209,8 @@ def cmd_status(run, args):
                   ids_text([b for b in d.get("blocks") or [] if b not in snap.by_id or snap.by_id[b]["status"] != "done"]))
                  for d in shown_decisions(snap.decisions)]
     free, waits = snap.ready_tasks()
-    ready = [(f"#{i}", snap.by_id[i]["title"] if i in snap.by_id else "") for i in free]
+    ready = [(f"#{i}", snap.by_id[i]["title"] + (" (needs refine)" if readiness(run, snap.by_id[i]) else ""))
+             if i in snap.by_id else (f"#{i}", "") for i in free]
     ready += [(f"#{c}", f"waits: dependency #{d} not merged") for c, d in waits]
     counts = {}
     for rows in [] if args.brief else snap.results.values():

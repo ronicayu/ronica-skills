@@ -227,7 +227,10 @@ every report, and on every wake (step 6).
      `after_rebase` check that failed on its rebase) is checked first, and the round starts only after
      `fixing`. `pr-draft`, `pr-behind` and `ready-to-merge` from `record` are the queue's business:
      never run `gh pr ready`, `close` to catch up, or merge around it.
-4. **Launch.** For each task `record` lists under `ready`, in the order it
+4. **Launch.** A `needs-refine` line is a ready task that is still a skeleton (plan playbook,
+   step 2): fill in what it names, with the commands in its `next`, when a slot is about to
+   free up; it joins `ready` at the next drain.
+   For each task `record` lists under `ready`, in the order it
    lists them (that is `tg ready` order: priority first, P0 to P3, then tasks
    without one; ties by id), while `slots` has
    room: skip a task whose work needs a person or an outside party (a drafting

@@ -20,7 +20,8 @@ CONSTANTS MAX_ATTEMPTS,  \* line 124: MAX_ATTEMPTS = 3; the configs use 2
           HIGH_RISK,     \* TRUE: risk meta "high", so a PASS goes to a verifier session (line 3537)
           FULL_ENV,      \* FALSE: only the main environment steps (overview.cfg), see NOTES.md
           OPERATOR_PAUSES, \* TRUE: the operator may write or lift a STOP order and order a pause at any time
-          FAULTS,        \* TRUE: once per run, the role file breaks or info/exclude turns read-only (0.18.0 refusals)
+          FAULTS,        \* TRUE: once per run, the role file breaks, info/exclude turns read-only (0.18.0 refusals) or
+                         \* the task loses GOAL, ACCEPTANCE, SCOPE or VERIFY (readiness, #200)
           ALLOW_UNCHECKED_REPORT, \* TRUE: a verifier files an ISSUES report with no `blocking:` line (worker.md step 1 -> 2)
           \* Sensitivity checks: TRUE restores a fixed bug, so the check must break again (NOTES.md):
           REGRESS_42,    \* a failed row counts as live (before 0.10.3, #42)
@@ -47,7 +48,8 @@ CONSTANTS MAX_ATTEMPTS,  \* line 124: MAX_ATTEMPTS = 3; the configs use 2
           \* Workflow templates, owner decision 4 (W4 escalation, planned; Workflow.tla models the stages):
           ESCALATIONS,   \* TRUE: the Manager may escalate after a report: `stage escalate` stops the kept sessions, writes a
                          \* STOPPED row with `Reason: escalated`, and the next launch (`--cause escalated`) is exempt from the cap
-          REGRESS_ESC_CAP \* the escalated attempt counts toward the cap (launch exempts only a pause)
+          REGRESS_ESC_CAP, \* the escalated attempt counts toward the cap (launch exempts only a pause)
+          REGRESS_UNREADY \* launch refuses an unscoped task in render, after the stopped-idle stops (before #200)
 
 ASSUME MERGE_MODE \in {"local", "pr"}
 ASSUME ROUND_VERIFY \in {"always", "by-risk"}
@@ -74,7 +76,8 @@ VARIABLES
   vreport,       \* the verifier wrote a passing report file it did not file (salvage, 3569)
   wtDirty,       \* the task worktree has uncommitted changes
   stopOrder,     \* the standing orders start with a STOP line (Orders.stop, lines 542-549)
-  fault,         \* 0.18.0: "none"; "role" (the attempt's role file is missing or broken); "exclude" (info/exclude is read-only)
+  fault,         \* 0.18.0: "none"; "role" (the attempt's role file is missing or broken); "exclude" (info/exclude is read-only);
+                 \* #200: "unready" (the task lacks GOAL, ACCEPTANCE, SCOPE or VERIFY: readiness)
   faulted,       \* the one fault of this run has happened (FAULTS)
   \* #119, rounds (run.py round <id> rebase, and round --cancel):
   inRound,       \* a round is in flight: the round_from meta is set
@@ -113,7 +116,7 @@ RowKinds == {"none", "BLOCKEDmgr", "DIED", "STOPPED", "STOPPEDhead", "ABANDONED"
 StopReasons == {"none", "pause", "recover", "close", "escalated"}
 ManagerVerify == {"none", "BLOCKED", "manual", "carried"}   \* carried: a round's round_verdict filed again by the Manager (#119)
 IssueKinds == {"none", "blocking", "unlabelled"}
-Faults == {"none", "role", "exclude"}
+Faults == {"none", "role", "exclude", "unready"}
 \* One row of `claude agents --json --all`, as the Session class reads it (lines 551-596):
 \*   busy        status busy, state working
 \*   idle        status idle, state working ("it will check back")
@@ -388,13 +391,16 @@ RevReset ==
 \* The checks before the live-row scan: a STOP order (2335-2337, exit 3), info/exclude (ignore_reports and
 \* ignore_scratch, 2338-2340, since ff2c8b0: a read-only file refuses before anything is stopped or committed),
 \* a done task (2349), the role (choose, 2353: a role file that is missing or broken refuses, 0.18.0),
-\* abandoned (2359); a task that waits for its merge (refuse_closed, 0.19.0).
-EarlyChecks == ~stopOrder /\ fault = "none" /\ status # "done" /\ ~Awaiting /\ ~abandoned /\ ~inRound   \* refuse_round (#119)
+\* abandoned (2359); a task that waits for its merge (refuse_closed, 0.19.0); a task that is not scoped (refuse_unready,
+\* #200: next to refuse_unmerged_deps, before anything stops or commits). With REGRESS_UNREADY the last one is late.
+EarlyFault == fault = "none" \/ (REGRESS_UNREADY /\ fault = "unready")
+EarlyChecks == ~stopOrder /\ EarlyFault /\ status # "done" /\ ~Awaiting /\ ~abandoned /\ ~inRound   \* refuse_round (#119)
 \* The checks after it: a pause not committed (2412); refuse_past_cap (2555-2563): past MAX_ATTEMPTS only a
 \* STOPPED row with Reason: pause is exempt (#59; before 0.12.0, REGRESS_59, any STOPPED row). W4 (planned, owner
 \* decision 4): a STOPPED row with Reason: escalated is exempt too; REGRESS_ESC_CAP leaves it out.
 Exempt == lastTask = "STOPPEDhead" /\ (stopReason = "pause" \/ REGRESS_59 \/ (stopReason = "escalated" /\ ~REGRESS_ESC_CAP))
-LateChecks == lastTask # "STOPPED" /\ ((attempt + 1 <= MAX_ATTEMPTS) \/ Exempt)
+PauseCapChecks == lastTask # "STOPPED" /\ ((attempt + 1 <= MAX_ATTEMPTS) \/ Exempt)
+LateChecks == PauseCapChecks /\ fault # "unready"   \* render, before #200 (REGRESS_UNREADY; EarlyChecks refuses it first)
 LiveRowsAllowLaunch ==
   /\ ~(Live(worker) /\ ~WorkerIdleFiled)
   /\ ~(Live(verifier) /\ ~VerifierIdleFiled)
@@ -849,7 +855,10 @@ OperatorLiftsStop == ~End /\ OPERATOR_PAUSES /\ stopOrder /\ stopOrder' = FALSE 
 \* the role file of the task (or of [roles] default) goes missing or breaks, which launch (choose, 2353) and
 \* verify (verify_role, 2684) refuse while close and record read the values stored at launch; or info/exclude
 \* turns read-only, which launch (2338-2340) and verify (2696-2698) refuse before they stop or commit anything
-\* (ff2c8b0). The operator's repair is the only way out of a broken state (each refusal says so), and it is
+\* (ff2c8b0). #200: the task loses GOAL, ACCEPTANCE, SCOPE or VERIFY (a re-plan thins it; a skeleton task starts so),
+\* which launch and verify refuse before any side effect (refuse_unready), revise too, and round in render (before it
+\* touches the worktree); the Manager's fill-in is the
+\* repair. The operator's repair is the only way out of a broken state (each refusal says so), and it is
 \* enabled only there.
 FaultUnchanged ==
   UNCHANGED <<status, attempt, abandoned, verdict, merged, pr, mainHas, lastTask, stopReason, workerResult,
@@ -857,6 +866,7 @@ FaultUnchanged ==
   /\ UNCHANGED RoundVars /\ UNCHANGED RevVars
 RoleBreaks == ~End /\ FAULTS /\ ~faulted /\ fault' = "role" /\ faulted' = TRUE /\ FaultUnchanged
 ExcludeBreaks == ~End /\ FAULTS /\ ~faulted /\ fault' = "exclude" /\ faulted' = TRUE /\ FaultUnchanged
+TaskUnscoped == ~End /\ FAULTS /\ ~faulted /\ fault' = "unready" /\ faulted' = TRUE /\ FaultUnchanged
 OperatorRepairs == ~End /\ fault # "none" /\ fault' = "none" /\ UNCHANGED faulted /\ FaultUnchanged
 
 \* ---------------------------------------------------------------- revisions (#127)
@@ -915,7 +925,7 @@ Next ==
   \/ VerifierPrompted \/ VerifierFiles \/ VerifierFilesUnchecked \/ VerifierLeavesReport
   \/ HostDecides \/ TargetMoves \/ CheckFails \/ CheckPasses \/ SomeoneMerges \/ SomeoneCloses \/ SomeoneReopens
   \/ OperatorMerges \/ OperatorOrdersStop \/ OperatorLiftsStop
-  \/ RoleBreaks \/ ExcludeBreaks \/ OperatorRepairs
+  \/ RoleBreaks \/ ExcludeBreaks \/ TaskUnscoped \/ OperatorRepairs
   \/ StartRound \/ RoundCancel \/ RoundMerged
   \/ TargetConflicts \/ ConflictClears \/ RoundHeadPushed \/ MainConflicts \/ MainConflictClears
   \/ Revise \/ WorkerAcksFindings \/ VerifyResume \/ WorkerKeepEnds \/ VerifierKeepEnds
@@ -1005,7 +1015,7 @@ NoSessionLeftAtEnd == End => (~LeftAtEnd(worker) /\ ~LeftAtEnd(verifier) /\ ~wor
 \* as pause.md says, and the environment's own steps do not start attempts). Since ff2c8b0 the exclude check is
 \* an early one (2338-2340, in EarlyChecks), so no refusal follows the stops but the pause and the cap.
 StoppedIdleNeverRefuses ==
-  [][(Hint = "launch" /\ EarlyChecks /\ LaunchStopsIdle /\ LateChecks /\ (Launch \/ LaunchStopsIdleThenRefuses))
+  [][(Hint = "launch" /\ EarlyChecks /\ LaunchStopsIdle /\ PauseCapChecks /\ (Launch \/ LaunchStopsIdleThenRefuses))
        => attempt' = attempt + 1]_vars
 
 \* 0.19.0 (#97): "A task is done only when its change is merged" (docs/lifecycle.md, Task lifecycle). The other way round holds

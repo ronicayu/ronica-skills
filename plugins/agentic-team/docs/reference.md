@@ -593,7 +593,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 144 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 145 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -680,7 +680,8 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `decision-closed-unanswered` | A decision with options was closed with no answer row (a bare `tg done`). Printed once. |
 | `slots` | Live sessions against `sessions.max_parallel`. |
 | `waits` | A ready task waits for a dependency that is not merged. |
-| `ready` | The tasks that are ready to launch. |
+| `needs-refine` | A task Taskgraph shows as ready lacks GOAL, ACCEPTANCE, SCOPE or VERIFY: the line names what is missing and `next` the commands that add it. launch refuses it until then; it is not in `ready`. |
+| `ready` | The tasks that are ready to launch: Taskgraph shows them as ready, their dependencies are merged and they are scoped. |
 | `candidate` | A task that may be related to the one `add` creates or refuses. |
 | `added` | `add` created a task and settled its dependencies. |
 | `depchecked` | The verdict of the dependency check was recorded. |
