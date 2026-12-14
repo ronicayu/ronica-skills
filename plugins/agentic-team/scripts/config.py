@@ -133,6 +133,7 @@ DISPOSABLE_DEFAULT = (
 # A prefix that makes `<prefix><id>-<attempt>` a valid branch name (git check-ref-format --branch), kept simple: ASCII
 # letters, digits, `.`, `_`, `-` and `/`, no leading `-`, `.` or `/`, and an end of `-` or `/`.
 REF_PREFIX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*[-/]")
+BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 TASKGRAPH_TOML = ".taskgraph.toml"
 # The meta keys that run.py writes as run-time state, by their class on the Taskgraph GitHub backend: "local" stays in
@@ -191,6 +192,7 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
         "mode": ("choice:local,pr", "local"),
         "host": ("choice:auto,github,gitlab", "auto"),
         "remote": ("nonempty", "origin"),
+        "branch": ("branchpattern", "task-{id}"),
         "base": ("str", ""),
         "method": ("choice:merge,squash,rebase", "merge"),
         "catch_up": ("choice:host,local", "host"),
@@ -278,6 +280,7 @@ TYPE_NAMES = {
     "str": "a string",
     "nonempty": "a non-empty string",
     "refprefix": "a branch name prefix that ends with - or /",
+    "branchpattern": "a branch name pattern with {id} and optionally {slug}",
     "list": "a list of strings",
     "patterns": "a list of path patterns",
     "regexes": "a list of regular expressions",
@@ -352,6 +355,11 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "means GitHub, a host name that contains `gitlab` means GitLab. A self-managed GitLab on another host name "
          "needs `host = \"gitlab\"`. Only read in `pr` mode."),
         "remote": "The git remote the host is reached through.",
+        "branch": ("The pattern of the remote branch that `close` pushes and opens the request from, in `pr` mode. `{id}` is "
+         "the task id and must appear; `{slug}` is the task title as a slug (lowercase ASCII letters and digits, at most 40 "
+         "characters). Example: `\"feat/{id}-{slug}\"` gives `feat/12-fix-login-timeout`. A task keeps the branch its "
+         "request was opened from. `close` refuses a name equal to the target branch or inside `[verify] ci_ref_prefix`. "
+         "The local worktree branch keeps its name."),
         "base": ("The branch requests target. `\"\"` means the host's default branch, asked once per `run.py` command. A task "
          "launched with `--base <branch>` targets that branch instead (meta `target`)."),
         "method": ("How `record` merges. GitHub: `gh pr merge --merge|--squash|--rebase`. GitLab: the project's merge method "
@@ -732,6 +740,15 @@ def type_ok(kind, value):
     if kind == "refprefix":
         return (isinstance(value, str) and bool(REF_PREFIX.fullmatch(value))
                 and not any(bad in value for bad in ("..", "//", "/.", "./", ".lock/")))
+    if kind == "branchpattern":
+        if not isinstance(value, str) or "{id}" not in value:
+            return False
+        bare = re.sub(r"\{(id|slug)\}", "", value)
+        if "{" in bare or "}" in bare:
+            return False
+        name = value.format(id="1", slug="x")
+        return (bool(BRANCH_NAME.fullmatch(name)) and not name.endswith(("/", ".", ".lock"))
+                and not any(bad in name for bad in ("..", "//", "/.", "@{")))
     if kind == "list":
         return isinstance(value, list) and all(isinstance(v, str) for v in value)
     if kind == "patterns":

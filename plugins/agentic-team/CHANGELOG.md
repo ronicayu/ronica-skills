@@ -2,6 +2,14 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.46.0
+
+Upgrading from 0.45.0: nothing to migrate; the default keeps `task-<id>`.
+
+- **`[merge] branch`**: the pattern of the remote branch that `close` pushes and opens the request from, in `pr` mode. Placeholders: `{id}` (required) and `{slug}` (the task title, lowercase ASCII, at most 40 characters). Example: `feat/{id}-{slug}` gives `feat/12-fix-login-timeout`. The local worktree branch `worktree-task-<id>` keeps its name.
+- A task keeps the branch its request was opened from (meta `pr_branch`): a later change of the pattern or the title renames no open request. One function, `request_branch()` in `run.py`, gives the name to every caller.
+- `config.py check` refuses a pattern without `{id}`, with another placeholder, or that is not a valid branch name; `close` refuses a name equal to the target branch or inside `[verify] ci_ref_prefix`, before it pushes.
+
 ## 0.45.0
 
 Upgrading from 0.44.0: nothing to migrate. A ready task that lacks GOAL, ACCEPTANCE, SCOPE or VERIFY now shows under `needs-refine`, not `ready`.
