@@ -381,7 +381,7 @@ def task_branch(tid):
 
 
 def title_slug(title):
-    slug = re.sub(r"[^a-z0-9]+", "-", str(title).lower()).strip("-")[:40].rstrip("-")
+    slug = re.sub(r"[^a-z0-9]+", "-", str(title or "").lower()).strip("-")[:40].rstrip("-")
     return slug or "task"
 
 
@@ -389,6 +389,20 @@ def request_branch(run, task):
     """The remote branch of the task's request: the one it was opened from, else [merge] branch filled in."""
     kept = (task.get("meta") or {}).get("pr_branch")
     return kept or run.config["merge"]["branch"].format(id=task["id"], slug=title_slug(task.get("title")))
+
+
+def refuse_bad_request_branch(run, task):
+    """Before the first publish: the branch that [merge] branch gives must be a branch git takes, and must not be the
+    target, a path above or below it, or a CI scratch ref."""
+    if (task.get("meta") or {}).get("pr_branch"):
+        return
+    name, target = request_branch(run, task), run.target(task)
+    why = ("is not a valid branch name" if run.git("check-ref-format", "--branch", name, check=False).returncode else
+           "is the target branch" if name == target else
+           f"shares a path with the target branch {target}" if name.startswith(target + "/") or target.startswith(name + "/") else
+           "starts with [verify] ci_ref_prefix" if name.startswith(run.config["verify"]["ci_ref_prefix"]) else None)
+    if why:
+        raise Refused(f"the request branch {name} of #{task['id']} {why}; change [merge] branch")
 
 
 def wt_kind(name):
@@ -7866,11 +7880,7 @@ def publish(run, task, branch, head, catch_up=False, stop=False):
     tid, meta = task["id"], task.setdefault("meta", {})
     attempt = wanted_attempt(task) or 1
     host, remote = run.host(), run.config["merge"]["remote"]
-    if not meta.get("pr_branch"):
-        name = request_branch(run, task)
-        if name == run.target(task) or name.startswith(run.config["verify"]["ci_ref_prefix"]):
-            raise Refused(f"the request branch {name} is the target branch or starts with [verify] ci_ref_prefix; "
-                          "change [merge] branch")
+    refuse_bad_request_branch(run, task)
     head = run.git("rev-parse", "--verify", f"{head}^{{commit}}").stdout.strip()
     head = restack(run, task, branch, head, then=f"run.py verify {tid}" if stop else None, stop=stop)
     pr_branch, pushed, pushed_now = request_branch(run, task), meta.get("pushed"), False
@@ -9441,6 +9451,8 @@ def cmd_close(run, args):
         return
     refuse_legacy(run, task)
     attempt = refuse_unless_running(run, task)
+    if run.pr_mode:
+        refuse_bad_request_branch(run, task)  # before the verdict is written and the sessions are stopped
     rows, worker = worker_for(run, tid, attempt, task=task)
     kind = verify_kind(run, task)
     branch_line = tail_or_none(BRANCH_LINE.search(worker["body"]))

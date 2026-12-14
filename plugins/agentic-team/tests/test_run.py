@@ -7903,13 +7903,16 @@ class PrTest(Base):
 
     @both_hosts
     def test_close_refuses_a_branch_pattern_that_names_the_target_or_a_ci_ref(self):
-        for pattern, extra in (("dev/{id}", 'base = "dev/1"\n'), ("ci-{id}", "")):
+        for pattern, extra in (("dev/{id}", 'base = "dev/1"\n'), ("ci-{id}", ""), ("main/{id}", ""),
+                               ("x/{id}", 'base = "x/1/y"\n')):
             with self.subTest(pattern):
                 self.fresh()
                 task, wt, head = self.pr_task()
                 self.pr_config(f'branch = "{pattern}"\n{extra}')
                 self.fake_host(head=head, merge_state="UNKNOWN")
+                before = self.meta(task)
                 out = self.run_cmd("close", str(task), *self.CLOSE)
+                self.assertEqual(self.meta(task), before)  # refused before the verdict, the phase or a stop
                 self.assertEqual(out.returncode, 2, out.stderr)
                 self.assertIn("change [merge] branch", out.stderr)
                 self.assertIsNone(self.remote_sha(pattern.format(id=task)))
@@ -7925,6 +7928,7 @@ class PrTest(Base):
         self.assertLessEqual(len(long), 40)
         self.assertFalse(long.endswith("-"))
         self.assertEqual(runner.title_slug("a" * 100), "a" * 40)
+        self.assertEqual(runner.title_slug(None), "task")
 
     @both_hosts
     def test_close_refuses_a_first_publish_of_a_head_that_the_target_already_holds(self):

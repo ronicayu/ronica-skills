@@ -272,7 +272,8 @@ class ConfigTest(unittest.TestCase):
             with self.subTest(good):
                 self.write(MINIMAL + f'[merge]\nbranch = "{good}"\n')
                 self.assertEqual(config.problems(config.load(self.root)), [])
-        for bad in ("task", "task-{title}", "{id}-{slug}-{x}", "a..{id}", "{id}/", "{id}.lock", "a {id}", "/{id}", "a/{id}{", ""):
+        for bad in ("task", "task-{title}", "{id}-{slug}-{x}", "a..{id}", "{id}/", "{id}.lock", "a {id}", "/{id}", "a/{id}{", "",
+                    "a.lock/{id}", "x.{slug}/{id}", "{id}.{slug}", "{id}{slug}", "f/{slug}{id}"):
             with self.subTest(bad):
                 self.write(MINIMAL + f'[merge]\nbranch = "{bad}"\n')
                 self.assertIn("merge.branch must be a branch name pattern with {id} and optionally {slug}",

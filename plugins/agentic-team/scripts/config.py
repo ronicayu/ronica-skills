@@ -357,8 +357,10 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
         "remote": "The git remote the host is reached through.",
         "branch": ("The pattern of the remote branch that `close` pushes and opens the request from, in `pr` mode. `{id}` is "
          "the task id and must appear; `{slug}` is the task title as a slug (lowercase ASCII letters and digits, at most 40 "
-         "characters). Example: `\"feat/{id}-{slug}\"` gives `feat/12-fix-login-timeout`. A task keeps the branch its "
-         "request was opened from. `close` refuses a name equal to the target branch or inside `[verify] ci_ref_prefix`. "
+         "characters: every other run of characters becomes one `-`, so non-ASCII letters drop out; an empty slug is `task`); "
+         "`{id}` and `{slug}` may not touch. Example: `\"feat/{id}-{slug}\"` gives `feat/12-fix-login-timeout`. A task keeps the branch its "
+         "request was opened from. Before it changes anything, `close` refuses a name that git does not take, the target branch or a path above or "
+         "below it, or a name inside `[verify] ci_ref_prefix`. "
          "The local worktree branch keeps its name."),
         "base": ("The branch requests target. `\"\"` means the host's default branch, asked once per `run.py` command. A task "
          "launched with `--base <branch>` targets that branch instead (meta `target`)."),
@@ -744,11 +746,12 @@ def type_ok(kind, value):
         if not isinstance(value, str) or "{id}" not in value:
             return False
         bare = re.sub(r"\{(id|slug)\}", "", value)
-        if "{" in bare or "}" in bare:
+        if "{" in bare or "}" in bare or "{id}{slug}" in value or "{slug}{id}" in value:  # 1 + "2x" and 12 + "x" would meet
             return False
-        name = value.format(id="1", slug="x")
-        return (bool(BRANCH_NAME.fullmatch(name)) and not name.endswith(("/", ".", ".lock"))
-                and not any(bad in name for bad in ("..", "//", "/.", "@{")))
+        names = [value.format(id="1", slug=slug) for slug in ("x", "lock")]  # a slug can be any [a-z0-9-] word
+        return all(BRANCH_NAME.fullmatch(name) and not name.endswith(("/", "."))
+                   and not any(part.endswith(".lock") for part in name.split("/"))
+                   and not any(bad in name for bad in ("..", "//", "/.", "@{")) for name in names)
     if kind == "list":
         return isinstance(value, list) and all(isinstance(v, str) for v in value)
     if kind == "patterns":
