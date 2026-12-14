@@ -9451,8 +9451,6 @@ def cmd_close(run, args):
         return
     refuse_legacy(run, task)
     attempt = refuse_unless_running(run, task)
-    if run.pr_mode:
-        refuse_bad_request_branch(run, task)  # before the verdict is written and the sessions are stopped
     rows, worker = worker_for(run, tid, attempt, task=task)
     kind = verify_kind(run, task)
     branch_line = tail_or_none(BRANCH_LINE.search(worker["body"]))
@@ -9478,9 +9476,11 @@ def cmd_close(run, args):
         level, manual, override = str(meta["round_verdict"]), False, None
     if moved:
         run.emit("rebased", tid, attempt, None, f"same change at {ref[:7]} (verified at {moved[:7]}); verdict_ref moves")
+    passing = level in PASSING[kind]
+    if run.pr_mode and passing and is_sha(ref):  # a close that will publish: refuse before the stash, the verdict, a stop
+        refuse_bad_request_branch(run, task)
     if not busy_rows(run, tid, "verify", attempt, rows):  # after every refusal: a verifier in the task worktree left changes
         stash_leftovers(run, task, attempt)
-    passing = level in PASSING[kind]
     phase = next_phase(task, ("close_waits" if is_sha(ref) else "close_merged") if passing else "close_failed")
     if manual:
         status = {"verify-failed": "ISSUES", "verify-blocked": "BLOCKED"}.get(level, "PASS")
