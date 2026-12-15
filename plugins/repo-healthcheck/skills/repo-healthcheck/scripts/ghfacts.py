@@ -64,7 +64,8 @@ Output when available:
                         "required_approving_reviews": int or null,
                         "enforce_admins": bool or null,
                         "strict_up_to_date": bool or null,
-                        "merge_queue": bool or null,
+                        "merge_queue": bool or null, "merge_queue_depth": int or null,
+                        "merge_queue_group": int or null,
                         "sources": {"rulesets": X, "classic": X}} with X one of
                         "ok", "none" (HTTP 404 "Branch not protected", or no
                         ruleset applies) and "not_visible" (HTTP 403 or any
@@ -78,6 +79,9 @@ Output when available:
                         none says so; null when a source is not visible and none says true.
                         merge_queue: true when a ruleset has a merge_queue rule; false when
                         the rulesets answered without one; null when they are not visible.
+                        merge_queue_depth and merge_queue_group: the rule's
+                        parameters.max_entries_to_build and max_entries_to_merge, null when
+                        there is no queue, the parameter is missing or it is not visible.
   security_and_analysis {"secret_scanning": "enabled", ...} (every setting that
                         has a status), or "not_visible" when GitHub does not
                         show the block to this token
@@ -296,14 +300,14 @@ def api_state(path, cwd):
 def rulesets(branch_path, cwd):
     state, data = api_state("%s/rules/branches/%s" % branch_path, cwd)
     if state != "ok":
-        return state, [], None, False, False
+        return state, [], None, False, None
     rules = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
     if not rules:
-        return "none", [], None, False, False
+        return "none", [], None, False, None
     checks = []
     reviews = None
     strict = False
-    queue = False
+    queue = None
     for rule in rules:
         parameters = rule.get("parameters") or {}
         if rule.get("type") == "required_status_checks":
@@ -315,7 +319,7 @@ def rulesets(branch_path, cwd):
             if isinstance(count, int):
                 reviews = max(reviews or 0, count)
         elif rule.get("type") == "merge_queue":
-            queue = True
+            queue = parameters
     return "ok", checks, reviews, strict, queue
 
 
@@ -345,6 +349,10 @@ def branch_protection(slug, branch, cwd):
         state = "not_visible"
     reviews = [r for r in (rule_reviews, classic_reviews) if r is not None]
     answered = ("ok", "none")
+    depth = queue.get("max_entries_to_build") if isinstance(queue, dict) else None
+    group = queue.get("max_entries_to_merge") if isinstance(queue, dict) else None
+    depth = depth if isinstance(depth, int) and not isinstance(depth, bool) else None
+    group = group if isinstance(group, int) and not isinstance(group, bool) else None
     strict = True if (rule_strict or classic_strict) else (
         False if rule_state in answered and classic_state in answered else None)
     return {"state": state,
@@ -352,7 +360,8 @@ def branch_protection(slug, branch, cwd):
             "required_approving_reviews": max(reviews) if reviews else None,
             "enforce_admins": admins,
             "strict_up_to_date": strict,
-            "merge_queue": True if queue else (False if rule_state in answered else None),
+            "merge_queue": True if queue is not None else (False if rule_state in answered else None),
+            "merge_queue_depth": depth, "merge_queue_group": group,
             "sources": {"rulesets": rule_state, "classic": classic_state}}
 
 

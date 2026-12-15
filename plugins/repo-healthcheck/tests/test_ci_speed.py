@@ -243,6 +243,24 @@ class BranchProtectionFlags(FakeGh):
         self.answer("rules", [{"type": "merge_queue", "parameters": {}}])
         self.assertEqual(self.protection()["merge_queue"], True)
 
+    def test_merge_queue_depth_and_group_come_from_the_rule(self):
+        self.answer("rules", [{"type": "merge_queue", "parameters": {"max_entries_to_build": 10,
+                                                                    "max_entries_to_merge": 3}}])
+        flags = self.protection()
+        self.assertEqual((flags["merge_queue"], flags["merge_queue_depth"], flags["merge_queue_group"]),
+                         (True, 10, 3))
+
+    def test_a_queue_without_parameters_has_no_depth(self):
+        self.answer("rules", [{"type": "merge_queue"}])
+        flags = self.protection()
+        self.assertEqual((flags["merge_queue"], flags["merge_queue_depth"], flags["merge_queue_group"]),
+                         (True, None, None))
+
+    def test_no_queue_or_no_visibility_has_no_depth(self):
+        self.assertEqual((self.protection()["merge_queue_depth"], self.protection()["merge_queue_group"]), (None, None))
+        self.answer("rules", "", err="gh: Forbidden (HTTP 403)\n", code=1)
+        self.assertIsNone(self.protection()["merge_queue_depth"])
+
     def test_no_protection_at_all_is_not_strict_and_has_no_queue(self):
         flags = self.protection()
         self.assertEqual((flags["state"], flags["strict_up_to_date"], flags["merge_queue"]), ("none", False, False))
@@ -571,14 +589,16 @@ def detect_json(subs=None, speed=None, lockfiles=True, pr=True, ci=True, jobs=No
                      "run": {"found": True}, "test": {"found": True}, "contributing": None}}
 
 
-def gh_json(median=None, p90=None, slowest=None, shas=5, strict=False, queue=False, default_median=None):
+def gh_json(median=None, p90=None, slowest=None, shas=5, strict=False, queue=False, default_median=None,
+            pass_rate=0.97, depth=None, workflows=None):
     pr_ci = {"shas": 0} if median is None else {"shas": shas, "median_wall_s": median, "p90_wall_s": p90,
                                                  "slowest": slowest}
-    overall = {"completed": 50, "pass_rate": 0.97, "rerun_rate": 0.02, "median_duration_s": default_median,
+    overall = {"completed": 50, "pass_rate": pass_rate, "rerun_rate": 0.02, "median_duration_s": default_median,
                "last_failure": None}
-    return {"available": True, "visibility": "public", "runs": {"overall": overall, "workflows": {}},
+    return {"available": True, "visibility": "public", "runs": {"overall": overall, "workflows": workflows or {}},
             "pr_ci": pr_ci, "branch_protection": {"state": "protected", "required_status_checks": ["t"],
-                                                  "strict_up_to_date": strict, "merge_queue": queue},
+                                                  "strict_up_to_date": strict, "merge_queue": queue,
+                                                  "merge_queue_depth": depth},
             "security_and_analysis": "not_visible", "pull_requests": None}
 
 
@@ -760,6 +780,73 @@ class LeverGaps(unittest.TestCase):
         for f in det["ci"]["files"]:
             del f["speed"]
         self.assertEqual(self.gaps(det), [])
+
+
+class MergeQueue(unittest.TestCase):
+    def result(self, **kw):
+        kw.setdefault("queue", True)
+        return build(detect_json(), gh_json(300, 600, **kw))
+
+    def test_throughput_at_no_failures_is_the_depth(self):
+        row = row_of(self.result(pass_rate=1.0, depth=10))
+        self.assertIn("queue merges 10.0 per CI run", row["summary"])
+        self.assertTrue(any("E = 10.0" in f and "k = 10" in f and "p = 0.0" in f for f in row["facts"]))
+
+    def test_throughput_at_ten_percent_failures_and_depth_10(self):
+        row = row_of(self.result(pass_rate=0.9, depth=10))
+        self.assertIn("queue merges 5.9 per CI run", row["summary"])
+        self.assertTrue(any("E = 5.9" in f and "p = 0.1" in f for f in row["facts"]))
+
+    def test_an_unknown_depth_is_assumed_to_be_5(self):
+        row = row_of(self.result(pass_rate=1.0, depth=None))
+        self.assertIn("queue merges 5.0 per CI run (depth 5 assumed)", row["summary"])
+        self.assertTrue(any("k = 5 (assumed)" in f for f in row["facts"]))
+
+    def test_an_unknown_pass_rate_gives_no_estimate(self):
+        result = self.result(pass_rate=None, depth=10)
+        self.assertNotIn("queue", row_of(result)["summary"])
+        self.assertFalse(any("estimate" in f for f in row_of(result)["facts"]))
+        self.assertNotIn("ci_speed:.:queue-failures", speed_gaps(result))
+
+    def test_no_queue_no_estimate(self):
+        row = row_of(self.result(queue=False, pass_rate=0.9))
+        self.assertNotIn("queue", row["summary"])
+
+    def test_the_summary_keeps_to_15_words(self):
+        slowest = {"workflow": "CI", "job": "agentic-team", "duration_s": 2400}
+        row = row_of(build(detect_json(), gh_json(1740, 5760, slowest, queue=True, pass_rate=0.9, depth=None)))
+        self.assertLessEqual(len(row["summary"].split()), 15)
+        self.assertIn("queue merges", row["summary"])
+
+    def test_queue_failures_fires_at_a_failure_rate_of_a_tenth_but_not_below(self):
+        self.assertNotIn("ci_speed:.:queue-failures", speed_gaps(self.result(pass_rate=0.91, depth=10)))
+        self.assertIn("ci_speed:.:queue-failures", speed_gaps(self.result(pass_rate=0.9, depth=10)))
+
+    def test_queue_failures_needs_a_queue(self):
+        self.assertNotIn("ci_speed:.:queue-failures", speed_gaps(self.result(queue=False, pass_rate=0.5)))
+
+    def test_queue_failures_text_and_fields(self):
+        workflows = {"CI": {"completed": 20, "pass_rate": 0.8}, "Lint": {"completed": 20, "pass_rate": 1.0},
+                     "Idle": {"completed": 0, "pass_rate": None}}
+        result = self.result(pass_rate=0.9, depth=10, workflows=workflows)
+        gap = [g for g in result["gaps"] if g["id"] == "ci_speed:.:queue-failures"][0]
+        self.assertEqual((gap["effort"], gap["layer"], gap["priority"]), ("add", 6, 6.0))
+        for part in ("p=0.1", "depth 10", "5.9 pull requests merge per CI cycle instead of 10",
+                     "start with the workflow CI", "flaky or failing tests"):
+            self.assertIn(part, gap["what"])
+
+    def test_queue_failures_fires_at_level_3(self):
+        result = self.result(pass_rate=0.9, depth=10)
+        self.assertEqual(row_of(result)["level"], 3)
+        self.assertIn("ci_speed:.:queue-failures", speed_gaps(result))
+
+    def test_serial_merge_text_names_the_parallel_queue(self):
+        gap = [g for g in build(detect_json(), gh_json(300, 600, strict=True))["gaps"]
+               if g["id"] == "ci_speed:.:serial-merge"][0]
+        self.assertIn("merges are serial", gap["what"])
+        self.assertIn("each one waits a full CI run", gap["what"])
+        self.assertIn("in parallel on top of each other", gap["what"])
+        self.assertIn("up to 5 merge per CI run", gap["what"])
 
 
 # --------------------------------------------------------------------------

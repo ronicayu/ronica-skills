@@ -270,6 +270,8 @@ MIN_RUNS = 10
 CI_SPEED_LEVEL2_S = 600        # median wall time of a pull request's CI: at most this is level 2
 CI_SPEED_LEVEL1_S = 1800       # at most this is level 1; above it is level 0
 CI_SPEED_P90_S = 1200          # level 3 also needs the p90 wall time at most this
+QUEUE_DEPTH_ASSUMED = 5        # merge queue depth when ghfacts does not give max_entries_to_build
+QUEUE_FAILURE_P = 0.10         # a default-branch failure rate of at least this raises queue-failures
 CONTENTION_GAP_SHARE = (3, 10)      # a listed file in at least this share of the changes gets a gap
 CONTENTION_GAP_CHANGES = 10         # ... and needs at least this many changes
 CONTENTION_DOUBLE_SHARE = (3, 5)    # a share of at least this doubles the weight
@@ -1238,6 +1240,22 @@ class Scorer(object):
             return 3, "ci_speed.3"
         return 2, "ci_speed.2"
 
+    def queue_estimate(self):
+        """{E, k, p, assumed} for a merge queue, or None: no queue, or no default-branch pass rate.
+
+        E = (1-p)(1-(1-p)^k)/p merges per CI cycle (k when p is 0): a failure rebuilds every entry behind it.
+        """
+        protection = self.gh_get("branch_protection") or {}
+        rate = (self.gh_get("runs", "overall") or {}).get("pass_rate")
+        if protection.get("merge_queue") is not True or not isinstance(rate, (int, float)):
+            return None
+        depth = protection.get("merge_queue_depth")
+        assumed = not (isinstance(depth, int) and depth > 0)
+        k = QUEUE_DEPTH_ASSUMED if assumed else depth
+        p = round(1 - rate, 3)
+        merged = float(k) if p <= 0 else (1 - p) * (1 - (1 - p) ** k) / p
+        return {"E": round(merged, 1), "k": k, "p": p, "assumed": assumed}
+
     def ci_speed(self):
         if not self.ci_files:
             self.add("ci_speed", ".", None, "ci_speed.na", "No CI.", [], status="not_applicable")
@@ -1259,12 +1277,23 @@ class Scorer(object):
                 summary = "Median %s" % self.minutes(median)
                 if p90 is not None:
                     summary += ", p90 %s" % self.minutes(p90)
-                if slowest and slowest.get("job"):
-                    named = "%s; slowest job %s (%s)." % (summary, slowest["job"],
-                                                          self.minutes(slowest.get("duration_s") or 0))
-                    summary = named if words(named) <= 15 else summary + "."
-                else:
-                    summary += "."
+                job = "slowest job %s (%s)" % (slowest["job"], self.minutes(slowest.get("duration_s") or 0)) \
+                    if slowest and slowest.get("job") else None
+                est = self.queue_estimate()
+                queue = None
+                if est:
+                    facts.append("merge queue estimate: E = %s merges per CI cycle, k = %d%s, p = %s" % (
+                        est["E"], est["k"], " (assumed)" if est["assumed"] else "", est["p"]))
+                    queue = "queue merges %.1f per CI run%s" % (
+                        est["E"], " (depth %d assumed)" % est["k"] if est["assumed"] else "")
+                chosen = summary + "."
+                for parts in ((job, queue), (None, queue), (job, None)):
+                    pieces = [x for x in parts if x]
+                    candidate = "; ".join([summary] + pieces) + "."
+                    if words(candidate) <= 15:
+                        chosen = candidate
+                        break
+                summary = chosen
             else:
                 facts.append("ghfacts.json#/runs/overall/median_duration_s = %s" % median)
                 summary = "Default-branch median %s; no pull request runs." % self.minutes(median)
@@ -1275,12 +1304,25 @@ class Scorer(object):
         protection = self.gh_get("branch_protection") or {}
         if protection.get("strict_up_to_date") is True and protection.get("merge_queue") is not True:
             self.gap("ci_speed", ".", "serial-merge", None,
-                     "Add a merge queue: every pull request must catch up with the default branch and rerun CI "
-                     "before it merges, so merges go one by one",
+                     "Add a merge queue: merges are serial and each one waits a full CI run; a merge queue tests "
+                     "queued pull requests in parallel on top of each other, so up to %d merge per CI run "
+                     "(depth %d assumed)" % (QUEUE_DEPTH_ASSUMED, QUEUE_DEPTH_ASSUMED),
                      ["ghfacts.json#/branch_protection/strict_up_to_date = true",
                       "ghfacts.json#/branch_protection/merge_queue = %s" % str(protection.get("merge_queue")).lower()],
                      "enforce")
             self.boosts["ci_speed:.:serial-merge"] = 2.0
+        est = self.queue_estimate()
+        if est and est["p"] >= QUEUE_FAILURE_P:
+            workflows = {n: w for n, w in (self.gh_get("runs", "workflows") or {}).items()
+                         if isinstance(w, dict) and w.get("completed") and w.get("pass_rate") is not None}
+            worst = min(workflows, key=lambda n: (workflows[n]["pass_rate"], n)) if workflows else None
+            self.gap("ci_speed", ".", "queue-failures", None,
+                     "Fix the flaky or failing tests behind the merge queue: each failure in the queue rebuilds "
+                     "every entry behind it; with p=%s and depth %d%s, about %s pull requests merge per CI cycle "
+                     "instead of %d%s" % (est["p"], est["k"], " (assumed)" if est["assumed"] else "", est["E"],
+                                          est["k"], "; start with the workflow %s" % worst if worst else ""),
+                     ["ghfacts.json#/runs/overall/pass_rate = %s" % self.gh_get("runs", "overall").get("pass_rate"),
+                      "ghfacts.json#/branch_protection/merge_queue = true"], "add")
         if level == 3 or not any("speed" in f for f in self.ci_files):
             return
         job = (" (slowest job: %s)" % slowest["job"]) if slowest and slowest.get("job") else ""
