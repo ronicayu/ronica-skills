@@ -210,16 +210,17 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import detect  # noqa: E402  (tool names, languages and manifests are one table)
 
-DIMENSION_ORDER = ["lint", "types", "static", "secrets", "tests", "coverage", "ci", "setup", "docs", "agents",
-                   "deps", "arch", "deadcode", "testdepth", "evals", "hotspots"]
-WEIGHTS = {"tests": 10, "ci": 9, "hotspots": 8, "lint": 7, "types": 6, "secrets": 6, "coverage": 4, "setup": 4,
-           "deps": 4, "evals": 4, "static": 3, "docs": 3, "agents": 3, "arch": 3, "deadcode": 3, "testdepth": 3}
+DIMENSION_ORDER = ["contention", "lint", "types", "static", "secrets", "tests", "coverage", "ci", "ci_speed", "setup",
+                   "docs", "agents", "deps", "arch", "deadcode", "testdepth", "evals", "hotspots"]
+WEIGHTS = {"tests": 10, "ci": 9, "hotspots": 8, "lint": 7, "types": 6, "secrets": 6, "ci_speed": 6, "contention": 5,
+           "coverage": 4, "setup": 4, "deps": 4, "evals": 4, "static": 3, "docs": 3, "agents": 3, "arch": 3,
+           "deadcode": 3, "testdepth": 3}
 # The seven guardrail layers, lowest first: a rule belongs in the lowest layer that can decide it.
 LAYER_NAMES = {1: "Codebase shape", 2: "Static analysis", 3: "Testing", 4: "Formal methods", 5: "Runtime",
                6: "Feedback loop", 7: "Agent judgment"}
-DIMENSION_LAYER = {"lint": 2, "types": 2, "static": 2, "secrets": 2, "deadcode": 2, "arch": 2,
+DIMENSION_LAYER = {"contention": 1, "lint": 2, "types": 2, "static": 2, "secrets": 2, "deadcode": 2, "arch": 2,
                    "tests": 3, "coverage": 3, "testdepth": 3, "hotspots": 3,
-                   "ci": 6, "setup": 6, "deps": 6, "evals": 6, "docs": 7, "agents": 7}
+                   "ci": 6, "ci_speed": 6, "setup": 6, "deps": 6, "evals": 6, "docs": 7, "agents": 7}
 ASSURANCE_LAYER = {"formal": 4, "runtime": 5, "hermetic": 6}
 AGENT_LONG_LINES = 200
 AGENT_LONG_CHARS = 40000
@@ -246,6 +247,9 @@ FRESH_DOC_DAYS = 365
 LANGUAGE_TITLES = {"python": "Python", "typescript": "TypeScript/JavaScript", "rust": "Rust", "java": "Java",
                    "go": "Go", "kotlin": "Kotlin"}
 MIN_RUNS = 10
+CI_SPEED_LEVEL2_S = 600        # median wall time of a pull request's CI: at most this is level 2
+CI_SPEED_LEVEL1_S = 1800       # at most this is level 1; above it is level 0
+CI_SPEED_P90_S = 1200          # level 3 also needs the p90 wall time at most this
 SUPPRESSIONS_PER_KLOC = 2.0
 FAST_SUITE_SECONDS = 600
 HOTSPOT_TOP = 15
@@ -473,6 +477,7 @@ class Scorer(object):
         self.subs = sorted(det.get("subprojects") or [], key=lambda s: s["path"])
         self.rows = []
         self.gaps = []
+        self.boosts = {}
         self.not_applicable = []
         self.sub_index = {s["path"]: i for i, s in enumerate(det.get("subprojects") or [])}
         ci = det.get("ci") or {}
@@ -1173,6 +1178,120 @@ class Scorer(object):
             self.gap("ci", ".", "unreviewed-merges", None, "Require a review before merging (%d%% merge with none)"
                      % round(share * 100), ["ghfacts.json#/pull_requests/no_review_share = %s" % share], "enforce")
 
+    # ---- ci_speed ----------------------------------------------------------------
+
+    @staticmethod
+    def minutes(seconds):
+        return "%d s" % round(seconds) if seconds < 60 else "%d min" % int(seconds / 60.0 + 0.5)
+
+    def speed_wall(self):
+        """(median_s, p90_s, slowest, from_pull_requests); median_s is None when no run time is known."""
+        pr_ci = self.gh_get("pr_ci")
+        if isinstance(pr_ci, dict) and (pr_ci.get("shas") or 0) > 0 and pr_ci.get("median_wall_s") is not None:
+            slowest = pr_ci.get("slowest") if isinstance(pr_ci.get("slowest"), dict) else None
+            return pr_ci["median_wall_s"], pr_ci.get("p90_wall_s"), slowest, True
+        fallback = (self.gh_get("runs", "overall") or {}).get("median_duration_s")
+        return fallback, None, None, False
+
+    def speed_level(self, median, p90):
+        if median > CI_SPEED_LEVEL1_S:
+            return 0, "ci_speed.0"
+        if median > CI_SPEED_LEVEL2_S:
+            return 1, "ci_speed.1"
+        if p90 is not None and p90 <= CI_SPEED_P90_S:
+            return 3, "ci_speed.3"
+        return 2, "ci_speed.2"
+
+    def ci_speed(self):
+        if not self.ci_files:
+            self.add("ci_speed", ".", None, "ci_speed.na", "No CI.", [], status="not_applicable")
+            return
+        median, p90, slowest, from_prs = self.speed_wall()
+        if median is None:
+            self.add("ci_speed", ".", None, "ci_speed.unknown", "Pull request CI time is not known.", [],
+                     status="unknown", needs="ghfacts pull request runs")
+            level = None
+        else:
+            level, rule = self.speed_level(median, p90)
+            facts = []
+            if from_prs:
+                facts.append("ghfacts.json#/pr_ci/median_wall_s = %s" % median)
+                facts.append("ghfacts.json#/pr_ci/p90_wall_s = %s" % p90)
+                if slowest:
+                    facts.append("ghfacts.json#/pr_ci/slowest = %s: %s (%s)" % (
+                        slowest.get("workflow"), slowest.get("job"), self.minutes(slowest.get("duration_s") or 0)))
+                summary = "Median %s" % self.minutes(median)
+                if p90 is not None:
+                    summary += ", p90 %s" % self.minutes(p90)
+                if slowest and slowest.get("job"):
+                    named = "%s; slowest job %s (%s)." % (summary, slowest["job"],
+                                                          self.minutes(slowest.get("duration_s") or 0))
+                    summary = named if words(named) <= 15 else summary + "."
+                else:
+                    summary += "."
+            else:
+                facts.append("ghfacts.json#/runs/overall/median_duration_s = %s" % median)
+                summary = "Default-branch median %s; no pull request runs." % self.minutes(median)
+            self.add("ci_speed", ".", level, rule, summary, facts)
+        self.speed_gaps(level, slowest)
+
+    def speed_gaps(self, level, slowest):
+        protection = self.gh_get("branch_protection") or {}
+        if protection.get("strict_up_to_date") is True and protection.get("merge_queue") is not True:
+            self.gap("ci_speed", ".", "serial-merge", None,
+                     "Add a merge queue: every pull request must catch up with the default branch and rerun CI "
+                     "before it merges, so merges go one by one",
+                     ["ghfacts.json#/branch_protection/strict_up_to_date = true",
+                      "ghfacts.json#/branch_protection/merge_queue = %s" % str(protection.get("merge_queue")).lower()],
+                     "enforce")
+            self.boosts["ci_speed:.:serial-merge"] = 2.0
+        if level == 3 or not any("speed" in f for f in self.ci_files):
+            return
+        job = (" (the slowest job is %s)" % slowest["job"]) if slowest and slowest.get("job") else ""
+        pr_files = [f for f in self.ci_files if f.get("pull_request") in (True, "push-default")]
+        test_files = [f for f in self.ci_files if any(r.get("category") == "tests" for r in f.get("tools") or [])]
+
+        def has(files, kind):
+            return any((f.get("speed") or {}).get(kind) for f in files)
+
+        setup = self.det.get("setup") or {}
+        needs_install = bool(setup.get("lockfiles")) or any((s.get("dependencies") or {}).get("direct", 0) > 0
+                                                            for s in self.subs)
+        if test_files and needs_install and not has(test_files, "cache"):
+            self.gap("ci_speed", ".", "no-cache", None,
+                     "Cache the dependency install in the CI jobs that run tests%s" % job,
+                     [self.pointer("detect", "ci", "files", "speed", "cache") + " = none"], "enforce")
+        if pr_files and not has(pr_files, "cancel_in_progress"):
+            self.gap("ci_speed", ".", "no-cancel", None,
+                     "Cancel the CI runs that a newer push to the same pull request makes useless "
+                     "(concurrency with cancel-in-progress)%s" % job,
+                     [self.pointer("detect", "ci", "files", "speed", "cancel_in_progress") + " = none"], "enforce")
+        members = {norm(path) for sub in self.subs for path in self.owned(sub)}
+        members |= {norm(m.get("path", ".")) for m in self.det.get("more_subprojects") or []}
+        if len(members) >= 2 and not has(self.ci_files, "affected_only"):
+            self.gap("ci_speed", ".", "no-affected", None,
+                     "Run CI only for the projects a pull request changes (%d projects)%s" % (len(members), job),
+                     [self.pointer("detect", "ci", "files", "speed", "affected_only") + " = none"], "enforce")
+        if not has(self.ci_files, "test_parallel") and self.slowest_is_tests(slowest):
+            self.gap("ci_speed", ".", "no-test-parallel", None,
+                     "Run the tests in parallel (pytest -n, --shard, cargo nextest or a job matrix)%s" % job,
+                     [self.pointer("detect", "ci", "files", "speed", "test_parallel") + " = none"], "enforce")
+
+    def slowest_is_tests(self, slowest):
+        """The slowest job runs a test tool by its name or its steps; unknown slowest job: any blocking test row."""
+        if not slowest or not slowest.get("job"):
+            return bool(self.test_rows)
+        name = str(slowest["job"]).lower()
+        if re.search(r"test|pytest|spec\b|unit|e2e|integration", name):
+            return True
+        for f in self.ci_files:
+            for job in f.get("jobs") or []:
+                ident = str(job.get("name") or "").lower()
+                if ident and (name == ident or name.startswith(ident + " (")) and \
+                        any(r.get("category") == "tests" for r in job.get("rows") or []):
+                    return True
+        return False
+
     # ---- setup ----------------------------------------------------------------
 
     def setup(self, sub):
@@ -1817,7 +1936,7 @@ class Scorer(object):
                 weight = 3
             files = gap["hotspot_files"]
             factor = 2.0 if any(f in top5 for f in files) else (1.5 if any(f in top15 for f in files) else 1.0)
-            gap["priority"] = round(weight * factor * EFFORT_FACTOR[gap["effort"]], 3)
+            gap["priority"] = round(weight * factor * EFFORT_FACTOR[gap["effort"]] * self.boosts.get(gap["id"], 1), 3)
 
 
 def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None, compared_with=None,
@@ -1846,6 +1965,7 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
         scorer.static()
     scorer.secrets()
     scorer.ci()
+    scorer.ci_speed()
     scorer.docs()
     scorer.agents()
     scorer.deps()

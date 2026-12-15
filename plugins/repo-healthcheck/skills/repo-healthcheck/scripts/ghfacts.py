@@ -46,16 +46,38 @@ Output when available:
                         scanning analysis (`repos/<slug>/code-scanning/analyses?per_page=1`),
                         "none" (the API says no analysis exists) or "not_visible" (any other
                         error, such as HTTP 403 for a token without security read access).
+  pr_ci                 what a pull request waits for, from the last --runs runs of the
+                        pull_request event (all workflows, `gh run list --event
+                        pull_request`): {"shas", "median_wall_s", "p90_wall_s", "slowest"}.
+                        The runs are grouped by head SHA. The wall time of a SHA is its
+                        newest updatedAt minus its oldest createdAt over its completed runs
+                        (success, failure, timed_out, startup_failure): workflows run in
+                        parallel, so this is the time a pull request waits. p90 is the
+                        nearest rank (the value at ceil(0.9 n) in the sorted list).
+                        slowest is {"workflow", "job", "duration_s"}: the longest job of the
+                        longest run of the SHA whose wall time is closest to the median
+                        (one call: repos/<slug>/actions/runs/<id>/jobs), or null when that
+                        call failed. {"shas": 0} when there are no pull request runs;
+                        {"error": "..."} when the run list failed.
   branch_protection     {"state": "protected" | "none" | "not_visible",
                         "required_status_checks": [names],
                         "required_approving_reviews": int or null,
                         "enforce_admins": bool or null,
+                        "strict_up_to_date": bool or null,
+                        "merge_queue": bool or null,
                         "sources": {"rulesets": X, "classic": X}} with X one of
                         "ok", "none" (HTTP 404 "Branch not protected", or no
                         ruleset applies) and "not_visible" (HTTP 403 or any
                         other error: the token cannot see it). The state is
                         "protected" when a source is ok, "none" when both say
                         none, else "not_visible".
+                        strict_up_to_date: a branch must be up to date before it merges
+                        (classic required_status_checks.strict, or a ruleset rule
+                        required_status_checks with strict_required_status_checks_policy).
+                        true when any source says so; false when every source answered and
+                        none says so; null when a source is not visible and none says true.
+                        merge_queue: true when a ruleset has a merge_queue rule; false when
+                        the rulesets answered without one; null when they are not visible.
   security_and_analysis {"secret_scanning": "enabled", ...} (every setting that
                         has a status), or "not_visible" when GitHub does not
                         show the block to this token
@@ -67,6 +89,7 @@ Output when available:
 import argparse
 import datetime
 import json
+import math
 import os
 import re
 import shutil
@@ -187,6 +210,59 @@ def workflow_files(slug, cwd):
     return found
 
 
+def percentile_rank(values, fraction):
+    """Nearest rank: the value at ceil(fraction * n) of the sorted values."""
+    ordered = sorted(values)
+    return ordered[max(0, int(math.ceil(fraction * len(ordered))) - 1)]
+
+
+def slowest_job(slug, run, cwd):
+    """{"workflow", "job", "duration_s"} of the longest job of one run, or None when the call failed."""
+    result = run_gh(["api", "repos/%s/actions/runs/%s/jobs?per_page=100" % (slug, run["databaseId"])], cwd)
+    body = json_of(result) if result.code == 0 else None
+    jobs = body.get("jobs") if isinstance(body, dict) else None
+    if not isinstance(jobs, list):
+        return None
+    timed = []
+    for job in jobs:
+        if not isinstance(job, dict) or job.get("conclusion") in (None, "skipped", "cancelled"):
+            continue
+        seconds = seconds_between(job.get("started_at"), job.get("completed_at"))
+        if seconds is not None and job.get("name"):
+            timed.append((seconds, str(job["name"])))
+    if not timed:
+        return None
+    seconds, name = max(timed, key=lambda item: (item[0], item[1]))
+    return {"workflow": run.get("workflowName"), "job": name, "duration_s": seconds}
+
+
+def pr_ci(slug, runs, cwd):
+    """How long a pull request waits for CI: wall time per head SHA over the pull_request runs."""
+    listing = run_gh(["run", "list", "-R", slug, "--event", "pull_request", "--limit", str(runs), "--json",
+                      "conclusion,createdAt,updatedAt,workflowName,headSha,databaseId"], cwd)
+    data = json_of(listing) if listing.code == 0 else None
+    if not isinstance(data, list):
+        return {"error": first_line(listing.err) or "gh run list failed"}
+    by_sha = {}
+    for item in data:
+        if isinstance(item, dict) and item.get("conclusion") in JUDGED and item.get("headSha") \
+                and parse_time(item.get("createdAt")) and parse_time(item.get("updatedAt")):
+            by_sha.setdefault(item["headSha"], []).append(item)
+    if not by_sha:
+        return {"shas": 0}
+    walls = {}
+    for sha, items in by_sha.items():
+        start = min(parse_time(i["createdAt"]) for i in items)
+        end = max(parse_time(i["updatedAt"]) for i in items)
+        walls[sha] = max(0.0, (end - start).total_seconds())
+    median = statistics.median(walls.values())
+    nearest = min(walls, key=lambda sha: (abs(walls[sha] - median), sha))
+    longest = max((i for i in by_sha[nearest] if isinstance(i.get("databaseId"), int)),
+                  key=lambda i: (seconds_between(i["createdAt"], i["updatedAt"]) or 0, i["databaseId"]), default=None)
+    return {"shas": len(walls), "median_wall_s": median, "p90_wall_s": percentile_rank(walls.values(), 0.9),
+            "slowest": slowest_job(slug, longest, cwd) if longest else None}
+
+
 def code_scanning(slug, cwd):
     """The newest analysis date, "none" or "not_visible"."""
     result = run_gh(["api", "repos/%s/code-scanning/analyses?per_page=1" % slug], cwd)
@@ -220,41 +296,47 @@ def api_state(path, cwd):
 def rulesets(branch_path, cwd):
     state, data = api_state("%s/rules/branches/%s" % branch_path, cwd)
     if state != "ok":
-        return state, [], None
+        return state, [], None, False, False
     rules = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
     if not rules:
-        return "none", [], None
+        return "none", [], None, False, False
     checks = []
     reviews = None
+    strict = False
+    queue = False
     for rule in rules:
         parameters = rule.get("parameters") or {}
         if rule.get("type") == "required_status_checks":
             checks.extend(c.get("context") for c in parameters.get("required_status_checks") or []
                           if isinstance(c, dict) and c.get("context"))
+            strict = strict or parameters.get("strict_required_status_checks_policy") is True
         elif rule.get("type") == "pull_request":
             count = parameters.get("required_approving_review_count")
             if isinstance(count, int):
                 reviews = max(reviews or 0, count)
-    return "ok", checks, reviews
+        elif rule.get("type") == "merge_queue":
+            queue = True
+    return "ok", checks, reviews, strict, queue
 
 
 def classic(branch_path, cwd):
     state, data = api_state("%s/branches/%s/protection" % branch_path, cwd)
     if state != "ok" or not isinstance(data, dict):
-        return state, [], None, None
+        return state, [], None, None, False
     status = data.get("required_status_checks") or {}
     checks = [c.get("context") for c in status.get("checks") or [] if isinstance(c, dict) and c.get("context")]
     checks.extend(c for c in status.get("contexts") or [] if isinstance(c, str))
     reviews = (data.get("required_pull_request_reviews") or {}).get("required_approving_review_count")
     admins = (data.get("enforce_admins") or {}).get("enabled")
-    return "ok", checks, reviews if isinstance(reviews, int) else None, admins if isinstance(admins, bool) else None
+    return ("ok", checks, reviews if isinstance(reviews, int) else None, admins if isinstance(admins, bool) else None,
+            status.get("strict") is True)
 
 
 def branch_protection(slug, branch, cwd):
     base = "repos/" + slug
     encoded = quote(branch, safe="")
-    rule_state, rule_checks, rule_reviews = rulesets((base, encoded), cwd)
-    classic_state, classic_checks, classic_reviews, admins = classic((base, encoded), cwd)
+    rule_state, rule_checks, rule_reviews, rule_strict, queue = rulesets((base, encoded), cwd)
+    classic_state, classic_checks, classic_reviews, admins, classic_strict = classic((base, encoded), cwd)
     if "ok" in (rule_state, classic_state):
         state = "protected"
     elif rule_state == classic_state == "none":
@@ -262,10 +344,15 @@ def branch_protection(slug, branch, cwd):
     else:
         state = "not_visible"
     reviews = [r for r in (rule_reviews, classic_reviews) if r is not None]
+    answered = ("ok", "none")
+    strict = True if (rule_strict or classic_strict) else (
+        False if rule_state in answered and classic_state in answered else None)
     return {"state": state,
             "required_status_checks": sorted(set(rule_checks + classic_checks)),
             "required_approving_reviews": max(reviews) if reviews else None,
             "enforce_admins": admins,
+            "strict_up_to_date": strict,
+            "merge_queue": True if queue else (False if rule_state in answered else None),
             "sources": {"rulesets": rule_state, "classic": classic_state}}
 
 
@@ -331,6 +418,7 @@ def collect(repo, runs=50, solo=False):
                                             for n in names}}
         else:
             result["runs"] = {"error": first_line(listing.err) or "gh run list failed"}
+        result["pr_ci"] = pr_ci(slug, runs, cwd)
         result["branch_protection"] = branch_protection(slug, branch, cwd)
         result["security_and_analysis"] = security(slug, cwd)
         result["code_scanning"] = {"last_analysis": code_scanning(slug, cwd)}

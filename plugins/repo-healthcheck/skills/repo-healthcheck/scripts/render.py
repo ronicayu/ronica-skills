@@ -68,7 +68,7 @@ import score as scoring  # noqa: E402  (changes_between for a previous run witho
 
 DIMENSIONS = [("lint", "Lint and formatting"), ("types", "Type checking"), ("static", "Static analysis and security"),
               ("secrets", "Secret scanning"), ("tests", "Tests"), ("coverage", "Coverage"), ("ci", "CI"),
-              ("setup", "Setup and reproducibility"), ("docs", "Docs"), ("agents", "Agent instructions"),
+              ("ci_speed", "CI speed"), ("setup", "Setup and reproducibility"), ("docs", "Docs"), ("agents", "Agent instructions"),
               ("deps", "Dependencies"), ("arch", "Architecture"), ("deadcode", "Dead code"),
               ("testdepth", "Test depth"), ("evals", "Evals")]
 DIMENSION_ORDER = {key: i for i, (key, _n) in enumerate(DIMENSIONS)}
@@ -97,7 +97,8 @@ STRINGS = {
                     "static": "security analysis configs, CI steps, GitHub settings",
                     "secrets": "scanner configs, CI steps, GitHub settings",
                     "tests": "test files and CI steps", "coverage": "coverage configs and CI steps",
-                    "ci": "CI workflow files", "setup": "lockfiles, toolchain pins, task runners",
+                    "ci": "CI workflow files", "ci_speed": "pull request CI run times, branch protection, CI files",
+                    "setup": "lockfiles, toolchain pins, task runners",
                     "docs": "README and CONTRIBUTING",
                     "agents": "AGENTS.md, CLAUDE.md, .claude/CLAUDE.md and the files they import",
                     "deps": "lockfiles, update bot configs, CI audits",
