@@ -66,7 +66,8 @@ import score as scoring  # noqa: E402  (changes_between for a previous run witho
 DIMENSIONS = [("lint", "Lint and formatting"), ("types", "Type checking"), ("static", "Static analysis and security"),
               ("secrets", "Secret scanning"), ("tests", "Tests"), ("coverage", "Coverage"), ("ci", "CI"),
               ("setup", "Setup and reproducibility"), ("docs", "Docs"), ("agents", "Agent instructions"),
-              ("deps", "Dependencies"), ("arch", "Architecture")]
+              ("deps", "Dependencies"), ("arch", "Architecture"), ("deadcode", "Dead code"),
+              ("testdepth", "Test depth"), ("evals", "Evals")]
 DIMENSION_ORDER = {key: i for i, (key, _n) in enumerate(DIMENSIONS)}
 NAMES = dict(DIMENSIONS)
 LEVEL_NAMES = {0: "absent", 1: "present", 2: "enforced", 3: "effective"}
@@ -97,7 +98,10 @@ STRINGS = {
                     "docs": "README and CONTRIBUTING",
                     "agents": "AGENTS.md, CLAUDE.md, .claude/CLAUDE.md and the files they import",
                     "deps": "lockfiles, update bot configs, CI audits",
-                    "arch": "architecture docs and rule tool configs"},
+                    "arch": "architecture docs and rule tool configs",
+                    "deadcode": "dead-code tool configs, package scripts, CI steps",
+                    "testdepth": "test dependencies, mutation tool configs, CI steps",
+                    "evals": "eval tool configs, eval folders, LLM SDK dependencies, CI steps"},
     "yes": "yes", "no": "no", "unk": "unknown", "new_row": "new", "names": NAMES,
     "documents": "Profile: documents repository",
     "profile_changed": "The profile changed from %s to %s: the rows are new and the gaps are not compared.",
@@ -116,6 +120,12 @@ STRINGS = {
     "security_run": "%s ran %s: %d high, %d critical, %d findings (%s)",
     "share_stale": "Security data is %d days old: rerun with consent",
     "share_no_date": "Security data has no visible run date: rerun with consent",
+    "layer_heading": "Layer %d: %s", "layer": "Layer: %d %s",
+    "layer_names": {"1": "Codebase shape", "2": "Static analysis", "3": "Testing", "4": "Formal methods",
+                    "5": "Runtime", "6": "Feedback loop", "7": "Agent judgment"},
+    "shape_note": "Shape findings of the tier 2 review (no level):",
+    "assurance_names": {"formal": "formal", "runtime": "runtime", "hermetic": "hermetic build"},
+    "assurance_ci": "checked in CI", "assurance_no_ci": "not checked in CI",
     "no_gaps_note": "Gap changes are not available: the previous run has no score file.",
 }
 PLACEHOLDER = re.compile(r"%[sd]")
@@ -129,6 +139,8 @@ MAX_COMMAND_LINES = 12
 SHARE_LINES = 15
 CODE_CHARS = set("`$|=/{}()<>")
 HOTSPOT_ROWS = 10
+SHAPE_ROWS = 5
+ASSURANCE_ROWS = 8
 
 
 class FindingsError(ValueError):
@@ -263,6 +275,9 @@ def validate(findings, gap_order=None):
             raise FindingsError("%s.impact must be one of %s" % (where, "|".join(IMPACT)))
         if _require(rec, "effort", where, str) not in EFFORT:
             raise FindingsError("%s.effort must be one of %s" % (where, "|".join(EFFORT)))
+        layer = rec.get("layer")
+        if layer is not None and (isinstance(layer, bool) or layer not in scoring.LAYER_NAMES):
+            raise FindingsError("%s.layer must be an integer 1-7 or null, got %r" % (where, layer))
         step = _require(rec, "first_step", where, dict)
         w = where + ".first_step"
         for field in ("file", "snippet", "command", "verify"):
@@ -393,6 +408,56 @@ def security_section(score, t):
     return out + [""]
 
 
+def row_layer(row):
+    return row.get("layer") or scoring.DIMENSION_LAYER.get(row["id"], 7)
+
+
+def rec_layer(rec, gaps):
+    """The layer of a recommendation: its gap's layer, or the layer a tier 2 finding names (1-7), else none."""
+    gap = gaps.get(rec["gap"])
+    layer = gap.get("layer") if gap else rec.get("layer")
+    return layer if layer in scoring.LAYER_NAMES else None
+
+
+def shape_findings(findings):
+    review = (findings.get("reviews") or {}).get("review")
+    items = review.get("findings") if isinstance(review, dict) else None
+    return [i for i in items or [] if isinstance(i, dict) and i.get("lens") == "shape" and i.get("what")]
+
+
+def layer_extras(layer, score, findings, t):
+    """Lines under a layer heading that are not scorecard rows: shape findings (1), assurance items (4, 5, 6)."""
+    out = []
+    if layer == 1:
+        items = shape_findings(findings)
+        if items:
+            out += [t["shape_note"], ""]
+            for item in items[:SHAPE_ROWS]:
+                where = "%s:%s" % (item.get("path", "?"), item["line"]) if item.get("line") else item.get("path", "?")
+                out.append("- `%s` %s (%s)" % (where, cell(t.say(item["what"])), item.get("severity", "?")))
+            out.append("")
+    assurance = score.get("assurance") if isinstance(score.get("assurance"), dict) else {}
+    for key, items in sorted(assurance.items()):
+        shown = [i for i in items or [] if isinstance(i, dict) and i.get("layer", scoring.ASSURANCE_LAYER.get(key)) == layer]
+        for item in shown[:ASSURANCE_ROWS]:
+            where = "%s:%s" % (item.get("file"), item["line"]) if item.get("line") else str(item.get("file"))
+            state = ""
+            if key == "formal" and item.get("ci") is not None:
+                state = ", " + (t["assurance_ci"] if item["ci"] else t["assurance_no_ci"])
+            out.append("- %s: %s `%s`%s" % (t["assurance_names"][key] if key in t["assurance_names"] else key,
+                                            cell(item.get("tool") or item.get("kind") or "?"), where, state))
+        if len(shown) > ASSURANCE_ROWS:
+            out.append("- … %d" % (len(shown) - ASSURANCE_ROWS))
+    return out + ([""] if out and out[-1] != "" else [])
+
+
+def layers_present(rows, score, findings, t):
+    """Layer numbers that have a row or extra lines, in order."""
+    found = {row_layer(r) for r, _l, _o in rows}
+    found.update(n for n in scoring.LAYER_NAMES if layer_extras(n, score, findings, t))
+    return sorted(found)
+
+
 def changes_text(change, t):
     return {"up": "↑", "down": "↓", "same": "=", "new": t["new_row"], "changed": "~"}.get(change, "—")
 
@@ -403,10 +468,14 @@ def changes_text(change, t):
 
 def rec_block(number, rec, gaps, t):
     gap = gaps.get(rec["gap"])
+    layer = rec_layer(rec, gaps)
     step = rec["first_step"]
     label = "" if rec["gap"].startswith("extra:") else " (`%s`)" % rec["gap"]
     out = ["### %d. %s%s" % (number, rec["title"].strip(), label)]
-    out += ["", t["why"] % rec["why"].strip(), ""]
+    out += [""]
+    if layer:
+        out += [t["layer"] % (layer, t["layer_names"][str(layer)]), ""]
+    out += [t["why"] % rec["why"].strip(), ""]
     if step.get("file"):
         out += ["`%s`" % step["file"], ""]
     if (step.get("snippet") or "").strip():
@@ -479,18 +548,28 @@ def render(findings, score, previous_changes=None, compared=None, t=None):
     change_of = {(c["id"], c["subproject"]): c["change"] for c in (changes or {}).get("dimensions", [])}
     several = len({r["subproject"] for r, _l, _o in rows}) > 1
     columns = t["columns"]
-    out += ["## " + t["scorecard"], ""] + table_head(columns if changes else columns[:3])
-    for row, level, override in rows:
-        label = dimension_name(row["id"], t, documents)
-        if several and row["subproject"] != ".":
-            label += " (%s)" % row["subproject"]
-        shown = level_text(row, level, t)
-        text = t.say(row["summary"])
-        if changes:
-            change = changes_text(change_of.get((row["id"], row["subproject"])), t)
-            out.append("| %s | %s | %s | %s |" % (cell(label), cell(shown), cell(text), change))
-        else:
-            out.append("| %s | %s | %s |" % (cell(label), cell(shown), cell(text)))
+    out += ["## " + t["scorecard"], ""]
+    head = table_head(columns if changes else columns[:3])
+    for layer in layers_present(rows, score, findings, t):
+        out += ["### " + t["layer_heading"] % (layer, t["layer_names"][str(layer)]), ""]
+        layer_rows = [(r, lv, o) for r, lv, o in rows if row_layer(r) == layer]
+        if layer_rows:
+            out += head
+        for row, level, override in layer_rows:
+            label = dimension_name(row["id"], t, documents)
+            if several and row["subproject"] != ".":
+                label += " (%s)" % row["subproject"]
+            shown = level_text(row, level, t)
+            text = t.say(row["summary"])
+            if changes:
+                change = changes_text(change_of.get((row["id"], row["subproject"])), t)
+                out.append("| %s | %s | %s | %s |" % (cell(label), cell(shown), cell(text), change))
+            else:
+                out.append("| %s | %s | %s |" % (cell(label), cell(shown), cell(text)))
+        if layer_rows:
+            out.append("")
+        out += layer_extras(layer, score, findings, t)
+    out.pop() if out and out[-1] == "" else None
     out += ["", t["legend"], ""]
     out += security_section(score, t)
 

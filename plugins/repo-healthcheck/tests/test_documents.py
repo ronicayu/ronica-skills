@@ -1677,7 +1677,7 @@ PINNED_GAPS = [['tests:.:missing-suite:other/tests',
   'Add run, test commands to the README',
   ['detect.json#/docs/run/found = False', 'detect.json#/docs/test/found = False']],
  ['agents:.:agents.0', 3.0, 'add', 'Add AGENTS.md with the tech stack and where the architecture decisions are', []]]
-PINNED_REPORT = 'b048fdf51a7d590094b3a2f931a66c19f2ddb67ac176b33275d478da8dda80bd'
+PINNED_REPORT = 'cb1d2183aca947f6222e365aafb03ea2abb75186a31d20d95240d2fefc16cdcd'
 
 
 class CodeRepositoryPinned(Fixture):

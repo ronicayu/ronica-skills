@@ -85,8 +85,9 @@ def sample_findings(count=7):
 
 def card_rows(text):
     card = text[text.index("## Scorecard"):]
-    card = card[:card.index("\n\n", card.index("| ---"))]
-    return [line for line in card.splitlines() if line.startswith("| ") and "---" not in line][1:]
+    card = card[:card.index("\n## ", 5)] if "\n## " in card[5:] else card
+    return [line for line in card.splitlines() if line.startswith("| ") and "---" not in line
+            and not line.startswith("| Dimension ")]
 
 
 class Layout(unittest.TestCase):
@@ -197,7 +198,7 @@ class Layout(unittest.TestCase):
 
     def test_sample_report_is_short(self):
         text = render.render(sample_findings(), sample_score())
-        self.assertLess(len(text.splitlines()), 150)
+        self.assertLess(len(text.splitlines()), 170)
 
     def test_pipes_and_backticks_do_not_break_tables_or_fences(self):
         score = sample_score()

@@ -34,6 +34,16 @@ its translations into the findings file as `"text": {"<English string>": "<trans
 `render.py` uses a translation when there is one and English otherwise; an unknown key or a
 translation that drops a `%s` is a warning, never an error. This works for any language.
 
+0.4.0 adds the dimensions `deadcode`, `testdepth` and `evals`, the assurance signal, the seven
+layers, and checks of how Claude Code loads the agent instructions: `CLAUDE.local.md`,
+`.claude/rules/**/*.md` (a rule with `paths:` front matter loads only for matching files, so it
+does not count toward the tech stack or the decisions pointer), `@import` chains up to 4 hops, and
+the gaps `agents-md-not-loaded`, `broken-import`, `external-import`, `rule-frontmatter`,
+`long-file`, `local-committed`, `stale-path` and `unenforced`. None of these changes the `agents`
+level. A `score-*.json` written by 0.3.0 has no rows for the new dimensions, so the first rerun
+shows them as new. Tier 2 `review` gets the lenses `shape` and `instructions`; `testquality` also
+reports mock-heavy suites with no integration test over a hotspot flow.
+
 ## Levels per dimension
 
 "Is there a linter?" is the weak question. Each dimension gets a level, set by
@@ -84,9 +94,33 @@ or has no visible run date, the skill says so and runs them only if the user agr
 | `agents` | Agent instructions: `AGENTS.md` or `CLAUDE.md` states the tech stack and points to the architecture decisions (n/a under 300 lines of code) | 0 |
 | `deps` | Dependencies (update bot per ecosystem, audit, lockfile age) | 0, 1 |
 | `arch` | Architecture written down and enforced | 0 |
+| `deadcode` | Dead code: a dead-code tool (vulture, knip, ts-prune, machete, deadcode, ...) that blocks in CI | 0 |
+| `testdepth` | Test depth: mutation testing, property tests, fuzzing, snapshot and contract tests beyond example tests | 0 |
+| `evals` | Evals for code that calls an LLM SDK (promptfoo, inspect-ai, deepeval, ragas, braintrust or an `evals/` folder) | 0 |
 
-Hotspots (churn x indentation), CI health and the two tier 2 reviews give
-signals and findings, not levels.
+Hotspots (churn x indentation), CI health, the assurance signal and the two tier 2 reviews give
+signals and findings, not levels. The assurance signal lists formal methods (TLA+, Lean, Coq,
+Alloy, Dafny, Kani, loom, ...), runtime instrumentation (OpenTelemetry, Prometheus, Sentry, feature
+flags, deterministic simulation) and hermetic builds (Nix, Bazel, devcontainer).
+
+## Seven layers
+
+Every dimension, gap and signal belongs to a guardrail layer. The scorecard is grouped by layer and
+each recommendation shows its layer. Gaps of equal priority rank the lower layer first, and the
+skill recommends the lowest layer that can decide a rule: a check before an instruction that asks
+the agent to remember.
+
+| Layer | Name | Holds |
+| --- | --- | --- |
+| 1 | Codebase shape | Tier 2 `shape` findings (no level) |
+| 2 | Static analysis | lint, types, static, secrets, deadcode, arch |
+| 3 | Testing | tests, coverage, testdepth, hotspot gaps |
+| 4 | Formal methods | assurance: formal |
+| 5 | Runtime | assurance: runtime |
+| 6 | Feedback loop | ci, setup, deps, evals, assurance: hermetic |
+| 7 | Agent judgment | docs, agents |
+
+An empty layer is not printed.
 
 ## A documents repository
 

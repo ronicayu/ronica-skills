@@ -224,10 +224,26 @@ One entry per security dimension that has a tool configured (static, secrets, de
 
 ## Tier 2 reviews (no level)
 
-- `review`: one reader with two lenses, structure (boundaries, layering, cycles, god modules) and error handling (swallowed errors, broad catches, missing context, unbounded retries, secrets in logs).
-- `testquality`: do the tests of the top hotspots check behaviour; mocks, missing edge cases, flaky patterns.
+- `review`: one reader with four lenses: structure (boundaries, layering, cycles, god modules), error handling (swallowed errors, broad catches, missing context, unbounded retries, secrets in logs), shape (what makes the codebase hard to work in; layer 1 of the report) and instructions (agent instruction files, at most 8,000 characters: contradictions, commands that do not work, rules nothing enforces).
+- `testquality`: do the tests of the top hotspots check behaviour; mocks, missing edge cases, flaky patterns; also mock-heavy suites with no integration or end-to-end test over a hotspot flow.
 
 Each finding cites `path:line`. See `tier2-prompts.md`.
+
+## Layers
+
+Each dimension, gap and assurance item has a `layer` in `score.json`; the report groups the scorecard under the layer names and prints a layer on every recommendation. Names: 1 Codebase shape, 2 Static analysis, 3 Testing, 4 Formal methods, 5 Runtime, 6 Feedback loop, 7 Agent judgment.
+
+| Layer | Holds |
+| --- | --- |
+| 1 | Tier 2 `shape` findings; no dimension, no level. Shown only when the `review` found some. |
+| 2 | lint, types, static, secrets, deadcode, arch |
+| 3 | tests, coverage, testdepth, the hotspot gaps |
+| 4 | assurance: formal (shown only when found) |
+| 5 | assurance: runtime (shown only when found) |
+| 6 | ci, setup, deps, evals, ci_health, assurance: hermetic |
+| 7 | docs, agents |
+
+An empty layer is not printed. A recommendation from a tier 2 finding (`extra:<slug>`) may set `layer` (1–7). Gaps of equal priority rank the lower layer first, then the dimension order, then the id.
 
 ## Gaps and ranking
 

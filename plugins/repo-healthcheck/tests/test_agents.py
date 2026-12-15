@@ -933,7 +933,7 @@ class Render(unittest.TestCase):
                               facts=["detect.json#/agent_docs/stack/heading = None"]))
         text = render.render(sample_findings(), data)
         labels = [line.split(" | ")[0] for line in card_rows(text)]
-        self.assertEqual(labels[-3:], ["| Docs", "| Agent instructions", "| Dependencies"])
+        self.assertEqual(labels[-2:], ["| Docs", "| Agent instructions"])
         self.assertIn("| Agent instructions | 1 present | Agent instructions lack the tech stack. |", text)
         evidence = text[text.index("## Evidence"):text.index("## Not checked")]
         self.assertIn("**Agent instructions** — 1 present\n- detect-2026-11-10T0930.json#/agent_docs/stack/heading = None",

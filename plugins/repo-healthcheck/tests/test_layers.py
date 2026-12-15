@@ -8,6 +8,9 @@ Run: python -m unittest discover -s plugins/repo-healthcheck/tests
 
 import unittest
 
+from test_render import render, rec, sample_findings, sample_score
+from test_render import row as render_row
+
 from test_detect import Fixture, detect
 from test_score import cfg_row, ci_row, det, dim, gap_ids, run, score, sub
 
@@ -598,6 +601,91 @@ class AssuranceAndLayers(unittest.TestCase):
         self.assertEqual(priority["deadcode:.:deadcode.0"], 3.0)
         self.assertEqual(priority["testdepth:.:testdepth.0"], 3.0)
         self.assertEqual(priority["evals:.:evals.0"], 4.0)
+
+
+class RenderLayers(unittest.TestCase):
+    def report(self, findings=None, score=None):
+        return render.render(findings or sample_findings(), score or sample_score())
+
+    def headings(self, text):
+        return [line for line in text.splitlines() if line.startswith("### Layer")]
+
+    def test_the_scorecard_is_grouped_under_layer_names(self):
+        text = self.report()
+        self.assertEqual(self.headings(text), ["### Layer 2: Static analysis", "### Layer 3: Testing",
+                                               "### Layer 6: Feedback loop"])
+        card = text[text.index("## Scorecard"):text.index("## More recommendations")]
+        order = [card.index(m) for m in ("### Layer 2", "| Lint and formatting", "| Secret scanning", "### Layer 3",
+                                         "| Tests |", "| Coverage", "### Layer 6", "| CI |")]
+        self.assertEqual(order, sorted(order))
+
+    def test_an_empty_layer_is_skipped_and_layer_1_needs_a_shape_finding(self):
+        text = self.report()
+        for number in (1, 4, 5, 7):
+            self.assertNotIn("### Layer %d" % number, text)
+        findings = sample_findings()
+        findings["reviews"] = {"review": {"findings": [
+            {"path": "src/a.py", "line": 4, "what": "A god module.", "severity": "high", "lens": "shape"},
+            {"path": "src/b.py", "line": 9, "what": "Swallowed error.", "severity": "low", "lens": "errors"}]}}
+        text = self.report(findings)
+        self.assertEqual(self.headings(text)[0], "### Layer 1: Codebase shape")
+        self.assertIn("- `src/a.py:4` A god module. (high)", text)
+        self.assertNotIn("Swallowed error", text)
+
+    def test_assurance_items_show_under_their_layer_only_when_present(self):
+        data = sample_score()
+        data["assurance"] = {"formal": [{"kind": "tla", "tool": "tla+", "file": "model/x.tla", "line": 1,
+                                         "ci": False, "layer": 4}],
+                             "runtime": [{"kind": "otel", "tool": "opentelemetry", "file": "pyproject.toml",
+                                          "line": 3, "layer": 5}], "hermetic": []}
+        text = self.report(score=data)
+        self.assertEqual(self.headings(text), ["### Layer 2: Static analysis", "### Layer 3: Testing",
+                                               "### Layer 4: Formal methods", "### Layer 5: Runtime",
+                                               "### Layer 6: Feedback loop"])
+        self.assertIn("- formal: tla+ `model/x.tla:1`, not checked in CI", text)
+        self.assertIn("- runtime: opentelemetry `pyproject.toml:3`", text)
+        self.assertNotIn("hermetic build:", text)
+
+    def test_a_row_without_a_layer_uses_the_layer_of_its_dimension(self):
+        data = sample_score()
+        data["dimensions"].append(render_row("deadcode", 0, "No dead-code tool."))
+        data["dimensions"].append(render_row("agents", 1, "Agent instructions lack the tech stack."))
+        text = self.report(score=data)
+        card = text[text.index("### Layer 2"):text.index("### Layer 3")]
+        self.assertIn("| Dead code |", card)
+        self.assertIn("| Agent instructions |", text[text.index("### Layer 7"):])
+
+    def test_a_recommendation_shows_its_layer(self):
+        text = self.report()
+        self.assertEqual(text.count("\nLayer: "), 0)
+        data = sample_score()
+        data["gaps"][0]["layer"] = 3
+        text = self.report(score=data)
+        first = text[text.index("### 1."):text.index("### 2.")]
+        self.assertIn("Layer: 3 Testing", first)
+        self.assertNotIn("Layer: ", text[text.index("### 2."):text.index("### 3.")])
+
+    def test_an_extra_recommendation_names_its_layer_and_it_is_checked(self):
+        findings = sample_findings(2)
+        findings["recommendations"].append(dict(rec("extra:shape"), layer=1))
+        self.assertIn("Layer: 1 Codebase shape", self.report(findings))
+        findings["recommendations"][-1]["layer"] = 9
+        with self.assertRaises(render.FindingsError):
+            self.report(findings)
+
+    def test_equal_priority_ranks_the_lower_layer_first(self):
+        data = sample_score()
+        ids = []
+        for gap_id, layer in (("a", 6), ("b", 2), ("c", 3)):
+            item = dict(data["gaps"][0], id=gap_id, priority=5.0, layer=layer)
+            ids.append(item)
+        data["gaps"] = sorted(ids, key=lambda g: (-g["priority"], g["layer"]))
+        findings = sample_findings(0)
+        findings["recommendations"] = [rec("b"), rec("c"), rec("a")]
+        self.report(findings, data)
+        findings["recommendations"] = [rec("a"), rec("b")]
+        with self.assertRaises(render.FindingsError):
+            self.report(findings, data)
 
 
 if __name__ == "__main__":
