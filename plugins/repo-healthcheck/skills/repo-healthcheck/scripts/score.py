@@ -1278,9 +1278,10 @@ class Scorer(object):
         main = next((f["path"] for f in files if f.get("kind") in ("agents", "claude", "local")), files[0]["path"])
         agents_md = info.get("agents_md") if isinstance(info.get("agents_md"), dict) else {}
         if agents_md.get("paths") and agents_md.get("claude_roots") and not agents_md.get("imported"):
+            root = agents_md["claude_roots"][0]
             self.gap("agents", ".", "agents-md-not-loaded", None,
-                     "Import AGENTS.md from %s with a line `@AGENTS.md`: Claude Code reads CLAUDE.md, not AGENTS.md"
-                     % agents_md["claude_roots"][0],
+                     "Import AGENTS.md from %s with a line `@%s`: Claude Code reads CLAUDE.md, not AGENTS.md"
+                     % (root, posixpath.relpath(agents_md["paths"][0], posixpath.dirname(root) or ".")),
                      ["detect.json#/agent_docs/agents_md/paths = %s" % ", ".join(agents_md["paths"][:2]),
                       "detect.json#/agent_docs/agents_md/imported = false"], "enforce")
         team = self.profile["authors"] == "team"

@@ -195,6 +195,10 @@ class Gaps(unittest.TestCase):
         self.assertEqual((gap["effort"], gap["layer"]), ("enforce", 7))
         self.assertIn("@AGENTS.md", gap["what"])
 
+    def test_agents_md_not_loaded_names_the_import_relative_to_the_claude_file(self):
+        info = agent_info(agents_md={"paths": ["AGENTS.md"], "claude_roots": [".claude/CLAUDE.md"], "imported": False})
+        self.assertIn("`@../AGENTS.md`", self.gap(scored(info), "agents:.:agents-md-not-loaded")["what"])
+
     def test_agents_md_not_loaded_boundaries(self):
         for agents_md in ({"paths": ["AGENTS.md"], "claude_roots": ["CLAUDE.md"], "imported": True},
                           {"paths": ["AGENTS.md"], "claude_roots": [], "imported": False},
