@@ -106,6 +106,38 @@ Each rule has an id (`tests.2`, `ci.3a`). `score.json` names the rule that set e
 - `arch.2`: architecture rules run in blocking CI. A CLI tool (`lint-imports`, `tach check`, `depcruise`, `go-arch-lint`) needs its own blocking row. A tool that runs inside the tests (ArchUnit, Spring Modulith, Konsist, pytestarch) counts when CI runs the suite that holds its tests. A linter plugin (eslint-plugin-boundaries, Nx module boundaries, depguard) counts when its host linter has a blocking row. Rust: a Cargo workspace of two or more member crates counts, because the compiler rejects a dependency the manifest does not declare.
 - `arch.3`: `arch.2`, and an architecture doc changed in the last 12 months.
 
+### deadcode (dead code; layer 2)
+- Facts: the rows of the `deadcode` category: vulture (Python), knip (TypeScript and JavaScript), cargo-machete and cargo-udeps (Rust), deadcode (Go). Java and Kotlin have no well-known tool: they are left out of "every language" of the rules below, and a subproject whose languages are all Java or Kotlin is `deadcode.na` ("No well-known dead-code tool for ...").
+- `deadcode.na`: profile `scripts`, or a subproject under 3,000 source lines (the `arch.na` rule).
+- `deadcode.0`: no dead-code tool for any of the subproject's languages.
+- `deadcode.1`: configured (config, package script, hook), but no blocking CI row. Effort `enforce`.
+- `deadcode.2`: a blocking CI row for some of the subproject's languages. Partial: `missing` lists the others. Effort `enforce` when a missing language already has a configured tool, else `add`.
+- `deadcode.3`: a blocking CI row for every language that has a tool.
+
+### testdepth (test depth; layer 3)
+- Facts: `test_techniques[]` of each subproject, `{technique, tool, file, line, how}` with `technique` property, fuzz, snapshot, contract or mutation. They come from dependency names in the manifests (`pyproject.toml`, requirements files, `package.json`, `Cargo.toml`, `go.mod`, Maven and Gradle files), config files, folders and test files:
+  - property: hypothesis, fast-check, proptest, quickcheck, jqwik, kotest-property, gopter, rapid.
+  - fuzz: atheris, cargo-fuzz (`libfuzzer-sys` or `cargo-fuzz = true` in `fuzz/Cargo.toml`; the technique belongs to the crate above `fuzz/`), a Go `func Fuzz...(f *testing.F)` in a `_test.go` file, jazzer, `@jazzer.js/*`.
+  - snapshot: syrupy, pytest-snapshot, snapshottest, insta, approvaltests, `__snapshots__/` folders, `toMatchSnapshot`, `toMatchInlineSnapshot` and `toMatchFileSnapshot` in JavaScript or TypeScript tests, Go `testdata/*.golden`.
+  - contract: pact (pact-python, `@pact-foundation/*`, pact_consumer, `au.com.dius.pact`, pact-go).
+  - mutation: mutmut, cosmic-ray, Stryker (`@stryker-mutator/*`, `stryker.conf.*`), cargo-mutants (`.cargo/mutants.toml`), PIT (pitest), gremlins, go-mutesting. The mutation tools are rows of the `mutation` category, so CI rows say whether a run exists.
+- A dependency is read where a manifest lists it as a dependency: a name inside a description or a comment is not one.
+- `testdepth.na`: as `deadcode.na`.
+- `testdepth.0`: no technique.
+- `testdepth.1`: a technique is present, but not in a suite that blocking CI runs; or only mutation testing is present. The file of a technique is in the deepest suite whose folder holds it; a manifest or config file counts as in every suite of the subproject.
+- `testdepth.2`: a property, fuzz, snapshot or contract technique is in a suite that blocking CI runs.
+- `testdepth.3`: `testdepth.2`, and a mutation tool runs in any CI row of the subproject's languages (a scheduled workflow counts; it need not block pull requests).
+
+### evals (layer 6)
+- Applies only to a subproject that depends on an LLM SDK (`llm_sdks[]`): Python anthropic, openai, google-genai, google-generativeai, litellm, mistralai, cohere, `langchain*`, `llama-index*`; npm `@anthropic-ai/sdk`, `openai`, `@google/genai`, `ai`, `@ai-sdk/*`, `langchain`, `@langchain/*`; Go anthropic-sdk-go, go-openai, openai-go; Rust async-openai; Java and Kotlin `com.anthropic`, `com.openai`. `langchain-openai` is a LangChain package, not the OpenAI SDK.
+- Facts: `evals[]` of detect, `{tool, file, line, how, subproject, folder?}`: promptfoo (`promptfooconfig.*` or the dependency), inspect_ai, deepeval, ragas, braintrust and autoevals, OpenAI evals (the `evals` dependency), and a folder named `evals/` or `eval/` that holds files, at the top or directly under a subproject folder. langsmith is out of scope. Evidence at the top of the repository applies to every subproject; evidence in another subproject does not.
+- A CI row runs an eval fact when it is a row of the same tool (`promptfoo eval`, `inspect eval`, `deepeval test run`, `braintrust eval`), or, for a folder, a script row of a file inside it (`python evals/run.py`) or any row whose command names the folder (`pytest evals/`).
+- `evals.na`: no LLM SDK dependency ("No LLM SDK dependency."), no gap.
+- `evals.0`: an SDK and no evidence.
+- `evals.1`: evidence, no CI row runs it.
+- `evals.2`: a CI row runs it, but not on pull requests (a scheduled run counts).
+- `evals.3`: a blocking CI row runs it on pull requests.
+
 ## Guardrails of a documents repository
 
 A PRD repository or a handbook is not asked for unit tests or a tech stack. It is asked for a Markdown or prose linter and for links that work. These rules apply when the profile is `documents`; the rule ids and the gap ids keep their scheme. The rows of the documents tools carry the language `markdown` in `detect.json` (config rows in every subproject's `categories`, pre-commit rows, CI rows). In a code repository they are recorded as facts only: no rule reads them, a link checker is not security analysis, and nothing in a code repository's levels, gaps or report changes.
@@ -151,7 +183,7 @@ On the first run after the profile became `documents` or stopped being it, `chan
 - `ci.2`: the Markdown lint blocks on pull requests; the link check does not (`static` under 2; gap `ci:.:ci.2:links`), or it does and the checks are not required (gap `ci:.:ci.2`, as in a code repository).
 - `ci.3`: both block, and ghfacts shows required status checks (`ci.3a`), or the repository is `solo` and the default branch pass rate is 90% or more (`ci.3s`). Protection not visible → level 2, `needs`.
 
-### tests, coverage, types, arch, agents
+### tests, coverage, types, arch, agents, deadcode, testdepth, evals
 - Not applicable: rule `<dimension>.na`, summary "Documents repository.", no gap. A helper script in the repository changes nothing. No hotspot gap asks for tests.
 
 ### setup, deps, docs
@@ -175,6 +207,12 @@ From ghfacts: default-branch pass rate, median duration, re-run rate, last failu
 ### security_freshness
 One entry per security dimension that has a tool configured (static, secrets, deps; nothing configured → no entry, the gap covers it): tools, last data date and its source, age. The last data is the newest of the last completed run of a workflow that holds a CI row of the dimension's tool, the newest code scanning analysis (static) and a tier 1 security run; a lockfile commit is not audit data. It is stale when older than 30 days or when no date is visible ("no run date visible"); GitHub secret scanning or push protection on makes secrets continuous, never stale. It sets no level. A stale entry makes the skill offer to re-run the configured security tools.
 
+### assurance (formal methods, runtime, hermetic builds; layers 4 to 6)
+`detect.json` `assurance` is `{formal[], runtime[], hermetic[]}` of items `{kind, tool, file, line}`. `score.json` copies it with the layer of each group: formal 4, runtime 5, hermetic 6. It sets no level and no gap; the report lists it in one short section.
+- formal: `*.tla` (TLA+; `ci: true` when a CI file runs TLC: `tla2tools.jar`, `tlc2.TLC` or the word TLC), Lean (`lakefile.lean`, `lakefile.toml`, `lean-toolchain`), Coq or Rocq (`_CoqProject`, `_RocqProject`, a `dune-project` that uses coq), Alloy `*.als`, Dafny `*.dfy`, z3 (z3-solver, the z3 crate), crosshair, icontract, deal, Kani (`#[kani::proof]`), prusti, creusot, loom, shuttle.
+- runtime: OpenTelemetry (any `opentelemetry` package), a Prometheus client, the Sentry SDK, feature flags (LaunchDarkly, Unleash, Flagsmith, OpenFeature, GrowthBook), deterministic simulation (madsim, turmoil, Antithesis).
+- hermetic: `flake.nix`, `shell.nix`, `default.nix`, `MODULE.bazel`, `WORKSPACE`, `WORKSPACE.bazel`, `devbox.json` and a `.devcontainer/` folder, at the top.
+
 ## Tier 2 reviews (no level)
 
 - `review`: one reader with two lenses, structure (boundaries, layering, cycles, god modules) and error handling (swallowed errors, broad catches, missing context, unbounded retries, secrets in logs).
@@ -186,7 +224,7 @@ Each finding cites `path:line`. See `tier2-prompts.md`.
 
 `score.py` turns every level under 3, every partial and every hotspot gap into a gap with a stable `id` (`<dimension>:<subproject>:<rule or slug>`), the facts that caused it, and a `priority`:
 
-1. Weight by dimension: tests 10, ci 9, lint 7, types 6, secrets 6 (public) or 3 (private), coverage 4, setup 4, deps 4, static 3, docs 3, agents 3, arch 3.
+1. Weight by dimension: tests 10, ci 9, lint 7, types 6, secrets 6 (public) or 3 (private), coverage 4, setup 4, deps 4, evals 4, static 3, docs 3, agents 3, arch 3, deadcode 3, testdepth 3.
 2. Times the hotspot factor: 2 when the gap covers one of the top 5 hotspots (a missing suite that holds a hotspot, a hotspot's language without a linter), 1.5 for the top 15, 1 otherwise.
 3. Times the effort factor: 1.5 when an existing tool only needs to move into CI or block (enforce, not add) or a written command, pointer or link only needs correcting, 1 otherwise, 0.7 for a large change.
 4. Times 0 when the profile makes the advice moot (required reviews in a `solo` repo, a lockfile for a `library`), and the gap is listed under "Not applicable" instead.

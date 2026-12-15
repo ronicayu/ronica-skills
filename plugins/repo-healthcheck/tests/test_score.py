@@ -893,9 +893,10 @@ class Priority(unittest.TestCase):
         self.assertNotIn("ci:.:required-reviews", gap_ids(result))
         self.assertIn("ci:.:required-reviews", [n["id"] for n in result["not_applicable"]])
 
-    def test_order_is_priority_then_dimension_then_id(self):
+    def test_order_is_priority_then_layer_then_dimension_then_id(self):
         result = run(det([sub(test_files=0)]))
-        keys = [(-g["priority"], score.DIMENSION_ORDER.index(g["dimension"]), g["id"]) for g in result["gaps"]]
+        keys = [(-g["priority"], g["layer"], score.DIMENSION_ORDER.index(g["dimension"]), g["id"])
+                for g in result["gaps"]]
         self.assertEqual(keys, sorted(keys))
 
     def test_hotspot_gaps(self):
@@ -1003,11 +1004,11 @@ class Output(unittest.TestCase):
 
     def test_row_shape(self):
         for row in run()["dimensions"]:
-            self.assertEqual(sorted(row), ["facts", "id", "level", "needs", "partial", "rule", "status", "subproject",
-                                           "summary"])
+            self.assertEqual(sorted(row), ["facts", "id", "layer", "level", "needs", "partial", "rule", "status",
+                                           "subproject", "summary"])
         for gap in run()["gaps"]:
-            self.assertEqual(sorted(gap), ["dimension", "effort", "facts", "hotspot_files", "id", "priority", "rule",
-                                           "subproject", "what"])
+            self.assertEqual(sorted(gap), ["dimension", "effort", "facts", "hotspot_files", "id", "layer", "priority",
+                                           "rule", "subproject", "what"])
 
 
 class Cli(unittest.TestCase):

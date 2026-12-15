@@ -53,6 +53,14 @@ Top-level keys
                                    suites too. publishable is {kind, file} when a
                                    manifest makes the project a published package
                                    (npm, pypi, crate, maven), else null.
+                                   test_techniques[] is {technique, tool, file, line, how}:
+                                   technique property, fuzz, snapshot, contract or mutation,
+                                   from dependency names in the manifests (DEPENDENCY_FACTS),
+                                   config files of mutation tools, `__snapshots__/` and
+                                   `testdata/*.golden` files, Go Fuzz functions and
+                                   toMatchSnapshot calls in test files; how is dependency,
+                                   config, folder or test. llm_sdks[] is {sdk, file, line}:
+                                   the LLM SDKs the manifests list as dependencies.
                                    categories also hold, for every subproject, the rows of
                                    the documents tools (language "markdown" in TOOLS:
                                    Markdown and prose linters, spelling, link checkers,
@@ -97,6 +105,16 @@ Top-level keys
                                    docs_dir, and commands[] (below)
     agent_docs                     what the agent instruction files say: {files[], stack,
                                    decisions}, see "agent_docs" below
+    evals[]                        {tool, file, line, how: dependency|config|folder, subproject,
+                                   folder?}: promptfoo, inspect-ai, deepeval, ragas, braintrust
+                                   and openai-evals dependencies, promptfooconfig.* files, and a
+                                   folder named evals or eval at the top or directly under a
+                                   subproject folder (tool "evals-folder")
+    assurance                      {formal[], runtime[], hermetic[]}, items {kind, tool, file,
+                                   line}: TLA+ (ci true when a CI file runs TLC), Lean, Coq,
+                                   Alloy, Dafny, SMT and contract libraries, Kani; OpenTelemetry,
+                                   Prometheus, Sentry, feature flags, simulation; Nix, Bazel,
+                                   devbox and devcontainer files. A signal, scored by nothing.
     documents                      {files, code_lines, profile, why_not[]}: whether this is
                                    a documents repository, decided here once (score.py
                                    reads `profile`): see "documents" below
@@ -373,7 +391,7 @@ JVM_TEST_CI = [
 ]
 
 # A Kotlin project also gets these rows of the java language.
-KOTLIN_FROM_JAVA = ("junit", "jacoco", "spotless", "dependency-check", "archunit")
+KOTLIN_FROM_JAVA = ("junit", "jacoco", "spotless", "dependency-check", "archunit", "pitest")
 
 # The label of the documents tools in TOOLS, and the rows of the typescript language that
 # a documents repository also gets (Prettier formats Markdown).
@@ -392,7 +410,7 @@ DOCKER_IMAGES = {"lycheeverse/lychee": "lychee"}
 HOOKS_THAT_CHECK_NOTHING = ("vale-sync",)
 
 CATEGORIES = ("lint", "format", "types", "static", "secrets", "tests",
-              "coverage", "deps_audit", "deps_bot", "deadcode", "arch", "hooks")
+              "coverage", "deps_audit", "deps_bot", "deadcode", "arch", "mutation", "evals", "hooks")
 
 TOOLS = [
     # language    tool                  category      config evidence                                                                                                  CI words
@@ -415,6 +433,8 @@ TOOLS = [
     ("python",   "import-linter",        "arch",       [".importlinter", "setup.cfg::[importlinter]", "pyproject.toml::[tool.importlinter]"],["lint-imports"]),
     ("python",   "tach",                 "arch",       ["tach.toml"],                                              ["tach check"]),
     ("python",   "pytestarch",           "arch",       ["pyproject.toml::~pytestarch", "requirements{,-dev,_dev,-test}.txt::~pytestarch", "dev-requirements.txt::~pytestarch"],[]),
+    ("python",     "mutmut",             "mutation",   ["mutmut_config.py", "pyproject.toml::[tool.mutmut]", "setup.cfg::[mutmut]"],                                    ["mutmut"]),
+    ("python",     "cosmic-ray",         "mutation",   ["cosmic-ray.toml", "pyproject.toml::[tool.cosmic-ray"],                                                         ["cosmic-ray", "cosmic_ray"]),
 
     ("typescript", "eslint",             "lint",       ["eslint.config.{js,mjs,cjs,ts,mts,cts}", ".eslintrc", ".eslintrc.{js,cjs,json,yml,yaml}", "package.json::eslintConfig"], ["eslint"]),
     ("typescript", "biome",              "lint",       ["biome.json", "biome.jsonc"],                                                                                   ["biome"]),
@@ -436,6 +456,7 @@ TOOLS = [
     ("typescript","dependency-cruiser",   "arch",       [".dependency-cruiser.{js,cjs,mjs,json}"],                  ["depcruise"]),
     ("typescript","eslint-plugin-boundaries","arch",       ["eslint.config.{js,mjs,cjs,ts,mts,cts}::~boundaries/", ".eslintrc.{js,cjs,json,yml,yaml}::~boundaries/", ".eslintrc::~boundaries/"],[]),
     ("typescript","nx-module-boundaries", "arch",       ["eslint.config.{js,mjs,cjs,ts,mts,cts}::~enforce-module-boundaries", ".eslintrc.{js,cjs,json,yml,yaml}::~enforce-module-boundaries", ".eslintrc::~enforce-module-boundaries"],[]),
+    ("typescript", "stryker",            "mutation",   ["stryker.conf.{js,mjs,cjs,json,ts}", ".stryker.conf.{js,mjs,cjs,json,ts}", "stryker.config.{js,mjs,cjs,json,ts}"], ["stryker"]),
 
     ("rust",       "clippy",             "lint",       ["clippy.toml", ".clippy.toml", "Cargo.toml::[lints.clippy]", "Cargo.toml::[workspace.lints.clippy]"],           ["clippy"]),
     ("rust",       "rustfmt",            "format",     ["rustfmt.toml", ".rustfmt.toml"],                                                                               ["cargo fmt", "rustfmt"]),
@@ -447,6 +468,7 @@ TOOLS = [
     ("rust",       "cargo-audit",        "deps_audit", [".cargo/audit.toml"],                                                                                           ["cargo audit", "cargo-audit", "audit-check"]),
     ("rust",       "cargo-machete",      "deadcode",   [],                                                                                                              ["machete"]),
     ("rust",       "cargo-udeps",        "deadcode",   [],                                                                                                              ["udeps"]),
+    ("rust",       "cargo-mutants",      "mutation",   [".cargo/mutants.toml"],                                                                                         []),
 
     ("java",       "checkstyle",         "lint",       ["checkstyle.xml", "config/checkstyle/*.xml", "build::checkstyle"],                                              ["checkstyle"]),
     ("java",       "pmd",                "lint",       ["build::pmd"],                                                                                                  ["pmd"]),
@@ -461,6 +483,7 @@ TOOLS = [
     ("java",       "dependency-check",   "deps_audit", ["build::dependency-check"],                                                                                     ["dependency-check"]),
     ("java",     "archunit",             "arch",       ["build::archunit"],                                        []),
     ("java",     "spring-modulith",      "arch",       ["build::spring-modulith"],                                 []),
+    ("java",       "pitest",             "mutation",   ["build::pitest"],                                                                                               ["pitest"]),
 
     ("go",         "golangci-lint",      "lint",       [".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"],                                         ["golangci"]),
     ("go",         "staticcheck",        "lint",       ["staticcheck.conf"],                                                                                            ["staticcheck"]),
@@ -475,6 +498,8 @@ TOOLS = [
     ("go",         "deadcode",           "deadcode",   [],                                                                                                              ["deadcode"]),
     ("go",       "depguard",             "arch",       [".golangci.{yml,yaml,toml}::~depguard"],                   []),
     ("go",       "go-arch-lint",         "arch",       [".go-arch-lint.yml"],                                      ["go-arch-lint"]),
+    ("go",         "gremlins",           "mutation",   [".gremlins.yaml", ".gremlins.yml"],                                                                             ["gremlins"]),
+    ("go",         "go-mutesting",       "mutation",   [],                                                                                                              ["go-mutesting"]),
 
     ("kotlin",     "detekt",             "lint",       ["detekt.yml", "detekt-config.yml", "config/detekt/*.yml", "build::detekt"],                                     ["detekt"]),
     ("kotlin",     "ktlint",             "lint",       [".editorconfig::~ktlint_", "build::ktlint"],                                                                    ["ktlint"]),
@@ -507,6 +532,11 @@ TOOLS = [
     ("shared",     "semgrep",            "static",     [".semgrep.yml", ".semgrep.yaml", ".semgrep/"],                                                                  ["semgrep"]),
     ("shared",     "codeql",             "static",     [".github/workflows/*codeql*"],                                                                                  ["codeql-action", "codeql"]),
     ("shared",     "sonarqube",          "static",     ["sonar-project.properties", "build::sonarqube"],                                                                ["sonar"]),
+    ("shared",     "promptfoo",          "evals",      ["promptfooconfig.{yaml,yml,json,js,ts,mjs,cjs}"],                                                               ["promptfoo"]),
+    ("shared",     "inspect-ai",         "evals",      [],                                                                                                              ["inspect eval", "inspect eval-set", "inspect-ai"]),
+    ("shared",     "deepeval",           "evals",      [],                                                                                                              ["deepeval"]),
+    ("shared",     "ragas",              "evals",      [],                                                                                                              ["ragas"]),
+    ("shared",     "braintrust",         "evals",      [],                                                                                                              ["braintrust eval"]),
     ("shared",     "gitleaks",           "secrets",    [".gitleaks.toml", ".gitleaksignore"],                                                                           ["gitleaks"]),
     ("shared",     "trufflehog",         "secrets",    [],                                                                                                              ["trufflehog"]),
     ("shared",     "dependabot",         "deps_bot",   [".github/dependabot.yml", ".github/dependabot.yaml"],                                                           []),
@@ -1856,6 +1886,7 @@ GRADLE_TASK_TOOLS = [
     (re.compile(r"^detekt"), "detekt"), (re.compile(r"^ktlint"), "ktlint"), (re.compile(r"^spotless"), "spotless"),
     (re.compile(r"^jacoco"), "jacoco"), (re.compile(r"^kover"), "kover"),
     (re.compile(r"^dependencyCheck"), "dependency-check"), (re.compile(r"^sonar"), "sonarqube"),
+    (re.compile(r"^pitest"), "pitest"),
 ]
 GRADLE_VERIFICATION_WORDS = ("checkstyle", "pmd", "spotbugs", "detekt", "ktlint", "spotless")
 RUFF_OTHER_SUBS = {"clean", "server", "rule", "config", "linter", "version", "help", "analyze", "completion",
@@ -2019,6 +2050,7 @@ class CommandReader(object):
         self.repo = detector.repo
         self.tools = {tool.name: tool for tool in ALL_TOOLS}
         self.tools[TEST_SCRIPT_TOOL.name] = TEST_SCRIPT_TOOL
+        self.tools[EVAL_SCRIPT_TOOL.name] = EVAL_SCRIPT_TOOL
         self._remark_config = None
 
     # -- entry points ----------------------------------------------------
@@ -2346,6 +2378,8 @@ class CommandReader(object):
             return
         if any(part in TEST_DIR_NAMES for part in rel.split("/")[:-1]):
             self.hit(out, "test-script", line, ctx, via=(rel, rel, None))
+        if any(part in EVAL_DIR_NAMES for part in rel.split("/")[:-1]):
+            self.hit(out, "eval-script", line, ctx, via=(rel, rel, None))
 
     def pip(self, out, args, line, ctx):
         if first_positional(args, PIP_VALUE_FLAGS) != "install":
@@ -2508,6 +2542,8 @@ class CommandReader(object):
             self.hit(out, "cargo-machete", line, ctx, rest)
         elif sub == "udeps":
             self.hit(out, "cargo-udeps", line, ctx, rest)
+        elif sub == "mutants":
+            self.hit(out, "cargo-mutants", line, ctx, rest)
         elif sub == "install":
             self.install(out, "cargo", [a for a in rest if not a.startswith("-")], line, ctx)
             return
@@ -2539,6 +2575,8 @@ class CommandReader(object):
                 plugin, action = maven_plugin(goal)
                 if plugin in ("surefire", "failsafe") and action in ("test", "integration-test"):
                     runs_tests = True
+                elif plugin == "pitest":
+                    self.hit(out, "pitest", line, ctx, writes=False)
                 elif plugin in MVN_PLUGIN_TOOLS:
                     name = MVN_PLUGIN_TOOLS[plugin]
                     if plugin == "spotless":
@@ -4239,6 +4277,276 @@ def decision_target(target, folder=False):
         return True
     below = names[1:] if names[0] in DESIGN_PARENTS else names
     return bool(below) and below[0] == "design"
+
+
+# --------------------------------------------------------------------------
+# Dependency facts: test techniques, LLM SDKs, evals and the assurance signal
+# --------------------------------------------------------------------------
+
+# (group, kind, tool, ecosystem, name). A name that ends in "*" or "/" is a prefix. Python names are
+# lower case with "-" for "_" and ".", Rust names lower case with "-" for "_", Go module paths lower case,
+# npm names exact. Java and Kotlin: the name is a text that starts a word of a build file.
+DEPENDENCY_FACTS = [
+    ("technique", "property", "hypothesis", "py", "hypothesis"),
+    ("technique", "property", "fast-check", "npm", "fast-check"),
+    ("technique", "property", "proptest", "cargo", "proptest"),
+    ("technique", "property", "quickcheck", "cargo", "quickcheck*"),
+    ("technique", "property", "jqwik", "jvm", "jqwik"),
+    ("technique", "property", "kotest-property", "jvm", "kotest-property"),
+    ("technique", "property", "gopter", "go", "github.com/leanovate/gopter"),
+    ("technique", "property", "rapid", "go", "pgregory.net/rapid"),
+    ("technique", "fuzz", "atheris", "py", "atheris"),
+    ("technique", "fuzz", "cargo-fuzz", "cargo", "libfuzzer-sys"),
+    ("technique", "fuzz", "cargo-fuzz", "cargo", "cargo-fuzz"),
+    ("technique", "fuzz", "jazzer", "jvm", "jazzer"),
+    ("technique", "fuzz", "jazzer-js", "npm", "@jazzer.js/"),
+    ("technique", "snapshot", "syrupy", "py", "syrupy"),
+    ("technique", "snapshot", "pytest-snapshot", "py", "pytest-snapshot"),
+    ("technique", "snapshot", "snapshottest", "py", "snapshottest"),
+    ("technique", "snapshot", "approvaltests", "py", "approvaltests"),
+    ("technique", "snapshot", "insta", "cargo", "insta"),
+    ("technique", "snapshot", "approvaltests", "jvm", "approvaltests"),
+    ("technique", "contract", "pact", "py", "pact-python"),
+    ("technique", "contract", "pact", "npm", "@pact-foundation/"),
+    ("technique", "contract", "pact", "cargo", "pact-consumer"),
+    ("technique", "contract", "pact", "cargo", "pact-verifier"),
+    ("technique", "contract", "pact", "jvm", "au.com.dius.pact"),
+    ("technique", "contract", "pact", "go", "github.com/pact-foundation/pact-go"),
+    ("technique", "mutation", "mutmut", "py", "mutmut"),
+    ("technique", "mutation", "cosmic-ray", "py", "cosmic-ray"),
+    ("technique", "mutation", "stryker", "npm", "@stryker-mutator/"),
+    ("technique", "mutation", "pitest", "jvm", "pitest"),
+    ("llm", "sdk", "anthropic", "py", "anthropic"),
+    ("llm", "sdk", "openai", "py", "openai"),
+    ("llm", "sdk", "google-genai", "py", "google-genai"),
+    ("llm", "sdk", "google-generativeai", "py", "google-generativeai"),
+    ("llm", "sdk", "litellm", "py", "litellm"),
+    ("llm", "sdk", "mistralai", "py", "mistralai"),
+    ("llm", "sdk", "cohere", "py", "cohere"),
+    ("llm", "sdk", "langchain", "py", "langchain*"),
+    ("llm", "sdk", "llama-index", "py", "llama-index*"),
+    ("llm", "sdk", "@anthropic-ai/sdk", "npm", "@anthropic-ai/sdk"),
+    ("llm", "sdk", "openai", "npm", "openai"),
+    ("llm", "sdk", "@google/genai", "npm", "@google/genai"),
+    ("llm", "sdk", "ai", "npm", "ai"),
+    ("llm", "sdk", "@ai-sdk", "npm", "@ai-sdk/"),
+    ("llm", "sdk", "langchain", "npm", "langchain"),
+    ("llm", "sdk", "@langchain", "npm", "@langchain/"),
+    ("llm", "sdk", "anthropic-sdk-go", "go", "github.com/anthropics/anthropic-sdk-go"),
+    ("llm", "sdk", "go-openai", "go", "github.com/sashabaranov/go-openai"),
+    ("llm", "sdk", "openai-go", "go", "github.com/openai/openai-go"),
+    ("llm", "sdk", "async-openai", "cargo", "async-openai"),
+    ("llm", "sdk", "anthropic-java", "jvm", "com.anthropic"),
+    ("llm", "sdk", "openai-java", "jvm", "com.openai"),
+    ("eval", "dependency", "inspect-ai", "py", "inspect-ai"),
+    ("eval", "dependency", "deepeval", "py", "deepeval"),
+    ("eval", "dependency", "ragas", "py", "ragas"),
+    ("eval", "dependency", "braintrust", "py", "braintrust"),
+    ("eval", "dependency", "braintrust", "py", "autoevals"),
+    ("eval", "dependency", "openai-evals", "py", "evals"),
+    ("eval", "dependency", "promptfoo", "npm", "promptfoo"),
+    ("eval", "dependency", "braintrust", "npm", "braintrust"),
+    ("eval", "dependency", "braintrust", "npm", "autoevals"),
+    ("formal", "smt", "z3", "py", "z3-solver"),
+    ("formal", "smt", "z3", "npm", "z3-solver"),
+    ("formal", "smt", "z3", "cargo", "z3"),
+    ("formal", "smt", "z3", "jvm", "com.microsoft.z3"),
+    ("formal", "contracts", "crosshair", "py", "crosshair-tool"),
+    ("formal", "contracts", "crosshair", "py", "crosshair"),
+    ("formal", "contracts", "icontract", "py", "icontract"),
+    ("formal", "contracts", "deal", "py", "deal"),
+    ("formal", "rust-verifier", "prusti", "cargo", "prusti-contracts"),
+    ("formal", "rust-verifier", "creusot", "cargo", "creusot-contracts"),
+    ("formal", "concurrency-model", "loom", "cargo", "loom"),
+    ("formal", "concurrency-model", "shuttle", "cargo", "shuttle"),
+    ("runtime", "observability", "opentelemetry", "py", "opentelemetry*"),
+    ("runtime", "observability", "opentelemetry", "npm", "@opentelemetry/"),
+    ("runtime", "observability", "opentelemetry", "cargo", "opentelemetry*"),
+    ("runtime", "observability", "opentelemetry", "cargo", "tracing-opentelemetry"),
+    ("runtime", "observability", "opentelemetry", "go", "go.opentelemetry.io/"),
+    ("runtime", "observability", "opentelemetry", "jvm", "io.opentelemetry"),
+    ("runtime", "metrics", "prometheus", "py", "prometheus-client"),
+    ("runtime", "metrics", "prometheus", "npm", "prom-client"),
+    ("runtime", "metrics", "prometheus", "cargo", "prometheus"),
+    ("runtime", "metrics", "prometheus", "cargo", "metrics-exporter-prometheus"),
+    ("runtime", "metrics", "prometheus", "go", "github.com/prometheus/client_golang"),
+    ("runtime", "metrics", "prometheus", "jvm", "io.prometheus"),
+    ("runtime", "metrics", "prometheus", "jvm", "micrometer-registry-prometheus"),
+    ("runtime", "errors", "sentry", "py", "sentry-sdk"),
+    ("runtime", "errors", "sentry", "npm", "@sentry/"),
+    ("runtime", "errors", "sentry", "cargo", "sentry"),
+    ("runtime", "errors", "sentry", "cargo", "sentry-*"),
+    ("runtime", "errors", "sentry", "go", "github.com/getsentry/sentry-go"),
+    ("runtime", "errors", "sentry", "jvm", "io.sentry"),
+    ("runtime", "feature-flags", "launchdarkly", "py", "launchdarkly-server-sdk"),
+    ("runtime", "feature-flags", "launchdarkly", "npm", "launchdarkly-*"),
+    ("runtime", "feature-flags", "launchdarkly", "npm", "@launchdarkly/"),
+    ("runtime", "feature-flags", "launchdarkly", "cargo", "launchdarkly-server-sdk"),
+    ("runtime", "feature-flags", "launchdarkly", "go", "github.com/launchdarkly/"),
+    ("runtime", "feature-flags", "launchdarkly", "jvm", "com.launchdarkly"),
+    ("runtime", "feature-flags", "unleash", "py", "unleashclient"),
+    ("runtime", "feature-flags", "unleash", "npm", "unleash-client"),
+    ("runtime", "feature-flags", "unleash", "npm", "unleash-proxy-client"),
+    ("runtime", "feature-flags", "unleash", "cargo", "unleash-api-client"),
+    ("runtime", "feature-flags", "unleash", "go", "github.com/unleash/unleash-client-go"),
+    ("runtime", "feature-flags", "unleash", "jvm", "io.getunleash"),
+    ("runtime", "feature-flags", "flagsmith", "py", "flagsmith"),
+    ("runtime", "feature-flags", "flagsmith", "npm", "flagsmith*"),
+    ("runtime", "feature-flags", "flagsmith", "cargo", "flagsmith"),
+    ("runtime", "feature-flags", "flagsmith", "go", "github.com/flagsmith/"),
+    ("runtime", "feature-flags", "flagsmith", "jvm", "com.flagsmith"),
+    ("runtime", "feature-flags", "openfeature", "py", "openfeature-sdk"),
+    ("runtime", "feature-flags", "openfeature", "npm", "@openfeature/"),
+    ("runtime", "feature-flags", "openfeature", "cargo", "open-feature"),
+    ("runtime", "feature-flags", "openfeature", "go", "github.com/open-feature/"),
+    ("runtime", "feature-flags", "openfeature", "jvm", "dev.openfeature"),
+    ("runtime", "feature-flags", "growthbook", "py", "growthbook"),
+    ("runtime", "feature-flags", "growthbook", "npm", "@growthbook/"),
+    ("runtime", "feature-flags", "growthbook", "go", "github.com/growthbook/"),
+    ("runtime", "feature-flags", "growthbook", "jvm", "io.growthbook"),
+    ("runtime", "simulation", "madsim", "cargo", "madsim*"),
+    ("runtime", "simulation", "turmoil", "cargo", "turmoil"),
+    ("runtime", "simulation", "antithesis", "py", "antithesis"),
+    ("runtime", "simulation", "antithesis", "npm", "@antithesis/"),
+    ("runtime", "simulation", "antithesis", "cargo", "antithesis-sdk"),
+    ("runtime", "simulation", "antithesis", "go", "github.com/antithesishq/antithesis-sdk-go"),
+    ("runtime", "simulation", "antithesis", "jvm", "com.antithesis"),
+]
+
+PYTHON_MANIFESTS = ("pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "tox.ini")
+JVM_MANIFESTS = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+                 "libs.versions.toml")
+REQUIREMENTS_NAME = re.compile(r"(?:^|[-_.])requirements(?:[-_.][\w.\-]+)?\.(?:txt|in)$|^requirements/[\w.\-]+\.(?:txt|in)$")
+ASSURANCE_ITEMS = 10            # per kind of the assurance signal and per file pattern
+TEST_TECHNIQUE_CAP = 40         # test_techniques of one subproject
+GO_FUZZ_RE = re.compile(r"^func\s+Fuzz\w*\s*\(\s*\w+\s+\*testing\.F\s*\)", re.M)
+SNAPSHOT_CALL_RE = re.compile(r"\.(?:toMatchSnapshot|toMatchInlineSnapshot|toMatchFileSnapshot)\s*\(")
+KANI_RE = re.compile(r"#\[kani::proof")
+TLC_RE = re.compile(r"tla2tools|tlc2\.TLC|(?<![A-Za-z0-9_])tlc(?![A-Za-z0-9_])", re.I)
+EVAL_DIR_NAMES = ("evals", "eval")
+EVAL_SCRIPT_TOOL = Tool(("shared", "eval-script", "evals", [], []))
+PY_TOKEN = re.compile(r"([A-Za-z0-9][A-Za-z0-9._\-]*)(?:\[[^\]]*\])?")
+
+
+def dependency_ecosystem(rel):
+    """py, npm, cargo, go or jvm for a manifest or requirements file, else None."""
+    base = posixpath.basename(rel)
+    if base in PYTHON_MANIFESTS or REQUIREMENTS_NAME.search(rel):
+        return "py"
+    if base == "package.json":
+        return "npm"
+    if base == "Cargo.toml":
+        return "cargo"
+    if base == "go.mod":
+        return "go"
+    if base in JVM_MANIFESTS:
+        return "jvm"
+    return None
+
+
+def python_dependency_names(text):
+    """[(canonical name, line)] of the names a Python manifest or requirements file lists as dependencies:
+    a name at the start of a line or after a quote, comma, bracket, "-" or "(" ; prose around it is not read."""
+    out = []
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            continue
+        line = re.split(r"\s#", line, 1)[0]
+        for m in PY_TOKEN.finditer(line):
+            before = line[:m.start()].rstrip()
+            if before and before[-1] not in "\"'[,-(":
+                continue
+            after = line[m.end():].lstrip()
+            if after and after[0] not in "<>=!~;,\"'])#@":
+                continue
+            out.append((re.sub(r"[-_.]+", "-", m.group(1).lower()), number))
+    return out
+
+
+def cargo_dependency_names(text):
+    """[(name, line)] of the crates under a [*dependencies] table, plus "cargo-fuzz" for `cargo-fuzz = true`."""
+    out = []
+    section = ""
+    for number, line in enumerate(text.splitlines(), 1):
+        m = SECTION_RE.match(line)
+        if m:
+            section = re.sub(r"\s+", "", m.group(1))
+            named = re.match(r"^(?:[\w.\-'\"()=,]+\.)?(?:dev-|build-)?dependencies\.([\w\-]+)$", section)
+            if named:
+                out.append((named.group(1).lower().replace("_", "-"), number))
+            continue
+        if re.match(r"^\s*cargo-fuzz\s*=\s*true\b", line):
+            out.append(("cargo-fuzz", number))
+        elif section.endswith("dependencies"):
+            key = re.match(r"^\s*([A-Za-z0-9_\-]+)\s*(?:=|\.)", line)
+            if key and not line.lstrip().startswith("#"):
+                out.append((key.group(1).lower().replace("_", "-"), number))
+    return out
+
+
+def go_dependency_names(text):
+    out = []
+    for number, line in enumerate(text.splitlines(), 1):
+        m = re.match(r"^\s*(?:require\s+)?([A-Za-z0-9][\w.\-]*\.[\w.\-]+/[^\s]+)\s+v", line)
+        if m:
+            out.append((m.group(1).lower(), number))
+    return out
+
+
+def npm_dependency_names(obj, text):
+    out = []
+    if not isinstance(obj, dict):
+        return out
+    for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+        table = obj.get(key)
+        for name in sorted(table) if isinstance(table, dict) else []:
+            m = re.search(r'^\s*"' + re.escape(name) + r'"\s*:', text, re.M)
+            out.append((name, text.count("\n", 0, m.start()) + 1 if m else 1))
+    return out
+
+
+def _dependency_tables():
+    tables = {}
+    for group, kind, tool, eco, name in DEPENDENCY_FACTS:
+        exact, prefixes = tables.setdefault(eco, ({}, []))
+        row = (group, kind, tool)
+        if name.endswith(("*", "/")):
+            prefixes.append((name.rstrip("*"), row))
+        else:
+            exact.setdefault(name, []).append(row)
+    return tables
+
+
+DEPENDENCY_TABLES = _dependency_tables()
+
+
+def match_dependency(eco, name):
+    """The DEPENDENCY_FACTS rows (group, kind, tool) that one dependency name matches."""
+    exact, prefixes = DEPENDENCY_TABLES[eco]
+    found = list(exact.get(name, []))
+    for prefix, row in prefixes:
+        if name.startswith(prefix):
+            found.append(row)
+    if eco == "go":
+        for key, rows in exact.items():
+            if name.startswith(key + "/"):
+                found.extend(rows)
+    return found
+
+
+def jvm_dependency_hits(text):
+    """[(group, kind, tool, line)] for the names of the jvm rows that start a word in a build file."""
+    out = []
+    names = [(name.rstrip("*/"), (group, kind, tool)) for group, kind, tool, eco, name in DEPENDENCY_FACTS
+             if eco == "jvm"]
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith(("//", "#")):
+            continue
+        for name, (group, kind, tool) in names:
+            if re.search(r"(?<![A-Za-z0-9_])" + re.escape(name), line):
+                out.append((group, kind, tool, number))
+    return out
 
 
 class Detector(object):
@@ -5953,6 +6261,195 @@ class Detector(object):
                         out["truncated"] = True
         return out
 
+    # ---- dependency facts: test techniques, LLM SDKs, evals, assurance ----------
+
+    def read_source(self, rel):
+        """The first READ_LIMIT bytes of a file, as text; nothing when it cannot be read."""
+        try:
+            with open(os.path.join(self.repo.root, rel), "rb") as handle:
+                return handle.read(READ_LIMIT).decode("utf-8", "replace")
+        except OSError:
+            return ""
+
+    def scan_dependency_facts(self, subproject_dirs):
+        """Facts read from manifests (dependency names), test files, folders and config files.
+
+        Sets self.fact_hits: [{group, kind, tool, file, line, how, owner}] where group is technique, llm,
+        eval, formal or runtime, and owner is the subproject folder that holds the file (None above all).
+        """
+        repo = self.repo
+        hits = []
+        seen = set()
+        owners = {}
+
+        def owner_of(rel):
+            folder = dir_of(rel)
+            if posixpath.basename(rel) == "Cargo.toml" and posixpath.basename(folder) == "fuzz":
+                folder = dir_of(folder)                      # cargo-fuzz keeps its crate in fuzz/
+            return self.owner(folder, subproject_dirs, owners)
+
+        def add(group, kind, tool, rel, line, how, once=None):
+            key = (group, kind, tool, owner_of(rel), None) if once else (group, kind, tool, rel, how)
+            if key in seen:
+                return
+            seen.add(key)
+            hits.append({"group": group, "kind": kind, "tool": tool, "file": rel, "line": line, "how": how,
+                         "owner": owner_of(rel)})
+
+        for rel in repo.files:
+            base = posixpath.basename(rel)
+            ecosystem = dependency_ecosystem(rel)
+            if ecosystem:
+                text = repo.text(rel)
+                if ecosystem == "jvm":
+                    for group, kind, tool, line in jvm_dependency_hits(text):
+                        add(group, kind, tool, rel, line, "dependency")
+                    continue
+                if ecosystem == "py":
+                    names = python_dependency_names(text)
+                elif ecosystem == "cargo":
+                    names = cargo_dependency_names(text)
+                elif ecosystem == "go":
+                    names = go_dependency_names(text)
+                else:
+                    obj, error = repo.json_file(rel)
+                    names = npm_dependency_names(obj if error is None else None, text)
+                for name, line in names:
+                    for group, kind, tool in match_dependency(ecosystem, name):
+                        add(group, kind, tool, rel, line, "dependency")
+                continue
+            language = language_of(rel)
+            if "__snapshots__" in rel.split("/")[:-1]:
+                add("technique", "snapshot", "snapshot-files", rel, 1, "folder", once=True)
+            if language == "go" and rel.endswith("_test.go"):
+                m = GO_FUZZ_RE.search(self.read_source(rel))
+                if m:
+                    add("technique", "fuzz", "go-fuzz", rel, 1, "test", once=True)
+            elif rel.endswith(".golden") and "testdata" in rel.split("/")[:-1]:
+                add("technique", "snapshot", "golden-files", rel, 1, "folder", once=True)
+            elif language == "typescript" and is_test_path(language, rel):
+                text = self.read_source(rel)
+                m = SNAPSHOT_CALL_RE.search(text)
+                if m:
+                    add("technique", "snapshot", "jest-snapshot", rel, text.count("\n", 0, m.start()) + 1, "test",
+                        once=True)
+            elif language == "rust":
+                text = self.read_source(rel)
+                m = KANI_RE.search(text)
+                if m:
+                    add("formal", "rust-verifier", "kani", rel, text.count("\n", 0, m.start()) + 1, "source",
+                        once=True)
+        self.fact_hits = hits
+        self.fact_owners = owners
+
+    def sub_hits(self, group, paths):
+        return [h for h in self.fact_hits if h["group"] == group and h["owner"] in paths]
+
+    def test_techniques(self, categories, paths):
+        """test_techniques of one subproject: hits of its folder (and members), plus mutation tool configs."""
+        out = {}
+        for hit in self.sub_hits("technique", paths):
+            out.setdefault((hit["kind"], hit["tool"], hit["file"]), {
+                "technique": hit["kind"], "tool": hit["tool"], "file": hit["file"], "line": hit["line"],
+                "how": hit["how"]})
+        for row in categories.get("mutation") or []:
+            out.setdefault(("mutation", row["tool"], row["file"]), {
+                "technique": "mutation", "tool": row["tool"], "file": row["file"], "line": row["line"],
+                "how": row["how"]})
+        ordered = sorted(out.values(), key=lambda t: (t["technique"], t["tool"], t["file"], t["line"]))
+        return ordered[:TEST_TECHNIQUE_CAP]
+
+    def llm_sdks(self, paths):
+        out = {}
+        for hit in self.sub_hits("llm", paths):
+            out.setdefault((hit["tool"], hit["file"]), {"sdk": hit["tool"], "file": hit["file"], "line": hit["line"]})
+        return sorted(out.values(), key=lambda s: (s["sdk"], s["file"], s["line"]))
+
+    def detect_evals(self, subproject_dirs):
+        """evals[]: {tool, file, line, how: dependency|config|folder, subproject, folder?} of the eval
+        tools and eval folders of the repository."""
+        repo = self.repo
+        cache = {}
+        found = {}
+
+        def add(item):
+            found.setdefault((item["tool"], item["file"]), item)
+
+        for hit in self.fact_hits:
+            if hit["group"] == "eval":
+                add({"tool": hit["tool"], "file": hit["file"], "line": hit["line"], "how": "dependency",
+                     "subproject": hit["owner"]})
+        for name, rels in repo.by_name.items():
+            if re.match(r"^promptfooconfig\.(?:ya?ml|json|js|ts|mjs|cjs)$", name):
+                for rel in rels:
+                    if not rel.startswith("../"):
+                        add({"tool": "promptfoo", "file": rel, "line": 1, "how": "config",
+                             "subproject": self.owner(dir_of(rel), subproject_dirs, cache)})
+        folders = {}
+        for rel in repo.files:
+            parts = rel.split("/")
+            for index, part in enumerate(parts[:-1]):
+                parent = "/".join(parts[:index]) or "."
+                if part in EVAL_DIR_NAMES and (parent == "." or parent in subproject_dirs):
+                    folder = "/".join(parts[:index + 1])
+                    if folder not in folders or rel < folders[folder]:
+                        folders[folder] = rel
+        for folder, rel in folders.items():
+            add({"tool": "evals-folder", "file": rel, "line": 1, "how": "folder", "folder": folder,
+                 "subproject": self.owner(dir_of(folder), subproject_dirs, cache)})
+        return sorted(found.values(), key=lambda e: (e["tool"], e["file"], e["line"]))
+
+    FORMAL_FILES = {".tla": ("tla", "tla+"), ".als": ("alloy", "alloy"), ".dfy": ("dafny", "dafny")}
+    FORMAL_NAMES = {"lakefile.lean": ("lean", "lean"), "lakefile.toml": ("lean", "lean"),
+                    "lean-toolchain": ("lean", "lean"), "_CoqProject": ("coq", "coq"),
+                    "_RocqProject": ("coq", "coq")}
+    HERMETIC_NAMES = {"flake.nix": ("nix", "nix"), "shell.nix": ("nix", "nix"), "default.nix": ("nix", "nix"),
+                      "MODULE.bazel": ("bazel", "bazel"), "WORKSPACE": ("bazel", "bazel"),
+                      "WORKSPACE.bazel": ("bazel", "bazel"), "devbox.json": ("devbox", "devbox")}
+
+    def detect_assurance(self, ci):
+        """assurance: {formal[], runtime[], hermetic[]}, items {kind, tool, file, line}; a TLA+ item has `ci`:
+        true when a CI file runs the TLC model checker."""
+        repo = self.repo
+        tlc = any(TLC_RE.search(repo.text(f["file"])) for f in ci["files"])
+        formal, per_kind = [], defaultdict(int)
+
+        def add_formal(kind, tool, rel, line=1, **extra):
+            if per_kind[kind] < ASSURANCE_ITEMS:
+                per_kind[kind] += 1
+                formal.append(dict({"kind": kind, "tool": tool, "file": rel, "line": line}, **extra))
+
+        for rel in sorted(repo.files):
+            base = posixpath.basename(rel)
+            ext = posixpath.splitext(rel)[1]
+            if ext in self.FORMAL_FILES:
+                kind, tool = self.FORMAL_FILES[ext]
+                add_formal(kind, tool, rel, **({"ci": tlc} if kind == "tla" else {}))
+            elif base in self.FORMAL_NAMES:
+                add_formal(*self.FORMAL_NAMES[base], rel)
+            elif base == "dune-project" and re.search(r"\((?:using\s+)?(?:coq|rocq)\b", repo.text(rel)):
+                add_formal("coq", "coq", rel)
+        seen = {(i["kind"], i["tool"], i["file"]) for i in formal}
+        runtime = []
+        for hit in self.fact_hits:
+            item = {"kind": hit["kind"], "tool": hit["tool"], "file": hit["file"], "line": hit["line"]}
+            if hit["group"] == "formal" and (item["kind"], item["tool"], item["file"]) not in seen:
+                seen.add((item["kind"], item["tool"], item["file"]))
+                formal.append(item)
+            elif hit["group"] == "runtime":
+                runtime.append(item)
+        hermetic = []
+        for name, (kind, tool) in sorted(self.HERMETIC_NAMES.items()):
+            if name in repo.by_dir.get(".", ()):
+                hermetic.append({"kind": kind, "tool": tool, "file": name, "line": 1})
+        if ".devcontainer" in repo.dirs or ".devcontainer.json" in repo.by_dir.get(".", ()):
+            first = sorted(f for f in repo.files if f.startswith(".devcontainer/") or f == ".devcontainer.json")
+            if first:
+                hermetic.append({"kind": "devcontainer", "tool": "devcontainer", "file": first[0], "line": 1})
+        key = lambda i: (i["kind"], i["tool"], i["file"], i["line"])
+        return {"formal": sorted(formal, key=key), "runtime": sorted(runtime, key=key)[:ASSURANCE_ITEMS * 4],
+                "hermetic": sorted(hermetic, key=key)}
+
     def run(self):
         repo = self.repo
         subs, workspaces = find_subprojects(repo)
@@ -5968,6 +6465,7 @@ class Detector(object):
             subs["."] = {"manifests": [], "languages": set()}
         subproject_dirs = set(subs) | member_dirs
         languages, other, suppressions, per_sub, excluded, suites = self.scan_sources(subproject_dirs)
+        self.scan_dependency_facts(subproject_dirs)
         self.suites = suites
         self.collect_scripts()
         self.npm_workspaces = npm_workspaces(repo)
@@ -6049,6 +6547,8 @@ class Detector(object):
         strictness, thresholds = self.detect_facts(subproject_dirs)
         docs = self.detect_docs()
         documents, linked = self.documents(languages, records, subprojects, ci, precommit)
+        evals = self.detect_evals(subproject_dirs)
+        assurance = self.detect_assurance(ci)
         return {
             "repo": repo.root,
             "git": has_git,
@@ -6068,6 +6568,8 @@ class Detector(object):
             "architecture_docs": self.architecture_docs(docs),
             "agent_docs": self.agent_docs(languages),
             "documents": documents,
+            "evals": evals,
+            "assurance": assurance,
             "doc_links": self.doc_links(linked) if documents["profile"] else None,
             "suppressions": suppressions,
             "strictness": strictness,
@@ -6162,6 +6664,7 @@ class Detector(object):
             for key in ("direct", "dev"):
                 dependencies[key] += member["dependencies"][key]
             dependencies["files"].extend(member["dependencies"]["files"])
+        owners = {d} | {m["path"] for m in members}
         suites = {}
         for owner in [d] + [m["path"] for m in members]:
             for (path, lang), counts in self.suites.get(owner, {}).items():
@@ -6181,6 +6684,8 @@ class Detector(object):
             "test_suites": [{"path": path, "language": lang, "files": c["files"], "loc": c["loc"]}
                             for (path, lang), c in sorted(suites.items())],
             "publishable": self.publishable(entry["manifests"]),
+            "test_techniques": self.test_techniques(categories, owners),
+            "llm_sdks": self.llm_sdks(owners),
         }
         return record
 

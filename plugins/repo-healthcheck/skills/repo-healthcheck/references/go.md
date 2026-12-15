@@ -23,6 +23,8 @@ Markers: `go.mod`. Lockfile: `go.sum`. Toolchain pin: the `go` and `toolchain` d
 | `deadcode` | deadcode | (none) | `go run golang.org/x/tools/cmd/deadcode@latest ./...` | Unreachable functions from `main`; libraries without `main` need `-test`. |
 | `depguard` | arch | `depguard` in `.golangci.yml`/`.yaml`/`.toml` | runs inside golangci-lint | Allow or deny import lists per package. Counts when golangci-lint is blocking. |
 | `go-arch-lint` | arch | `.go-arch-lint.yml` | `go run github.com/fe3dback/go-arch-lint@latest check` | Component and layer rules. |
+| `gremlins` | mutation | `.gremlins.yaml` | not run in tier 1 (slow): `gremlins unleash` if installed | Mutation testing; a scheduled CI run is enough. |
+| `go-mutesting` | mutation | (none) | not run in tier 1 (slow) | Mutation testing; a scheduled CI run is enough. |
 
 ## Suppressions
 

@@ -32,6 +32,7 @@ ESLint (its config imports plugins), `tsc`, test runners and knip need `node_mod
 | `dependency-cruiser` | arch | `.dependency-cruiser.{js,cjs,mjs,json}` | `npx depcruise src --config` (needs `node_modules`) | Forbidden imports, layers, cycles. CI word: `depcruise`. |
 | `eslint-plugin-boundaries` | arch | `boundaries/` rules in the ESLint config | runs inside ESLint | Counts when ESLint is blocking in CI. |
 | `nx-module-boundaries` | arch | `@nx/enforce-module-boundaries` in the ESLint config | `npx nx run-many -t lint` | Tag-based project boundaries in Nx monorepos. |
+| `stryker` | mutation | `stryker.conf.*`, `.stryker.conf.*`, `stryker.config.*` | not run in tier 1 (slow): `npx stryker run` on one hotspot module | Mutation testing; a scheduled CI run is enough. |
 
 ## Suppressions
 

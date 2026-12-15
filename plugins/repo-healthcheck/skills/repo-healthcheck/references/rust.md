@@ -22,6 +22,7 @@ Cargo subcommands that are not installed (`cargo audit`, `cargo deny`, `cargo ma
 | `cargo-audit` | deps_audit | `.cargo/audit.toml` | only with consent when the data is stale: `cargo audit` if installed | Reads `Cargo.lock`; needs the network (RustSec database). `rustsec/audit-check` is the GitHub Action. |
 | `cargo-machete` | deadcode | (none) | `cargo machete` if installed | Unused dependencies; fast, no build. |
 | `cargo-udeps` | deadcode | (none) | recommend only: needs nightly | |
+| `cargo-mutants` | mutation | `.cargo/mutants.toml` | not run in tier 1 (slow): `cargo mutants --file <hotspot file>` if installed | Mutation testing; a scheduled CI run is enough. |
 
 ## Suppressions
 

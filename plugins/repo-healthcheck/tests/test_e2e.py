@@ -237,7 +237,10 @@ class AgentInstructions(TempRepo):
             ("docs", None, "docs.na", "Documents repository without a manifest."),
             ("agents", None, "agents.na", "Documents repository."),
             ("deps", None, "deps.na", "Documents repository without a manifest."),
-            ("arch", None, "arch.na", "Documents repository.")])
+            ("arch", None, "arch.na", "Documents repository."),
+            ("deadcode", None, "deadcode.na", "Documents repository."),
+            ("testdepth", None, "testdepth.na", "Documents repository."),
+            ("evals", None, "evals.na", "Documents repository.")])
         self.assertEqual([(g["id"], g["priority"], g["what"]) for g in result["gaps"]], [
             ("lint:.:lint.1:markdown", 10.5, "Run the Markdown linter as a blocking CI step"),
             ("ci:.:ci.0", 9.0, "Add CI that runs on pull requests"),
@@ -263,6 +266,7 @@ class AgentInstructions(TempRepo):
         self.assertFalse([n["id"] for n in result["not_applicable"] if n["dimension"] == "agents"])
         self.assertEqual({key: r["rule"] for key, r in rows.items()}, {
             "lint": "lint.na", "types": "types.na", "coverage": "coverage.na", "deps": "deps.na", "arch": "arch.na",
+            "deadcode": "deadcode.na", "testdepth": "testdepth.na", "evals": "evals.na",
             "agents": "agents.na", "secrets": "secrets.unknown",
             "static": "static.0", "tests": "tests.0", "ci": "ci.0", "setup": "setup.0", "docs": "docs.1"})
         self.assertEqual(sorted(g["id"] for g in result["gaps"]),
