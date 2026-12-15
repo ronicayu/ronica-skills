@@ -1283,7 +1283,7 @@ class Scorer(object):
             self.boosts["ci_speed:.:serial-merge"] = 2.0
         if level == 3 or not any("speed" in f for f in self.ci_files):
             return
-        job = (" (the slowest job is %s)" % slowest["job"]) if slowest and slowest.get("job") else ""
+        job = (" (slowest job: %s)" % slowest["job"]) if slowest and slowest.get("job") else ""
         pr_files = [f for f in self.ci_files if f.get("pull_request") in (True, "push-default")]
         test_files = [f for f in self.ci_files if any(r.get("category") == "tests" for r in f.get("tools") or [])]
 
@@ -1306,7 +1306,7 @@ class Scorer(object):
         members |= {norm(m.get("path", ".")) for m in self.det.get("more_subprojects") or []}
         if len(members) >= 2 and not has(self.ci_files, "affected_only"):
             self.gap("ci_speed", ".", "no-affected", None,
-                     "Run CI only for the projects a pull request changes (%d projects)%s" % (len(members), job),
+                     "Run CI only for the projects a pull request changes; the repository has %d projects%s" % (len(members), job),
                      [self.pointer("detect", "ci", "files", "speed", "affected_only") + " = none"], "enforce")
         if not has(self.ci_files, "test_parallel") and self.slowest_is_tests(slowest):
             self.gap("ci_speed", ".", "no-test-parallel", None,
