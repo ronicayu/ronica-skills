@@ -50,6 +50,9 @@ Output (score.json)
                   commit is not audit data. Stale: older than SECURITY_STALE_DAYS, or no
                   date visible ("no run date visible"). GitHub secret scanning or push
                   protection on makes secrets continuous: never stale. Levels ignore freshness.
+    contention   from hotspots.json: {available, window_days, changes, min_changes, note, layer 1,
+                 files[] {path, changes, share, kind, additive_share, version_only_share,
+                 union_merge}}: the files that most changes edit. Gaps: see "ci_speed and contention".
     ci_health    from ghfacts: {available, default_branch_pass_rate, median_duration_s,
                  rerun_rate, last_failure, completed_runs, workflows, pull_requests, why}
     gaps[]       {id, dimension, subproject, rule, what, facts, hotspot_files,
@@ -160,6 +163,22 @@ A documents repository (profile.kind documents)
       of a code repository apply. Without a manifest docs still asks for a README (docs.0).
     * No hotspot gap asks for tests (hotspots:<sub>:no-tests:<path>).
 
+ci_speed and contention (rules in dimensions.md)
+    * ci_speed (layer 6, weight 6) is one row for the repository: n/a without CI, unknown without a
+      run time, else level 0 to 3 from the median wall time of a pull request's CI (ghfacts pr_ci;
+      without it the default-branch median, never level 3). Thresholds: CI_SPEED_LEVEL2_S,
+      CI_SPEED_LEVEL1_S, CI_SPEED_P90_S. Lever gaps (effort enforce) below level 3 or unknown:
+      no-cache, no-cancel, no-affected, no-test-parallel, read from the `speed` facts of detect's
+      CI files (none are raised when detect.json has no `speed`). serial-merge needs
+      branch_protection.strict_up_to_date true and merge_queue not true; it ignores the level and
+      has double priority.
+    * contention (layer 1, weight 5) has no row. Each listed file with a share of 0.30 or more and at
+      least 10 changes gets contention:.:<kind>:<target_slug(path)> (kinds version, changelog,
+      registry, generated, large_module, docs; lockfile and other get none); a share of 0.6 or more
+      doubles the weight. A file that only adds lines (additive_share 0.8 or more, no merge=union,
+      kind not lockfile or generated) gets one sentence about merge=union and effort enforce.
+      Shares are compared on whole numbers (changes against the window's changes).
+
 deadcode, testdepth and evals (rules in dimensions.md)
     * deadcode and testdepth are per subproject and not_applicable for a scripts project or
       under 3,000 source lines (arch.na); deadcode also for a subproject with no language that
@@ -177,9 +196,10 @@ deadcode, testdepth and evals (rules in dimensions.md)
     * Every row, gap, hotspot, security_freshness entry and ci_health carries a `layer` (1-7;
       LAYER_NAMES). Gaps of equal priority rank the lower layer first.
 
-Priority = weight x hotspot factor x effort factor x moot, as in dimensions.md. Weights:
+Priority = weight x hotspot factor x effort factor x moot (x 2 for ci_speed:.:serial-merge and for a
+contention gap with a share of 0.6 or more), as in dimensions.md. Weights:
 tests 10, ci 9, hotspots 8 (a hotspot gap), lint 7, types 6, secrets 6 (public) or 3
-(otherwise), coverage 4, setup 4, deps 4, evals 4, static 3, docs 3, agents 3, arch 3,
+(otherwise), ci_speed 6, contention 5, coverage 4, setup 4, deps 4, evals 4, static 3, docs 3, agents 3, arch 3,
 deadcode 3, testdepth 3. A wrong README
 command, a decisions pointer in the agent instructions whose target does not exist and broken
 in-repository links count as "enforce" (a quick fix), a missing one as "add".
@@ -250,6 +270,22 @@ MIN_RUNS = 10
 CI_SPEED_LEVEL2_S = 600        # median wall time of a pull request's CI: at most this is level 2
 CI_SPEED_LEVEL1_S = 1800       # at most this is level 1; above it is level 0
 CI_SPEED_P90_S = 1200          # level 3 also needs the p90 wall time at most this
+CONTENTION_GAP_SHARE = (3, 10)      # a listed file in at least this share of the changes gets a gap
+CONTENTION_GAP_CHANGES = 10         # ... and needs at least this many changes
+CONTENTION_DOUBLE_SHARE = (3, 5)    # a share of at least this doubles the weight
+CONTENTION_ADDITIVE_SHARE = 0.8
+CONTENTION_UNION_ADVICE = ("Changes only add lines: `merge=union` in .gitattributes removes most conflicts "
+                           "until the file is split.")
+CONTENTION_ADVICE = {
+    "version": ("bump versions when releasing, not in each pull request (changesets, release-please, "
+                "semantic-release, or a version computed in CI)", "add"),
+    "changelog": ("write one fragment file per change (changesets, towncrier, scriv, changie) and join them "
+                  "at release", "add"),
+    "registry": ("let the code find its entries (a glob or an import scan), or keep one file per entry", "add"),
+    "generated": ("generate the file in CI and do not commit it, or give it a merge driver", "add"),
+    "large_module": ("split the file along its co-change clusters", "large"),
+    "docs": ("split the file per area, or generate the part that every change edits", "add"),
+}
 SUPPRESSIONS_PER_KLOC = 2.0
 FAST_SUITE_SECONDS = 600
 HOTSPOT_TOP = 15
@@ -1925,6 +1961,56 @@ class Scorer(object):
                          ["hotspots.json#/files/%d/top_author_share = %s" % (row["rank"] - 1, share)], "large",
                          [row["path"]])
 
+    # ---- contention ----------------------------------------------------------------
+
+    def contention_signal(self):
+        info = self.hot.get("contention")
+        if not isinstance(info, dict):
+            return {"available": False, "why": "hotspots.json has no contention signal", "layer": 1}
+        keep = ("path", "changes", "share", "kind", "additive_share", "version_only_share", "union_merge")
+        return {"available": True, "window_days": info.get("window_days"), "changes": info.get("changes"),
+                "min_changes": info.get("min_changes"), "note": info.get("note"), "layer": 1,
+                "files": [{k: f.get(k) for k in keep} for f in info.get("files") or [] if isinstance(f, dict)]}
+
+    def cochange_partners(self, path):
+        pairs = []
+        for item in self.hot.get("cochange") or []:
+            if item.get("a") == path:
+                pairs.append((item.get("b"), item.get("commits") or 0))
+            elif item.get("b") == path:
+                pairs.append((item.get("a"), item.get("commits") or 0))
+        return sorted(pairs, key=lambda p: (-p[1], str(p[0])))[:3]
+
+    def contention_gaps(self):
+        signal = self.contention_signal()
+        total = signal.get("changes") or 0
+        for index, item in enumerate(signal.get("files") or []):
+            advice = CONTENTION_ADVICE.get(item["kind"])
+            count = item.get("changes") or 0
+            num, den = CONTENTION_GAP_SHARE
+            if advice is None or count < CONTENTION_GAP_CHANGES or count * den < total * num:
+                continue
+            text, effort = advice
+            if item["kind"] == "large_module":
+                partners = self.cochange_partners(item["path"])
+                if partners:
+                    text += " (it changes together with %s)" % ", ".join("%s: %d commits" % p for p in partners)
+            what = "Cut merge conflicts on %s (%d of %d changes in %d days): %s." % (
+                item["path"], count, total, signal.get("window_days") or 0, text)
+            if (item.get("additive_share") or 0) >= CONTENTION_ADDITIVE_SHARE and not item.get("union_merge") \
+                    and item["kind"] not in ("lockfile", "generated"):
+                what += " " + CONTENTION_UNION_ADVICE
+                effort = "enforce"
+            gap_id = "contention:.:%s:%s" % (item["kind"], target_slug(item["path"]))
+            facts = ["hotspots.json#/contention/files/%d: %d changes of %d, kind %s, share %s" % (
+                index, count, total, item["kind"], item.get("share")),
+                "hotspots.json#/contention/files/%d/additive_share = %s" % (index, item.get("additive_share")),
+                "hotspots.json#/contention/files/%d/version_only_share = %s" % (index, item.get("version_only_share"))]
+            self.gap("contention", ".", item["kind"], target_slug(item["path"]), what, facts, effort)
+            num2, den2 = CONTENTION_DOUBLE_SHARE
+            if count * den2 >= total * num2:
+                self.boosts[gap_id] = 2.0
+
     # ---- priority -----------------------------------------------------------------
 
     def prioritise(self):
@@ -1972,6 +2058,7 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
     table = scorer.hotspot_table()
     scorer.hotspot_gaps(table)
     scorer.ci_health_gaps()
+    scorer.contention_gaps()
     scorer.prioritise()
     order = {d: i for i, d in enumerate(DIMENSION_ORDER)}
     scorer.rows.sort(key=lambda r: (order[r["id"]], r["subproject"]))
@@ -1997,7 +2084,7 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
     result = {
         "as_of": scorer.now.isoformat(), "repo": det.get("repo"), "commit": det.get("commit"),
         "default_branch": det.get("default_branch"), "profile": scorer.profile, "dimensions": scorer.rows,
-        "hotspots": table, "ci_health": scorer.ci_health(), "security_freshness": scorer.security_freshness(),
+        "hotspots": table, "contention": scorer.contention_signal(), "ci_health": scorer.ci_health(), "security_freshness": scorer.security_freshness(),
         "assurance": scorer.assurance(),
         "gaps": ranking,
         "dismissed": sorted(dismissed, key=lambda d: d["id"]), "regressed": sorted(regressed, key=lambda d: d["id"]),

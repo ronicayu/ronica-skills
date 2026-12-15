@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hotspots, file sizes and co-change for the repo-healthcheck skill.
 
-    hotspots.py [REPO] [--months 12] [--top 15] [--pretty]
+    hotspots.py [REPO] [--months 12] [--top 15] [--contention-days 90] [--pretty]
 
 Prints one JSON document on stdout. It runs `git log` once (renames followed,
 signatures never checked, the repository's own git commands never run) and reads
@@ -38,6 +38,28 @@ and counted in `excluded`. Output:
   size_buckets source files by LOC: "<200", "200-499", "500-999", ">=1000"
   excluded     {"generated": n, "vendored": n, "migrations": n} source files left out
   history      whether git history was usable, and why not
+  contention   which files most changes edit, so that parallel pull requests conflict:
+               {window_days, changes, min_changes, files[], note?}. A change is one commit
+               of the first-parent history of HEAD in the last --contention-days (90); a
+               merge commit counts with its diff against its first parent; a commit that
+               touches more than 50 files (a bulk edit) is skipped. Every tracked file
+               counts, not only source files. With fewer than min_changes (20) changes,
+               files is empty and note says why. files holds up to 15 tracked files that
+               are in at least 10 % of the changes, most changed first then by path:
+               {path, changes, share, kind, additive_share, version_only_share, union_merge}.
+               additive_share is the share of a file's changes that only add lines;
+               version_only_share the share whose changed lines are all version lines
+               ("version": "...", version = "...", __version__ = ..., <version>...</version>,
+               a bare semver in a VERSION file); union_merge is true when .gitattributes
+               gives the file merge=union. kind is the first that applies: version
+               (version_only_share of 0.6 or more), changelog (CHANGELOG, CHANGES, HISTORY
+               or NEWS, any extension), lockfile (the lockfiles detect.py knows), generated
+               (detect.py's generated rule, or linguist-generated), registry (index.ts|js|
+               tsx|mjs, __init__.py, mod.rs, lib.rs, a name with routes, urls, registry or
+               events, a JSON, YAML or TOML file that is not a package manifest),
+               large_module (a source file of 1,000 or more non-blank lines), docs (.md,
+               .rst, .adoc), other. Shares are rounded to 3 decimals; every threshold is
+               compared on whole numbers.
 
 Indent complexity is the Tornhill whitespace measure: the sum, over non-blank
 lines, of the leading indent in levels. A tab counts as 4 spaces. The level
@@ -54,6 +76,7 @@ complexity.
 import argparse
 import json
 import os
+import posixpath
 import re
 import sys
 from collections import defaultdict
@@ -66,6 +89,25 @@ READ_LIMIT = 1024 * 1024
 MAX_COCHANGE_FILES = 30
 MIN_COMMITS_SHALLOW = 10
 BUCKETS = ("<200", "200-499", "500-999", ">=1000")
+CONTENTION_DAYS = 90
+CONTENTION_MIN_CHANGES = 20         # fewer changes in the window: no contention signal
+CONTENTION_BULK_FILES = 50          # a commit that touches more files is a bulk edit and is skipped
+CONTENTION_LISTED = 15
+CONTENTION_LARGE_LOC = 1000
+VERSION_LINES = (
+    re.compile(r'^\s*"version"\s*:\s*"[^"]*"\s*,?\s*$'),
+    re.compile(r"""^\s*version\s*=\s*["'][^"']*["']\s*$"""),
+    re.compile(r"^\s*__version__\s*=\s*\S.*$"),
+    re.compile(r"^\s*<version>[^<]*</version>\s*$"),
+)
+BARE_SEMVER = re.compile(r"^\s*v?\d+\.\d+\.\d+(?:[-+][\w.\-]+)?\s*$")
+CHANGELOG_NAME = re.compile(r"^(?:changelog|changes|history|news)(?:\.\w+)?$", re.I)
+REGISTRY_NAME = re.compile(r"routes|urls|registry|events", re.I)
+REGISTRY_FILES = frozenset(("__init__.py", "mod.rs", "lib.rs", "index.ts", "index.js", "index.tsx", "index.mjs"))
+STRUCTURED_EXT = frozenset((".json", ".yaml", ".yml", ".toml"))
+MANIFEST_NAMES = frozenset(detect.MANIFESTS) | frozenset(posixpath.basename(f) for f in detect.BUILD_FILES) | \
+    frozenset(("composer.json", "Pipfile", "deno.json", "deno.jsonc"))
+DOC_EXT = frozenset((".md", ".rst", ".adoc"))
 
 
 def bucket(loc):
@@ -261,7 +303,137 @@ def people(identities):
     return {pair: (None if value is None else find(value)) for pair, value in result.items()}
 
 
-def analyse(root, months=12, top=15):
+
+def is_version_line(line, path):
+    if posixpath.basename(path) == "VERSION" and BARE_SEMVER.match(line):
+        return True
+    return any(pattern.match(line) for pattern in VERSION_LINES)
+
+
+def contention_log(repo, days, tail):
+    """git log of the first-parent history of HEAD in the window, merges against their first parent."""
+    for merges in (["--diff-merges=first-parent"], ["-m"]):
+        out = detect.run_git(repo.git_root, ["-c", "core.quotepath=off", "log", "--first-parent",
+                                             "--no-show-signature", "--no-renames", "--since=%d days ago" % days]
+                             + merges + tail)
+        if out is not None:
+            return out.decode("utf-8", "replace")
+    return None
+
+
+def scoped(repo, path=None):
+    """The `-- <path>` of a git command: a file of the scanned folder, or the folder itself."""
+    if path is not None:
+        return ["--", path if repo.subpath == "." else repo.subpath + "/" + path]
+    return [] if repo.subpath == "." else ["--", repo.subpath]
+
+
+def contention_changes(repo, days):
+    """[(sha, set of paths relative to the scanned folder)] of the changes in the window, newest first."""
+    out = contention_log(repo, days, ["--name-only", "--format=@@@%H"] + scoped(repo))
+    if out is None:
+        return None
+    prefix = "" if repo.subpath == "." else repo.subpath + "/"
+    changes = []
+    for line in out.splitlines():
+        if line.startswith("@@@"):
+            changes.append((line[3:], set()))
+        elif line.strip() and changes and line.startswith(prefix):
+            changes[-1][1].add(line[len(prefix):])
+    return [(sha, paths) for sha, paths in changes if 0 < len(paths) <= CONTENTION_BULK_FILES]
+
+
+def file_changes(repo, path, days):
+    """{sha: [added lines, removed lines, changed lines that are not version lines]} for one file."""
+    out = contention_log(repo, days, ["-p", "--unified=0", "--format=@@@%H"] + scoped(repo, path))
+    result = {}
+    sha = None
+    in_hunk = False
+    for line in (out or "").splitlines():
+        if line.startswith("@@@"):
+            sha, in_hunk = line[3:], False
+            result[sha] = [0, 0, 0]
+        elif line.startswith("diff --git"):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and sha is not None and line[:1] in ("+", "-"):
+            counts = result[sha]
+            counts[0 if line[0] == "+" else 1] += 1
+            if not is_version_line(line[1:], path):
+                counts[2] += 1
+    return result
+
+
+def non_blank_lines(repo, path):
+    try:
+        with open(os.path.join(repo.root, path), "rb") as handle:
+            data = handle.read(READ_LIMIT)
+    except OSError:
+        return 0, b""
+    return len([line for line in data.decode("utf-8", "replace").split("\n") if line.strip()]), data[:2048]
+
+
+def contention_kind(repo, path, version_only, count):
+    base = posixpath.basename(path)
+    ext = posixpath.splitext(base)[1].lower()
+    if version_only * 5 >= count * 3:
+        return "version"
+    if CHANGELOG_NAME.match(base):
+        return "changelog"
+    if base in detect.Detector.LOCKFILES:
+        return "lockfile"
+    loc, head = non_blank_lines(repo, path)
+    if repo.exclusion_kind(path, head) == "generated":
+        return "generated"
+    if base in REGISTRY_FILES or REGISTRY_NAME.search(base) or (ext in STRUCTURED_EXT and base not in MANIFEST_NAMES):
+        return "registry"
+    language = detect.language_of(path)
+    if language is not None and not detect.is_test_path(language, path) and loc >= CONTENTION_LARGE_LOC:
+        return "large_module"
+    if ext in DOC_EXT:
+        return "docs"
+    return "other"
+
+
+def contention(repo, days):
+    result = {"window_days": days, "changes": 0, "min_changes": CONTENTION_MIN_CHANGES, "files": []}
+    if not repo.is_git:
+        result["note"] = "not a git repository"
+        return result
+    changes = contention_changes(repo, days)
+    if changes is None:
+        result["note"] = "git log failed or the repository has no commits"
+        return result
+    total = len(changes)
+    result["changes"] = total
+    if total < CONTENTION_MIN_CHANGES:
+        result["note"] = "%d changes in the last %d days; %d are needed" % (total, days, CONTENTION_MIN_CHANGES)
+        return result
+    tracked = detect.run_git(repo.git_root, ["ls-files", "-z"] + scoped(repo))
+    prefix = "" if repo.subpath == "." else repo.subpath + "/"
+    names = {n[len(prefix):] for n in tracked.decode("utf-8", "replace").split("\0")
+             if n and n.startswith(prefix)} if tracked is not None else set()
+    counts = defaultdict(int)
+    for _sha, paths in changes:
+        for path in paths & names:
+            counts[path] += 1
+    busy = sorted(((n, p) for p, n in counts.items() if n * 10 >= total), key=lambda item: (-item[0], item[1]))
+    kept = {sha for sha, _paths in changes}
+    for count, path in busy[:CONTENTION_LISTED]:
+        facts = [f for sha, f in file_changes(repo, path, days).items() if sha in kept]
+        additive = sum(1 for added, removed, _other in facts if added and not removed)
+        version_only = sum(1 for added, removed, other in facts if (added or removed) and not other)
+        result["files"].append({
+            "path": path, "changes": count, "share": round(count / float(total), 3),
+            "kind": contention_kind(repo, path, version_only, count),
+            "additive_share": round(additive / float(count), 3),
+            "version_only_share": round(version_only / float(count), 3),
+            "union_merge": bool(repo.attribute(path, "merge-union"))})
+    return result
+
+
+def analyse(root, months=12, top=15, contention_days=CONTENTION_DAYS):
     repo = detect.Repo(root)
     commits, info = history(repo, months)
     rows = {}
@@ -344,6 +516,7 @@ def analyse(root, months=12, top=15):
         "cochange": cochange,
         "size_buckets": buckets,
         "excluded": excluded,
+        "contention": contention(repo, contention_days),
     }
 
 
@@ -352,12 +525,14 @@ def main(argv=None):
     parser.add_argument("repo", nargs="?", default=".")
     parser.add_argument("--months", type=int, default=12)
     parser.add_argument("--top", type=int, default=15)
+    parser.add_argument("--contention-days", type=int, default=CONTENTION_DAYS,
+                        help="window of the contention signal (default 90)")
     parser.add_argument("--pretty", action="store_true", help="indent the JSON")
     args = parser.parse_args(argv)
     if not os.path.isdir(args.repo):
         sys.stderr.write("hotspots.py: not a directory: %s\n" % args.repo)
         return 2
-    result = analyse(args.repo, args.months, args.top)
+    result = analyse(args.repo, args.months, args.top, args.contention_days)
     if args.pretty:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:

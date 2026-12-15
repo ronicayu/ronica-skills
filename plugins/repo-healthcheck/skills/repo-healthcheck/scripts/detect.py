@@ -997,10 +997,13 @@ class Repo(object):
                         continue
                     for token in parts[1:]:
                         m = re.match(r"^([-!]?)(linguist-(?:generated|vendored))(?:=(\w+))?$", token)
-                        if not m:
-                            continue
-                        value = not m.group(1) and (m.group(3) is None or m.group(3).lower() in ("true", "1"))
-                        rules.append((base, attr_pattern_regex(parts[0]), m.group(2), value))
+                        if m:
+                            value = not m.group(1) and (m.group(3) is None or m.group(3).lower() in ("true", "1"))
+                            rules.append((base, attr_pattern_regex(parts[0]), m.group(2), value))
+                        elif re.match(r"^merge(?:=\S*)?$", token):
+                            rules.append((base, attr_pattern_regex(parts[0]), "merge-union", token == "merge=union"))
+                        elif re.match(r"^[-!]merge$", token):
+                            rules.append((base, attr_pattern_regex(parts[0]), "merge-union", False))
             self._attr_rules = rules
         return self._attr_rules
 
