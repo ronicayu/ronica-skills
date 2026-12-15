@@ -77,7 +77,7 @@ returns at once, and the Manager runs `record` when a session's message or
 the end of `wait` wakes it.
 
 merge.mode "local" merges a closed branch into the main checkout under a
-MERGE: line. merge.mode "pr" pushes the branch `task-<id>` to merge.remote and
+MERGE: line. merge.mode "pr" pushes the branch `[merge] branch` (default `task-<id>`) to merge.remote and
 opens a pull request (gh) or merge request (glab) through host.py; `record`
 merges it under the same MERGE: line once the host reports it clean, and
 records a merge anyone else did. A closed task stays in progress with phase
@@ -378,6 +378,31 @@ def push_cwd(run, tid, commit):
 
 def task_branch(tid):
     return f"worktree-task-{tid}"
+
+
+def title_slug(title):
+    slug = re.sub(r"[^a-z0-9]+", "-", str(title or "").lower()).strip("-")[:40].rstrip("-")
+    return slug or "task"
+
+
+def request_branch(run, task):
+    """The remote branch of the task's request: the one it was opened from, else [merge] branch filled in."""
+    kept = (task.get("meta") or {}).get("pr_branch")
+    return kept or run.config["merge"]["branch"].format(id=task["id"], slug=title_slug(task.get("title")))
+
+
+def refuse_bad_request_branch(run, task):
+    """Before the first publish: the branch that [merge] branch gives must be a branch git takes, and must not be the
+    target, a path above or below it, or a CI scratch ref."""
+    if (task.get("meta") or {}).get("pr_branch"):
+        return
+    name, target = request_branch(run, task), run.target(task)
+    why = ("is not a valid branch name" if run.git("check-ref-format", "--branch", name, check=False).returncode else
+           "is the target branch" if name == target else
+           f"shares a path with the target branch {target}" if name.startswith(target + "/") or target.startswith(name + "/") else
+           "starts with [verify] ci_ref_prefix" if name.startswith(run.config["verify"]["ci_ref_prefix"]) else None)
+    if why:
+        raise Refused(f"the request branch {name} of #{task['id']} {why}; change [merge] branch")
 
 
 def wt_kind(name):
@@ -3674,7 +3699,7 @@ def cmd_launch(run, args):
         else:
             raise Refused(f"#{tid} attempt {current} left no worktree, branch or Head in this repository; "
                           "pass --base <sha|branch>"
-                          + (f" (in pr mode, --base replaces the pushed branch task-{tid})" if run.pr_mode else ""))
+                          + (f" (in pr mode, --base replaces the pushed branch {request_branch(run, task)})" if run.pr_mode else ""))
     base = commit_of(run, base) or base  # a full SHA for the brief, the meta and the worktree check
     continuing = mode in ("continue", "reattach", "head")
     session = f"task-{tid}-{nxt}" + (f"-{args.keyword}" if args.keyword else "")
@@ -4401,7 +4426,7 @@ def push_ci_ref(run, task, attempt, head, dry_run=False):
     dict this command holds, so the brief shows it."""
     tid, meta = task["id"], task.setdefault("meta", {})
     name = f"{run.config['verify']['ci_ref_prefix']}{tid}-{attempt}"
-    if name in (meta.get("pr_branch") or f"task-{tid}", run.target(task)):
+    if name in (request_branch(run, task), run.target(task)):
         raise Refused(f"the CI ref {name} would be the request's branch or its target; change [verify] ci_ref_prefix")
     entry = {"ref": name, "head": head, "attempt": attempt}
     kept = [e for e in ci_refs(task) if e["ref"] != name] + [entry]
@@ -5780,7 +5805,7 @@ def ci_target(run, task, rows):
     seen = tail_or_none(HEAD_ANY.search(worker["body"])) if worker else None
     if (mode.startswith("ci:") and run.pr_mode and pushed and worker and worker["status"] == "PASS"
             and is_sha(seen) and str(pushed).startswith(seen)):
-        return meta.get("pr_branch") or f"task-{task['id']}", pushed, mode[3:]
+        return request_branch(run, task), pushed, mode[3:]
     return None
 
 
@@ -6788,7 +6813,7 @@ def not_merged_reason(run, task, head):
             return None  # the merge of the request it follows completes it (merged_by=repoint), or the operator's word
         pushed = meta.get("pushed")
         if pushed and not commit_of(run, str(pushed)):
-            branch = meta.get("pr_branch") or "task-" + str(task["id"])
+            branch = request_branch(run, task)
             return f"pushed head {str(pushed)[:7]} is not in this clone; fetch {run.config['merge']['remote']}/{branch}"
     else:
         verdict = commit_of(run, str(meta["verdict_ref"])) if is_sha(meta.get("verdict_ref")) else None
@@ -7855,9 +7880,10 @@ def publish(run, task, branch, head, catch_up=False, stop=False):
     tid, meta = task["id"], task.setdefault("meta", {})
     attempt = wanted_attempt(task) or 1
     host, remote = run.host(), run.config["merge"]["remote"]
+    refuse_bad_request_branch(run, task)
     head = run.git("rev-parse", "--verify", f"{head}^{{commit}}").stdout.strip()
     head = restack(run, task, branch, head, then=f"run.py verify {tid}" if stop else None, stop=stop)
-    pr_branch, pushed, pushed_now = meta.get("pr_branch") or f"task-{tid}", meta.get("pushed"), False
+    pr_branch, pushed, pushed_now = request_branch(run, task), meta.get("pushed"), False
     if not pushed and not meta.get("pr"):
         merged, how = in_target(run, task, head, by_tree=True)
         if merged:
@@ -7955,7 +7981,7 @@ def push_refused(run, task, pushed, why):
     hook, credentials, a protected branch). A remote branch that moved means someone else pushed (push-refused)."""
     tid, meta = task["id"], task["meta"]
     attempt, remote = wanted_attempt(task), run.config["merge"]["remote"]
-    branch = meta.get("pr_branch") or f"task-{tid}"
+    branch = request_branch(run, task)
     said = f"; git said: {why}" if why else ""
     seen = run.git("ls-remote", remote, f"refs/heads/{branch}", check=False)
     at = seen.stdout.split()[0] if seen.returncode == 0 and seen.stdout.split() else ""
@@ -8115,7 +8141,7 @@ def fetch_head(run, task, new):
     """The empty string when the request branch is fetched and holds `new`, else why not. This does not touch the
     task worktree."""
     meta, remote = task["meta"], run.config["merge"]["remote"]
-    pr_branch = meta.get("pr_branch") or f"task-{task['id']}"
+    pr_branch = request_branch(run, task)
     fetched = run.git("fetch", remote, f"refs/heads/{pr_branch}", check=False)
     if fetched.returncode != 0:
         return first_line(fetched.stderr)
@@ -8184,7 +8210,7 @@ def accept_foreign(run, task, branch, new):
     tid, meta = task["id"], task["meta"]
     attempt, host = wanted_attempt(task) or 1, run.host()
     old, number = meta["pushed"], meta.get("pr")
-    label = host.label(int(number)) if number else f"{run.config['merge']['remote']}/{meta.get('pr_branch') or f'task-{tid}'}"
+    label = host.label(int(number)) if number else f"{run.config['merge']['remote']}/{request_branch(run, task)}"
     target = run.target(task)
     state, bad = check_head(run, task, new)
     if state == CHECK_SKIPPED:
@@ -8207,7 +8233,7 @@ def accept_foreign(run, task, branch, new):
 def already_pushed(run, task, head):
     """The remote branch already holds `head` (an earlier push got there, or a push was reported as failed after it
     landed): record it as pushed. Returns "already"."""
-    remote, pr_branch = run.config["merge"]["remote"], task["meta"].get("pr_branch") or f"task-{task['id']}"
+    remote, pr_branch = run.config["merge"]["remote"], request_branch(run, task)
     run.set_meta(task, pushed=head)
     run.emit("pushed", task["id"], wanted_attempt(task) or 1, None, f"{head[:7]} is already on {remote}/{pr_branch}",
              "run.py record")
@@ -8220,7 +8246,7 @@ def push_over_foreign(run, task, branch, head, pushed, why):
     again with the lease at theirs. Returns "already" (the remote branch holds `head`), "taken", "pushed", or ""
     when run.py stopped (push_refused or a failed after_rebase said why)."""
     meta, remote = task["meta"], run.config["merge"]["remote"]
-    pr_branch = meta.get("pr_branch") or f"task-{task['id']}"
+    pr_branch = request_branch(run, task)
     seen = run.git("ls-remote", remote, f"refs/heads/{pr_branch}", check=False)
     at = seen.stdout.split()[0] if seen.returncode == 0 and seen.stdout.split() else ""
     if at == head:
@@ -8808,11 +8834,11 @@ def cancel_round(run, args):
     fields = {"verdict": verdict, "verdict_ref": start}
     pushed = str(meta.get("pushed") or "")
     if run.pr_mode and pushed and pushed != start:  # a CI verify of the round pushed its head: the request gets start back
-        ok, why = run.host().push(f"refs/heads/{branch}", meta.get("pr_branch") or f"task-{tid}", pushed, push_cwd(run, tid, start))
+        ok, why = run.host().push(f"refs/heads/{branch}", request_branch(run, task), pushed, push_cwd(run, tid, start))
         if ok:
             run.emit("pushed", tid, attempt, None, f"{start[:7]} back to {run.config['merge']['remote']}/"
-                     f"{meta.get('pr_branch') or f'task-{tid}'} (the round had pushed {pushed[:7]})")
-        elif run.git("ls-remote", run.config["merge"]["remote"], f"refs/heads/{meta.get('pr_branch') or f'task-{tid}'}",
+                     f"{request_branch(run, task)} (the round had pushed {pushed[:7]})")
+        elif run.git("ls-remote", run.config["merge"]["remote"], f"refs/heads/{request_branch(run, task)}",
                      check=False).stdout.split()[:1] == [start]:
             already_pushed(run, task, start)
         else:
@@ -8875,7 +8901,7 @@ def round_merged(run, task, p):
     label = run.host().label(p.number)
     stop_live(run, task, attempt, task_branch(tid))
     if p.head != start and not commit_of(run, p.head):
-        run.git("fetch", run.config["merge"]["remote"], f"refs/heads/{meta.get('pr_branch') or f'task-{tid}'}", check=False)
+        run.git("fetch", run.config["merge"]["remote"], f"refs/heads/{request_branch(run, task)}", check=False)
     carry = p.head == start or bool(commit_of(run, p.head) and meta.get("round_onto")
                                    and same_change(run, task, start, p.head, ref=str(meta["round_onto"]))[0])
     fields = {}
@@ -9450,9 +9476,11 @@ def cmd_close(run, args):
         level, manual, override = str(meta["round_verdict"]), False, None
     if moved:
         run.emit("rebased", tid, attempt, None, f"same change at {ref[:7]} (verified at {moved[:7]}); verdict_ref moves")
+    passing = level in PASSING[kind]
+    if run.pr_mode and passing and is_sha(ref):  # a close that will publish: refuse before the stash, the verdict, a stop
+        refuse_bad_request_branch(run, task)
     if not busy_rows(run, tid, "verify", attempt, rows):  # after every refusal: a verifier in the task worktree left changes
         stash_leftovers(run, task, attempt)
-    passing = level in PASSING[kind]
     phase = next_phase(task, ("close_waits" if is_sha(ref) else "close_merged") if passing else "close_failed")
     if manual:
         status = {"verify-failed": "ISSUES", "verify-blocked": "BLOCKED"}.get(level, "PASS")

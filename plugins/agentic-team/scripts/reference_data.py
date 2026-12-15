@@ -107,7 +107,7 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
     (("pr",), "publish, `adopt`, `repoint`",
      "The request number (GitHub PR number, GitLab MR `iid`). On a repointed task, the request it follows."),
     (("pr_branch",), "publish, `adopt`, `repoint`",
-     "The branch on the remote that the request's head is. Default `task-<id>`."),
+     "The branch on the remote that the request's head is. Default: `[merge] branch` filled in for the task."),
     (("repointed_at", "repointed_from", "repointed_branch", "repointed_pushed"), "`repoint`",
      ("`repointed_at` marks a task that follows another task's request: when it was last repointed. The other three "
       "keep the task's own request (number, branch, pushed head) from the first repoint; a key the task had no value "

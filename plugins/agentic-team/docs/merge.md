@@ -7,13 +7,13 @@ How a verified change reaches the target branch: `local` mode, `pr` mode, the me
 Set `[merge] mode = "pr"` for a repository whose protected branch takes changes
 only through pull requests (GitHub) or merge requests (GitLab). Setting it is
 the operator's standing permission for `run.py` to push task branches to
-`<remote>/task-<id>` and to open requests. Merging still needs a `MERGE:` line.
+`<remote>/<branch>` (`[merge] branch`, default `task-<id>`) and to open requests. Merging still needs a `MERGE:` line.
 `local` mode never pushes and never runs `gh` or `glab`.
 
 1. `run.py close` records the verdict, pushes the branch, and opens a request
    against the target branch (`merge.base`, else the host's
    default branch). The task keeps one request across attempts: a fix round
-   pushes `worktree-task-<id>` to the same `task-<id>`. Every push after the
+   pushes `worktree-task-<id>` to the same remote branch. Every push after the
    first carries a lease on the last pushed head (`--force-with-lease`), recorded
    as `pushed`. A remote branch that is not ours stops the first push.
    A head that the fetched target already holds stops the first publish too, from `close` and from `verify` in ci mode:
@@ -389,5 +389,5 @@ GitLab differs from GitHub in these ways:
 - Required approvals and protected branches show as `pr-blocked` (`not_approved`)
   or as a failed merge with the API message. `run.py` never approves and never
   unprotects.
-- The pushed branch `task-<id>` must not match a protected branch pattern that
+- The pushed branch (`[merge] branch`, default `task-<id>`) must not match a protected branch pattern that
   forbids force pushes; a refused push is reported, not forced.

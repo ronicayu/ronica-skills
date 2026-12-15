@@ -132,10 +132,10 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(cfg["models"]["implementation"], {"model": "sonnet", "effort": "high"})
         self.assertIsNone(cfg["models"]["verifier"])
         self.assertEqual(cfg["constraints"]["forbidden"], [])
-        self.assertEqual(cfg["merge"], {"mode": "local", "host": "auto", "remote": "origin", "base": "", "method": "merge",
+        self.assertEqual(cfg["merge"], {"mode": "local", "host": "auto", "remote": "origin", "branch": "task-{id}", "base": "", "method": "merge",
                                        "catch_up": "host", "after_rebase": "", "draft": False, "remove_worktrees": True,
                                        "disposable": []})
-        self.assertEqual(set(cfg["merge"]), {"mode", "host", "remote", "base", "method", "catch_up", "after_rebase",
+        self.assertEqual(set(cfg["merge"]), {"mode", "host", "remote", "branch", "base", "method", "catch_up", "after_rebase",
                                              "draft", "remove_worktrees", "disposable"})
         self.assertEqual(cfg["verify"], {"kind": "code", "revisions_per_attempt": 2, "keep_sessions_minutes": 60, "seat": "task",
                                          "seat_wait_minutes": 5, "ci_ref_prefix": "ci-"})
@@ -263,6 +263,20 @@ class ConfigTest(unittest.TestCase):
             with self.subTest(bad):
                 self.write(MINIMAL + f'[verify]\nci_ref_prefix = "{bad}"\n')
                 self.assertIn("verify.ci_ref_prefix must be a branch name prefix that ends with - or /",
+                              " ".join(config.problems(config.load(self.root))))
+
+    def test_merge_branch_is_a_pattern_with_id_that_makes_a_valid_branch_name(self):
+        self.write(MINIMAL)
+        self.assertEqual(config.load(self.root)["merge"]["branch"], "task-{id}")
+        for good in ("task-{id}", "feat/{id}-{slug}", "at/{id}"):
+            with self.subTest(good):
+                self.write(MINIMAL + f'[merge]\nbranch = "{good}"\n')
+                self.assertEqual(config.problems(config.load(self.root)), [])
+        for bad in ("task", "task-{title}", "{id}-{slug}-{x}", "a..{id}", "{id}/", "{id}.lock", "a {id}", "/{id}", "a/{id}{", "",
+                    "a.lock/{id}", "x.{slug}/{id}", "{id}.{slug}", "{id}{slug}", "f/{slug}{id}"):
+            with self.subTest(bad):
+                self.write(MINIMAL + f'[merge]\nbranch = "{bad}"\n')
+                self.assertIn("merge.branch must be a branch name pattern with {id} and optionally {slug}",
                               " ".join(config.problems(config.load(self.root))))
 
     def test_after_rebase_is_a_string_and_empty_by_default(self):

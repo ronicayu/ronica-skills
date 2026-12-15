@@ -7869,6 +7869,68 @@ class PrTest(Base):
         return out.stderr
 
     @both_hosts
+    def test_close_publishes_to_task_id_by_default(self):
+        task, wt, head = self.published()
+        self.assertEqual(self.remote_sha(f"task-{task}"), head)
+        self.assertEqual(self.meta(task)["pr_branch"], f"task-{task}")
+
+    @both_hosts
+    def test_close_pushes_to_the_merge_branch_pattern_and_stores_it(self):
+        task, wt, head = self.pr_task()
+        self.pr_config('branch = "feat/{id}-{slug}"\n')
+        self.fake_host(head=head, merge_state="UNKNOWN", branch=f"feat/{task}-sweep-domains")
+        self.ok("close", str(task), *self.CLOSE)
+        name = f"feat/{task}-sweep-domains"
+        self.assertEqual(self.remote_sha(name), head)
+        self.assertIsNone(self.remote_sha(f"task-{task}"))
+        self.assertEqual(self.meta(task)["pr_branch"], name)
+        (create,) = self.create_calls()
+        if self.host == "github":
+            self.assertEqual(create[2:4], ["--head", name])
+        else:
+            self.assertIn(f"source_branch={name}", create)
+
+    @both_hosts
+    def test_a_published_task_keeps_its_branch_when_the_pattern_or_the_title_changes(self):
+        task, wt, head = self.published()
+        self.pr_config('branch = "feat/{id}-{slug}"\n')
+        self.tg("edit", str(task), "--title", "Another title")
+        self.fake_host(head=head, merge_state="UNKNOWN")
+        self.ok("close", str(task), *self.CLOSE)
+        self.assertEqual(self.meta(task)["pr_branch"], f"task-{task}")
+        self.assertIsNone(self.remote_sha(f"feat/{task}-another-title"))
+        self.assertEqual(len(self.requests_opened()), 1)
+
+    @both_hosts
+    def test_close_refuses_a_branch_pattern_that_names_the_target_or_a_ci_ref(self):
+        for pattern, extra in (("dev/{id}", 'base = "dev/1"\n'), ("ci-{id}", ""), ("main/{id}", ""),
+                               ("x/{id}", 'base = "x/1/y"\n')):
+            with self.subTest(pattern):
+                self.fresh()
+                task, wt, head = self.pr_task()
+                self.pr_config(f'branch = "{pattern}"\n{extra}')
+                self.fake_host(head=head, merge_state="UNKNOWN")
+                before = self.meta(task)
+                out = self.run_cmd("close", str(task), *self.CLOSE)
+                self.assertEqual(self.meta(task), before)  # refused before the verdict, the phase or a stop
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("change [merge] branch", out.stderr)
+                self.assertIsNone(self.remote_sha(pattern.format(id=task)))
+                self.assertIsNone(self.remote_sha(f"task-{task}"))
+                self.assertEqual(self.requests_opened(), [])
+                self.assertNotIn("pr_branch", self.meta(task))
+
+    def test_title_slug_cuts_symbols_and_length(self):
+        import run as runner
+        self.assertEqual(runner.title_slug("Fix: login (timeout) \u2014 2nd try!"), "fix-login-timeout-2nd-try")
+        self.assertEqual(runner.title_slug("?!\u2014 ()"), "task")
+        long = runner.title_slug("word " * 20 + "x")
+        self.assertLessEqual(len(long), 40)
+        self.assertFalse(long.endswith("-"))
+        self.assertEqual(runner.title_slug("a" * 100), "a" * 40)
+        self.assertEqual(runner.title_slug(None), "task")
+
+    @both_hosts
     def test_close_refuses_a_first_publish_of_a_head_that_the_target_already_holds(self):
         task, wt, head = self.pr_task(files=("b.txt", "2\n"), earlier=[("a.txt", "1\n")])
         self.fake_host(head=head, merge_state="UNKNOWN")
