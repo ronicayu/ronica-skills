@@ -44,6 +44,8 @@ level. A `score-*.json` written by 0.3.0 has no rows for the new dimensions, so 
 shows them as new. Tier 2 `review` gets the lenses `shape` and `instructions`; `testquality` also
 reports mock-heavy suites with no integration test over a hotspot flow.
 
+0.5.0 adds the dimension `ci_speed` and the `contention` signal. With coding agents, writing code is no longer the limit: pull requests arrive in parallel but merge one by one, each after another full CI run, and they conflict when most of them edit the same file.
+
 ## Levels per dimension
 
 "Is there a linter?" is the weak question. Each dimension gets a level, set by
@@ -89,6 +91,7 @@ or has no visible run date, the skill says so and runs them only if the user agr
 | `tests` | Tests (every suite, not just some) | 0, 1 |
 | `coverage` | Coverage | 0 |
 | `ci` | CI | 0 |
+| `ci_speed` | CI speed: the median and p90 time a pull request waits for CI (level 2 at 10 minutes or less), and the levers: caching, cancelling old runs, affected-only runs, parallel tests, a merge queue (needs `gh`) | 0 |
 | `setup` | Setup and reproducibility | 0 |
 | `docs` | Docs (README commands are checked to exist) | 0 |
 | `agents` | Agent instructions: `AGENTS.md` or `CLAUDE.md` states the tech stack and points to the architecture decisions (n/a under 300 lines of code) | 0 |
@@ -98,8 +101,9 @@ or has no visible run date, the skill says so and runs them only if the user agr
 | `testdepth` | Test depth: mutation testing, property tests, fuzzing, snapshot and contract tests beyond example tests | 0 |
 | `evals` | Evals for code that calls an LLM SDK (promptfoo, inspect-ai, deepeval, ragas, braintrust or an `evals/` folder) | 0 |
 
-Hotspots (churn x indentation), CI health, the assurance signal and the two tier 2 reviews give
-signals and findings, not levels. The assurance signal lists formal methods (TLA+, Lean, Coq,
+Hotspots (churn x indentation), merge contention (the files that most changes edit, such as a
+version in a manifest, a changelog or a large module, with the fix by kind), CI health, the
+assurance signal and the two tier 2 reviews give signals and findings, not levels. The assurance signal lists formal methods (TLA+, Lean, Coq,
 Alloy, Dafny, Kani, loom, ...), runtime instrumentation (OpenTelemetry, Prometheus, Sentry, feature
 flags, deterministic simulation) and hermetic builds (Nix, Bazel, devcontainer).
 
@@ -112,12 +116,12 @@ the agent to remember.
 
 | Layer | Name | Holds |
 | --- | --- | --- |
-| 1 | Codebase shape | Tier 2 `shape` findings (no level) |
+| 1 | Codebase shape | Tier 2 `shape` findings and merge contention (no level) |
 | 2 | Static analysis | lint, types, static, secrets, deadcode, arch |
 | 3 | Testing | tests, coverage, testdepth, hotspot gaps |
 | 4 | Formal methods | assurance: formal |
 | 5 | Runtime | assurance: runtime |
-| 6 | Feedback loop | ci, setup, deps, evals, assurance: hermetic |
+| 6 | Feedback loop | ci, ci_speed, setup, deps, evals, assurance: hermetic |
 | 7 | Agent judgment | docs, agents |
 
 An empty layer is not printed.
@@ -190,7 +194,7 @@ The scripts also run by hand:
 ```sh
 S=skills/repo-healthcheck/scripts
 $S/detect.py REPO > detect.json                  # languages, tools, CI, setup, docs, agent instructions (JSON)
-$S/hotspots.py REPO > hotspots.json              # hotspots, largest files, co-change (JSON)
+$S/hotspots.py REPO > hotspots.json              # hotspots, largest files, co-change, contention (JSON)
 $S/ghfacts.py REPO > ghfacts.json                # CI outcomes and repository settings (needs gh)
 $S/score.py --detect detect.json --hotspots hotspots.json [--ghfacts ghfacts.json] [--tier1 t1.json] \
             [--previous score-old.json] -o score.json
