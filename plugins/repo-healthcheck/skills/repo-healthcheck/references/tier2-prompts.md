@@ -11,8 +11,8 @@ Two readers, started together: `review` (structure, error handling, codebase sha
 **Every brief ends with:**
 
 > Return only this JSON:
-> `{"summary": "one line", "findings": [{"path": "file", "line": 123, "what": "one sentence", "severity": "high|medium|low", "lens": "structure|errors|tests|shape|instructions"}], "recommendations": [{"title": "imperative, one line", "why": "one or two sentences citing findings", "impact": "high|medium|low", "effort": "small|medium|large", "first_step": {"file": "...", "snippet": "...", "command": null, "verify": "..."}}], "read": ["file or file:start-end"], "stopped_early": false}`
-> Every finding cites a `path` and `line` you read. No finding without a citation. At most 10 findings and 4 recommendations: keep the ones that matter most. If the code is fine, say so in the summary and return no findings.
+> `{"summary": "one line", "findings": [{"path": "file", "line": 123, "what": "one sentence", "severity": "high|medium|low", "lens": "structure|errors|tests|shape|instructions"}], "recommendations": [{"title": "imperative, one line", "why": "one or two sentences citing findings", "impact": "high|medium|low", "effort": "small|medium|large", "layer": 1, "first_step": {"file": "...", "snippet": "...", "command": null, "verify": "..."}}], "read": ["file or file:start-end"], "stopped_early": false}`
+> `layer` is optional (1 to 7, or omit it); a recommendation from a `shape` finding uses 1. Every finding cites a `path` and `line` you read. No finding without a citation. At most 10 findings and 4 recommendations: keep the ones that matter most. If the code is fine, say so in the summary and return no findings.
 
 ## `review`
 
@@ -24,9 +24,21 @@ Two readers, started together: `review` (structure, error handling, codebase sha
 >
 > **Stated architecture.** If `<arch docs>` is not empty, read those files first (at most 8,000 characters). Report where the hotspots break a rule the docs state (a layer that imports one it must not, a module doing another module's job), citing both the doc line and the code line. Report a doc that names modules or layers the code no longer has.
 >
-> **Shape** (`lens: "shape"`). Report only what makes the codebase hard for an agent or a new reader to work in, across the whole tree and not only the hotspots: a module whose name hides its job, a layout where the same job lives in two places, a folder that mixes layers, a file so long that most changes touch it, public interfaces that are implicit (no types, no schema, no named entry points). Each finding names one change that would make the shape clearer. Shape findings are shown under layer 1 of the report and set no level.
+> **Shape** (`lens: "shape"`). Look for four things that make the codebase hard for an agent to change safely, across the whole tree and not only the hotspots:
+> 1. Types that allow states the domain forbids: parallel booleans, a status held in a free string, fields that are valid only in some states. Name the type and the states it should not allow.
+> 2. Shallow pass-through modules: a module or class whose functions only call the next layer with the same arguments, so it adds a place to read and no hiding.
+> 3. Two APIs or patterns for the same job, where an agent that copies the nearest example could copy the legacy one. Name both and say which one is current.
+> 4. A stateful core (retries, money, lifecycles, concurrency) with no model and no property tests. The recommendation names TLA+ (a statechart model checked with TLC) or property tests (Hypothesis, proptest, fast-check) for that core.
 >
-> **Instructions** (`lens: "instructions"`). Read the agent instruction files: `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/**/*.md` and what they import (`detect.json` `agent_docs.files`), at most 8,000 characters in all. Report where an instruction contradicts the code or another instruction, names a command, script or file that does not work as written, tells the agent to do something no check enforces, or is so vague that two readers would act differently. Cite the instruction line. If there are no instruction files, skip this lens.
+> Each finding names one change that would make the shape clearer. Shape findings use `lens: "shape"` and show under layer 1 of the report; they set no level. A recommendation that follows from a shape finding sets `"layer": 1`.
+>
+> **Instructions** (`lens: "instructions"`). Read the agent instruction files: `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/**/*.md` and what they import (`detect.json` `agent_docs.files`), at most 8,000 characters in all. Report:
+> - text that repeats what the code already shows (folder trees, dependency lists, a copy of the config);
+> - a multi-step procedure that belongs in a skill and not in always-loaded instructions;
+> - text about one area (a folder or a file type) that belongs in a path-scoped rule (`.claude/rules/<name>.md` with `paths:`);
+> - an instruction that contradicts the code or another instruction, names a command, script or file that does not work as written, or is so vague that two readers would act differently;
+> - a rule that tells the agent to run a check that nothing enforces.
+> Cite the instruction line. If there are no instruction files, skip this lens.
 >
 > Do not report style or lint issues; tools cover those.
 

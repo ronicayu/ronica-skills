@@ -52,7 +52,7 @@ class Facts(Fixture):
         self.assertEqual(len(info["decisions"]["pointers"]), 1)
 
     def test_a_file_imported_only_by_a_scoped_rule_does_not_count(self):
-        self.write(".claude/rules/py.md", "---\npaths: [\"*.py\"]\n---\n@docs/stack.md\n")
+        self.write(".claude/rules/py.md", "---\npaths: [\"*.py\"]\n---\n@../../docs/stack.md\n")
         self.write("docs/stack.md", "## Tech stack\n")
         info = self.agent()
         self.assertEqual([(f["path"], f["counts"]) for f in info["files"]],
@@ -84,7 +84,7 @@ class Facts(Fixture):
     def test_agents_md_imported_through_another_file(self):
         self.write("AGENTS.md", "# a\n")
         self.write("CLAUDE.md", "@docs/shared.md\n")
-        self.write("docs/shared.md", "@AGENTS.md\n")
+        self.write("docs/shared.md", "@../AGENTS.md\n")
         info = self.agent()
         self.assertEqual((info["agents_md"]["paths"], info["agents_md"]["imported"]), (["AGENTS.md"], True))
 

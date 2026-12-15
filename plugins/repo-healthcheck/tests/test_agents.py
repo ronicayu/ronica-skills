@@ -110,7 +110,7 @@ class AgentFiles(AgentFixture):
     def test_claude_md_that_imports_agents_md(self):
         self.write("AGENTS.md", "# Rules\n\n## Tech stack\n\n- Language: Python 3.12\n")
         self.write("CLAUDE.md", "@AGENTS.md\n@docs/agents/style.md\n\nMail bot@example.com, ask @alice.\n")
-        self.write("docs/agents/style.md", "# Style\n\n@docs/agents/deeper.md\n")
+        self.write("docs/agents/style.md", "# Style\n\n@deeper.md\n")
         self.write("docs/agents/deeper.md", "# Deeper\n")
         info = self.agent()
         self.assertEqual([(f["path"], f.get("imported_by"), f["lines"], f["last_commit"]) for f in info["files"]],

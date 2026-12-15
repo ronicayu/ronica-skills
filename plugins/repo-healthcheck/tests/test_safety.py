@@ -132,7 +132,7 @@ class HostileMarkdown(Timed, unittest.TestCase):
         for name in ("AGENTS.md", "CLAUDE.md", "README.md"):
             self.write(name, "`" * 50000 + "x" * 50000 + "\n")
         self.write("docs/rules.md", ("`" * 999 + "x" * 1000 + "\n") * 500)      # every line under the length limit
-        self.write(".claude/CLAUDE.md", "@docs/rules.md\n" + "` " * 900 + "\n")
+        self.write(".claude/CLAUDE.md", "@../docs/rules.md\n" + "` " * 900 + "\n")
         self.assertEqual(len(self.timed()["agent_docs"]["files"]), 4)
 
     def test_a_heading_with_a_long_run_of_spaces(self):

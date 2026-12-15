@@ -20,7 +20,10 @@ findings.json, schema 2 (an error names the field):
     optional: lang (the report's language, e.g. en or zh), text {English string: translation}, commit, inputs {detect, hotspots, ghfacts: file names},
               overrides[] {dimension, subproject, level 0-3, reason}, reviews {}
     recommendations[]  {gap, title, why, impact high|medium|low, effort small|medium|large,
-                        first_step {file, snippet, command, verify}, reorder_reason}
+                        first_step {file, snippet, command, verify}, reorder_reason, layer?}
+                       layer (1-7, optional) is the layer of a tier 2 ("extra:") recommendation;
+                       a shape finding's recommendation uses 1. A recommendation of a score.json gap
+                       shows that gap's layer.
                        gap is a gap id of score.json, or "extra:<slug>" for a tier 2 finding.
     not_checked[]      {what, why, how_to_run?}
 

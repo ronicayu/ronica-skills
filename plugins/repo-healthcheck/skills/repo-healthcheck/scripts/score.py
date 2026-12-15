@@ -1306,7 +1306,8 @@ class Scorer(object):
             lines, chars = entry.get("lines") or 0, entry.get("chars") or 0
             if (entry.get("kind") != "import" and lines > AGENT_LONG_LINES) or chars > AGENT_LONG_CHARS:
                 self.gap("agents", ".", "long-file", target_slug(path),
-                         "Shorten %s (%d lines, %d characters): long instructions are followed less well"
+                         "Shorten %s (%d lines, %d characters): long instructions are followed less well; "
+                         "move procedures into skills and area-specific text into path-scoped rules"
                          % (path, lines, chars), ["detect.json#/agent_docs/files %s lines = %d chars = %d" % (
                              path, lines, chars)], "add")
         for path in info.get("local_tracked") or []:
@@ -1328,12 +1329,16 @@ class Scorer(object):
         mentions = {}
         for item in ok(info.get("tool_mentions")):
             mentions.setdefault(item.get("tool"), []).append(item)
+        languages = {lang for sub in self.subs for lang in sub.get("languages") or []} | {"shared"}
         for tool in sorted(t for t in mentions if t):
+            if TOOL_LANGUAGE.get(tool, "shared") not in languages:
+                continue
             host = hosts.get(tool, tool)
             if tool in hooked or any(blocking(r) and r.get("tool") in (tool, host) for r in self.ci_rows_all):
                 continue
             self.gap("agents", ".", "unenforced", tool,
-                     "Run %s in a blocking CI job or a hook: %s tells the agent to use it, but nothing checks"
+                     "Run %s in a blocking CI job or a hook, then delete the sentence in %s that tells the "
+                     "agent to use it: nothing checks it now"
                      % (tool, mentions[tool][0].get("path")), [name(m) for m in mentions[tool][:3]], "enforce")
 
     def agents(self):
@@ -1731,12 +1736,14 @@ class Scorer(object):
                  (under(dir_of(i.get("file") or "."), path) or self.owner_of(i.get("file") or ".") in (None, "."))]
         facts = ["%s:%s (%s SDK)" % (sdks[0]["file"], sdks[0].get("line", 1), sdks[0]["sdk"])]
         facts += [evidence(i) for i in items[:2]]
-        if not items:
+        ci_runs = self.ci_of("evals", sub=sub)
+        facts += [evidence(r) for r in ci_runs[:1]]
+        if not items and not ci_runs:
             self.add("evals", path, 0, "evals.0", "LLM SDK in use; no eval suite found.", facts)
             return self.gap("evals", path, "evals.0", None,
                             "Add an eval suite for the LLM calls (promptfoo, inspect_ai or deepeval) and run it in CI",
                             facts, "add")
-        runs = [r for i in items for r in self.eval_item_runs(i)]
+        runs = [r for i in items for r in self.eval_item_runs(i)] + (ci_runs if not items else [])
         if not runs:
             self.add("evals", path, 1, "evals.1", "Evals exist; no CI step runs them.", facts)
             return self.gap("evals", path, "evals.1", None, "Run the evals in CI", facts, "enforce")

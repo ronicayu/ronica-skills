@@ -334,6 +334,7 @@ agent_docs
 """
 
 import argparse
+import bisect
 import difflib
 import fnmatch
 import json
@@ -4446,23 +4447,123 @@ def dependency_ecosystem(rel):
     return None
 
 
-def python_dependency_names(text):
-    """[(canonical name, line)] of the names a Python manifest or requirements file lists as dependencies:
-    a name at the start of a line or after a quote, comma, bracket, "-" or "(" ; prose around it is not read."""
+def requirement_names(line, number):
+    """[(canonical name, line)] of the requirement strings of one line of a requirements file or array."""
     out = []
-    for number, line in enumerate(text.splitlines(), 1):
-        stripped = line.lstrip()
-        if stripped.startswith("#"):
+    line = re.split(r"\s#", line, maxsplit=1)[0]
+    for m in PY_TOKEN.finditer(line):
+        before = line[:m.start()].rstrip()
+        if before and before[-1] not in "\"'[,-(":
             continue
-        line = re.split(r"\s#", line, 1)[0]
-        for m in PY_TOKEN.finditer(line):
-            before = line[:m.start()].rstrip()
-            if before and before[-1] not in "\"'[,-(":
+        after = line[m.end():].lstrip()
+        if after and after[0] not in "<>=!~;,\"'])#@":
+            continue
+        out.append((re.sub(r"[-_.]+", "-", m.group(1).lower()), number))
+    return out
+
+
+PY_ARRAY_KEYS = {"pyproject.toml": {"project": ("dependencies",), "tool.uv": ("dev-dependencies",)},
+                 "setup.cfg": {"options": ("install_requires", "tests_require", "setup_requires")},
+                 "setup.py": {"": ("install_requires", "tests_require", "setup_requires", "extras_require")}}
+PY_ARRAY_SECTIONS = {"pyproject.toml": ("project.optional-dependencies", "dependency-groups",
+                                        "tool.pdm.dev-dependencies", "tool.uv.dev-dependencies"),
+                     "setup.cfg": ("options.extras_require",)}
+PY_KEY_SECTIONS = {"pyproject.toml": re.compile(r"^tool\.poetry\.(?:dependencies|dev-dependencies|group\.[^.]+\.dependencies)$"),
+                   "Pipfile": re.compile(r"^(?:packages|dev-packages)$")}
+
+
+def python_dependency_names(text, base=""):
+    """[(canonical name, line)] of the names a Python manifest or requirements file lists as dependencies.
+
+    A requirements file is read whole. A manifest is read in its dependency places only: pyproject
+    [project] dependencies, [project.optional-dependencies], [dependency-groups], the poetry tables,
+    [tool.uv] and [tool.pdm] dev-dependencies, setup.cfg install_requires, tests_require and
+    extras_require, setup.py install_requires and extras_require, Pipfile packages, tox deps. A
+    keyword, a pytest path or a script name is not a dependency.
+    """
+    out = []
+    if base not in PYTHON_MANIFESTS:
+        for number, line in enumerate(text.splitlines(), 1):
+            if not line.lstrip().startswith("#"):
+                out += requirement_names(line, number)
+        return out
+    section = ""
+    key = None                    # the key whose value (an array or indented lines) is being read
+    depth = 0
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = SECTION_RE.match(line) if base != "setup.py" and not (key and depth > 0) else None
+        if m:
+            section = re.sub(r"\s+", "", m.group(1))
+            key, depth = None, 0
+            continue
+        assign = re.match(r"^\s*([A-Za-z0-9_.\-\"']+)\s*[=:]\s*(.*)$", line)
+        indented = line[:1] in (" ", "\t")
+        if base in ("setup.py",):
+            assign = re.search(r"\b(install_requires|tests_require|setup_requires|extras_require)\s*=\s*(.*)$", line)
+            if assign:
+                key, depth = assign.group(1), 0
+                rest = assign.group(2)
+                depth = rest.count("[") + rest.count("{") - rest.count("]") - rest.count("}")
+                out += requirement_names(rest, number)
+                if depth <= 0:
+                    key = key if rest.strip() == "" else None
                 continue
-            after = line[m.end():].lstrip()
-            if after and after[0] not in "<>=!~;,\"'])#@":
+            if key:
+                depth += line.count("[") + line.count("{") - line.count("]") - line.count("}")
+                out += requirement_names(line, number)
+                if depth <= 0:
+                    key = None
+            continue
+        if base == "tox.ini":
+            if assign and not indented:
+                key = assign.group(1).strip().lower()
+                if key == "deps":
+                    out += requirement_names(assign.group(2), number)
                 continue
-            out.append((re.sub(r"[-_.]+", "-", m.group(1).lower()), number))
+            if key == "deps" and indented:
+                out += requirement_names(stripped, number)
+            continue
+        if base == "Pipfile":
+            if PY_KEY_SECTIONS["Pipfile"].match(section) and assign:
+                out.append((re.sub(r"[-_.]+", "-", assign.group(1).strip("\"'").lower()), number))
+            continue
+        arrays = PY_ARRAY_KEYS.get(base, {}).get(section, ())
+        whole = section in PY_ARRAY_SECTIONS.get(base, ())
+        table = PY_KEY_SECTIONS.get(base)
+        if table and table.match(section) and assign and not indented:
+            out.append((re.sub(r"[-_.]+", "-", assign.group(1).strip("\"'").lower()), number))
+            continue
+        if assign and not (key and depth > 0):
+            name = assign.group(1).strip("\"'")
+            rest = assign.group(2)
+            if base == "setup.cfg" and not indented:
+                key = name if (name in arrays or whole) else None
+                if key:
+                    out += requirement_names(rest, number)
+                continue
+            if name in arrays or whole:
+                key = name
+                depth = rest.count("[") - rest.count("]")
+                out += requirement_names(rest, number)
+                if depth <= 0:
+                    key, depth = None, 0
+            else:
+                key = None
+            continue
+        if key:
+            if base == "setup.cfg":
+                if indented:
+                    out += requirement_names(stripped, number)
+                else:
+                    key = None
+            else:
+                depth += line.count("[") - line.count("]")
+                out += requirement_names(line, number)
+                if depth <= 0:
+                    key, depth = None, 0
     return out
 
 
@@ -4576,17 +4677,23 @@ def mention_regex():
 MENTION_RE = mention_regex()
 
 
-def tool_mentions(text, in_code):
+def tool_mentions(text, in_code, context=None):
     """The names of lint, format, type, static, secret, dead-code and architecture tools that a text names.
 
     text is prose (no code spans) or the text of one code span. A name that is also an English word
-    (MENTION_NEEDS_CODE) counts only in code. "ruff format" is `ruff-format`, not also `ruff`.
+    (MENTION_NEEDS_CODE) counts only in code, and so does a name of several words written with a
+    space ("import linter", "go vet"). "ruff format" is `ruff-format`, not also `ruff`. context is the
+    whole line: a name in a sentence that says no, not, never or without is left out.
     """
     found = []
     for m in MENTION_RE.finditer(text):
         name = re.sub(r"\s+", "-", m.group(0).lower())
-        if name in MENTION_NEEDS_CODE and not in_code:
+        if (name in MENTION_NEEDS_CODE or re.search(r"\s", m.group(0))) and not in_code:
             continue
+        if context is not None:
+            at = context.lower().find(m.group(0).lower())
+            if at >= 0 and negated(context, at):
+                continue
         found.append(name)
     return found
 
@@ -4614,10 +4721,23 @@ def strict_frontmatter(text):
     paths = []
     key = None
     paths_line = None
+    block = False                 # inside a `key: >` or `key: |` block scalar
     for index in range(1, end):
         number, line = index + 1, lines[index].strip()
+        indented = lines[index][:1] in (" ", "\t")
+        if block and (not line or indented):
+            if line and key == "paths":
+                for part in split_globs(line):
+                    problem = glob_problem(part)
+                    if problem:
+                        return bad(number, problem)
+                    paths.append(unquote_glob(part))
+            continue
+        block = False
         if not line or line.startswith("#"):
             continue
+        if indented and key is not None and key != "paths" and not line.startswith("- "):
+            continue                                      # the next line of a value over several lines
         item = re.match(r"^-(?:\s+(.*))?$", line)
         if item:
             value = (item.group(1) or "").strip()
@@ -4636,8 +4756,12 @@ def strict_frontmatter(text):
             return bad(number, "the line is not `key: value`, `- item` or a comment")
         key, value = pair.group(1), (pair.group(2) or "").strip()
         if key != "paths":
+            block = bool(re.match(r"^[>|][+\-0-9]*$", value))
             continue
         paths_line = number
+        if re.match(r"^[>|][+\-0-9]*$", value):
+            block = True
+            continue
         if value.startswith("#"):
             value = ""
         if value:
@@ -4722,6 +4846,35 @@ def frontmatter_end(text):
     return 0
 
 
+IMPORT_EXTENSIONS = frozenset(("md", "mdx", "txt", "rst", "adoc", "json", "yaml", "yml", "toml", "cfg", "ini", "xml",
+                               "html", "css", "csv", "sql", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "sh", "bash",
+                               "zsh", "rb", "go", "rs", "java", "kt", "swift", "c", "h", "cpp"))
+NEGATION_RE = re.compile(r"\b(?:no|not|never|don'?t|do not|without)\b", re.I)
+
+
+def import_looks_like_file(target):
+    """An @target that names a file: a known file extension, or a path of 3 parts or more, or one with a
+    leading ~/, / or ./ . `@types/node` (an npm scope), `@pytest.fixture` and `@alice` are not files."""
+    last = target.rstrip("/").rsplit("/", 1)[-1]
+    if "." in last.strip(".") and last.rsplit(".", 1)[-1].lower() in IMPORT_EXTENSIONS:
+        return True
+    if "." in last.strip("."):
+        return False                                       # a dotted name whose end is not a file extension
+    if target.startswith(("~/", "/", "./", "../")):
+        return "/" in target[1:] and len(last) > 0
+    return target.count("/") >= 2
+
+
+def negated(line, start):
+    """The sentence of line before position start says no, not, never, don't, do not or without."""
+    before = line[:start]
+    cut = max((m.end() for m in re.finditer(r"[.!?](?:\s|$)", before)), default=0)
+    return bool(NEGATION_RE.search(before[cut:]))
+
+
+PROJECT_DIR_RE = re.compile(r"\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR\b")
+
+
 class Detector(object):
     def __init__(self, root, max_subprojects):
         self.repo = Repo(root)
@@ -4740,6 +4893,7 @@ class Detector(object):
         self._agent_imported = set()
         self._agent_imports = []
         self._agent_kinds = {}
+        self._sorted_files = None
         self._in_repository = {}
         self._listings = {}
         self._fenced_listings = {}
@@ -5828,9 +5982,21 @@ class Detector(object):
         self._agent_imports = []
         self._agent_kinds = {}
 
+        reals = {}
+        self._agent_aliases = {}
+
         def add(rel, kind, **extra):
             if rel in seen or len(files) >= AGENT_FILE_CAP:
                 return None
+            if "\x00" in repo.text(rel):                       # a binary file is not instructions
+                seen.add(rel)
+                return None
+            real = os.path.realpath(os.path.join(repo.root, rel))
+            if real in reals:                                  # a symlink to a file that is already read
+                self._agent_aliases[rel] = (reals[real], kind)
+                seen.add(rel)
+                return None
+            reals[real] = rel
             seen.add(rel)
             self._agent_kinds[rel] = kind
             entry = dict({"path": rel, "kind": kind}, **extra)
@@ -5860,16 +6026,16 @@ class Detector(object):
                 if how != "import" or len(self._agent_imports) >= AGENT_IMPORT_CAP:
                     continue
                 target = raw.rstrip(".,;:!").replace("\\ ", " ")
-                if not target or not ("/" in target or re.search(r"\.[A-Za-z][A-Za-z0-9]{0,7}$", target)):
-                    continue                                  # `@alice` names a person, not a file
+                if not import_looks_like_file(target):
+                    continue                                  # `@alice`, `@pytest.fixture`, `@types/node`
                 kind = "home" if target.startswith("~/") else ("absolute" if target.startswith("/") else "repo")
                 resolved = None
                 if kind == "repo":
-                    for candidate in (self.scanned_path(posixpath.join(dir_of(rel), target)),
-                                      self.scanned_path(target)):
-                        if candidate and self.readable(candidate):
-                            resolved = candidate
-                            break
+                    candidate = self.scanned_path(posixpath.join(dir_of(rel), target))
+                    if candidate and self.readable(candidate):
+                        resolved = candidate
+                        if resolved in self._agent_aliases:
+                            resolved = self._agent_aliases[resolved][0]
                 self._agent_imports.append({"path": rel, "line": number, "target": target, "kind": kind,
                                             "resolved": resolved, "exists": (resolved is not None) if kind == "repo"
                                             else None, "hops": level + 1})
@@ -5903,7 +6069,7 @@ class Detector(object):
                 or not self.STALE_PATH_CHARS.match(text):
             return None
         parts = [p for p in text.strip("/").split("/") if p]
-        if not parts:
+        if not parts or not (text.endswith("/") or re.search(r"\.\w+$", parts[-1])):
             return None
         dotted = parts[0] == "."
         written = posixpath.normpath("/".join(parts))
@@ -5924,13 +6090,21 @@ class Detector(object):
         else:
             options = [from_root, from_file, from_top]
         options = [o for i, o in enumerate(options) if o and o not in options[:i] and not self.skipped_target(o)]
-        if not options or any(self.in_repository(o) for o in options):
+        if not options or any(self.in_repository(o) or self.name_starts(o) for o in options):
             return None
         for option in options:
             segments = option.split("/")
             if self.in_repository("/".join(segments[:len(segments) - len(named) + 1])):
                 return text
         return None
+
+    def name_starts(self, rel):
+        """Some listed file or folder has a path that starts with rel (`docs/02` for `docs/02-x.md`)."""
+        if self._sorted_files is None:
+            self._sorted_files = sorted(self.repo.file_set)
+        stem = rel.rstrip("/")
+        i = bisect.bisect_left(self._sorted_files, stem)
+        return i < len(self._sorted_files) and self._sorted_files[i].startswith(stem)
 
     def claude_hooks(self):
         """The commands of the hooks in .claude/settings.json: {file, line, event, command, tools[]}."""
@@ -5961,7 +6135,7 @@ class Detector(object):
         out = []
         for event, command in found[:CLAUDE_HOOK_CAP]:
             at = text.find(json.dumps(command)[1:41])
-            names = sorted({hit.tool.name for hit in self.reader.read(command).hits})
+            names = sorted({hit.tool.name for hit in self.reader.read(PROJECT_DIR_RE.sub(".", command)).hits})
             out.append({"file": rel, "line": text.count("\n", 0, at) + 1 if at >= 0 else 1, "event": event,
                         "command": command[:200], "tools": names})
         return out
@@ -5996,12 +6170,13 @@ class Detector(object):
                 for number, _raw, line_prose, code in lines:
                     for span in code if len(stale) < AGENT_STALE_CAP and scanned < AGENT_STALE_SCAN_CAP else ():
                         scanned += 1
-                        target = self.stale_path(rel, span)
+                        at = _raw.find(span)
+                        target = None if at >= 0 and negated(_raw, at) else self.stale_path(rel, span)
                         if target and not any(
                                 s["path"] == rel and s["target"] == target for s in stale):
                             stale.append({"path": rel, "line": number, "target": target})
-                    for name, how in ([(n, "prose") for n in tool_mentions(line_prose, False)] +
-                                      [(n, "code") for span in code for n in tool_mentions(span, True)]):
+                    for name, how in ([(n, "prose") for n in tool_mentions(line_prose, False, _raw)] +
+                                      [(n, "code") for span in code for n in tool_mentions(span, True, _raw)]):
                         if len(mentions[name]) < MENTION_PER_TOOL and not any(
                                 m["path"] == rel and m["line"] == number for m in mentions[name]):
                             mentions[name].append({"tool": name, "path": rel, "line": number, "how": how})
@@ -6026,6 +6201,10 @@ class Detector(object):
         pointers = sorted(kept[False] + kept[True][:AGENT_LIST_CAP - len(kept[False])], key=lambda p: p[:3])
         named = languages_named("\n".join(prose), primary_languages(languages))
         agents_md = [e["path"] for e in files if e["kind"] == "agents"]
+        aliases = self._agent_aliases
+        linked = any(target in agents_md and kind in ("claude", "local") for target, kind in aliases.values())
+        claude_roots = [e["path"] for e in files if e["kind"] in ("claude", "local")] + sorted(
+            p for p, (target, kind) in aliases.items() if kind in ("claude", "local"))
         local_tracked = []
         for entry in files:
             if entry["kind"] == "local" and self.repo.is_git:
@@ -6038,8 +6217,8 @@ class Detector(object):
                 "decisions": {"pointers": [p[3] for p in pointers], "heading": heads["decisions"]},
                 "imports": self._agent_imports,
                 "agents_md": {"paths": agents_md,
-                              "claude_roots": [e["path"] for e in files if e["kind"] in ("claude", "local")],
-                              "imported": any(i["resolved"] in agents_md and i["path"] in claude
+                              "claude_roots": claude_roots,
+                              "imported": linked or any(i["resolved"] in agents_md and i["path"] in claude
                                               for i in self._agent_imports)},
                 "local_tracked": local_tracked,
                 "stale_paths": stale,
@@ -6660,7 +6839,7 @@ class Detector(object):
                         add(group, kind, tool, rel, line, "dependency")
                     continue
                 if ecosystem == "py":
-                    names = python_dependency_names(text)
+                    names = python_dependency_names(text, base)
                 elif ecosystem == "cargo":
                     names = cargo_dependency_names(text)
                 elif ecosystem == "go":
