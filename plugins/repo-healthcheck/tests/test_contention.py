@@ -51,6 +51,7 @@ class Repo(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="contention-")
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         self.git("init", "-q")
+        self.commit({"seed.txt": "x\n"}, days_ago=300)       # the root commit is never a change
 
     def git(self, *args, **kwargs):
         cmd = ["git", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"] + list(args)
@@ -109,11 +110,14 @@ class Window(Repo):
         self.assertNotIn("a.txt", self.listed())
 
     def test_commits_older_than_the_window_do_not_count(self):
-        self.fillers(5, lambda i: {"a.txt": "old %d\n" % i}, days_ago=100)
+        self.fillers(5, lambda i: {"a.txt": "old %d\n" % i}, days_ago=200)
         self.fillers(20, lambda i: {"a.txt": "new %d\n" % i}, days_ago=10)
         self.assertEqual(self.contention(90)["changes"], 20)
-        self.assertEqual(self.contention(120)["changes"], 25)
-        self.assertEqual(self.contention(5)["changes"], 0)
+        self.assertEqual(self.contention(250)["changes"], 25)
+
+    def test_the_window_ends_at_the_head_commit_not_at_the_clock(self):
+        self.fillers(20, lambda i: {"a.txt": "%d\n" % i}, days_ago=400)
+        self.assertEqual(self.contention(5)["changes"], 20)
 
     def test_a_bulk_commit_of_more_than_50_files_is_skipped(self):
         self.fillers(19, lambda i: {"a.txt": "%d\n" % i})
@@ -172,7 +176,7 @@ class Window(Repo):
     def test_the_command_line_takes_the_window(self):
         self.fillers(20, lambda i: {"a.txt": "%d\n" % i}, days_ago=30)
         script = os.path.join(SCRIPTS, "hotspots.py")
-        for days, expected in ((90, 20), (10, 0)):
+        for days, expected in ((90, 20), (10, 20)):
             out = subprocess.run([sys.executable, script, self.root, "--contention-days", str(days)],
                                  stdout=subprocess.PIPE, check=True).stdout
             self.assertEqual(json.loads(out)["contention"]["changes"], expected)
@@ -255,9 +259,42 @@ class Kinds(Repo):
         kinds = self.kinds()
         self.assertEqual((kinds["dist/bundle.txt"], kinds["plain.txt"]), ("generated", "other"))
 
-    def test_a_source_file_that_is_a_test_is_not_a_large_module(self):
-        self.fillers(22, lambda i: {"tests/test_big.py": self.lines(1000, "x = %d" % i)})
-        self.assertEqual(self.kinds()["tests/test_big.py"], "other")
+    def test_a_test_file_of_1000_lines_is_a_large_module(self):
+        self.fillers(22, lambda i: {"tests/test_big.py": self.lines(1000, "x = %d" % i),
+                                    "tests/test_small.py": self.lines(999, "x = %d" % i)})
+        kinds = self.kinds()
+        self.assertEqual((kinds["tests/test_big.py"], kinds["tests/test_small.py"]), ("large_module", "other"))
+
+    def test_ci_github_and_tool_config_files_are_other_not_registry(self):
+        def extra(i):
+            body = '{"n": %d}\n' % i
+            return {".github/labeler.yml": "n: %d\n" % i, ".github/workflows/ci.yml": "n: %d\n" % i,
+                    ".gitlab-ci.yml": "n: %d\n" % i, ".eslintrc.json": body, "tsconfig.json": body,
+                    "vite.config.json": body, ".pre-commit-config.yaml": "n: %d\n" % i, "data.json": body}
+        self.fillers(22, extra)
+        kinds = self.kinds()
+        self.assertEqual(kinds.pop("data.json"), "registry")
+        self.assertEqual(set(kinds.values()), {"other"})
+        self.assertEqual(len(kinds), 7)
+
+    def test_a_dunder_version_needs_a_quoted_literal(self):
+        self.fillers(22, lambda i: {"a.py": "__version__ = get_version(%d)\n" % i, "b.py": '__version__ = "1.%d"\n' % i})
+        listed = self.listed()
+        self.assertEqual((listed["a.py"]["version_only_share"], listed["b.py"]["version_only_share"]), (0.0, 1.0))
+
+    def test_the_root_commit_is_not_a_change(self):
+        self.fillers(19, lambda i: {"a.txt": "%d\n" % i})
+        self.assertEqual(self.contention()["changes"], 19)
+
+    def test_a_shallow_clone_with_little_history_says_so(self):
+        self.fillers(12, lambda i: {"a.txt": "%d\n" % i})
+        clone = tempfile.mkdtemp(prefix="contention-clone-")
+        self.addCleanup(shutil.rmtree, clone, ignore_errors=True)
+        subprocess.run(["git", "clone", "-q", "--depth", "5", "file://" + self.root, clone], check=True,
+                       env=git_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        note = hotspots.analyse(clone)["contention"]["note"]
+        self.assertIn("shallow", note)
+        self.assertNotIn("shallow", self.contention()["note"])
 
     def test_version_share_boundary_of_0_6(self):
         def extra(i):
@@ -397,6 +434,18 @@ class Gaps(unittest.TestCase):
         gap = list(contention_gaps(build([entry("c.md", 40, "changelog", additive=0.8)])).values())[0]
         self.assertIn("`merge=union` in .gitattributes removes most conflicts until the file is split.", gap["what"])
         self.assertEqual((gap["effort"], gap["priority"]), ("enforce", 7.5))
+
+    def test_structured_files_never_get_the_union_advice(self):
+        for name in ("data.json", "x.yaml", "x.yml", "x.toml", "x.xml"):
+            gap = list(contention_gaps(build([entry(name, 40, "registry", additive=1.0)])).values())[0]
+            self.assertNotIn("merge=union", gap["what"], name)
+            self.assertEqual(gap["effort"], "add", name)
+        gap = list(contention_gaps(build([entry("notes.txt", 40, "docs", additive=1.0)])).values())[0]
+        self.assertIn("merge=union", gap["what"])
+
+    def test_a_large_test_file_gets_a_gap(self):
+        gap = list(contention_gaps(build([entry("tests/test_big.py", 40, "large_module")])).values())[0]
+        self.assertIn("tests/test_big.py", gap["what"])
 
     def test_the_union_advice_boundary_is_0_8(self):
         gap = list(contention_gaps(build([entry("c.md", 40, "changelog", additive=0.79)])).values())[0]

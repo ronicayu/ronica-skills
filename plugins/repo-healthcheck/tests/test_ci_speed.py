@@ -42,6 +42,7 @@ case "$1 $2" in
   "run list")
     case "$*" in
       *"--event pull_request"*) name=pr_run_list ;;
+      *"--event merge_group"*) name=mg_run_list ;;
       *) name=run_list ;;
     esac ;;
   "pr list") name=pr_list ;;
@@ -186,7 +187,45 @@ class PullRequestCi(FakeGh):
     def test_only_unfinished_or_cancelled_runs_count_as_none(self):
         self.answer("pr_run_list", [pr_run("a", "CI", 0, 100, 1, conclusion="cancelled"),
                                     pr_run("b", "CI", 0, 100, 2, conclusion="")])
-        self.assertEqual(self.collect()["pr_ci"], {"shas": 0})
+        self.assertEqual(self.collect()["pr_ci"], {"shas": 0, "counted": 0, "skipped": {
+            "reruns": 0, "not_success": 2, "late": 0}})
+
+    def test_reruns_failures_and_late_runs_are_skipped_and_counted_apart(self):
+        runs = [pr_run("a", "CI", 0, 600, 1), pr_run("a", "Lint", 30, 120, 2),
+                pr_run("a", "CI", 40000, 40900, 3, conclusion="success") | {"attempt": 2},
+                pr_run("a", "Zero", 5, 54000, 4, conclusion="failure"),
+                pr_run("a", "Labeled", 900, 1000, 5),
+                pr_run("b", "CI", 0, 1200, 6), pr_run("b", "CI", 601, 700, 7)]
+        self.answer("pr_run_list", runs)
+        self.answer("run_jobs", {"jobs": []})
+        pr_ci = self.collect()["pr_ci"]
+        self.assertEqual((pr_ci["shas"], pr_ci["counted"]), (2, 3))
+        self.assertEqual(pr_ci["skipped"], {"reruns": 1, "not_success": 1, "late": 2})
+        self.assertEqual((pr_ci["median_wall_s"], pr_ci["p90_wall_s"]), (900, 1200))
+
+    def test_a_run_created_exactly_10_minutes_after_the_first_still_counts(self):
+        self.answer("pr_run_list", [pr_run("a", "CI", 0, 100, 1), pr_run("a", "Lint", 600, 700, 2)])
+        self.answer("run_jobs", {"jobs": []})
+        pr_ci = self.collect()["pr_ci"]
+        self.assertEqual((pr_ci["counted"], pr_ci["skipped"]["late"], pr_ci["median_wall_s"]), (2, 0, 700))
+
+    def test_the_run_list_asks_for_attempt_and_started_at(self):
+        self.collect()
+        asked = [c for c in self.calls() if "--event pull_request" in c][0]
+        self.assertIn("attempt", asked)
+        self.assertIn("startedAt", asked)
+
+    def test_a_merge_group_call_is_made_only_with_a_merge_queue(self):
+        self.collect()
+        self.assertFalse([c for c in self.calls() if "--event merge_group" in c])
+        self.answer("rules", [{"type": "merge_queue", "parameters": {}}])
+        self.answer("mg_run_list", [{"conclusion": "success", "attempt": 1}, {"conclusion": "failure", "attempt": 1},
+                                    {"conclusion": "failure", "attempt": 2}, {"conclusion": "cancelled", "attempt": 1}])
+        result = self.collect(runs=9)
+        asked = [c for c in self.calls() if "--event merge_group" in c]
+        self.assertEqual(len(asked), 1)
+        self.assertIn("--limit 9", asked[0])
+        self.assertEqual(result["merge_group"], {"runs": 3, "completed": 2, "pass_rate": 0.5})
 
     def test_a_failed_run_list_is_an_error(self):
         self.answer("pr_run_list", "", err="gh: boom\n", code=1)
@@ -338,7 +377,9 @@ class SpeedFacts(unittest.TestCase):
                     with:
                       cache-dependency-path: go.sum
         """)
-        self.assertEqual(found, {"cache": [(8, "actions/setup-node with cache: pnpm"), (14, "cache-dependency-path")]})
+        self.assertEqual(found, {"cache": [(8, "actions/setup-node with cache: pnpm"),
+                                           (12, "actions/setup-go (caches by default from v4)"),
+                                           (14, "cache-dependency-path")]})
 
     def test_gitlab_cache_and_interruptible(self):
         found = self.kinds("""
@@ -406,6 +447,56 @@ class SpeedFacts(unittest.TestCase):
                   - run: echo
         """)
         self.assertIn("cancel_in_progress", found)
+
+    def test_any_expression_for_cancel_in_progress_counts(self):
+        found = self.kinds("""
+            on: pull_request
+            concurrency:
+              group: ci
+              cancel-in-progress: ${{ !contains(github.ref, 'release/') }}
+            jobs:
+              a:
+                steps:
+                  - run: echo
+        """)
+        self.assertIn("cancel_in_progress", found)
+
+    def test_default_caching_actions(self):
+        found = self.kinds("""
+            on: pull_request
+            jobs:
+              a:
+                steps:
+                  - uses: actions/setup-go@v5
+                  - uses: actions/setup-go@v5
+                    with:
+                      cache: false
+                  - uses: actions/setup-go@v3
+                  - uses: astral-sh/setup-uv@v6
+                    with:
+                      enable-cache: true
+                  - uses: astral-sh/setup-uv@v6
+                  - uses: ruby/setup-ruby@v1
+                    with:
+                      bundler-cache: true
+                  - uses: ruby/setup-ruby@v1
+                  - uses: gradle/actions/setup-gradle@v4
+                  - uses: gradle/gradle-build-action@v3
+                    with:
+                      cache-disabled: true
+                  - uses: pnpm/action-setup@v4
+        """)
+        self.assertEqual([line for line, _ in found["cache"]], [5, 10, 14, 18])
+
+    def test_no_xdist_plugin_flag_is_not_xdist(self):
+        found = self.kinds("""
+            on: pull_request
+            jobs:
+              a:
+                steps:
+                  - run: pytest -p no:xdist tests
+        """)
+        self.assertEqual(found, {})
 
     def test_paths_under_pull_request_count_but_paths_under_push_do_not(self):
         found = self.kinds("""
@@ -590,16 +681,19 @@ def detect_json(subs=None, speed=None, lockfiles=True, pr=True, ci=True, jobs=No
 
 
 def gh_json(median=None, p90=None, slowest=None, shas=5, strict=False, queue=False, default_median=None,
-            pass_rate=0.97, depth=None, workflows=None):
+            pass_rate=0.97, depth=None, workflows=None, group_rate=None):
     pr_ci = {"shas": 0} if median is None else {"shas": shas, "median_wall_s": median, "p90_wall_s": p90,
                                                  "slowest": slowest}
     overall = {"completed": 50, "pass_rate": pass_rate, "rerun_rate": 0.02, "median_duration_s": default_median,
                "last_failure": None}
-    return {"available": True, "visibility": "public", "runs": {"overall": overall, "workflows": workflows or {}},
+    data = {"available": True, "visibility": "public", "runs": {"overall": overall, "workflows": workflows or {}},
             "pr_ci": pr_ci, "branch_protection": {"state": "protected", "required_status_checks": ["t"],
                                                   "strict_up_to_date": strict, "merge_queue": queue,
                                                   "merge_queue_depth": depth},
             "security_and_analysis": "not_visible", "pull_requests": None}
+    if group_rate is not None:
+        data["merge_group"] = {"runs": 20, "completed": 20, "pass_rate": group_rate}
+    return data
 
 
 def build(det, gh=None):
@@ -631,6 +725,13 @@ class Levels(unittest.TestCase):
 
     def test_a_slow_median_is_never_level_3(self):
         self.assertEqual(self.level(601, 700), (1, "ci_speed.1"))
+
+    def test_the_facts_say_what_was_counted(self):
+        gh = gh_json(1740, 5760)
+        gh["pr_ci"].update(counted=31, skipped={"reruns": 2, "not_success": 8, "late": 1})
+        facts = " ".join(row_of(build(detect_json(), gh))["facts"])
+        self.assertIn("counted 31 first-attempt successful runs of 5 pull request SHAs; skipped 2 reruns, "
+                      "8 not successful, 1 late", facts)
 
     def test_the_summary_gives_median_p90_and_the_slowest_job(self):
         slowest = {"workflow": "CI", "job": "agentic-team", "duration_s": 2400}
@@ -822,6 +923,25 @@ class MergeQueue(unittest.TestCase):
         self.assertNotIn("ci_speed:.:queue-failures", speed_gaps(self.result(pass_rate=0.91, depth=10)))
         self.assertIn("ci_speed:.:queue-failures", speed_gaps(self.result(pass_rate=0.9, depth=10)))
 
+    def test_p_comes_from_the_merge_group_runs(self):
+        result = self.result(pass_rate=1.0, group_rate=0.8, depth=10)
+        self.assertIn("ci_speed:.:queue-failures", speed_gaps(result))
+        gap = [g for g in result["gaps"] if g["id"] == "ci_speed:.:queue-failures"][0]
+        self.assertIn("p=0.2", gap["what"])
+        self.assertNotIn("default-branch", gap["what"])
+        self.assertIn("(from merge_group runs)", " ".join(row_of(result)["facts"]))
+
+    def test_good_merge_group_runs_override_a_failing_default_branch(self):
+        self.assertNotIn("ci_speed:.:queue-failures", speed_gaps(self.result(pass_rate=0.5, group_rate=1.0, depth=10)))
+
+    def test_without_merge_group_runs_p_falls_back_to_the_default_branch_and_says_so(self):
+        result = self.result(pass_rate=0.8, depth=10)
+        gap = [g for g in result["gaps"] if g["id"] == "ci_speed:.:queue-failures"][0]
+        self.assertIn("default-branch runs", gap["what"])
+        result = self.result(pass_rate=0.8, depth=10, group_rate=None)
+        result["merge_group"] = None
+        self.assertIn("(from default-branch runs)", " ".join(row_of(result)["facts"]))
+
     def test_queue_failures_needs_a_queue(self):
         self.assertNotIn("ci_speed:.:queue-failures", speed_gaps(self.result(queue=False, pass_rate=0.5)))
 
@@ -846,7 +966,7 @@ class MergeQueue(unittest.TestCase):
         self.assertIn("merges are serial", gap["what"])
         self.assertIn("each one waits a full CI run", gap["what"])
         self.assertIn("in parallel on top of each other", gap["what"])
-        self.assertIn("up to 5 merge per CI run", gap["what"])
+        self.assertIn("up to 5 merges per CI run", gap["what"])
 
 
 # --------------------------------------------------------------------------

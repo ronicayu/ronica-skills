@@ -48,16 +48,22 @@ Output when available:
                         error, such as HTTP 403 for a token without security read access).
   pr_ci                 what a pull request waits for, from the last --runs runs of the
                         pull_request event (all workflows, `gh run list --event
-                        pull_request`): {"shas", "median_wall_s", "p90_wall_s", "slowest"}.
-                        The runs are grouped by head SHA. The wall time of a SHA is its
-                        newest updatedAt minus its oldest createdAt over its completed runs
-                        (success, failure, timed_out, startup_failure): workflows run in
-                        parallel, so this is the time a pull request waits. p90 is the
-                        nearest rank (the value at ceil(0.9 n) in the sorted list).
-                        slowest is {"workflow", "job", "duration_s"}: the longest job of the
-                        longest run of the SHA whose wall time is closest to the median
-                        (one call: repos/<slug>/actions/runs/<id>/jobs), or null when that
-                        call failed. {"shas": 0} when there are no pull request runs;
+                        pull_request`): {"shas", "counted", "skipped", "median_wall_s",
+                        "p90_wall_s", "slowest"}. The runs are grouped by head SHA. Only
+                        first attempts that succeeded count; the others are tallied in
+                        skipped {"reruns": attempt 2 or more, "not_success": any other
+                        conclusion (a run that GitHub closed hours later, a cancelled run,
+                        a failure), "late": created more than 10 minutes after the first run
+                        of its SHA, such as a run caused by a later label or reopen}. The
+                        wall time of a SHA is the newest updatedAt minus the oldest
+                        createdAt over its counted runs: workflows run in parallel, so this
+                        is the time a pull request waits. p90 is the nearest rank (the value
+                        at ceil(0.9 n) in the sorted list). counted is the number of runs
+                        used. slowest is {"workflow", "job", "duration_s"}: the longest job
+                        of the longest run of the SHA whose wall time is closest to the
+                        median (one call: repos/<slug>/actions/runs/<id>/jobs), or null
+                        when that call failed. {"shas": 0} when there are no pull request
+                        runs; {"shas": 0, "counted": 0, "skipped": {...}} when none counts;
                         {"error": "..."} when the run list failed.
   branch_protection     {"state": "protected" | "none" | "not_visible",
                         "required_status_checks": [names],
@@ -82,6 +88,11 @@ Output when available:
                         merge_queue_depth and merge_queue_group: the rule's
                         parameters.max_entries_to_build and max_entries_to_merge, null when
                         there is no queue, the parameter is missing or it is not visible.
+  merge_group           only when branch_protection.merge_queue is true: the last --runs
+                        runs of the merge_group event (`gh run list --event merge_group`),
+                        first attempts only: {"runs", "completed", "pass_rate"} (the pass
+                        rate over runs that ended in success, failure, timed_out or
+                        startup_failure; null when none), or {"error": "..."}.
   security_and_analysis {"secret_scanning": "enabled", ...} (every setting that
                         has a status), or "not_visible" when GitHub does not
                         show the block to this token
@@ -111,6 +122,7 @@ READ_ONLY = {("auth", "status"), ("repo", "view"), ("run", "list"), ("pr", "list
 WRITING_API_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "--input"}
 JUDGED = ("success", "failure", "timed_out", "startup_failure")
 FAILED = ("failure", "timed_out", "startup_failure")
+PR_RUN_WINDOW_S = 600      # a pull request run created later than this after the SHA's first run is ignored
 
 
 class Result(object):
@@ -241,19 +253,34 @@ def slowest_job(slug, run, cwd):
 
 
 def pr_ci(slug, runs, cwd):
-    """How long a pull request waits for CI: wall time per head SHA over the pull_request runs."""
+    """How long a pull request waits for CI: wall time per head SHA over its first-attempt successful runs."""
     listing = run_gh(["run", "list", "-R", slug, "--event", "pull_request", "--limit", str(runs), "--json",
-                      "conclusion,createdAt,updatedAt,workflowName,headSha,databaseId"], cwd)
+                      "conclusion,createdAt,updatedAt,startedAt,attempt,workflowName,headSha,databaseId"], cwd)
     data = json_of(listing) if listing.code == 0 else None
     if not isinstance(data, list):
         return {"error": first_line(listing.err) or "gh run list failed"}
-    by_sha = {}
-    for item in data:
-        if isinstance(item, dict) and item.get("conclusion") in JUDGED and item.get("headSha") \
-                and parse_time(item.get("createdAt")) and parse_time(item.get("updatedAt")):
-            by_sha.setdefault(item["headSha"], []).append(item)
-    if not by_sha:
+    valid = [i for i in data if isinstance(i, dict) and i.get("headSha") and parse_time(i.get("createdAt"))
+             and parse_time(i.get("updatedAt"))]
+    if not valid:
         return {"shas": 0}
+    first = {}
+    for item in valid:
+        created = parse_time(item["createdAt"])
+        first[item["headSha"]] = min(first.get(item["headSha"], created), created)
+    skipped = {"reruns": 0, "not_success": 0, "late": 0}
+    by_sha = {}
+    for item in valid:
+        if (item.get("attempt") or 1) > 1:
+            skipped["reruns"] += 1
+        elif item.get("conclusion") != "success":
+            skipped["not_success"] += 1
+        elif (parse_time(item["createdAt"]) - first[item["headSha"]]).total_seconds() > PR_RUN_WINDOW_S:
+            skipped["late"] += 1
+        else:
+            by_sha.setdefault(item["headSha"], []).append(item)
+    counted = sum(len(v) for v in by_sha.values())
+    if not by_sha:
+        return {"shas": 0, "counted": 0, "skipped": skipped}
     walls = {}
     for sha, items in by_sha.items():
         start = min(parse_time(i["createdAt"]) for i in items)
@@ -263,8 +290,23 @@ def pr_ci(slug, runs, cwd):
     nearest = min(walls, key=lambda sha: (abs(walls[sha] - median), sha))
     longest = max((i for i in by_sha[nearest] if isinstance(i.get("databaseId"), int)),
                   key=lambda i: (seconds_between(i["createdAt"], i["updatedAt"]) or 0, i["databaseId"]), default=None)
-    return {"shas": len(walls), "median_wall_s": median, "p90_wall_s": percentile_rank(walls.values(), 0.9),
+    return {"shas": len(walls), "counted": counted, "skipped": skipped, "median_wall_s": median,
+            "p90_wall_s": percentile_rank(walls.values(), 0.9),
             "slowest": slowest_job(slug, longest, cwd) if longest else None}
+
+
+def merge_group_runs(slug, runs, cwd):
+    """{"runs", "completed", "pass_rate"} of the last merge_group runs (first attempts that ended in a verdict)."""
+    listing = run_gh(["run", "list", "-R", slug, "--event", "merge_group", "--limit", str(runs), "--json",
+                      "conclusion,attempt"], cwd)
+    data = json_of(listing) if listing.code == 0 else None
+    if not isinstance(data, list):
+        return {"error": first_line(listing.err) or "gh run list failed"}
+    first = [i for i in data if isinstance(i, dict) and (i.get("attempt") or 1) == 1]
+    judged = [i for i in first if i.get("conclusion") in JUDGED]
+    return {"runs": len(first), "completed": len(judged),
+            "pass_rate": round(sum(1 for i in judged if i["conclusion"] == "success") / float(len(judged)), 3)
+            if judged else None}
 
 
 def code_scanning(slug, cwd):
@@ -429,6 +471,8 @@ def collect(repo, runs=50, solo=False):
             result["runs"] = {"error": first_line(listing.err) or "gh run list failed"}
         result["pr_ci"] = pr_ci(slug, runs, cwd)
         result["branch_protection"] = branch_protection(slug, branch, cwd)
+        if result["branch_protection"].get("merge_queue") is True:
+            result["merge_group"] = merge_group_runs(slug, runs, cwd)
         result["security_and_analysis"] = security(slug, cwd)
         result["code_scanning"] = {"last_analysis": code_scanning(slug, cwd)}
         result["pull_requests"] = {"skipped": "solo repository"} if solo else pull_requests(slug, cwd)

@@ -276,6 +276,7 @@ CONTENTION_GAP_SHARE = (3, 10)      # a listed file in at least this share of th
 CONTENTION_GAP_CHANGES = 10         # ... and needs at least this many changes
 CONTENTION_DOUBLE_SHARE = (3, 5)    # a share of at least this doubles the weight
 CONTENTION_ADDITIVE_SHARE = 0.8
+STRUCTURED_EXT = frozenset((".json", ".yaml", ".yml", ".toml", ".xml"))   # break under merge=union
 CONTENTION_UNION_ADVICE = ("Changes only add lines: `merge=union` in .gitattributes removes most conflicts "
                            "until the file is split.")
 CONTENTION_ADVICE = {
@@ -1241,20 +1242,27 @@ class Scorer(object):
         return 2, "ci_speed.2"
 
     def queue_estimate(self):
-        """{E, k, p, assumed} for a merge queue, or None: no queue, or no default-branch pass rate.
+        """{E, k, p, assumed, source} for a merge queue, or None: no queue, or no pass rate at all.
 
+        p is the failure rate of the merge_group runs (the queue's own runs); without them it is the
+        default branch's (source "default-branch").
         E = (1-p)(1-(1-p)^k)/p merges per CI cycle (k when p is 0): a failure rebuilds every entry behind it.
         """
         protection = self.gh_get("branch_protection") or {}
-        rate = (self.gh_get("runs", "overall") or {}).get("pass_rate")
-        if protection.get("merge_queue") is not True or not isinstance(rate, (int, float)):
+        if protection.get("merge_queue") is not True:
+            return None
+        group = self.gh_get("merge_group") or {}
+        rate, source = group.get("pass_rate"), "merge_group"
+        if not isinstance(rate, (int, float)) or not group.get("completed"):
+            rate, source = (self.gh_get("runs", "overall") or {}).get("pass_rate"), "default-branch"
+        if not isinstance(rate, (int, float)):
             return None
         depth = protection.get("merge_queue_depth")
         assumed = not (isinstance(depth, int) and depth > 0)
         k = QUEUE_DEPTH_ASSUMED if assumed else depth
         p = round(1 - rate, 3)
         merged = float(k) if p <= 0 else (1 - p) * (1 - (1 - p) ** k) / p
-        return {"E": round(merged, 1), "k": k, "p": p, "assumed": assumed}
+        return {"E": round(merged, 1), "k": k, "p": p, "assumed": assumed, "source": source}
 
     def ci_speed(self):
         if not self.ci_files:
@@ -1271,6 +1279,13 @@ class Scorer(object):
             if from_prs:
                 facts.append("ghfacts.json#/pr_ci/median_wall_s = %s" % median)
                 facts.append("ghfacts.json#/pr_ci/p90_wall_s = %s" % p90)
+                pr_ci = self.gh_get("pr_ci") or {}
+                skipped = pr_ci.get("skipped") or {}
+                if pr_ci.get("counted") is not None:
+                    facts.append("counted %d first-attempt successful runs of %d pull request SHAs; skipped %d "
+                                 "reruns, %d not successful, %d late" % (
+                                     pr_ci["counted"], pr_ci.get("shas") or 0, skipped.get("reruns", 0),
+                                     skipped.get("not_success", 0), skipped.get("late", 0)))
                 if slowest:
                     facts.append("ghfacts.json#/pr_ci/slowest = %s: %s (%s)" % (
                         slowest.get("workflow"), slowest.get("job"), self.minutes(slowest.get("duration_s") or 0)))
@@ -1282,8 +1297,8 @@ class Scorer(object):
                 est = self.queue_estimate()
                 queue = None
                 if est:
-                    facts.append("merge queue estimate: E = %s merges per CI cycle, k = %d%s, p = %s" % (
-                        est["E"], est["k"], " (assumed)" if est["assumed"] else "", est["p"]))
+                    facts.append("merge queue estimate: E = %s merges per CI cycle, k = %d%s, p = %s (from %s runs)" % (
+                        est["E"], est["k"], " (assumed)" if est["assumed"] else "", est["p"], est["source"]))
                     queue = "queue merges %.1f per CI run%s" % (
                         est["E"], " (depth %d assumed)" % est["k"] if est["assumed"] else "")
                 chosen = summary + "."
@@ -1305,7 +1320,7 @@ class Scorer(object):
         if protection.get("strict_up_to_date") is True and protection.get("merge_queue") is not True:
             self.gap("ci_speed", ".", "serial-merge", None,
                      "Add a merge queue: merges are serial and each one waits a full CI run; a merge queue tests "
-                     "queued pull requests in parallel on top of each other, so up to %d merge per CI run "
+                     "queued pull requests in parallel on top of each other, so up to %d merges per CI run "
                      "(depth %d assumed)" % (QUEUE_DEPTH_ASSUMED, QUEUE_DEPTH_ASSUMED),
                      ["ghfacts.json#/branch_protection/strict_up_to_date = true",
                       "ghfacts.json#/branch_protection/merge_queue = %s" % str(protection.get("merge_queue")).lower()],
@@ -1319,9 +1334,12 @@ class Scorer(object):
             self.gap("ci_speed", ".", "queue-failures", None,
                      "Fix the flaky or failing tests behind the merge queue: each failure in the queue rebuilds "
                      "every entry behind it; with p=%s and depth %d%s, about %s pull requests merge per CI cycle "
-                     "instead of %d%s" % (est["p"], est["k"], " (assumed)" if est["assumed"] else "", est["E"],
-                                          est["k"], "; start with the workflow %s" % worst if worst else ""),
-                     ["ghfacts.json#/runs/overall/pass_rate = %s" % self.gh_get("runs", "overall").get("pass_rate"),
+                     "instead of %d%s%s" % (est["p"], est["k"], " (assumed)" if est["assumed"] else "", est["E"],
+                                            est["k"], "; start with the workflow %s" % worst if worst else "",
+                                            " (p is from the default-branch runs: no merge_group runs)"
+                                            if est["source"] == "default-branch" else ""),
+                     ["ghfacts.json#/merge_group/pass_rate = %s" % (self.gh_get("merge_group") or {}).get("pass_rate"),
+                      "ghfacts.json#/runs/overall/pass_rate = %s" % (self.gh_get("runs", "overall") or {}).get("pass_rate"),
                       "ghfacts.json#/branch_protection/merge_queue = true"], "add")
         if level == 3 or not any("speed" in f for f in self.ci_files):
             return
@@ -2040,7 +2058,8 @@ class Scorer(object):
             what = "Cut merge conflicts on %s (%d of %d changes in %d days): %s." % (
                 item["path"], count, total, signal.get("window_days") or 0, text)
             if (item.get("additive_share") or 0) >= CONTENTION_ADDITIVE_SHARE and not item.get("union_merge") \
-                    and item["kind"] not in ("lockfile", "generated"):
+                    and item["kind"] not in ("lockfile", "generated") \
+                    and posixpath.splitext(item["path"])[1].lower() not in STRUCTURED_EXT:
                 what += " " + CONTENTION_UNION_ADVICE
                 effort = "enforce"
             gap_id = "contention:.:%s:%s" % (item["kind"], target_slug(item["path"]))

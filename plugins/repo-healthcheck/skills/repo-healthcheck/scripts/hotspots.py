@@ -40,7 +40,9 @@ and counted in `excluded`. Output:
   history      whether git history was usable, and why not
   contention   which files most changes edit, so that parallel pull requests conflict:
                {window_days, changes, min_changes, files[], note?}. A change is one commit
-               of the first-parent history of HEAD in the last --contention-days (90); a
+               of the first-parent history of HEAD in the last --contention-days (90) before the committer date of HEAD
+               (not the clock, so the output does not change from day to day);
+               the root commit is not a change; a
                merge commit counts with its diff against its first parent; a commit that
                touches more than 50 files (a bulk edit) is skipped. Every tracked file
                counts, not only source files. With fewer than min_changes (20) changes,
@@ -49,15 +51,16 @@ and counted in `excluded`. Output:
                {path, changes, share, kind, additive_share, version_only_share, union_merge}.
                additive_share is the share of a file's changes that only add lines;
                version_only_share the share whose changed lines are all version lines
-               ("version": "...", version = "...", __version__ = ..., <version>...</version>,
+               ("version": "...", version = "...", __version__ = "...", <version>...</version>,
                a bare semver in a VERSION file); union_merge is true when .gitattributes
                gives the file merge=union. kind is the first that applies: version
                (version_only_share of 0.6 or more), changelog (CHANGELOG, CHANGES, HISTORY
                or NEWS, any extension), lockfile (the lockfiles detect.py knows), generated
                (detect.py's generated rule, or linguist-generated), registry (index.ts|js|
                tsx|mjs, __init__.py, mod.rs, lib.rs, a name with routes, urls, registry or
-               events, a JSON, YAML or TOML file that is not a package manifest),
-               large_module (a source file of 1,000 or more non-blank lines), docs (.md,
+               events, a JSON, YAML or TOML file that is not a package manifest, a CI file, a file under
+               .github or a tool config file: those are other),
+               large_module (a source file, a test file too, of 1,000 or more non-blank lines), docs (.md,
                .rst, .adoc), other. Shares are rounded to 3 decimals; every threshold is
                compared on whole numbers.
 
@@ -74,6 +77,7 @@ complexity.
 """
 
 import argparse
+import datetime
 import json
 import os
 import posixpath
@@ -97,7 +101,7 @@ CONTENTION_LARGE_LOC = 1000
 VERSION_LINES = (
     re.compile(r'^\s*"version"\s*:\s*"[^"]*"\s*,?\s*$'),
     re.compile(r"""^\s*version\s*=\s*["'][^"']*["']\s*$"""),
-    re.compile(r"^\s*__version__\s*=\s*\S.*$"),
+    re.compile(r"""^\s*__version__\s*=\s*["'][^"']*["']\s*$"""),
     re.compile(r"^\s*<version>[^<]*</version>\s*$"),
 )
 BARE_SEMVER = re.compile(r"^\s*v?\d+\.\d+\.\d+(?:[-+][\w.\-]+)?\s*$")
@@ -204,6 +208,11 @@ def follow_renames(entries):
     return result
 
 
+def is_shallow(repo):
+    out = detect.run_git(repo.git_root, ["rev-parse", "--is-shallow-repository"])
+    return bool(out) and out.decode().strip() == "true"
+
+
 def history(repo, months):
     """(commits, info): commits is [(sha, [paths], author key, author name)] or None when unusable."""
     info = {"available": False, "reason": None, "window_months": months,
@@ -217,8 +226,7 @@ def history(repo, months):
         info["reason"] = "git repository with no commits"
         return None, info
     info["total_commits"] = int(total.decode().strip() or 0)
-    shallow = detect.run_git(repo.git_root, ["rev-parse", "--is-shallow-repository"])
-    info["shallow"] = bool(shallow) and shallow.decode().strip() == "true"
+    info["shallow"] = is_shallow(repo)
     if info["shallow"] and info["total_commits"] < MIN_COMMITS_SHALLOW:
         info["reason"] = "shallow clone with %d commits (fewer than %d)" % (
             info["total_commits"], MIN_COMMITS_SHALLOW)
@@ -310,11 +318,23 @@ def is_version_line(line, path):
     return any(pattern.match(line) for pattern in VERSION_LINES)
 
 
+def window_start(repo, days):
+    """The start of the contention window: `days` before the committer date of HEAD (not the clock)."""
+    out = detect.run_git(repo.git_root, ["log", "-1", "--no-show-signature", "--format=%ct", "HEAD"])
+    if not out or not out.decode().strip().isdigit():
+        return None
+    head = datetime.datetime.fromtimestamp(int(out.decode().strip()), datetime.timezone.utc)
+    return (head - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S+0000")
+
+
 def contention_log(repo, days, tail):
     """git log of the first-parent history of HEAD in the window, merges against their first parent."""
+    start = window_start(repo, days)
+    if start is None:
+        return None
     for merges in (["--diff-merges=first-parent"], ["-m"]):
         out = detect.run_git(repo.git_root, ["-c", "core.quotepath=off", "log", "--first-parent",
-                                             "--no-show-signature", "--no-renames", "--since=%d days ago" % days]
+                                             "--no-show-signature", "--no-renames", "--since=" + start]
                              + merges + tail)
         if out is not None:
             return out.decode("utf-8", "replace")
@@ -330,17 +350,19 @@ def scoped(repo, path=None):
 
 def contention_changes(repo, days):
     """[(sha, set of paths relative to the scanned folder)] of the changes in the window, newest first."""
-    out = contention_log(repo, days, ["--name-only", "--format=@@@%H"] + scoped(repo))
+    out = contention_log(repo, days, ["--name-only", "--format=@@@%H %P"] + scoped(repo))
     if out is None:
         return None
     prefix = "" if repo.subpath == "." else repo.subpath + "/"
     changes = []
     for line in out.splitlines():
         if line.startswith("@@@"):
-            changes.append((line[3:], set()))
+            sha, _sep, parents = line[3:].partition(" ")
+            changes.append((sha, set(), bool(parents.strip())))
         elif line.strip() and changes and line.startswith(prefix):
             changes[-1][1].add(line[len(prefix):])
-    return [(sha, paths) for sha, paths in changes if 0 < len(paths) <= CONTENTION_BULK_FILES]
+    return [(sha, paths) for sha, paths, has_parent in changes
+            if has_parent and 0 < len(paths) <= CONTENTION_BULK_FILES]
 
 
 def file_changes(repo, path, days):
@@ -374,6 +396,21 @@ def non_blank_lines(repo, path):
     return len([line for line in data.decode("utf-8", "replace").split("\n") if line.strip()]), data[:2048]
 
 
+TOOL_CONFIG = re.compile(
+    r"^(?:\.eslintrc[\w.]*|\.prettierrc[\w.]*|\.babelrc[\w.]*|\.stylelintrc[\w.]*|\.markdownlint[\w.\-]*|"
+    r"tsconfig[\w.\-]*\.json|jsconfig[\w.\-]*\.json|[\w.\-]+\.config\.\w+|\.pre-commit-config\.ya?ml|"
+    r"\.editorconfig|ruff\.toml|\.ruff\.toml|rustfmt\.toml|\.rustfmt\.toml|clippy\.toml|biome\.jsonc?|"
+    r"renovate\.json5?|\.renovaterc[\w.]*|dependabot\.ya?ml|mypy\.ini|\.flake8|tox\.ini|deno\.jsonc?|"
+    r"\.golangci\.ya?ml|\.yamllint[\w.]*|codecov\.ya?ml|\.codecov\.ya?ml)$")
+
+
+def is_config_file(repo, path):
+    """A file under .github, a CI file or a tool's config file: it is edited for its tool, not as a registry."""
+    top = repo.top_rel(path)
+    return top.startswith(".github/") or bool(TOOL_CONFIG.match(posixpath.basename(path))) or \
+        any(regex.search(top) for _name, regex in detect.Detector.CI_FILE_RES)
+
+
 def contention_kind(repo, path, version_only, count):
     base = posixpath.basename(path)
     ext = posixpath.splitext(base)[1].lower()
@@ -386,10 +423,12 @@ def contention_kind(repo, path, version_only, count):
     loc, head = non_blank_lines(repo, path)
     if repo.exclusion_kind(path, head) == "generated":
         return "generated"
+    if is_config_file(repo, path):
+        return "other"
     if base in REGISTRY_FILES or REGISTRY_NAME.search(base) or (ext in STRUCTURED_EXT and base not in MANIFEST_NAMES):
         return "registry"
     language = detect.language_of(path)
-    if language is not None and not detect.is_test_path(language, path) and loc >= CONTENTION_LARGE_LOC:
+    if language is not None and loc >= CONTENTION_LARGE_LOC:
         return "large_module"
     if ext in DOC_EXT:
         return "docs"
@@ -409,6 +448,8 @@ def contention(repo, days):
     result["changes"] = total
     if total < CONTENTION_MIN_CHANGES:
         result["note"] = "%d changes in the last %d days; %d are needed" % (total, days, CONTENTION_MIN_CHANGES)
+        if is_shallow(repo):
+            result["note"] += "; the clone is shallow, so older history is missing (fetch more history)"
         return result
     tracked = detect.run_git(repo.git_root, ["ls-files", "-z"] + scoped(repo))
     prefix = "" if repo.subpath == "." else repo.subpath + "/"

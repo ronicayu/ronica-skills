@@ -152,8 +152,10 @@ ci.files[]
     a list of {line, evidence} (at most 10): what makes this CI file fast, read from the
     file only. cache: actions/cache, Swatinem/rust-cache, a setup-node|python|go|java step
     with `cache:`, cache-dependency-path, GitLab `cache:`, CircleCI save_cache and
-    restore_cache. cancel_in_progress: GitHub `cancel-in-progress` true (or an expression
-    that names pull_request), GitLab `interruptible: true`. affected_only: `paths` or
+    restore_cache; also setup-go v4+ (caches unless `cache: false`), setup-uv with `enable-cache`,
+    setup-ruby with `bundler-cache`, setup-gradle and gradle-build-action. cancel_in_progress:
+    GitHub `cancel-in-progress` true (or any `${{ }}` expression), GitLab `interruptible: true`.
+    affected_only: `paths` or
     `paths-ignore` under a pull_request trigger, dorny/paths-filter, tj-actions/changed-files,
     `nx affected`, `turbo --filter` with `[` or `...`, GitLab `rules: changes:`. test_parallel:
     `pytest -n` or --numprocesses, pytest-xdist, `--shard`, `cargo nextest`, and a
@@ -3231,12 +3233,12 @@ SPEED_RUN_PATTERNS = (
     ("affected_only", re.compile(r"(?<![\w./-])nx\s+affected\b"), "nx affected"),
     ("affected_only", re.compile(r"(?<![\w./-])turbo\b[^\n]*--filter[= ]\s*\S*(?:\[|\.\.\.)"), "turbo --filter with [ or ..."),
     ("test_parallel", re.compile(r"\bpytest\b[^\n]*\s(?:-n\s*\w+|--numprocesses[=\s]+\S+)"), "pytest -n"),
-    ("test_parallel", re.compile(r"\bpytest-xdist\b|\bxdist\b"), "pytest-xdist"),
+    ("test_parallel", re.compile(r"\bpytest-xdist\b|(?<!no:)\bxdist\b"), "pytest-xdist"),
     ("test_parallel", re.compile(r"--shard\b"), "--shard"),
     ("test_parallel", re.compile(r"\bcargo\s+(?:\+\S+\s+)?nextest\b"), "cargo nextest"),
 )
 CIRCLE_CACHE_RE = re.compile(r"^\s*-?\s*(save_cache|restore_cache)\b", re.M)
-CANCEL_VALUE_RE = re.compile(r"^\s*(?:true|\$\{\{.*pull_request.*\}\})\s*$", re.I | re.S)
+CANCEL_VALUE_RE = re.compile(r"^\s*(?:true|\$\{\{.*\}\})\s*$", re.I | re.S)
 
 
 def speed_entries(node):
@@ -3276,9 +3278,25 @@ def ci_speed(provider, structure, text, test_jobs):
                 if key == "uses" and isinstance(value, str):
                     action = value.split("@")[0].strip().lower()
                     with_map = node.get("with")
+                    version = re.match(r"v?(\d+)", value.split("@", 1)[1].strip()) if "@" in value else None
+                    options = with_map if isinstance(with_map, dict) else {}
+
+                    def option(name):
+                        return str(options.get(name, "")).strip().lower()
+
                     if action.startswith("actions/cache") or action == "swatinem/rust-cache":
                         add("cache", line, action)
-                    elif SETUP_ACTION_RE.match(action) and isinstance(with_map, dict) and with_map.get("cache"):
+                    elif action == "actions/setup-go" and version and int(version.group(1)) >= 4 \
+                            and option("cache") not in ("false", "0"):
+                        add("cache", line, "actions/setup-go (caches by default from v4)")
+                    elif action == "astral-sh/setup-uv" and option("enable-cache") not in ("", "false", "0"):
+                        add("cache", line, "astral-sh/setup-uv with enable-cache")
+                    elif action == "ruby/setup-ruby" and option("bundler-cache") not in ("", "false", "0"):
+                        add("cache", line, "ruby/setup-ruby with bundler-cache")
+                    elif action in ("gradle/actions/setup-gradle", "gradle/gradle-build-action") \
+                            and option("cache-disabled") not in ("true", "1"):
+                        add("cache", line, "%s (caches by default)" % action)
+                    elif SETUP_ACTION_RE.match(action) and option("cache") not in ("", "false", "0"):
                         add("cache", with_map.lines.get("cache"), "%s with cache: %s" % (action, with_map["cache"]))
                     elif action in AFFECTED_ACTIONS:
                         add("affected_only", line, action)
