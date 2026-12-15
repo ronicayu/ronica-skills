@@ -4061,7 +4061,9 @@ def link_path(target):
 
 AGENT_LINE_MAX = 2000           # a longer line is not prose; it is not read
 AGENT_HEADING_MAX = 60          # a longer heading is a sentence, not a section title
-AGENT_LIST_CAP = 20             # files, and pointers
+AGENT_LIST_CAP = 20             # pointers
+AGENT_STALE_SCAN_CAP = 2000     # inline code spans checked for stale paths
+AGENT_IMPORT_CAP = 200          # recorded @imports
 AGENT_PATHS_PER_FILE = 500      # imports and candidate pointers read from one file
 AGENT_IMPORT_CHARS = 200000     # of an imported file; the other files as far as Repo.text reads (1 MB)
 DOC_EXTENSIONS = ("", ".md", ".mdx", ".rst", ".adoc", ".txt")
@@ -4549,6 +4551,177 @@ def jvm_dependency_hits(text):
     return out
 
 
+# --------------------------------------------------------------------------
+# Claude Code's instruction files: rule front matter, imports and tool names
+# --------------------------------------------------------------------------
+
+AGENT_FILE_CAP = 50             # instruction files, rules and imports together
+AGENT_MAX_HOPS = 4              # Claude Code follows an @import to this depth
+AGENT_STALE_CAP = 20            # stale paths and tool mentions kept
+CLAUDE_HOOK_CAP = 50
+MENTION_CATEGORIES = ("lint", "format", "types", "static", "secrets", "deadcode", "arch")
+# Names that are also ordinary English words: an instruction file names the tool only when it writes it as code.
+MENTION_NEEDS_CODE = frozenset(("black", "vale", "spotless", "biome", "deadcode", "bandit", "vulture", "prettier",
+                                "error-prone"))
+MENTION_PER_TOOL = 3
+
+
+def mention_regex():
+    names = sorted({tool.name for tool in ALL_TOOLS if tool.category in MENTION_CATEGORIES
+                    and tool.language != DOCUMENT_LANGUAGE}, key=lambda n: (-len(n), n))
+    body = "|".join(re.escape(name).replace("\\-", "[ \\-]") for name in names)
+    return re.compile(r"(?<![A-Za-z0-9_\-./@])(?:%s)(?![A-Za-z0-9_\-/@])" % body, re.I)
+
+
+MENTION_RE = mention_regex()
+
+
+def tool_mentions(text, in_code):
+    """The names of lint, format, type, static, secret, dead-code and architecture tools that a text names.
+
+    text is prose (no code spans) or the text of one code span. A name that is also an English word
+    (MENTION_NEEDS_CODE) counts only in code. "ruff format" is `ruff-format`, not also `ruff`.
+    """
+    found = []
+    for m in MENTION_RE.finditer(text):
+        name = re.sub(r"\s+", "-", m.group(0).lower())
+        if name in MENTION_NEEDS_CODE and not in_code:
+            continue
+        found.append(name)
+    return found
+
+
+def strict_frontmatter(text):
+    """Read the front matter of a rule file without a YAML library.
+
+    -> {status: none|ok|invalid, paths: [globs], reason: text or None, line: number or None}.
+    none: the file does not start with `---`. Lines that may stand in the block: blank, a comment
+    (# ...), `key: value` and `- item`. `paths` takes a string of globs separated by commas, a flow
+    list [a, b] or `- item` lines. invalid: the block is not closed, a line has another shape,
+    `paths` has no value, a quote, [ ] or { } of a glob is not balanced, or a glob starts with `*`
+    without a quote (YAML reads it as an alias).
+    """
+    lines = text.lstrip("﻿").splitlines()
+    if not lines or lines[0].rstrip() != "---":
+        return {"status": "none", "paths": [], "reason": None, "line": None}
+
+    def bad(number, why):
+        return {"status": "invalid", "paths": [], "reason": why, "line": number}
+
+    end = next((i for i in range(1, len(lines)) if lines[i].rstrip() in ("---", "...")), None)
+    if end is None:
+        return bad(1, "the front matter is opened with --- and never closed")
+    paths = []
+    key = None
+    paths_line = None
+    for index in range(1, end):
+        number, line = index + 1, lines[index].strip()
+        if not line or line.startswith("#"):
+            continue
+        item = re.match(r"^-(?:\s+(.*))?$", line)
+        if item:
+            value = (item.group(1) or "").strip()
+            if key is None:
+                return bad(number, "a list item that belongs to no key")
+            if not value:
+                return bad(number, "a list item with no value")
+            if key == "paths":
+                problem = glob_problem(value)
+                if problem:
+                    return bad(number, problem)
+                paths.append(unquote_glob(value))
+            continue
+        pair = re.match(r"^([A-Za-z_][\w\-]*)\s*:(?:\s+(.*))?$", line)
+        if not pair:
+            return bad(number, "the line is not `key: value`, `- item` or a comment")
+        key, value = pair.group(1), (pair.group(2) or "").strip()
+        if key != "paths":
+            continue
+        paths_line = number
+        if value.startswith("#"):
+            value = ""
+        if value:
+            if value.startswith("["):
+                if not value.endswith("]"):
+                    return bad(number, "the list of paths is not closed with ]")
+                value = value[1:-1]
+            elif len(value) > 1 and value[0] in "\"'" and value[-1] == value[0] and value[1:-1].count(value[0]) == 0:
+                if not glob_balanced(value[1:-1]):
+                    return bad(number, "[ ] or { } in a glob are not balanced")
+                value = value[1:-1]                      # one quoted string of globs separated by commas
+            for part in split_globs(value):
+                problem = glob_problem(part)
+                if problem:
+                    return bad(number, problem)
+                paths.append(unquote_glob(part))
+    if paths_line is not None and not paths:
+        return bad(paths_line, "paths has no values")
+    return {"status": "ok", "paths": paths, "reason": None, "line": None}
+
+
+def split_globs(value):
+    """Split a string of globs at the commas that are outside quotes and { }."""
+    parts, depth, quote, current = [], 0, None, []
+    for ch in value:
+        if quote:
+            current.append(ch)
+            quote = None if ch == quote else quote
+            continue
+        if ch in "\"'" and not current:
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == "," and depth <= 0:
+            parts.append("".join(current).strip())
+            current = []
+            continue
+        current.append(ch)
+    parts.append("".join(current).strip())
+    return [p for p in parts if p]
+
+
+def glob_problem(glob):
+    """Why one glob of a `paths` value cannot be read, or None."""
+    if glob[0] in "\"'":
+        if len(glob) < 2 or glob[-1] != glob[0]:
+            return "a quote of a glob is not closed"
+        return None if glob_balanced(glob[1:-1]) else "[ ] or { } in a glob are not balanced"
+    if glob[0] == "*":
+        return "a glob that starts with * must be quoted (YAML reads it as an alias)"
+    if "\"" in glob or "'" in glob:
+        return "a quote in a glob is not balanced"
+    return None if glob_balanced(glob) else "[ ] or { } in a glob are not balanced"
+
+
+def glob_balanced(glob):
+    for opener, closer in ("[]", "{}"):
+        depth = 0
+        for ch in glob:
+            depth += (ch == opener) - (ch == closer)
+            if depth < 0:
+                return False
+        if depth:
+            return False
+    return True
+
+
+def unquote_glob(glob):
+    return glob[1:-1] if len(glob) > 1 and glob[0] in "\"'" and glob[-1] == glob[0] else glob
+
+
+def frontmatter_end(text):
+    """The number of lines the front matter of a rule file takes (the lines of `---` included), 0 when it has none."""
+    lines = text.lstrip("﻿").splitlines()
+    if not lines or lines[0].rstrip() != "---":
+        return 0
+    for index in range(1, len(lines)):
+        if lines[index].rstrip() in ("---", "..."):
+            return index + 1
+    return 0
+
+
 class Detector(object):
     def __init__(self, root, max_subprojects):
         self.repo = Repo(root)
@@ -4565,6 +4738,8 @@ class Detector(object):
         self._gradle_verification = None
         self._agent_lines = {}
         self._agent_imported = set()
+        self._agent_imports = []
+        self._agent_kinds = {}
         self._in_repository = {}
         self._listings = {}
         self._fenced_listings = {}
@@ -5451,7 +5626,8 @@ class Detector(object):
     AGENT_FILES = ("AGENTS.md", "CLAUDE.md")
     PATH_PLACEHOLDER = re.compile(r"[*?<>{}\[\]$|]|(?<![A-Za-z])(N{3,}|X{3,}|Y{4})(?![A-Za-z])")
     PATH_CHARS = re.compile(r"^[\w.@+~\-/*?<>{}\[\]$|]+$")
-    IMPORT_RE = re.compile(r"(?<![\w@/.\-])@((?:\.{1,2}/)?[\w.\-]+(?:/[\w.\-]+)*/?)")
+    IMPORT_RE = re.compile(r"(?<![\w@/.\-])@((?:~/|/|\.{1,2}/)?(?:[\w.\-]|\\ )+(?:/(?:[\w.\-]|\\ )+)*/?)")
+    STALE_PATH_CHARS = re.compile(r"^[\w.@+\-/]+$")
     LINK_RE = re.compile(r"\]\(\s*<?([^)\s>]+)|^\s{0,3}\[[^\]]+\]:\s*<?([^\s>]+)")
     PROSE_OPEN = "([{<*\"'（【《“‘"
     PROSE_CLOSE = ".,;:!?)]}>*\"'。，；：！？）】》”’、"
@@ -5470,9 +5646,14 @@ class Detector(object):
         return text[:AGENT_IMPORT_CHARS] if rel in self._agent_imported else text
 
     def agent_lines(self, rel):
-        """markdown_prose of an instruction file, made once."""
+        """markdown_prose of an instruction file, made once. The front matter of a rule file is not prose."""
         if rel not in self._agent_lines:
-            self._agent_lines[rel] = markdown_prose(self.agent_text(rel))
+            text = self.agent_text(rel)
+            if self._agent_kinds.get(rel) == "rule":
+                skip = frontmatter_end(text)
+                if skip:
+                    text = "\n" * skip + "\n".join(text.lstrip("﻿").splitlines()[skip:])
+            self._agent_lines[rel] = markdown_prose(text)
         return self._agent_lines[rel]
 
     def in_repository(self, rel):
@@ -5634,42 +5815,199 @@ class Detector(object):
                 yield number, text, how
 
     def agent_files(self):
-        """The instruction files: AGENTS.md, CLAUDE.md and .claude/CLAUDE.md of the scanned folder, the same two
-        names in the folders above it (inside the git repository), then what these import, one level deep."""
+        """The instruction files, then the files they import, breadth first to AGENT_MAX_HOPS hops.
+
+        Roots, in this order: AGENTS.md and CLAUDE.md of the scanned folder, .claude/CLAUDE.md,
+        CLAUDE.local.md, every .claude/rules/**/*.md, then AGENTS.md, CLAUDE.md and CLAUDE.local.md of the
+        folders above it (inside the git repository). Each entry is {path, kind, hops, imported_by?}
+        with kind agents, claude, local, rule or import. self._agent_imports gets one record for every
+        @import written in a file at fewer than AGENT_MAX_HOPS hops.
+        """
         repo = self.repo
-        files = [{"path": name} for name in self.AGENT_FILES if name in repo.by_dir.get(".", ())]
+        files, seen = [], set()
+        self._agent_imports = []
+        self._agent_kinds = {}
+
+        def add(rel, kind, **extra):
+            if rel in seen or len(files) >= AGENT_FILE_CAP:
+                return None
+            seen.add(rel)
+            self._agent_kinds[rel] = kind
+            entry = dict({"path": rel, "kind": kind}, **extra)
+            files.append(entry)
+            return entry
+
+        kinds = {"AGENTS.md": "agents", "CLAUDE.md": "claude", "CLAUDE.local.md": "local"}
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            if name in repo.by_dir.get(".", ()):
+                add(name, kinds[name], hops=0)
         if "CLAUDE.md" in repo.by_dir.get(".claude", ()):
-            files.append({"path": ".claude/CLAUDE.md"})
+            add(".claude/CLAUDE.md", "claude", hops=0)
+        if "CLAUDE.local.md" in repo.by_dir.get(".", ()):
+            add("CLAUDE.local.md", "local", hops=0)
+        for rel in sorted(f for f in repo.files if f.startswith(".claude/rules/") and f.endswith(".md")):
+            add(rel, "rule", hops=0)
         for up in repo.up_dirs():
-            files += [{"path": up + "/" + name} for name in self.AGENT_FILES if self.readable(up + "/" + name)]
-        seen = {entry["path"] for entry in files}
-        for entry in list(files):
-            for _number, raw, how in self.written_paths(entry["path"]):
-                if how != "import" or len(files) >= AGENT_LIST_CAP:
+            for name in ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"):
+                if self.readable(up + "/" + name):
+                    add(up + "/" + name, kinds[name], hops=0)
+        queue = [(entry["path"], 0) for entry in files]
+        while queue:
+            rel, level = queue.pop(0)
+            if level >= AGENT_MAX_HOPS:
+                continue
+            for number, raw, how in self.written_paths(rel):
+                if how != "import" or len(self._agent_imports) >= AGENT_IMPORT_CAP:
                     continue
-                raw = raw.rstrip(".,;:!")
-                for rel in (self.scanned_path(posixpath.join(dir_of(entry["path"]), raw)), self.scanned_path(raw)):
-                    if rel and self.readable(rel):
-                        if rel not in seen:
-                            seen.add(rel)
-                            self._agent_imported.add(rel)
-                            files.append({"path": rel, "imported_by": entry["path"]})
-                        break
+                target = raw.rstrip(".,;:!").replace("\\ ", " ")
+                if not target or not ("/" in target or re.search(r"\.[A-Za-z][A-Za-z0-9]{0,7}$", target)):
+                    continue                                  # `@alice` names a person, not a file
+                kind = "home" if target.startswith("~/") else ("absolute" if target.startswith("/") else "repo")
+                resolved = None
+                if kind == "repo":
+                    for candidate in (self.scanned_path(posixpath.join(dir_of(rel), target)),
+                                      self.scanned_path(target)):
+                        if candidate and self.readable(candidate):
+                            resolved = candidate
+                            break
+                self._agent_imports.append({"path": rel, "line": number, "target": target, "kind": kind,
+                                            "resolved": resolved, "exists": (resolved is not None) if kind == "repo"
+                                            else None, "hops": level + 1})
+                if resolved and resolved not in seen:
+                    entry = add(resolved, "import", imported_by=rel, hops=level + 1)
+                    if entry:
+                        self._agent_imported.add(resolved)
+                        queue.append((resolved, level + 1))
         return files
 
+    def closure(self, roots):
+        """The files reached from roots by the recorded @imports (the roots included)."""
+        reached = set(roots)
+        grown = True
+        while grown:
+            grown = False
+            for item in self._agent_imports:
+                if item["path"] in reached and item["resolved"] and item["resolved"] not in reached:
+                    reached.add(item["resolved"])
+                    grown = True
+        return reached
+
+    def stale_path(self, source, raw):
+        """The path an instruction file writes as inline code when its first folder exists and it does not.
+
+        A path has a "/", only letters, digits and _ . @ + - /, no URL scheme, and two parts or more. A
+        place for architecture decisions is a pointer (agent_docs.decisions), never a stale path.
+        """
+        text = re.sub(r":\d+(-\d+)?$", "", raw.strip().strip("<>")).rstrip(".,;:!")
+        if not text or "/" not in text or "://" in text or text.startswith(("/", "~", "#", "@", "-")) \
+                or not self.STALE_PATH_CHARS.match(text):
+            return None
+        parts = [p for p in text.strip("/").split("/") if p]
+        if not parts:
+            return None
+        dotted = parts[0] == "."
+        written = posixpath.normpath("/".join(parts))
+        parts = written.split("/")
+        named = [p for p in parts if p != ".."]
+        if len(named) < 2 or written == ".":
+            return None
+        if self.written_path(source, raw, "code") is not None:
+            return None
+        repo = self.repo
+        from_file = self.scanned_path(posixpath.join(dir_of(source), written))
+        from_root = self.scanned_path(written)
+        from_top = self.repo_path(posixpath.normpath(written)) if repo.subpath != "." else None
+        if parts[0] == "..":
+            options = [from_file]
+        elif dotted or source.startswith("../"):
+            options = [from_file, from_root, from_top]
+        else:
+            options = [from_root, from_file, from_top]
+        options = [o for i, o in enumerate(options) if o and o not in options[:i] and not self.skipped_target(o)]
+        if not options or any(self.in_repository(o) for o in options):
+            return None
+        for option in options:
+            segments = option.split("/")
+            if self.in_repository("/".join(segments[:len(segments) - len(named) + 1])):
+                return text
+        return None
+
+    def claude_hooks(self):
+        """The commands of the hooks in .claude/settings.json: {file, line, event, command, tools[]}."""
+        repo = self.repo
+        rel = ".claude/settings.json"
+        if rel not in repo.file_set:
+            return []
+        obj, error = repo.json_file(rel)
+        hooks = obj.get("hooks") if error is None and isinstance(obj, dict) else None
+        if not isinstance(hooks, dict):
+            return []
+        found = []
+
+        def walk(node, event):
+            if isinstance(node, dict):
+                command = node.get("command")
+                if isinstance(command, str) and command.strip():
+                    found.append((event, command))
+                for value in node.values():
+                    walk(value, event)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item, event)
+
+        for event in sorted(hooks):
+            walk(hooks[event], event)
+        text = repo.text(rel)
+        out = []
+        for event, command in found[:CLAUDE_HOOK_CAP]:
+            at = text.find(json.dumps(command)[1:41])
+            names = sorted({hit.tool.name for hit in self.reader.read(command).hits})
+            out.append({"file": rel, "line": text.count("\n", 0, at) + 1 if at >= 0 else 1, "event": event,
+                        "command": command[:200], "tools": names})
+        return out
+
     def agent_docs(self, languages):
-        """agent_docs: {files, stack, decisions}; the module docstring has the shape and the rules."""
+        """agent_docs: {files, stack, decisions, ...}; the module docstring has the shape and the rules."""
         files = self.agent_files()
+        entries = {entry["path"]: entry for entry in files}
+        for entry in files:
+            if entry["kind"] == "rule":
+                found = strict_frontmatter(self.agent_text(entry["path"]))
+                entry["scope"] = "scoped" if found["status"] == "ok" and found["paths"] else "unscoped"
+                entry["frontmatter"] = {"status": found["status"], "paths": found["paths"][:AGENT_STALE_CAP],
+                                        "reason": found["reason"], "line": found["line"]}
+        counting = self.closure([e["path"] for e in files if e["kind"] in ("agents", "claude", "local")
+                                 or (e["kind"] == "rule" and e["scope"] == "unscoped")])
+        claude = self.closure([e["path"] for e in files if e["kind"] in ("claude", "local", "rule")])
         heads = {"stack": None, "decisions": None}
         seen = set()
         kept = {True: [], False: []}
         prose = []
+        stale, mentions, scanned = [], defaultdict(list), 0
         for order, entry in enumerate(files):
             rel = entry["path"]
             lines = self.agent_lines(rel)
-            prose.extend(line[2] for line in lines)
-            entry["lines"] = len(self.agent_text(rel).splitlines())
+            text = self.agent_text(rel)
+            entry["lines"] = len(text.splitlines())
+            entry["chars"] = len(text)
             entry["last_commit"] = self.commit_date(rel)
+            entry["counts"] = rel in counting
+            if entry["kind"] != "import":
+                for number, _raw, line_prose, code in lines:
+                    for span in code if len(stale) < AGENT_STALE_CAP and scanned < AGENT_STALE_SCAN_CAP else ():
+                        scanned += 1
+                        target = self.stale_path(rel, span)
+                        if target and not any(
+                                s["path"] == rel and s["target"] == target for s in stale):
+                            stale.append({"path": rel, "line": number, "target": target})
+                    for name, how in ([(n, "prose") for n in tool_mentions(line_prose, False)] +
+                                      [(n, "code") for span in code for n in tool_mentions(span, True)]):
+                        if len(mentions[name]) < MENTION_PER_TOOL and not any(
+                                m["path"] == rel and m["line"] == number for m in mentions[name]):
+                            mentions[name].append({"tool": name, "path": rel, "line": number, "how": how})
+            if rel not in counting:
+                continue
+            prose.extend(line[2] for line in lines)
             if posixpath.splitext(rel)[1].lower() in DOC_EXTENSIONS:
                 for heading in markdown_headings(lines):
                     where = {"path": rel, "line": heading["line"], "text": heading["text"]}
@@ -5687,10 +6025,26 @@ class Detector(object):
                                            {"path": rel, "line": number, "target": found[0], "exists": found[1]}))
         pointers = sorted(kept[False] + kept[True][:AGENT_LIST_CAP - len(kept[False])], key=lambda p: p[:3])
         named = languages_named("\n".join(prose), primary_languages(languages))
+        agents_md = [e["path"] for e in files if e["kind"] == "agents"]
+        local_tracked = []
+        for entry in files:
+            if entry["kind"] == "local" and self.repo.is_git:
+                out = run_git(self.repo.git_root, ["ls-files", "--", self.repo.top_rel(entry["path"])])
+                if out and out.strip():
+                    local_tracked.append(entry["path"])
         return {"files": files,
                 "stack": {"heading": heads["stack"], "languages_named": [lang for lang, ok in named if ok],
                           "languages_missing": [lang for lang, ok in named if not ok]},
-                "decisions": {"pointers": [p[3] for p in pointers], "heading": heads["decisions"]}}
+                "decisions": {"pointers": [p[3] for p in pointers], "heading": heads["decisions"]},
+                "imports": self._agent_imports,
+                "agents_md": {"paths": agents_md,
+                              "claude_roots": [e["path"] for e in files if e["kind"] in ("claude", "local")],
+                              "imported": any(i["resolved"] in agents_md and i["path"] in claude
+                                              for i in self._agent_imports)},
+                "local_tracked": local_tracked,
+                "stale_paths": stale,
+                "tool_mentions": [m for name in sorted(mentions) for m in mentions[name]],
+                "hooks": self.claude_hooks()}
 
     @staticmethod
     def headings(text, rel):

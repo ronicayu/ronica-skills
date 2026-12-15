@@ -221,6 +221,8 @@ DIMENSION_LAYER = {"lint": 2, "types": 2, "static": 2, "secrets": 2, "deadcode":
                    "tests": 3, "coverage": 3, "testdepth": 3, "hotspots": 3,
                    "ci": 6, "setup": 6, "deps": 6, "evals": 6, "docs": 7, "agents": 7}
 ASSURANCE_LAYER = {"formal": 4, "runtime": 5, "hermetic": 6}
+AGENT_LONG_LINES = 200
+AGENT_LONG_CHARS = 40000
 DEADCODE_LANGUAGES = frozenset(row[0] for row in detect.TOOLS if row[2] == "deadcode")
 TECHNIQUES_IN_SUITES = ("property", "fuzz", "snapshot", "contract")
 EFFORT_FACTOR = {"enforce": 1.5, "add": 1.0, "large": 0.7}
@@ -1269,6 +1271,71 @@ class Scorer(object):
                     for v in (sub.get("stats") or {}).values() if v)
         return total + sum(m.get("loc") or 0 for m in self.det.get("more_subprojects") or [])
 
+    def agent_loading_gaps(self, info, files):
+        """Gaps about how Claude Code loads the instruction files; none of them changes the agents level."""
+        ok = lambda items: [i for i in items or [] if isinstance(i, dict)]
+        name = lambda item: "%s:%s" % (item.get("path"), item.get("line", "?"))
+        main = next((f["path"] for f in files if f.get("kind") in ("agents", "claude", "local")), files[0]["path"])
+        agents_md = info.get("agents_md") if isinstance(info.get("agents_md"), dict) else {}
+        if agents_md.get("paths") and agents_md.get("claude_roots") and not agents_md.get("imported"):
+            self.gap("agents", ".", "agents-md-not-loaded", None,
+                     "Import AGENTS.md from %s with a line `@AGENTS.md`: Claude Code reads CLAUDE.md, not AGENTS.md"
+                     % agents_md["claude_roots"][0],
+                     ["detect.json#/agent_docs/agents_md/paths = %s" % ", ".join(agents_md["paths"][:2]),
+                      "detect.json#/agent_docs/agents_md/imported = false"], "enforce")
+        team = self.profile["authors"] == "team"
+        for item in ok(info.get("imports")):
+            target = str(item.get("target"))
+            if item.get("kind") == "repo" and item.get("exists") is False:
+                self.gap("agents", ".", "broken-import", target_slug(target),
+                         "Fix the import `@%s` in %s (the file does not exist)" % (target, item.get("path")),
+                         [name(item)], "enforce")
+            elif item.get("kind") in ("home", "absolute"):
+                self.gap("agents", ".", "external-import", target_slug(target.replace("~/", "home/", 1)),
+                         "Remove the import `@%s` from %s: it points outside the repository, so teammates do not "
+                         "get it" % (target, item.get("path")), [name(item)], "enforce",
+                         moot=None if team else "solo repository: one active author")
+        for entry in files:
+            path = entry["path"]
+            front = entry.get("frontmatter") if isinstance(entry.get("frontmatter"), dict) else {}
+            if entry.get("kind") == "rule" and front.get("status") == "invalid":
+                self.gap("agents", ".", "rule-frontmatter", target_slug(path),
+                         "Fix the front matter of %s (%s): Claude Code then loads the rule for every file"
+                         % (path, front.get("reason") or "not valid"),
+                         ["%s:%s" % (path, front.get("line") or 1)], "enforce")
+            lines, chars = entry.get("lines") or 0, entry.get("chars") or 0
+            if (entry.get("kind") != "import" and lines > AGENT_LONG_LINES) or chars > AGENT_LONG_CHARS:
+                self.gap("agents", ".", "long-file", target_slug(path),
+                         "Shorten %s (%d lines, %d characters): long instructions are followed less well"
+                         % (path, lines, chars), ["detect.json#/agent_docs/files %s lines = %d chars = %d" % (
+                             path, lines, chars)], "add")
+        for path in info.get("local_tracked") or []:
+            self.gap("agents", ".", "local-committed", None,
+                     "Stop tracking %s and add it to .gitignore: it holds personal instructions" % path,
+                     ["%s is tracked by git" % path], "enforce")
+        for item in ok(info.get("stale_paths")):
+            target = str(item.get("target"))
+            self.gap("agents", ".", "stale-path", target_slug(target),
+                     "Fix or remove `%s` in %s (the path does not exist)" % (target, item.get("path")),
+                     [name(item)], "enforce")
+        hooked = {t for h in ok(info.get("hooks")) for t in h.get("tools") or []}
+        hosts = {}
+        for sub in self.subs:
+            for rows in (sub.get("categories") or {}).values():
+                for row in rows:
+                    if row.get("rides_on"):
+                        hosts[row.get("tool")] = row["rides_on"]
+        mentions = {}
+        for item in ok(info.get("tool_mentions")):
+            mentions.setdefault(item.get("tool"), []).append(item)
+        for tool in sorted(t for t in mentions if t):
+            host = hosts.get(tool, tool)
+            if tool in hooked or any(blocking(r) and r.get("tool") in (tool, host) for r in self.ci_rows_all):
+                continue
+            self.gap("agents", ".", "unenforced", tool,
+                     "Run %s in a blocking CI job or a hook: %s tells the agent to use it, but nothing checks"
+                     % (tool, mentions[tool][0].get("path")), [name(m) for m in mentions[tool][:3]], "enforce")
+
     def agents(self):
         if self.documents:
             return self.documents_na("agents", ".")
@@ -1286,6 +1353,7 @@ class Scorer(object):
             self.add("agents", ".", 0, "agents.0", "No AGENTS.md or CLAUDE.md.", [])
             return self.gap("agents", ".", "agents.0", None,
                             "Add AGENTS.md with the tech stack and where the architecture decisions are", [], "add")
+        self.agent_loading_gaps(info, files)
         stack = info.get("stack") if isinstance(info.get("stack"), dict) else {}
         decisions = info.get("decisions") if isinstance(info.get("decisions"), dict) else {}
         heading = stack.get("heading") if isinstance(stack.get("heading"), dict) else None
@@ -1297,7 +1365,7 @@ class Scorer(object):
                 wrong.setdefault(pointer["target"], pointer)
         wrong = list(wrong.values())
         stated = bool(heading) or (bool(stack.get("languages_named")) and not missing)
-        main = files[0]["path"]
+        main = next((f["path"] for f in files if f.get("kind") in ("agents", "claude", "local")), files[0]["path"])
         unnamed = ", ".join(LANGUAGE_TITLES.get(lang, lang) for lang in missing)
         place = lambda item: "%s:%s" % (item.get("path", main), item.get("line", "?"))
         facts = ["%s (%s does not exist)" % (place(p), p["target"]) for p in wrong[:3]]

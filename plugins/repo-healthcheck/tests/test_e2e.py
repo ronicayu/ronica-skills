@@ -154,7 +154,7 @@ class AgentInstructions(TempRepo):
         row = [r for r in result["dimensions"] if r["id"] == "agents"]
         self.assertEqual([(r["subproject"], r["level"], r["rule"]) for r in row], [(".", 3, "agents.3")])
         self.assertEqual(row[0]["facts"], ["AGENTS.md:3 (tech stack heading)", "AGENTS.md:10 (points to docs/adr)"])
-        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents"])
+        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents" and ":unenforced:" not in g["id"]])
 
     def test_a_pointer_to_a_folder_that_is_not_there(self):
         self.code()
@@ -162,7 +162,7 @@ class AgentInstructions(TempRepo):
         result = self.score()
         row = [r for r in result["dimensions"] if r["id"] == "agents"][0]
         self.assertEqual((row["level"], row["rule"]), (1, "agents.1"))
-        self.assertEqual([g["id"] for g in result["gaps"] if g["dimension"] == "agents"],
+        self.assertEqual([g["id"] for g in result["gaps"] if g["dimension"] == "agents" and ":unenforced:" not in g["id"]],
                          ["agents:.:dangling-pointer:docs/decisions"])
 
     def test_a_plain_prose_path_is_a_pointer_only_when_it_exists(self):
@@ -174,16 +174,16 @@ class AgentInstructions(TempRepo):
             handle.write(AGENTS_MD.replace("`docs/adr`", "docs/decisions/"))
         result = self.score()
         self.assertEqual([r["rule"] for r in result["dimensions"] if r["id"] == "agents"], ["agents.1"])
-        self.assertEqual([g["id"] for g in result["gaps"] if g["dimension"] == "agents"],
+        self.assertEqual([g["id"] for g in result["gaps"] if g["dimension"] == "agents" and ":unenforced:" not in g["id"]],
                          ["agents:.:agents.1:decisions"])
 
     def test_the_first_step_of_shared_md_closes_the_decisions_gap(self):
         self.write("app/main.py", "".join("x%d = %d\n" % (n, n) for n in range(320)))
         self.write("AGENTS.md", AGENTS_MD)                           # the pointer, before the folder exists
         result = self.score()
-        self.assertEqual([g["id"] for g in result["gaps"] if g["dimension"] == "agents"],
+        self.assertEqual([g["id"] for g in result["gaps"] if g["dimension"] == "agents" and ":unenforced:" not in g["id"]],
                          ["agents:.:agents.1:decisions"])
-        self.assertEqual([g["what"] for g in result["gaps"] if g["dimension"] == "agents"],
+        self.assertEqual([g["what"] for g in result["gaps"] if g["dimension"] == "agents" and ":unenforced:" not in g["id"]],
                          ["Create an ADR folder (docs/adr) and point to it in AGENTS.md"])
         os.makedirs(os.path.join(self.root, "docs", "adr"))          # an empty folder: git does not track it
         result = self.score()
@@ -191,7 +191,7 @@ class AgentInstructions(TempRepo):
         self.write("docs/adr/README.md", "Architecture decision records: one file per decision (NNNN-title.md).\n")
         result = self.score()
         self.assertEqual([r["rule"] for r in result["dimensions"] if r["id"] == "agents"], ["agents.3"])
-        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents"])
+        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents" and ":unenforced:" not in g["id"]])
 
     def test_a_code_repository_without_instructions(self):
         self.code()
@@ -262,7 +262,7 @@ class AgentInstructions(TempRepo):
                          ("not_applicable", "agents.na", None))
         self.assertEqual(rows["agents"]["summary"],
                          "No code in supported languages: a documents repository needs no tech stack or decisions pointer.")
-        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents"])
+        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents" and ":unenforced:" not in g["id"]])
         self.assertFalse([n["id"] for n in result["not_applicable"] if n["dimension"] == "agents"])
         self.assertEqual({key: r["rule"] for key, r in rows.items()}, {
             "lint": "lint.na", "types": "types.na", "coverage": "coverage.na", "deps": "deps.na", "arch": "arch.na",
@@ -280,7 +280,7 @@ class AgentInstructions(TempRepo):
         row = [r for r in result["dimensions"] if r["id"] == "agents"][0]
         self.assertEqual((row["rule"], row["summary"]), (
             "agents.na", "Under 300 code lines: a documents repository needs no tech stack or decisions pointer."))
-        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents"])
+        self.assertFalse([g["id"] for g in result["gaps"] if g["dimension"] == "agents" and ":unenforced:" not in g["id"]])
 
 
 SHAPE_WORKFLOW = """name: ci

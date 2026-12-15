@@ -40,7 +40,9 @@ class AgentFiles(AgentFixture):
         self.assertEqual(self.agent(), {
             "files": [],
             "stack": {"heading": None, "languages_named": [], "languages_missing": ["python"]},
-            "decisions": {"pointers": [], "heading": None}})
+            "decisions": {"pointers": [], "heading": None},
+            "imports": [], "agents_md": {"paths": [], "claude_roots": [], "imported": False},
+            "local_tracked": [], "stale_paths": [], "tool_mentions": [], "hooks": []})
 
     def test_the_three_names_claude_code_reads(self):
         self.write(".claude/CLAUDE.md", "# c\n")
@@ -49,6 +51,9 @@ class AgentFiles(AgentFixture):
         self.write("docs/AGENTS.md", "# not at the root\n")
         self.write("AGENTS.txt", "no\n")
         self.assertEqual(self.files(), [("AGENTS.md", None), ("CLAUDE.md", None), (".claude/CLAUDE.md", None)])
+        self.write("CLAUDE.local.md", "# l\n")
+        self.write(".claude/rules/r.md", "# r\n")
+        self.assertEqual([f["kind"] for f in self.agent()["files"]], ["agents", "claude", "claude", "local", "rule"])
 
     def test_names_in_another_case_are_not_instruction_files(self):
         self.write("agents.md", "## Tech stack\n")
@@ -76,12 +81,12 @@ class AgentFiles(AgentFixture):
                           ("../AGENTS.md", 3, "../docs/adr", True)])
 
     def test_at_most_20_files(self):
-        self.write("CLAUDE.md", "".join("@docs/rules/r%02d.md\n" % i for i in range(30)))
-        for i in range(30):
+        self.write("CLAUDE.md", "".join("@docs/rules/r%02d.md\n" % i for i in range(60)))
+        for i in range(60):
             self.write("docs/rules/r%02d.md" % i, "# r\n")
         files = self.files()
-        self.assertEqual(len(files), detect.AGENT_LIST_CAP)
-        self.assertEqual(files[-1], ("docs/rules/r18.md", "CLAUDE.md"))
+        self.assertEqual(len(files), detect.AGENT_FILE_CAP)
+        self.assertEqual(files[-1], ("docs/rules/r48.md", "CLAUDE.md"))
 
     def test_a_file_is_read_up_to_1_mb_and_an_imported_file_up_to_200000_characters(self):
         self.write("docs/adr/0001.md", "# 1\n")
@@ -96,7 +101,8 @@ class AgentFiles(AgentFixture):
         self.write("docs/big.md", "word word\n" * 20000 + late)             # after 200,000 characters
         info = self.agent()
         self.assertEqual((info["stack"]["heading"], info["decisions"]["pointers"]), (None, []))
-        self.assertEqual(info["files"][1], {"path": "docs/big.md", "imported_by": "AGENTS.md", "lines": 20000,
+        self.assertEqual(info["files"][1], {"path": "docs/big.md", "kind": "import", "imported_by": "AGENTS.md",
+                                            "hops": 1, "lines": 20000, "chars": 200000, "counts": True,
                                             "last_commit": None})
         self.write("docs/big.md", "word word\n" * 19000 + late)
         self.assertEqual(self.agent()["stack"]["heading"]["line"], 19002)
@@ -109,14 +115,15 @@ class AgentFiles(AgentFixture):
         info = self.agent()
         self.assertEqual([(f["path"], f.get("imported_by"), f["lines"], f["last_commit"]) for f in info["files"]],
                          [("AGENTS.md", None, 5, None), ("CLAUDE.md", None, 4, None),
-                          ("docs/agents/style.md", "CLAUDE.md", 3, None)])
+                          ("docs/agents/style.md", "CLAUDE.md", 3, None),
+                          ("docs/agents/deeper.md", "docs/agents/style.md", 1, None)])
         self.assertEqual(info["stack"]["heading"], {"path": "AGENTS.md", "line": 3, "text": "Tech stack"})
 
     def test_an_import_is_read_from_the_folder_of_its_file(self):
         self.write(".claude/CLAUDE.md", "@rules/stack.md\n@../docs/more.md.\n@~/.claude/private.md\n@missing.md\n")
         self.write(".claude/rules/stack.md", "## Stack\n")
         self.write("docs/more.md", "x\n")
-        self.assertEqual(self.files(), [(".claude/CLAUDE.md", None), (".claude/rules/stack.md", ".claude/CLAUDE.md"),
+        self.assertEqual(self.files(), [(".claude/CLAUDE.md", None), (".claude/rules/stack.md", None),
                                         ("docs/more.md", ".claude/CLAUDE.md")])
         self.assertEqual(self.agent()["stack"]["heading"]["path"], ".claude/rules/stack.md")
 
