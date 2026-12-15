@@ -4849,7 +4849,7 @@ def frontmatter_end(text):
 IMPORT_EXTENSIONS = frozenset(("md", "mdx", "txt", "rst", "adoc", "json", "yaml", "yml", "toml", "cfg", "ini", "xml",
                                "html", "css", "csv", "sql", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "sh", "bash",
                                "zsh", "rb", "go", "rs", "java", "kt", "swift", "c", "h", "cpp"))
-NEGATION_RE = re.compile(r"\b(?:no|not|never|don'?t|do not|without)\b", re.I)
+NEGATION_RE = re.compile(r"\b(?:no|not|never|don'?t|do not|without)\b|不|勿|别|禁止|避免|无需|没有", re.I)
 
 
 def import_looks_like_file(target):
@@ -4868,7 +4868,7 @@ def import_looks_like_file(target):
 def negated(line, start):
     """The sentence of line before position start says no, not, never, don't, do not or without."""
     before = line[:start]
-    cut = max((m.end() for m in re.finditer(r"[.!?](?:\s|$)", before)), default=0)
+    cut = max((m.end() for m in re.finditer(r"[.!?](?:\s|$)|[。！？]", before)), default=0)
     return bool(NEGATION_RE.search(before[cut:]))
 
 

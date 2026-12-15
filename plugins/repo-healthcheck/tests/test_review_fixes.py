@@ -98,6 +98,10 @@ class Facts(Fixture):
         self.write("AGENTS.md", "Never use pylint.\nUse `flake8`. We do not run `mypy`.\nRun ruff, not flake8.\n")
         self.assertEqual(self.mentions(), [("flake8", 2), ("ruff", 3)])
 
+    def test_a_chinese_negation_is_a_negation(self):
+        self.write("AGENTS.md", "不对已有文件跑 `ruff format`。\n用 `mypy` 检查。\n")
+        self.assertEqual(self.mentions(), [("mypy", 2)])
+
     def test_a_tool_of_several_words_needs_code_when_written_with_a_space(self):
         self.write("AGENTS.md", "Use the import linter.\nUse import-linter.\nRun `go vet` and `import linter`.\n")
         self.assertEqual(self.mentions(), [("go-vet", 3), ("import-linter", 2), ("import-linter", 3)])
