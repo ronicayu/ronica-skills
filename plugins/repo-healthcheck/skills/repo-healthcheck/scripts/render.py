@@ -9,8 +9,8 @@ then prints a terminal summary: the headline, the top five actions with their fi
 command, the "since last run" counts and the absolute report path. Standard library
 only; Python 3.9+.
 
-render.py lays out; it does not judge. Levels, gaps, the profile, hotspots and changes
-come from the score.json that findings["score"] names (beside the findings file); the
+render.py lays out; it does not judge. Levels, gaps, the profile, hotspots, the contention table
+(layer 1, at most 8 rows) and changes come from the score.json that findings["score"] names (beside the findings file); the
 model writes the headline, the recommendations, overrides and reviews.
 
 findings.json, schema 2 (an error names the field):
@@ -128,6 +128,8 @@ STRINGS = {
     "layer_names": {"1": "Codebase shape", "2": "Static analysis", "3": "Testing", "4": "Formal methods",
                     "5": "Runtime", "6": "Feedback loop", "7": "Agent judgment"},
     "shape_note": "Shape findings of the tier 2 review (no level):",
+    "contention_note": "Files that most changes edit (%d changes in the last %d days; no level):",
+    "contention_columns": ["File", "Kind", "Changes", "Share"],
     "assurance_names": {"formal": "formal", "runtime": "runtime", "hermetic": "hermetic build"},
     "assurance_ci": "checked in CI", "assurance_no_ci": "not checked in CI",
     "no_gaps_note": "Gap changes are not available: the previous run has no score file.",
@@ -145,6 +147,7 @@ CODE_CHARS = set("`$|=/{}()<>")
 HOTSPOT_ROWS = 10
 SHAPE_ROWS = 5
 ASSURANCE_ROWS = 8
+CONTENTION_ROWS = 8
 
 
 class FindingsError(ValueError):
@@ -429,10 +432,29 @@ def shape_findings(findings):
     return [i for i in items or [] if isinstance(i, dict) and i.get("lens") == "shape" and i.get("what")]
 
 
+def contention_lines(score, t):
+    """The table of the files that most changes edit (layer 1), at most CONTENTION_ROWS rows."""
+    signal = score.get("contention") if isinstance(score.get("contention"), dict) else {}
+    files = [f for f in signal.get("files") or [] if isinstance(f, dict) and f.get("path")]
+    if not files:
+        return []
+    out = [t["contention_note"] % (signal.get("changes") or 0, signal.get("window_days") or 0), ""]
+    out += table_head(t["contention_columns"])
+    for item in files[:CONTENTION_ROWS]:
+        share = "%d%%" % round((item.get("share") or 0) * 100)
+        out.append("| `%s` | %s | %s | %s |" % (cell(item["path"]), cell(item.get("kind") or "?"),
+                                              item.get("changes", "—"), share))
+    if len(files) > CONTENTION_ROWS:
+        out.append("")
+        out.append("- … %d" % (len(files) - CONTENTION_ROWS))
+    return out + [""]
+
+
 def layer_extras(layer, score, findings, t):
     """Lines under a layer heading that are not scorecard rows: shape findings (1), assurance items (4, 5, 6)."""
     out = []
     if layer == 1:
+        out += contention_lines(score, t)
         items = shape_findings(findings)
         if items:
             out += [t["shape_note"], ""]

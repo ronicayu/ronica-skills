@@ -449,5 +449,43 @@ class Gaps(unittest.TestCase):
         self.assertEqual(json.dumps(build(files), sort_keys=True), json.dumps(build(files), sort_keys=True))
 
 
+# --------------------------------------------------------------------------
+# render.py
+# --------------------------------------------------------------------------
+
+class Report(unittest.TestCase):
+    def report(self, files, **kw):
+        result = build(files, **kw)
+        findings = {"schema": 2, "repo": "demo", "stamp": "2026-11-10T0930", "headline": "h", "score": "s.json",
+                    "recommendations": [], "not_checked": []}
+        return render.render(findings, result)
+
+    def test_the_table_is_under_layer_1(self):
+        report = self.report([entry("v.json", 40, "version", version=0.9)])
+        layer1 = report.split("### Layer 1: Codebase shape")[1].split("### Layer 2")[0]
+        self.assertIn("| `v.json` | version | 40 | 40% |", layer1)
+
+    def test_at_most_8_rows(self):
+        files = [entry("f%02d.txt" % n, 40 - n, "other") for n in range(12)]
+        layer1 = self.report(files).split("### Layer 1: Codebase shape")[1].split("### Layer 2")[0]
+        self.assertEqual(layer1.count("| `f"), 8)
+        self.assertIn("f07.txt", layer1)
+        self.assertNotIn("f08.txt", layer1)
+
+    def test_no_files_no_section(self):
+        self.assertNotIn("Layer 1", self.report([]))
+
+    def test_too_little_history_prints_no_section(self):
+        result = build([])
+        result["contention"].update(changes=5, note="5 changes in the last 90 days; 20 are needed")
+        findings = {"schema": 2, "repo": "demo", "stamp": "2026-11-10T0930", "headline": "h", "score": "s.json",
+                    "recommendations": [], "not_checked": []}
+        self.assertNotIn("Layer 1", render.render(findings, result))
+
+    def test_the_section_shows_the_window_and_is_a_translatable_string(self):
+        report = self.report([entry("v.json", 40, "version")])
+        self.assertIn("Files that most changes edit (100 changes in the last 90 days; no level):", report)
+
+
 if __name__ == "__main__":
     unittest.main()
