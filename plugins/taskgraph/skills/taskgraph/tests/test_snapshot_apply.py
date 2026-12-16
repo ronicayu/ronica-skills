@@ -431,12 +431,42 @@ def test_a_refusal_in_a_later_operation_writes_nothing(cli, apply):
     assert [t["title"] for t in cli("ls")] == ["a"]
 
 
-def test_the_journal_records_a_batch_like_the_single_commands(cli, apply_ok, raw):
-    a = cli("add", "a")["id"]
-    apply_ok({"op": "edit", "id": a, "meta": {"k": 1}}, {"op": "start", "id": a})
-    changes = cli("changes", "--since", "1d")
-    text = json.dumps(changes)
-    assert "started" in text or "in_progress" in text
+def journal_of(db, task_id):
+    with closing(sqlite3.connect(db)) as conn:
+        return [tuple(r) for r in conn.execute("SELECT field, old, new FROM events WHERE task_id=? ORDER BY id", (task_id,))]
+
+
+def test_the_journal_records_a_batch_like_the_single_commands(db, cli, apply_ok):
+    a, b = (cli("add", "same")["id"] for _ in (1, 2))
+    dep = cli("add", "dep")["id"]
+    steps = [("edit", {"meta": {"k": 1}}, ["--meta", "k=1"]), ("edit", {"meta": {"k": 2}}, ["--meta", "k=2"]), ("start", {}, []),
+             ("edit", {"title": "renamed"}, ["--title", "renamed"]), ("done", {}, [])]
+    for kind, _, flags in steps:
+        cli(kind, str(b), *flags)
+    cli("dep", "add", str(b), str(dep))
+    apply_ok(*({"op": kind, "id": a, **fields} for kind, fields, _ in steps), {"op": "dep_add", "task": a, "depends_on": dep})
+    batch, single = journal_of(db, a)[1:], journal_of(db, b)[1:]  # after the "created" event, which names the task
+    assert batch == single
+    assert [e for e in batch if e[0] == "meta.k"] == [("meta.k", "null", "1"), ("meta.k", "1", "2")]
+    assert [e for e in batch if e[0] == "status"] == [("status", '"open"', '"in_progress"'), ("status", '"in_progress"', '"done"')]
+
+
+def test_a_batch_that_adds_a_task_journals_it_under_its_number(db, cli, apply_ok):
+    data = apply_ok({"op": "add", "title": "new"}, {"op": "edit", "id": "@0", "meta": {"k": 1}})
+    created = data["applied"][0]["id"]
+    assert [e[0] for e in journal_of(db, created)] == ["created", "meta.k"]
+
+
+def test_start_and_done_return_the_warnings_of_the_single_commands(raw, cli, apply_ok):
+    dep, task, gated = (cli("add", t)["id"] for t in ("dep", "task", "gated"))
+    cli("dep", "add", str(task), str(dep))
+    cli("gate", str(gated), "review", "--label", "needs review")
+    single = json.loads(raw("--json", "done", str(task)).stdout)["warnings"]
+    cli("reopen", str(task))
+    data = apply_ok({"op": "done", "id": task}, {"op": "done", "id": gated})
+    assert data["applied"][0]["warnings"] == single == [f"#{task} has unfinished dependencies: #{dep}"]
+    assert data["applied"][1]["warnings"] == [f"#{gated} has open gates: needs review"]
+    assert "warnings" not in apply_ok({"op": "start", "id": dep})["applied"][0]
 
 
 def test_result_only_batches_and_result_rows_come_in_order(cli, apply_ok):

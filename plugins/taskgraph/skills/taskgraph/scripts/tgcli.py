@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 
 from tgstore import open_store as open_tgstore
 from tgstore.base import RemoteError, ResultInput, StoreError, now
-from tgstore.changes import DUE_KEYS, PRIORITIES, normal, parse_date, priority_of
+from tgstore.changes import DUE_KEYS, PRIORITIES, changeset, event_rows, normal, parse_date, priority_of
 
 FILTERS = ("open", "in_progress", "done", "ready", "blocked")
 NODE_FIELDS = (
@@ -2486,11 +2486,17 @@ def cmd_snapshot(store, conn, args):
 class JoinedStore:
     """The store as one operation of a batch sees it: the batch holds one write, so an operation's own write opens no second transaction."""
 
-    def __init__(self, store):
-        self.store = store
+    def __init__(self, store, posted):
+        self.store, self.posted = store, posted
 
     def __getattr__(self, name):
         return getattr(self.store, name)
+
+    def add_result(self, conn, task_id, row):
+        out = self.store.add_result(conn, task_id, row)
+        if self.store.name == "github" and row.kind not in self.store.entry.local_results:
+            self.posted.append(out["id"])  # a comment on GitHub, which a rollback of the cache does not take back
+        return out
 
     @contextmanager
     def write(self, conn, *, journal=True):
@@ -2602,7 +2608,7 @@ def refresh_edges_of(ops):
 def apply_mode(store, ops, args):
     """The store mode the single commands of these operations would use together."""
     if all(s["op"] == "result_add" for s in ops):
-        return "none"
+        return "write" if any("expect" in s for s in ops) else "none"  # a guard compares with GitHub, not with an old cache
     quiet = getattr(store, "quiet", None)
     if quiet and all(s["op"] == "result_add" or s["op"] == "edit" and quiet(op_namespace(args, "edit", s)) for s in ops):
         return "read"
@@ -2615,6 +2621,10 @@ class Batch:
     def __init__(self, store, conn, args, ops):
         self.store, self.conn, self.args, self.ops = store, conn, args, ops
         self.tasks, self.rows, self.applied, self.touched, self.posted = {}, {}, [], {}, []
+        self.sent = set()  # indexes of result_add operations whose comment is on GitHub
+        self.claims = {}  # operation index -> (task, ClaimOutcome) of a claim comment this batch posted
+        self.current = None
+        self.last = None  # the tasks after the previous operation, for the journal
         self.embedded = False  # a reference is being read inside a value or a note
 
     def lookup(self, m, index, strict):
@@ -2705,7 +2715,39 @@ class Batch:
         if not ok:
             raise GuardFailed(index, expect, actual)
 
+    def journal(self):
+        """One journal diff for each operation, as the single commands write them, not one for the net change of the batch."""
+        now_state = load(self.conn)
+        rows = event_rows(changeset(self.last, now_state), now())
+        self.conn.executemany("INSERT INTO events (task_id, project, at, field, old, new) VALUES (?, ?, ?, ?, ?, ?)", rows)
+        self.last = now_state
+
+    def lost_in_rollback(self, spec):
+        """On GitHub, an operation whose effect is in the cache only (a local result, a local or deferred key) is gone when the failed write rolls back."""
+        if self.store.name != "github":
+            return False
+        if spec["op"] == "result_add":
+            return spec.get("kind", "task") in self.store.entry.local_results
+        if spec["op"] == "edit":
+            return any(self.store.kind_of(k) != "through" for k in (*spec.get("meta", {}), *spec.get("unset_meta", [])))
+        return False
+
+    def settles(self, spec):
+        return spec["op"] in BATCH_SETTLES and not (spec["op"] == "edit" and getattr(self.store, "quiet", lambda ns: False)(op_namespace(self.args, "edit", spec)))
+
+    def release(self, keep=()):
+        """Give back the claim comments of this batch, except those of operations that reached GitHub."""
+        for index, (task, outcome) in list(self.claims.items()):
+            if index not in keep:
+                self.store.remote.abandon(outcome.comment_id, outcome.voided)
+                del self.claims[index]
+
+    def left_on_github(self):
+        out = {"posted": list(self.posted)} if self.posted else {}
+        return out | ({"claims": [{"task": task, "comment": o.comment_id} for task, o in self.claims.values()]} if self.claims else {})
+
     def run(self, index, spec):
+        self.current = index
         kind = spec["op"]
         spec = self.resolve(spec, index)
         self.guard(index, spec)
@@ -2714,7 +2756,7 @@ class Batch:
             if remote_only and kind in ("start", "result_add") and isinstance(spec.get(key), int) and spec[key] < 0:
                 raise Fail(f"operation {index}: #{spec[key]} was added in this batch and does not exist on GitHub until the batch is pushed; {kind} it in a later call")
         ns = op_namespace(self.args, kind, spec)
-        store = JoinedStore(self.store)
+        store = JoinedStore(self.store, self.posted)
         entry = {"op": kind}
         touched = {spec[k] for k in ("id", "task") if isinstance(spec.get(k), int)}
         if kind == "add":
@@ -2724,14 +2766,20 @@ class Batch:
             edit_task(store, self.conn, ns)
             entry["id"] = ns.id
         elif kind == "result_add":
+            posted = len(self.posted)
             row = add_result_row(store, self.conn, ns)
             self.rows[index] = row["id"]
-            if self.store.name == "github":
-                self.posted.append(row["id"])
+            if len(self.posted) > posted:
+                self.sent.add(index)
             entry.update(id=ns.id, row=row["id"])
         elif kind in ("start", "done"):
-            change_status(store, self.conn, ns, "in_progress" if kind == "start" else "done")
+            _, warnings = change_status(store, self.conn, ns, "in_progress" if kind == "start" else "done")
             entry["id"] = ns.id
+            if warnings:
+                entry["warnings"] = warnings
+            won = getattr(self.store, "claimed", {}).get(ns.id)
+            if won and won.won and won.comment_id:
+                self.claims[index] = (ns.id, won)
         elif kind == "dep_add":
             dep_add(store, self.conn, ns)
             entry.update(task=ns.task, depends_on=ns.depends_on)
@@ -2753,23 +2801,31 @@ class Batch:
             touched = {i["id"] for i in items}
         self.applied.append(entry)
         self.touched[index] = touched
+        if kind != "result_add":
+            self.journal()
 
 
 def batch_failure(batch, error):
-    """A push that stopped halfway. An operation did not reach GitHub when a step of the push that did not run is about its task, or creates it."""
+    """A push that stopped halfway. An operation did not reach GitHub when a step of the push that did not run is about its task, or creates it,
+    or when its effect was in the cache only, which the failed write rolled back."""
     steps = [step for step in error.not_applied if not step.startswith("put the new task")]
     subjects = {int(m.group(1)) for step in steps for m in [re.search(r"#(-?\d+)", step)] if m}
     done = len(batch.applied)
+    message = str(error).splitlines()[0]
     if not error.applied and not error.not_applied:  # it failed before or outside the push: only the posted results are on GitHub
-        sent = [i for i in range(done) if batch.ops[i]["op"] == "result_add"]
-        return {"ok": False, "error": str(error).splitlines()[0], "reached": sent, "not_reached": [i for i in range(len(batch.ops)) if i not in sent],
-                "created": {}, "applied": [], "not_applied": [], "posted": batch.posted}
-    missed = [i for i in range(done) if batch.touched.get(i, set()) & subjects
-              or batch.ops[i]["op"] == "add" and any(step == f"create {batch.ops[i]['title']!r}" for step in steps)]
+        reached = sorted(batch.sent)
+        batch.release()
+        return {"ok": False, "error": message, "reached": reached, "not_reached": [i for i in range(len(batch.ops)) if i not in reached],
+                "created": {}, "applied": [], "not_applied": [], "posted": batch.posted, "claims": []}
+    missed = {i for i in range(done) if batch.touched.get(i, set()) & subjects or batch.lost_in_rollback(batch.ops[i])
+              or batch.ops[i]["op"] == "add" and any(step == f"create {batch.ops[i]['title']!r}" for step in steps)}
     made = [int(m.group(1)) for step in error.applied for m in [re.fullmatch(r"created #(\d+)", step)] if m]
     adds = sorted((batch.tasks[i], i) for i in batch.tasks)  # the plan creates tasks by provisional id
-    return {"ok": False, "error": str(error).splitlines()[0], "reached": [i for i in range(done) if i not in missed], "not_reached": sorted(missed) + list(range(done, len(batch.ops))),
-            "created": {str(i): number for (_, i), number in zip(adds, made)}, "applied": list(error.applied), "not_applied": list(error.not_applied), "posted": batch.posted}
+    reached = [i for i in range(done) if i not in missed]
+    batch.release(keep=reached)
+    return {"ok": False, "error": message, "reached": reached, "not_reached": sorted(missed) + list(range(done, len(batch.ops))),
+            "created": {str(i): number for (_, i), number in zip(adds, made)}, "applied": list(error.applied), "not_applied": list(error.not_applied),
+            "posted": batch.posted, "claims": batch.left_on_github().get("claims", [])}
 
 
 def cmd_apply(store, conn, args):
@@ -2777,20 +2833,26 @@ def cmd_apply(store, conn, args):
     batch = Batch(store, conn, args, ops)
     needs_write = any(s["op"] != "result_add" for s in ops)
     try:
-        with store.write(conn) if needs_write or store.name == "sqlite" else nullcontext():
-            before = load(conn)
+        with store.write(conn, journal=False) if needs_write or store.name == "sqlite" else nullcontext():
+            before = batch.last = load(conn)
             for index, spec in enumerate(ops):
                 batch.run(index, spec)
+            batch.current = None
     except GuardFailed as e:
-        data = {"ok": False, "index": e.index, "expect": e.expect, "actual": e.actual, **({"posted": batch.posted} if batch.posted else {})}
-        emit(args, data, f"error: {e}")
+        batch.release()
+        emit(args, {"ok": False, "index": e.index, "expect": e.expect, "actual": e.actual, **batch.left_on_github()}, f"error: {e}")
         print(f"error: {e}", file=sys.stderr)
         raise Exit(3)
     except RemoteError as e:
         emit(args, batch_failure(batch, e), f"error: {e}")
         print(f"error: {e}", file=sys.stderr)
         raise Exit(4)
-    if os.environ.get("TASKGRAPH_SETTLE") != "manual" and any(s["op"] in BATCH_SETTLES for s in ops):
+    except (Fail, StoreError, sqlite3.Error) as e:
+        batch.release()
+        if batch.left_on_github():
+            emit(args, {"ok": False, "error": str(e), "index": batch.current, **batch.left_on_github()})
+        raise
+    if os.environ.get("TASKGRAPH_SETTLE") != "manual" and any(batch.settles(s) for s in ops):
         auto_settle(store, conn, args)
     after = load(conn)
     for entry in batch.applied:

@@ -567,6 +567,7 @@ class CachedRemoteStore:
                 conn.execute("UPDATE tasks SET parent_id=? WHERE parent_id=?", (number, prov))
                 conn.execute("UPDATE deps SET task_id=? WHERE task_id=?", (number, prov))
                 conn.execute("UPDATE deps SET depends_on=? WHERE depends_on=?", (number, prov))
+                conn.execute("UPDATE events SET task_id=? WHERE task_id=?", (number, prov))  # a batch journals before its tasks have numbers
             self.idmap.update(ids)
         num = lambda i: ids.get(i, i)
         touched = set()

@@ -25,7 +25,10 @@ class Env:
         self.fake, self.monkeypatch = fake, monkeypatch
         self.cache = tmp_path / "cache.db"
         self.entry = Entry("demo", "github", "o/demo", cache=str(self.cache), local=("sessions",), deferred=("tokens",), local_results=("ack",))
-        monkeypatch.setattr(tg, "open_store", lambda args: CachedRemoteStore(GitHubRemote(self.entry), self.entry, tg.load, "demo"))
+        self.use()
+
+    def use(self):
+        self.monkeypatch.setattr(tg, "open_store", lambda args: CachedRemoteStore(GitHubRemote(self.entry), self.entry, tg.load, "demo"))
 
     def run(self, *args, stdin=None):
         out, err = io.StringIO(), io.StringIO()
@@ -127,3 +130,104 @@ def test_snapshot_reads_the_project_in_one_read_and_refreshes_with_fresh(env, fa
     snap = env.ok("--fresh", "snapshot", "--full", str(n))
     assert [t["id"] for t in snap["tasks"]] == [a, n] and list(snap["full"]) == [str(n)]
     assert snap["token"] == env.ok("version")["token"] and snap["token"].startswith("g:")
+
+
+def test_a_push_that_stops_halfway_does_not_count_local_and_deferred_rows_as_reached(env, fake):
+    a, b = (env.ok("add", t)["id"] for t in ("a", "b"))
+    fake.fault(fail_after=3)
+    code, data, err = env.apply({"op": "edit", "id": b, "meta": {"sessions": ["s1"]}}, {"op": "edit", "id": a, "meta": {"x": 1}},
+                                {"op": "edit", "id": b, "meta": {"tokens": "1/2"}}, {"op": "result_add", "id": b, "status": "SEEN", "kind": "ack"},
+                                {"op": "add", "title": "C", "depends": [a, b]})
+    assert code == 4
+    assert data["reached"] == [1] and data["not_reached"] == [0, 2, 3, 4] and data["posted"] == []
+    assert env.ok("show", str(b))["meta"] == {} and env.ok("--fresh", "result", "ls", str(b)) == []  # the cache kept nothing of them
+
+
+def test_a_push_that_stops_halfway_does_not_count_a_local_result_as_posted(env, fake):
+    a, b = (env.ok("add", t)["id"] for t in ("a", "b"))
+    fake.fault(fail_after=3)
+    code, data, err = env.apply({"op": "result_add", "id": b, "status": "SEEN", "kind": "ack"}, {"op": "edit", "id": a, "meta": {"x": 1}},
+                                {"op": "add", "title": "C", "depends": [a, b]})
+    assert code == 4 and data["posted"] == [] and 0 not in data["reached"]
+
+
+def test_a_failed_guard_does_not_list_a_rolled_back_local_result_as_posted(env, fake):
+    a = env.ok("add", "a")["id"]
+    code, data, err = env.apply({"op": "result_add", "id": a, "status": "SEEN", "kind": "ack"},
+                                {"op": "edit", "id": a, "meta": {"k": 1}, "expect": {"meta": {"k": 5}}})
+    assert code == 3 and "posted" not in data
+    assert env.ok("--fresh", "result", "ls", str(a)) == []
+
+
+def test_a_refusal_after_a_posted_result_still_answers_with_the_posted_row(env, fake):
+    a = env.ok("add", "a")["id"]
+    code, data, err = env.apply({"op": "result_add", "id": a, "status": "PASS", "kind": "decision", "body": "yes"}, {"op": "edit", "id": 9999, "meta": {"k": 1}})
+    row = env.ok("--fresh", "result", "ls", str(a))[0]["id"]
+    assert code == 1 and err == "error: no such task: 9999\n"
+    assert data == {"ok": False, "error": "no such task: 9999", "index": 1, "posted": [row]}
+
+
+def test_a_refusal_before_anything_reached_github_has_no_answer(env, fake):
+    a = env.ok("add", "a")["id"]
+    code, data, err = env.apply({"op": "edit", "id": a, "meta": {"k": 1}}, {"op": "edit", "id": 9999, "meta": {"k": 1}})
+    assert code == 1 and data is None and "no such task: 9999" in err
+
+
+def claims_on(fake, number):
+    return [c for c in fake.comments(number) if "taskgraph:claim" in c["body"]]
+
+
+@pytest.mark.parametrize("failure", ("guard", "refusal"))
+def test_a_claim_won_in_a_batch_that_fails_is_given_back(env, fake, monkeypatch, failure):
+    a, b = (env.ok("add", t)["id"] for t in ("a", "b"))
+    bad = {"op": "edit", "id": b, "meta": {"k": 1}, "expect": {"meta": {"k": 5}}} if failure == "guard" else {"op": "edit", "id": 9999, "meta": {"k": 1}}
+    code, data, err = env.apply({"op": "start", "id": a}, bad)
+    assert code == (3 if failure == "guard" else 1)
+    assert claims_on(fake, a) == [] and "claims" not in (data or {})
+    monkeypatch.setenv("TASKGRAPH_CLAIMANT", "someone-else")
+    assert env.run("start", str(a))[0] == 0
+
+
+def test_a_settle_comment_posted_before_a_failure_is_listed(env, fake, monkeypatch):
+    monkeypatch.setenv("TASKGRAPH_SETTLE", "manual")
+    parent = env.ok("add", "parent")["id"]
+    kid = env.ok("add", "kid", "--parent", str(parent))["id"]
+    env.ok("done", str(kid))
+    code, data, err = env.apply({"op": "settle"}, {"op": "edit", "id": 9999, "meta": {"k": 1}})
+    assert code == 1 and data["index"] == 1 and len(data["posted"]) == 1
+    assert [r["id"] for r in env.ok("--fresh", "result", "ls", str(parent))] == data["posted"]
+
+
+@pytest.mark.parametrize("fail_after", (1, 2, 3, 4, 5, 6))
+def test_a_claim_stays_only_when_the_start_reached_github(env, fake, fail_after):
+    a, b = (env.ok("add", t)["id"] for t in ("a", "b"))
+    fake.fault(fail_after=fail_after)
+    code, data, err = env.apply({"op": "edit", "id": a, "meta": {"x": 1}}, {"op": "start", "id": b}, {"op": "add", "title": "C", "depends": [a, b]})
+    if code == 0:
+        pytest.skip("the push finished before the fault")
+    assert code == 4
+    held = [c["id"] for c in claims_on(fake, b)]
+    assert (1 in data["reached"]) == bool(held)
+    assert data["claims"] == [{"task": b, "comment": c} for c in held]
+
+
+def test_a_batch_of_results_with_a_guard_reads_the_task_from_github_first(env, fake, tmp_path):
+    a = env.ok("add", "a", "--meta", "k=1")["id"]
+    (tmp_path / "other").mkdir()
+    other = Env(fake, tmp_path / "other", env.monkeypatch)
+    other.ok("--fresh", "ls")
+    other.ok("edit", str(a), "--meta", "k=2")
+    env.use()
+    code, data, err = env.apply({"op": "result_add", "id": a, "status": "PASS", "kind": "decision", "expect": {"meta": {"k": 1}}})
+    assert code == 3 and data["actual"] == {"meta": {"k": 2}}
+
+
+def test_a_batch_of_quiet_edits_does_not_settle(env, fake, monkeypatch):
+    monkeypatch.setenv("TASKGRAPH_SETTLE", "manual")
+    parent = env.ok("add", "parent")["id"]
+    kid = env.ok("add", "kid", "--parent", str(parent))["id"]
+    env.ok("done", str(kid))
+    monkeypatch.delenv("TASKGRAPH_SETTLE")
+    code, data, err = env.apply({"op": "edit", "id": kid, "meta": {"sessions": ["s1"]}})
+    assert code == 0 and "settled" not in err
+    assert env.ok("show", str(parent))["status"] == "open"
