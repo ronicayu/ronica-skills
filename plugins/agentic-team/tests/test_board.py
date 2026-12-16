@@ -170,8 +170,58 @@ class BoardTest(unittest.TestCase):
         board.flush()
         self.assertEqual(self.meta(tid)["sessions"], ["a", "b", "c"])
 
-    def test_a_conflict_carries_exit_code_3(self):
-        self.assertEqual(boards.Conflict("m", 0, {}, {}, []).code, 3)
+    def test_a_conflict_carries_exit_code_6(self):
+        self.assertEqual(boards.Conflict("m", 0, {}, {}, []).code, 6)
+
+    def test_a_whole_board_read_does_not_replace_what_the_caller_saw(self):
+        tid = self.add(start=True, sessions=["a"])
+        board = self.board()
+        board.load()
+        seen = board.get(tid)["meta"]["sessions"]
+        self.tg("edit", str(tid), "--meta", 'sessions=["a", "b"]')
+        board.result_add(tid, "task", 1, "x", "PASS", "b")
+        board.flush()
+        board.everything()
+        board.tasks()
+        board.edit(tid, meta={"sessions": seen + ["c"]})
+        with self.assertRaises(boards.Conflict):
+            board.flush()
+        self.assertEqual(self.meta(tid)["sessions"], ["a", "b"])
+
+    def test_a_whole_board_read_is_the_basis_of_a_task_the_caller_never_read(self):
+        tid = self.add(start=True, sessions=["a"])
+        board = self.board()
+        board.load()
+        board.everything()
+        self.tg("edit", str(tid), "--meta", 'sessions=["a", "b"]')
+        board.expire([tid])
+        board.edit(tid, meta={"sessions": ["a", "c"]})
+        with self.assertRaises(boards.Conflict):
+            board.flush()
+
+    def test_forgetting_a_task_lets_the_next_edit_expect_what_the_board_reads_then(self):
+        tid = self.add(start=True, sessions=["a"])
+        board = self.board()
+        board.load()
+        board.get(tid)
+        self.tg("edit", str(tid), "--meta", 'sessions=["a", "own"]')
+        board.drop()
+        board.forget([tid])
+        board.reload([tid])
+        board.edit(tid, meta={"sessions": ["a", "own", "c"]})
+        board.flush()
+        self.assertEqual(self.meta(tid)["sessions"], ["a", "own", "c"])
+
+    def test_spreading_or_listing_a_slim_meta_raises(self):
+        done = self.add(verdict="v", other="o")
+        self.finish(done)
+        board = self.board(slim_meta=["verdict"])
+        board.load()
+        meta = board.get(done)["meta"]
+        for read in (lambda: {**meta}, lambda: dict(meta), lambda: list(meta), lambda: list(meta.items()), lambda: meta.copy()):
+            with self.assertRaises(boards.SlimRead):
+                read()
+        self.assertEqual(meta["verdict"], "v")
 
     def test_a_guarded_edit_needs_the_task_in_the_board(self):
         tid = self.add(start=True, sessions=[])

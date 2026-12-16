@@ -19,7 +19,7 @@ from host import HostError
 GUARDED_META = ("sessions", "mailbox", "mailbox_ids", "ci_refs", "rounds")
 
 
-CONFLICT_EXIT = 3  # the exit code of a command that stops on a Conflict; 2 is a refusal, 1 a tool failure
+CONFLICT_EXIT = 6  # the exit code of a command that stops on a Conflict; 1 to 5 are taken (tool failure, refusal, STOP, decide)
 
 
 class NotLoaded(LookupError):
@@ -82,8 +82,13 @@ class SlimMeta(dict):
             self.known.add(key)
         dict.update(self, *args, **kw)
 
+    def _partial(self, *args, **kw):
+        raise SlimRead("a slim meta holds only the keys that were asked for; read the task in full")
+
+    __iter__ = keys = items = values = copy = _partial
+
     def __deepcopy__(self, memo):
-        return SlimMeta(copy.deepcopy(dict(self), memo), self.known)
+        return SlimMeta(copy.deepcopy(dict(dict.items(self)), memo), self.known)
 
 
 class SlimTask(dict):
@@ -213,11 +218,18 @@ class Board:
         if tid in self.stale:
             self.reload([tid])
 
-    def _see(self, task):
-        """Note the guarded values of a task that goes to a caller: a write built from them expects exactly these."""
-        meta = task["meta"]
-        self.basis[task["id"]] = {k: copy.deepcopy(meta.get(k)) for k in GUARDED_META}
+    def _see(self, task, own=True):
+        """Note the guarded values of a task that goes to a caller: a write built from them expects exactly these. Only the
+        caller's own read of the task (`own`) replaces what it saw; a whole-board read notes a task that has nothing noted."""
+        if own or task["id"] not in self.basis:
+            meta = task["meta"]
+            self.basis[task["id"]] = {k: copy.deepcopy(meta.get(k)) for k in GUARDED_META}
         return task
+
+    def forget(self, ids):
+        """These tasks were written outside the Board: what the caller saw of them no longer stands for the state."""
+        for i in ids:
+            self.basis.pop(int(i), None)
 
     def get(self, tid):
         """A copy of the task: full, or slim (which raises on what it lacks). NotLoaded when the snapshot lacks it."""
@@ -249,15 +261,15 @@ class Board:
     def tasks(self):
         """Every task that is not done, as full copies, by id."""
         self._all_fresh()
-        return [self._see(copy.deepcopy(t)) for _, t in sorted(self.full.items()) if t["status"] != "done"]
+        return [self._see(copy.deepcopy(t), own=False) for _, t in sorted(self.full.items()) if t["status"] != "done"]
 
     def everything(self):
         """Every task the Board holds, full where it has the full task, by id."""
         self._all_fresh()
-        return [self._see(copy.deepcopy(t)) for _, t in sorted({**self.slim, **self.full}.items())]
+        return [self._see(copy.deepcopy(t), own=False) for _, t in sorted({**self.slim, **self.full}.items())]
 
     def slims(self):
-        return [self._see(copy.deepcopy(t)) for _, t in sorted(self.slim.items())]
+        return [self._see(copy.deepcopy(t), own=False) for _, t in sorted(self.slim.items())]
 
     def ready(self):
         return list(self.ready_ids)

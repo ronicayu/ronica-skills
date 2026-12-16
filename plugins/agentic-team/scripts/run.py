@@ -108,7 +108,8 @@ on stdout (`status --json` prints one object).
 
 Exit codes: 0 the command ran (an event may still say `died` or `kept`);
 1 a tool failed (tg, git, claude); 2 refused, the message names the fix;
-3 the standing orders say STOP (launch, revise and a new round refuse).
+3 the standing orders say STOP (launch, revise and a new round refuse);
+6 another writer changed what a write was built from (a conflict): nothing of that write was made, run the command again.
 
 A session row belongs to a task by its session id. run.py records the id in the
 task's `sessions` meta when it starts the session (the `<id>` that `claude --bg`
@@ -323,7 +324,7 @@ SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `s
     "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "options", "phase", "pr", "pr_branch", "premise", "pushed",
     "recommended", "replanned_at", "replanned_row", "repointed_at", "repointed_branch", "repointed_from", "repointed_pushed", "revision",
     "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
-    "stage_part", "stage_state", "started_at", "target", "tier", "tokens", "verdict", "verdict_ref", "verify", "verify_kind",
+    "stage_part", "stage_state", "premise_for", "estimate", "started_at", "target", "tier", "tokens", "verdict", "verdict_ref", "verify", "verify_kind",
     "verify_mode", "workflow", "workflow_notes", "workflow_record")
 ACTIVE_BOARD = None  # the Board of this command; `sh` checks it under tests (AGENTIC_TEAM_TEST_EFFECT_CHECK)
 
@@ -554,6 +555,7 @@ class Run:
         code, out, err = self.tg_call(cmd, input)
         if tuple(cmd[:2]) not in TG_READS and cmd[0] not in TG_READS:
             self.board.drop()
+            self.board.forget(int(w) for w in cmd if re.fullmatch(r"[0-9]+", str(w)))
         if code != 0:
             raise Refused(f"tg {' '.join(cmd[:2])} failed: {err.strip()}", 1)
         return json.loads(out or "null")

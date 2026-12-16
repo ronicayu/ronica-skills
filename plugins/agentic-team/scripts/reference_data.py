@@ -595,6 +595,8 @@ EXIT_CODES: list[tuple[str, str]] = [
     ("1", "A tool failed: `tg`, `git`, or `claude`."),
     ("2", "The command refused. The message names the fix."),
     ("3", "The standing orders say `STOP`. Only `launch` returns it."),
+    ("6", "A conflict: another writer changed a value (`sessions`, `mailbox`, `ci_refs`, ...) that a write was built from. "
+          "Nothing of that write was made; run the command again."),
 ]
 
 # Prose around the generated tables of docs/reference.md.

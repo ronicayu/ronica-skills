@@ -17669,6 +17669,15 @@ class EffectTest(Base):
         self.assertEqual(self.drive(command)[0], "interrupted")
         self.assertEqual(self.meta(task)["phase"], "before")
 
+    def test_a_direct_tg_write_of_the_command_is_not_a_conflict_for_its_next_board_edit(self):
+        task = self.add_task(start=True, sessions='["a"]')
+        run = self.in_process_run()
+        held = run.show(task)
+        run.tg("edit", str(task), "--meta", 'sessions=["a", "own"]')
+        run.set_meta(held, sessions=["a", "own", "c"])
+        run.board.flush()
+        self.assertEqual(self.meta(task)["sessions"], ["a", "own", "c"])
+
     def test_a_conflict_has_its_own_exit_code_and_message(self):
         task = self.add_task(start=True, sessions="[]")
 
@@ -17677,7 +17686,7 @@ class EffectTest(Base):
             run.set_meta(run.show(task), sessions=[{"id": "a"}])
             self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
         code, err = self.drive(command)
-        self.assertEqual(code, 3)
+        self.assertEqual(code, 6)
         self.assertIn("conflict", err)
 
     def test_the_row_of_add_result_is_sent_alone_after_the_edits_queued_before_it(self):
