@@ -10755,12 +10755,12 @@ def cmd_stage(run, args):
         raise Refused(f"stage {args.action} needs {what}")
     with contextlib.ExitStack() as stack:
         if args.action in TASK_LOCKED:
-            locked = sorted(c["id"] for c in run.tg("ls", "--parent", str(args.id)) or [])
+            locked = sorted(c["id"] for c in run.listing(parent=args.id))
             for child in locked:
                 stack.enter_context(task_lock(run, child))
         stack.enter_context(workflow_lock(run))
         if args.action in TASK_LOCKED:
-            now = sorted(c["id"] for c in run.tg("ls", "--parent", str(args.id)) or [])
+            now = sorted(c["id"] for c in run.listing(parent=args.id))
             if now != locked:  # a task came or went while the locks were taken: the checks below would read a set that is not locked
                 raise Refused(f"the tasks of #{args.id} changed while the locks were taken ({', '.join('#%d' % i for i in sorted(set(now) ^ set(locked)))}); run it again")
         action = {"approve": stage_approve, "split": stage_split, "recheck": stage_recheck, "rechoose": stage_rechoose,
@@ -11013,7 +11013,7 @@ def stage_rechoose(run, args):
         for task in tasks:
             if wanted_attempt(task) is not None or task["status"] != "open":
                 raise Refused(f"stage {sid} (#{task['id']}) has started; rechoose replaces stages only before the first attempt")
-    children = run.tg("ls", "--parent", str(args.id), "--status", "open", "in_progress", "done", "ready", "blocked") or []
+    children = run.listing(statuses=STAGE_STATUSES, parent=args.id)
     child_ids = {c["id"] for c in children}
     stage_tasks = [t for ts in found.values() for t in ts]
     external, independent = [], None
