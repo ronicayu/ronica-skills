@@ -17397,6 +17397,64 @@ class NotifyTest(Base):
         self.assertEqual(runner.digest_text("d", empty), "Daily digest d\nMerged or done in the last day: 0\nIn flight: 0\nDecisions waiting: 0")
 
 
+class ProcessBudgetTest(Base):
+    """How many tg.py processes one run.py command starts on a fixed path. A change that adds per-call reads back fails here."""
+
+    BUDGET = {"launch": 8, "close": 14, "record": 13, "status": 5}
+
+    def counted_tg(self):
+        """A `--tg` wrapper that appends one line to $FAKE_TG_COUNT for each process, then runs the real tg.py."""
+        wrapper = os.path.join(self.dir, "tg-counted.py")
+        with open(wrapper, "w") as fh:
+            fh.write(f"import os, runpy, sys\nwith open(os.environ['FAKE_TG_COUNT'], 'a') as fh:\n    fh.write('x\\n')\n"
+                     f"sys.path.insert(0, {os.path.dirname(TG)!r})\nsys.argv[0] = {TG!r}\nrunpy.run_path({TG!r}, run_name='__main__')\n")
+        return wrapper
+
+    def count_of(self, *args):
+        """(run.py output, number of tg processes it started)."""
+        count = os.path.join(self.dir, "tg-count.txt")
+        with contextlib.suppress(OSError):
+            os.remove(count)
+        out = self.ok(*args, tg=self.counted_tg(), env=dict(self.env, FAKE_TG_COUNT=count))
+        if not os.path.isfile(count):
+            return out, 0
+        with open(count) as fh:
+            return out, len(fh.read().splitlines())
+
+    def report(self, name, count):
+        print(f"process budget {name}: {count} tg processes", file=sys.stderr)
+        self.assertEqual(count, self.BUDGET[name])
+
+    def test_first_attempt_launch(self):
+        task = self.add_task()
+        out, count = self.count_of("launch", str(task))
+        self.assertIn("launched", out.stdout)
+        self.report("launch", count)
+
+    def test_local_close_after_a_passing_verify(self):
+        base = self.git("rev-parse", "HEAD")
+        task = self.running_task(base=json.dumps(base))
+        self.pass_report(task)
+        self.agents(self.finished("task-1"))
+        self.orders("MERGE: verified branches into main\n")
+        out, count = self.count_of("close", str(task), "--verdict", "test-verified", "--ran", "make test")
+        self.assertEqual(self.merges(), "Merge worktree-task-1 (task #1)")
+        self.report("close", count)
+
+    def test_record_with_one_task_in_progress(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        out, count = self.count_of("record")
+        self.assertEqual(self.status_of(task), "in_progress")
+        self.report("record", count)
+
+    def test_status(self):
+        self.running_task()
+        self.agents(self.row("task-1"))
+        out, count = self.count_of("status")
+        self.report("status", count)
+
+
 class PushCwdTest(unittest.TestCase):
     """push_cwd: the task worktree only when it is a clean worktree of this repository at the commit being pushed."""
 

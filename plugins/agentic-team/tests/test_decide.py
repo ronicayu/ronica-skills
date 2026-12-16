@@ -235,6 +235,20 @@ class DecideTest(Base):
         self.assertEqual(node["status"], "done")
         self.assertIn(task, self.ready())
 
+    def test_the_process_budget_of_one_answer(self):
+        """The number of tg processes one `decide` starts; a change that adds per-call reads back fails here."""
+        did, _ = self.decision()
+        counted, count = os.path.join(self.dir, "tg-counted.py"), os.path.join(self.dir, "tg-count.txt")
+        with open(counted, "w") as fh:
+            fh.write(f"import os, runpy, sys\nwith open({count!r}, 'a') as fh:\n    fh.write('x\\n')\n"
+                     f"sys.path.insert(0, {os.path.dirname(TG)!r})\nsys.argv[0] = {TG!r}\nrunpy.run_path({TG!r}, run_name='__main__')\n")
+        out = self.run_cmd("decide", str(did), "--choice", "A", "--via", "manager", tg=counted)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        with open(count) as fh:
+            started = len(fh.read().splitlines())
+        print(f"process budget decide: {started} tg processes", file=sys.stderr)
+        self.assertEqual(started, 9)
+
     def test_the_answer_text_output_without_json_is_one_decide_line(self):
         did, _ = self.decision()
         out = self.run_cmd("decide", str(did), "--choice", "A")
