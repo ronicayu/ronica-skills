@@ -2615,6 +2615,21 @@ def apply_mode(store, ops, args):
     return "write"
 
 
+def journal_view(conn):
+    """The tasks as the journal reads them. Every tracked field is stored in the task's own row or its edges, none comes from a parent, a child or a
+    dependency, so the rows alone give the events a full load gives, without the derived fields."""
+    tasks = {}
+    for row in conn.execute("SELECT id, project, title, status, notes, meta, parent_id FROM tasks"):
+        meta = json.loads(row["meta"])
+        kind = meta.get("type", "task")
+        tasks[row["id"]] = {"id": row["id"], "project": row["project"], "title": row["title"], "status": row["status"], "notes": row["notes"], "meta": meta,
+                            "type": kind, "parent": row["parent_id"], "start": None if kind in POINTS else normal(meta.get("start")),
+                            "due": normal(meta.get(DUE_KEYS[kind])), "depends_on": []}
+    for task_id, dep in conn.execute("SELECT task_id, depends_on FROM deps ORDER BY task_id, depends_on"):
+        tasks[task_id]["depends_on"].append(dep)
+    return tasks
+
+
 class Batch:
     """The state of one tg apply: which operation created which task or result row, and what each operation touched."""
 
@@ -2717,7 +2732,7 @@ class Batch:
 
     def journal(self):
         """One journal diff for each operation, as the single commands write them, not one for the net change of the batch."""
-        now_state = load(self.conn)
+        now_state = journal_view(self.conn)
         rows = event_rows(changeset(self.last, now_state), now())
         self.conn.executemany("INSERT INTO events (task_id, project, at, field, old, new) VALUES (?, ?, ?, ?, ?, ?)", rows)
         self.last = now_state
@@ -2729,8 +2744,30 @@ class Batch:
         if spec["op"] == "result_add":
             return spec.get("kind", "task") in self.store.entry.local_results
         if spec["op"] == "edit":
-            return any(self.store.kind_of(k) != "through" for k in (*spec.get("meta", {}), *spec.get("unset_meta", [])))
+            return self.store.quiet(op_namespace(self.args, "edit", spec))  # an edit with a part for GitHub keeps that part; see restore_local
         return False
+
+    def restore_local(self, indexes):
+        """After a rollback, write the local and deferred keys of the edits whose part for GitHub arrived, in a transaction of their own, so that
+        each of these operations is reached as a whole. Returns the indexes that could not be written."""
+        failed = set()
+        for i in indexes:
+            spec = self.ops[i]
+            if spec["op"] != "edit" or self.store.name != "github":
+                continue
+            keys = {k for k in (*spec.get("meta", {}), *spec.get("unset_meta", [])) if self.store.kind_of(k) != "through"}
+            if not keys:
+                continue
+            try:
+                spec = self.resolve(spec, i)
+                if self.conn.execute("SELECT 1 FROM tasks WHERE id=?", (spec["id"],)).fetchone() is None:
+                    raise StoreError("the task is not in the cache")  # created by this batch: the cache learns it with its next refresh
+                part = {"op": "edit", "id": spec["id"], "meta": {k: v for k, v in spec.get("meta", {}).items() if k in keys},
+                        "unset_meta": [k for k in spec.get("unset_meta", []) if k in keys]}
+                edit_task(self.store, self.conn, op_namespace(self.args, "edit", part))
+            except (Fail, StoreError, sqlite3.Error):
+                failed.add(i)
+        return failed
 
     def settles(self, spec):
         return spec["op"] in BATCH_SETTLES and not (spec["op"] == "edit" and getattr(self.store, "quiet", lambda ns: False)(op_namespace(self.args, "edit", spec)))
@@ -2821,6 +2858,7 @@ def batch_failure(batch, error):
               or batch.ops[i]["op"] == "add" and any(step == f"create {batch.ops[i]['title']!r}" for step in steps)}
     made = [int(m.group(1)) for step in error.applied for m in [re.fullmatch(r"created #(\d+)", step)] if m]
     adds = sorted((batch.tasks[i], i) for i in batch.tasks)  # the plan creates tasks by provisional id
+    missed |= batch.restore_local([i for i in range(done) if i not in missed])
     reached = [i for i in range(done) if i not in missed]
     batch.release(keep=reached)
     return {"ok": False, "error": message, "reached": reached, "not_reached": sorted(missed) + list(range(done, len(batch.ops))),
@@ -2831,10 +2869,11 @@ def batch_failure(batch, error):
 def cmd_apply(store, conn, args):
     ops = args.ops
     batch = Batch(store, conn, args, ops)
-    needs_write = any(s["op"] != "result_add" for s in ops)
+    needs_write = any(s["op"] != "result_add" or batch.lost_in_rollback(s) for s in ops)  # a local result must roll back with the batch
     try:
         with store.write(conn, journal=False) if needs_write or store.name == "sqlite" else nullcontext():
-            before = batch.last = load(conn)
+            before = load(conn)
+            batch.last = journal_view(conn)
             for index, spec in enumerate(ops):
                 batch.run(index, spec)
             batch.current = None

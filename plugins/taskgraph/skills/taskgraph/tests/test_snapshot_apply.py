@@ -451,6 +451,40 @@ def test_the_journal_records_a_batch_like_the_single_commands(db, cli, apply_ok)
     assert [e for e in batch if e[0] == "status"] == [("status", '"open"', '"in_progress"'), ("status", '"in_progress"', '"done"')]
 
 
+def events_of(db, ids):
+    def local(field, value):  # ids of the other tasks as positions, so that two graphs compare
+        if field not in ("depends_on", "parent"):
+            return value
+        found = json.loads(value)
+        return json.dumps([ids.index(i) for i in found] if isinstance(found, list) else None if found is None else ids.index(found))
+
+    with closing(sqlite3.connect(db)) as conn:
+        return [(ids.index(r[0]), r[1], local(r[1], r[2]), local(r[1], r[3])) for r in conn.execute(
+            "SELECT task_id, field, old, new FROM events WHERE task_id IN (%s) AND field NOT IN ('created') ORDER BY id" % ",".join(map(str, ids)))]
+
+
+def test_the_journal_equals_the_single_commands_where_an_operation_changes_derived_state_of_other_tasks(db, cli, apply_ok, monkeypatch):
+    """Derived status, ready and the like are not journaled; the tracked fields of a task come from its own row and edges."""
+    monkeypatch.setenv("TASKGRAPH_SETTLE", "manual")  # the single commands settle after each command, a batch once
+    def graph(tag):
+        parent = cli("add", f"parent {tag}", "--type", "task")["id"]
+        kids = [cli("add", f"kid {tag}", "--parent", str(parent), "--meta", "lane=core")["id"] for _ in (1, 2)]
+        after = cli("add", f"after {tag}", "--depends", str(kids[0]))["id"]
+        ms = cli("add", f"ms {tag}", "--type", "milestone", "--due", "2026-11-01", "--depends", str(after))["id"]
+        return [parent, *kids, after, ms]
+
+    one, two = graph("x"), graph("x")
+    ops = lambda ids: [("start", ids[1], {}), ("done", ids[1], {}), ("edit", ids[0], {"meta": {"lane": "ops"}}), ("dep_add", ids[2], {"depends_on": ids[1]}),
+                       ("dep_rm", ids[2], {"depends_on": ids[1]}), ("edit", ids[2], {"parent": None}), ("rm", ids[3], {})]
+    for kind, i, fields in ops(one):
+        single = {"edit": lambda: cli("edit", str(i), *(["--no-parent"] if "parent" in fields else ["--meta", "lane=ops"])),
+                  "start": lambda: cli("start", str(i)), "done": lambda: cli("done", str(i)), "rm": lambda: cli("rm", str(i)),
+                  "dep_add": lambda: cli("dep", "add", str(i), str(fields["depends_on"])), "dep_rm": lambda: cli("dep", "rm", str(i), str(fields["depends_on"]))}[kind]
+        single()
+    apply_ok(*({"op": kind, ("task" if kind.startswith("dep") else "id"): i, **fields} for kind, i, fields in ops(two)))
+    assert events_of(db, two) == events_of(db, one) and len(events_of(db, one)) > 6
+
+
 def test_a_batch_that_adds_a_task_journals_it_under_its_number(db, cli, apply_ok):
     data = apply_ok({"op": "add", "title": "new"}, {"op": "edit", "id": "@0", "meta": {"k": 1}})
     created = data["applied"][0]["id"]

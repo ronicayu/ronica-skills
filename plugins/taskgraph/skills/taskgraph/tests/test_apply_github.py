@@ -231,3 +231,55 @@ def test_a_batch_of_quiet_edits_does_not_settle(env, fake, monkeypatch):
     code, data, err = env.apply({"op": "edit", "id": kid, "meta": {"sessions": ["s1"]}})
     assert code == 0 and "settled" not in err
     assert env.ok("show", str(parent))["status"] == "open"
+
+
+@pytest.mark.parametrize("fail_after", (1, 2, 3, 4, 5, 6))
+def test_a_mixed_edit_is_reached_as_a_whole_or_not_at_all(env, fake, fail_after):
+    a, b = (env.ok("add", t)["id"] for t in ("a", "b"))
+    fake.fault(fail_after=fail_after)
+    edit = {"op": "edit", "id": a, "meta": {"x": 1, "sessions": ["s1"], "tokens": "1/2"}}
+    code, data, err = env.apply(edit, {"op": "add", "title": "C", "depends": [a, b]})
+    if code == 0:
+        pytest.skip("the push finished before the fault")
+    assert code == 4
+    shown = env.ok("show", str(a))["meta"]
+    if 0 in data["reached"]:
+        assert shown["sessions"] == ["s1"] and shown["tokens"] == "1/2"  # no redo is needed
+        assert env.sql("SELECT key FROM local_meta WHERE task_id=?", a) == [("sessions",)]
+        assert env.sql("SELECT key FROM pending_meta WHERE task_id=?", a) == [("tokens",)]
+    else:
+        assert "sessions" not in shown and "tokens" not in shown
+        fake.fault(fail_after=None)
+        code, data, err = env.apply(dict(edit, expect={"meta": {"sessions": None, "tokens": None}}))
+        assert code == 0, err
+
+
+def test_a_mixed_edit_that_reached_github_keeps_its_local_keys_after_exit_4(env, fake):
+    a, b = (env.ok("add", t)["id"] for t in ("a", "b"))
+    fake.fault(fail_after=3)
+    code, data, err = env.apply({"op": "edit", "id": a, "meta": {"x": 1, "sessions": ["s1"]}}, {"op": "add", "title": "C", "depends": [a, b]})
+    assert code == 4 and data["reached"] == [0] and data["not_reached"] == [1]
+    assert env.ok("show", str(a))["meta"] == {"sessions": ["s1"]}  # x is on GitHub; the cache learns it with its next refresh
+
+
+def test_a_result_only_batch_with_a_local_result_rolls_back_when_a_guard_fails(env, fake):
+    a = env.ok("add", "a")["id"]
+    code, data, err = env.apply({"op": "result_add", "id": a, "status": "SEEN", "kind": "ack"},
+                                {"op": "result_add", "id": a, "status": "PASS", "expect": {"status": ["done"]}})
+    assert code == 3 and "posted" not in data
+    assert env.ok("result", "ls", str(a)) == []
+
+
+def test_a_result_only_batch_with_a_local_result_rolls_back_when_an_operation_is_refused(env, fake):
+    a = env.ok("add", "a")["id"]
+    code, data, err = env.apply({"op": "result_add", "id": a, "status": "SEEN", "kind": "ack"}, {"op": "result_add", "id": 9999, "status": "PASS"})
+    assert code == 1 and "no such task: 9999" in err and data is None
+    assert env.ok("result", "ls", str(a)) == []
+
+
+def test_a_result_only_batch_keeps_a_posted_comment_when_a_local_result_rolls_back(env, fake):
+    a = env.ok("add", "a")["id"]
+    code, data, err = env.apply({"op": "result_add", "id": a, "status": "PASS", "kind": "decision"}, {"op": "result_add", "id": a, "status": "SEEN", "kind": "ack"},
+                                {"op": "result_add", "id": 9999, "status": "PASS"})
+    assert code == 1 and len(data["posted"]) == 1 and data["index"] == 2
+    assert [r["kind"] for r in env.ok("--fresh", "result", "ls", str(a))] == ["decision"]
