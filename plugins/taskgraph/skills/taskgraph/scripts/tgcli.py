@@ -146,9 +146,49 @@ def node_status(task, deps, current):
     return "ready" if all(deps_done) else "blocked"
 
 
-def load(conn):
+def scope_of(conn, task_id):
+    """The ids that the output of one task reads, found from the parent and dependency edges alone. A task and everything it needs for its derived
+    fields (its sub-tasks, its dependencies, and the tasks that depend on it, whose dependency conflicts it shows) is "full": its own sub-tasks and
+    dependencies are in the scope. Its ancestors are only context: their rows and their dependencies are in the scope, their other sub-tasks are not."""
+    parent = dict(conn.execute("SELECT id, parent_id FROM tasks"))
+    if task_id not in parent:
+        return []
+    children, deps, dependents = {}, {}, {}
+    for i, p in parent.items():
+        if p is not None:
+            children.setdefault(p, []).append(i)
+    for t, d in conn.execute("SELECT task_id, depends_on FROM deps"):
+        deps.setdefault(t, []).append(d)
+        dependents.setdefault(d, []).append(t)
+    full, context = set(), set()
+    pending = [task_id, *dependents.get(task_id, ())]
+    while pending:
+        i = pending.pop()
+        if i in full:
+            continue
+        full.add(i)
+        pending += children.get(i, ())
+        pending += deps.get(i, ())
+        up = parent[i]
+        while up is not None and up not in full and up not in context:
+            context.add(up)
+            pending += deps.get(up, ())
+            up = parent[up]
+    return sorted(full | context)
+
+
+def load_task(conn, task_id):
+    """`load` for the tasks that the output of `task_id` reads; the fields of `task_id` equal those of a full load. The other tasks in the result are
+    the ones that field needs and carry no outlook. A graph whose statuses do not settle is loaded whole, as it always was."""
+    ids = scope_of(conn, task_id)
+    return load(conn, ids, task_id) if ids else {}
+
+
+def load(conn, only=None, root=None):
     tasks = {}
-    for row in conn.execute("SELECT * FROM tasks ORDER BY id"):
+    rows = conn.execute("SELECT * FROM tasks ORDER BY id") if only is None else conn.execute(
+        "SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id", (json.dumps(only),))
+    for row in rows:
         task = dict(row)
         task["meta"] = json.loads(task["meta"])
         task["type"] = task["meta"].get("type", "task")
@@ -164,7 +204,9 @@ def load(conn):
     for task in tasks.values():
         if task["parent"] is not None:
             tasks[task["parent"]]["children"].append(task["id"])
-    for task_id, dep in conn.execute("SELECT task_id, depends_on FROM deps ORDER BY task_id, depends_on"):
+    edges = conn.execute("SELECT task_id, depends_on FROM deps ORDER BY task_id, depends_on") if only is None else conn.execute(
+        "SELECT task_id, depends_on FROM deps WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY task_id, depends_on", (json.dumps(only),))
+    for task_id, dep in edges:
         tasks[task_id]["depends_on"].append(dep)
         tasks[dep]["blocks"].append(task_id)
     for task in tasks.values():
@@ -178,6 +220,9 @@ def load(conn):
         if following == current:
             break
         current = following
+    else:
+        if only is not None:
+            return load(conn)
     day = today()
     for task in tasks.values():
         task["derived_status"] = current[task["id"]]
@@ -200,7 +245,7 @@ def load(conn):
     find_conflicts(tasks, effective, current)
     remote_conflicts(conn, tasks)
     for task in tasks.values():
-        task["outlook"] = outlook(tasks, task["id"]) if task["type"] in ("milestone", "objective") else None
+        task["outlook"] = outlook(tasks, task["id"]) if task["type"] in ("milestone", "objective") and root in (None, task["id"]) else None
     return tasks
 
 
@@ -630,7 +675,7 @@ def cmd_add(store, conn, args):
         for blocked in args.blocks:
             add_dep(conn, blocked, task_id, store.before)
     task_id = store.resolve_id(task_id)
-    emit(args, load(conn)[task_id], task_id)
+    emit(args, load_task(conn, task_id)[task_id], task_id)
 
 
 def cmd_dep_add(store, conn, args):
@@ -706,7 +751,7 @@ def cmd_ready(store, conn, args):
 
 
 def cmd_show(store, conn, args):
-    tasks = load(conn)
+    tasks = load_task(conn, args.id)
     task = get(tasks, args.id)
 
     def ref(i):
@@ -775,7 +820,7 @@ def cmd_show(store, conn, args):
 
 
 def set_status(store, conn, args, status):
-    tasks = load(conn)
+    tasks = load_task(conn, args.id)
     task = get(tasks, args.id)
     if_open = getattr(args, "if_open", False)  # `start --if-open`: only an open task changes
     if if_open and task["status"] != "open":
@@ -801,10 +846,10 @@ def set_status(store, conn, args, status):
         print(f"warning: {text}", file=sys.stderr)
     ts = now()
     with store.write(conn):
-        if strict and open_gates(get(load(conn), args.id)):  # a gate set while this write waited for the lock
-            raise Fail(f"#{args.id} has open gates: {waiting(get(load(conn), args.id)).removeprefix('waiting: ')}")
-        if if_open and get(load(conn), args.id)["status"] != "open":  # closed while this write waited for the lock
-            return left_as_is(args, get(load(conn), args.id))
+        if strict and open_gates(get(load_task(conn, args.id), args.id)):  # a gate set while this write waited for the lock
+            raise Fail(f"#{args.id} has open gates: {waiting(get(load_task(conn, args.id), args.id)).removeprefix('waiting: ')}")
+        if if_open and get(load_task(conn, args.id), args.id)["status"] != "open":  # closed while this write waited for the lock
+            return left_as_is(args, get(load_task(conn, args.id), args.id))
         if status == "in_progress":
             store.claim(conn, args.id)
         else:
@@ -815,7 +860,7 @@ def set_status(store, conn, args, status):
             " status=?, updated_at=CASE WHEN status=? THEN updated_at ELSE ? END WHERE id=?",
             (status, ts, status, status, ts, args.id),
         )
-    data = load(conn)[args.id]
+    data = load_task(conn, args.id)[args.id]
     holder = store.claimant_of(conn, args.id) if status == "in_progress" else None
     if holder:
         data = dict(data, claimant=holder)
@@ -965,7 +1010,7 @@ def cmd_gate(store, conn, args):
         raise Fail("--ref and --no-ref cannot be combined")
     cleared = False
     with store.write(conn):
-        task = get(load(conn), args.id)  # read inside the write: only this one gate key changes
+        task = get(load_task(conn, args.id), args.id)  # read inside the write: only this one gate key changes
         if computed(task):
             raise Fail(f"#{args.id} is a {'summary' if is_summary(task) else 'milestone'}: its status is derived, so it takes no gate")
         meta = dict(task["meta"])
@@ -989,7 +1034,7 @@ def cmd_gate(store, conn, args):
             else:
                 meta.pop("gates", None)
             conn.execute("UPDATE tasks SET meta=?, updated_at=? WHERE id=?", (json.dumps(meta), now(), args.id))
-    data = load(conn)[args.id]
+    data = load_task(conn, args.id)[args.id]
     if args.clear:
         emit(args, dict(data, cleared=cleared), f"#{args.id} gate {args.key} " + ("cleared" if cleared else "not set"))
     else:
@@ -1020,7 +1065,7 @@ def cmd_edit(store, conn, args):
     if args.priority is not None:
         check_priority(args.priority)
     with store.write(conn):
-        task = get(load(conn), args.id)  # read inside the write: a task that another tg changed while this one waited is not overwritten
+        task = get(load_task(conn, args.id), args.id)  # read inside the write: a task that another tg changed while this one waited is not overwritten
         meta = {**task["meta"], **changes}
         for key in args.unset_meta:
             meta.pop(key, None)
@@ -1036,7 +1081,7 @@ def cmd_edit(store, conn, args):
             (args.title if args.title is not None else task["title"], args.notes if args.notes is not None else task["notes"], json.dumps(meta), now(), args.id),
         )
         place(conn, args.id, meta.get("type", "task"), parent, store.before)
-    emit(args, load(conn)[args.id], f"#{args.id} updated")
+    emit(args, load_task(conn, args.id)[args.id], f"#{args.id} updated")
 
 
 def cmd_rm(store, conn, args):
@@ -1176,7 +1221,7 @@ def cmd_date(store, conn, args):
     if setting & set(args.clear):
         raise Fail("cannot set and clear the same date")
     with store.write(conn):
-        task = get(load(conn), args.id)  # read inside the write, as cmd_edit does
+        task = get(load_task(conn, args.id), args.id)  # read inside the write, as cmd_edit does
         meta = dict(task["meta"])
         keys = {"start": "start", "due": DUE_KEYS[task["type"]], "promised": "promised"}
         if "promised" in setting | set(args.clear) and task["type"] != "external":
@@ -1187,7 +1232,7 @@ def cmd_date(store, conn, args):
             meta.pop(keys[name], None)
         check_span(meta)
         conn.execute("UPDATE tasks SET meta=?, updated_at=? WHERE id=?", (json.dumps(meta), now(), args.id))
-    data = load(conn)[args.id]
+    data = load_task(conn, args.id)[args.id]
     text = f"#{args.id} start {data['start'] or '-'} due {data['due'] or '-'}"
     if data["type"] == "external":
         text += f" promised {data['meta'].get('promised') or '-'}"
