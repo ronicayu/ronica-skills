@@ -2,6 +2,15 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see [SKILL.md](skills/taskgraph/SKILL.md) and [the CLI reference](skills/taskgraph/references/cli.md). Entries before 1.26.0 are in git history.
 
+## 1.27.0
+
+Upgrading from 1.26.1: nothing to do. The Agentic Team Manager reads a project with one `snapshot` and writes with `apply`, from [the spec](../agentic-team/docs/design/board-snapshot-apply.md); it needs this version.
+
+- **New command `tg --json snapshot [--results open|all] [--slim-meta K,K,...] [--full ID ...]`.** Reads the project in one read transaction: the live tasks, the done tasks in a slim form, result rows, the ready ids, and the tasks named by `--full`. See [snapshot and apply](skills/taskgraph/references/cli.md#snapshot-and-apply).
+- **New command `tg --json apply`.** Reads `{"ops": [...]}` on stdin and runs `add`, `edit`, `result_add`, `start`, `done`, `dep_add`, `dep_rm`, `rm`, `gate` and `settle` in order, each with the checks of its single command. A later operation can use `@<i>` and `@r<i>` for what an earlier one created. An operation can carry a guard (`expect.status`, `expect.meta`); a failed guard writes nothing and exits 3. On SQLite the batch is one transaction. On GitHub the edits are one write and one push plan; a push that stops halfway exits 4 and reports which operations reached GitHub. The answer carries the token, what each operation created, every changed task and the ready ids.
+- **`tg.py` is a five-line entry; the code is in `tgcli.py`.** Python caches the bytecode of the module, which saves about 24 ms of compile time at each start. A program that imported `tg` imports `tgcli`.
+- **`show`, and the reads and answers of `start`, `done`, `edit`, `gate`, `date` and `add`, load only the tasks their output reads** (the task, its sub-tasks, its dependencies, its dependents and its ancestors) instead of the whole graph. The output is the same. A graph whose statuses do not settle is loaded whole.
+
 ## 1.26.1
 
 Upgrading from 1.26.0: nothing to do.
