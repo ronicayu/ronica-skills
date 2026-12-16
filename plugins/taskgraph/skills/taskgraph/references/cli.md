@@ -43,6 +43,7 @@ When parsing output, pass `--json` or `--brief`. See [planning and task semantic
 | `sync [--full]` | GitHub projects only: send deferred meta, then refresh the cache. `--full` also re-reads every task's dependencies and every comment, and drops tasks that left GitHub. The local store answers `error: tg sync: this project uses the local store; nothing to sync`. |
 | `projects` | Show each project's RAG status, totals, done, ready, blocked, late, conflicts, at-risk milestones, and next milestone. **New in 1.26.0:** each row has `backend` (`sqlite` or `github`). |
 | `version` / `graph-data [--all-projects]` / `decisions [--since DATE]` | **New in 1.26.0.** The read commands of [the JSON contract](#the-json-contract), for the Taskgraph app. |
+| `snapshot [--results open\|all] [--slim-meta K,K,...] [--full ID ...]` | **New in 1.27.0.** One read of the whole project for a caller that plans work: the live tasks, the done ones in a slim form, result rows, the ready ids, and chosen tasks in full. See [snapshot and apply](#snapshot-and-apply). |
 
 The result log is append-only. `result add` is one insert, so several writers can add to the same task at once. It does not change the task: not its status, notes, metadata, or `updated_at`, and it writes no history. Taskgraph has no command to edit or delete a single entry. On a GitHub project, an entry with a summary is posted as a comment in this order: the hidden meta line, the summary as Markdown (with `&`, `<` and `>` escaped, so that `<!--` in it cannot hide the rest of the comment), then the full body in a `<details><summary>Full result</summary>` block, inside a fenced code block (the fence is longer than any run of backticks in the body). The summary and the fence length are also in the meta line, so `result ls` returns the exact body and summary, not the rendered comment. An entry with no summary is posted as before. A body that splits into several comments shows the summary on the first only; each later comment holds `Full result (part N of M)`. A SQLite database gets the `summary` column when tg first opens it. Removing the task removes its entries. `show --json` lists the entries without bodies, `show --brief` leaves them out, and `result ls` reads them. Use this command as the one write that a background agent may make. A permission rule that allows it still lets the agent read any file it can open into the log through `--body-file PATH`, and create a database anywhere through `--db`. To narrow it, pin `--db` and allow only `--body` or `--body-file -`.
 
@@ -105,6 +106,26 @@ The payload of the graph page (`nodes`, `edges`, `projects`, `generated_at`, `to
 - `blocks`: the unfinished tasks that wait on the decision through effective dependencies (a child waits for what its parent waits for), directly or through other tasks, in breadth-first order.
 - `rows`: the decision's result rows of kind `decision`, oldest first, in the order `result ls` gives (on a GitHub cache a local row sorts after the remote row it followed).
 - `decided_seen_at`: the newest time of the history rows for `meta.decided_seen` on the task, or `null`. On a GitHub cache each cache records the change when it pulls it, so the time is when this cache saw it, and it is `null` when the cache was built after the change.
+
+### Snapshot and apply
+
+**New in 1.27.0.** A tool that starts one `tg` process for every read (the Agentic Team Manager did) can read a project with one call. `snapshot` is a `--json` command and answers with one JSON document. The tool starts `tg` itself, never through a shell, as for the rest of this contract.
+
+#### `snapshot [--results open|all] [--slim-meta K,K,...] [--full ID ...] [--fresh]`
+
+```json
+{"contract": 1, "token": "s:41c09e2b77", "store": {"backend": "sqlite", "stale": false, "error": null, "refreshed_at": null},
+ "tasks": [ ... ], "slim": [ ... ], "results": {"57": [ ... ]}, "ready": [412, 413], "full": {"57": { ... }}}
+```
+
+The whole reply comes from one read transaction. `token` is read first, before the data it stands for, so a write in between makes it older than the data, never newer. `contract`, `token` and `store` are as in `graph-data`.
+
+- `tasks`: a list, by id, of every task of the project that is not done (derived status `open`, `ready`, `blocked` or `in_progress`, as `ls` lists them). Each item has every field of `show --json`: the task, `depends_on` and `blocks` as `{id, title, status, derived_status}`, `baseline`, `claimant` on GitHub, and `results` without bodies.
+- `slim`: a list, by id, of every done task of the project and of every task of another project that a task in `tasks` depends on or waits for. Each item has the fields of `show --json` except `results` and `claimant`, with `meta` cut to the keys named by `--slim-meta` (without the flag, `{}`). The derived fields (`derived_status`, `waits_for`, `depends_on` with the derived status of each dependency) are those of a full read.
+- `results`: result rows by task id, with bodies. Each row has the columns of `result ls ID` (`id`, `task_id`, `at`, `status`, `kind`, `attempt`, `author`, `body`, `summary`), oldest first. With `--results open` (the default) the tasks are those of `tasks`, every task of type `decision` of the project whatever its status, and the `--full` ids. With `--results all` they are every task of the project, and the `--full` ids.
+- `ready`: the ids that `ready` lists for the project, in its order.
+- `full`: for each `--full` id, by id, the task as `show --json` gives it, whatever its status or project. An id that does not exist is `error: no such task: ID` (exit 1).
+- `--fresh` refreshes a GitHub project first, and reads the dependencies of the `--full` tasks from GitHub, as `--fresh` does for the single commands.
 
 ### `graph --live --out -`
 

@@ -694,6 +694,12 @@ def cmd_dep_rm(store, conn, args):
 
 def cmd_ls(store, conn, args):
     everything = load(conn)
+    tasks = select_tasks(everything, args)
+    wide = any(t["priority"] for t in tasks)  # the priority column is there only when a row has one
+    emit(args, [brief_task(t) for t in tasks] if args.brief else tasks, "\n".join(line(t, args.all_projects, wide) for t in tasks))
+
+
+def select_tasks(everything, args):
     tasks = scoped(everything, args)
     if args.parent is not None:
         get(everything, args.parent)
@@ -730,8 +736,7 @@ def cmd_ls(store, conn, args):
         tasks.sort(key=lambda t: (rank(t), t["due"] or "9999-12-31", t["id"]))
     elif args.sort == "ready":
         tasks.sort(key=lambda t: (rank(t), t["id"]))
-    wide = any(t["priority"] for t in tasks)  # the priority column is there only when a row has one
-    emit(args, [brief_task(t) for t in tasks] if args.brief else tasks, "\n".join(line(t, args.all_projects, wide) for t in tasks))
+    return tasks
 
 
 def same(actual, wanted):
@@ -740,29 +745,53 @@ def same(actual, wanted):
     return actual is not None and str(actual).strip().lower() == str(wanted).strip().lower()
 
 
-def cmd_ready(store, conn, args):
+def ready_args(args):
     args.status = ["ready"]
     args.type = [t for t in TYPES if t != "risk"]
     args.parent = args.search = args.owner = args.lane = args.team = args.due_before = args.priority = None
     args.meta = []
     args.gated = False
     args.sort = "ready"
-    cmd_ls(store, conn, args)
+    return args
+
+
+def cmd_ready(store, conn, args):
+    cmd_ls(store, conn, ready_args(args))
+
+
+def show_data(store, conn, tasks, task, base, found):
+    """What `show` prints as JSON, and who holds the task."""
+
+    def ref(i):
+        return {k: tasks[i][k] for k in ("id", "title", "status", "derived_status")}
+
+    holder = store.claimant_of(conn, task["id"])
+    data = dict(task, depends_on=[ref(i) for i in task["depends_on"]], blocks=[ref(i) for i in task["blocks"]], baseline=base, results=found)
+    if holder:
+        data["claimant"] = holder
+    return data, holder
+
+
+def show_data(store, conn, tasks, task, base, found):
+    """What `show` prints as JSON, and who holds the task."""
+
+    def ref(i):
+        return {k: tasks[i][k] for k in ("id", "title", "status", "derived_status")}
+
+    holder = store.claimant_of(conn, task["id"])
+    data = dict(task, depends_on=[ref(i) for i in task["depends_on"]], blocks=[ref(i) for i in task["blocks"]], baseline=base, results=found)
+    if holder:
+        data["claimant"] = holder
+    return data, holder
 
 
 def cmd_show(store, conn, args):
     tasks = load_task(conn, args.id)
     task = get(tasks, args.id)
 
-    def ref(i):
-        return {k: tasks[i][k] for k in ("id", "title", "status", "derived_status")}
-
     base = latest_baselines(conn, [task["project"]]).get(task["id"])
-    holder = store.claimant_of(conn, task["id"])
     found = [without_body({k: r[k] for k in RESULT_COLUMNS}) for r in result_rows(conn, "WHERE r.task_id=?", (task["id"],))]
-    data = dict(task, depends_on=[ref(i) for i in task["depends_on"]], blocks=[ref(i) for i in task["blocks"]], baseline=base, results=found)
-    if holder:
-        data["claimant"] = holder
+    data, holder = show_data(store, conn, tasks, task, base, found)
     if args.brief:
         data = dict(brief_task(task), depends_on=task["depends_on"], blocks=task["blocks"])
     out = [
@@ -2367,6 +2396,60 @@ def cmd_decisions(store, conn, args):
     emit(args, {"contract": CONTRACT, "project": args.project, **fields, "decisions": out}, f"{len(out)} decisions, token {fields['token']}")
 
 
+def snapshot_data(store, conn, args):
+    """Everything a caller reads to plan its work, from one read transaction. The token is read before the data it stands for."""
+    began = not conn.in_transaction
+    if began:
+        conn.execute("BEGIN")
+    try:
+        fields = contract_fields(store, conn)
+        everything = load(conn)
+        for i in args.full_ids:
+            get(everything, i)
+        mine = [t for t in everything.values() if t["project"] == args.project]
+        live = [t for t in mine if t["derived_status"] != "done"]
+        done = [t for t in mine if t["derived_status"] == "done"]
+        outside = {d for t in live for d in (*t["depends_on"], *t["waits_for"]) if everything[d]["project"] != args.project}
+        full_ids = list(dict.fromkeys(args.full_ids))
+        wanted = [t["id"] for t in live] + [t["id"] for t in mine if t["type"] == "decision"] + full_ids
+        if args.results == "all":
+            rows = result_rows(conn, "WHERE t.project=? OR r.task_id IN (SELECT value FROM json_each(?))", (args.project, json.dumps(full_ids)))
+        else:
+            rows = result_rows(conn, "WHERE r.task_id IN (SELECT value FROM json_each(?))", (json.dumps(wanted),))
+        results = {}
+        for r in rows:
+            results.setdefault(r["task_id"], []).append({k: r[k] for k in RESULT_COLUMNS})
+        bases = latest_baselines(conn, sorted({t["project"] for t in everything.values()}))
+        keep = {k for k in args.slim_meta.split(",") if k}
+
+        def view(task):
+            found = [without_body(r) for r in results.get(task["id"], [])]
+            return show_data(store, conn, everything, task, bases.get(task["id"]), found)[0]
+
+        def slim(task):
+            data = show_data(store, conn, everything, task, bases.get(task["id"]), [])[0]
+            return {k: v for k, v in dict(data, meta={k: v for k, v in task["meta"].items() if k in keep}).items() if k not in ("results", "claimant")}
+
+        slim_tasks = sorted(done + [everything[i] for i in outside], key=lambda t: t["id"])
+        ready = [t["id"] for t in select_tasks(everything, ready_args(argparse.Namespace(project=args.project, all_projects=False)))]
+        return {
+            **fields,
+            "tasks": [view(t) for t in live],
+            "slim": [slim(t) for t in slim_tasks],
+            "results": {i: results[i] for i in sorted(results)},
+            "ready": ready,
+            "full": {i: view(everything[i]) for i in sorted(full_ids)},
+        }
+    finally:
+        if began:
+            conn.rollback()
+
+
+def cmd_snapshot(store, conn, args):
+    data = snapshot_data(store, conn, args)
+    emit(args, data, f"{len(data['tasks'])} tasks, {len(data['slim'])} slim, {len(data['ready'])} ready, token {data['token']}")
+
+
 WRITES = ("add", "dep add", "dep rm", "start", "done", "reopen", "edit", "rm", "date", "gate", "settle")
 AUTO_SETTLE = ("add", "dep add", "dep rm", "start", "done", "reopen", "edit", "rm")
 COMMANDS = {
@@ -2406,6 +2489,7 @@ COMMANDS = {
     "graph-data": cmd_graph_data,
     "decisions": cmd_decisions,
     "sync": cmd_sync,
+    "snapshot": cmd_snapshot,
 }
 
 
@@ -2597,6 +2681,11 @@ def build_parser():
 
     p = command("sync")
     p.add_argument("--full", action="store_true")
+
+    p = command("snapshot")
+    p.add_argument("--results", choices=("open", "all"), default="open")
+    p.add_argument("--slim-meta", default="", help="comma-separated meta keys that slim tasks keep")
+    p.add_argument("--full", dest="full_ids", type=int, nargs="+", action="extend", default=[], help="tasks to give in full, whatever their status")
     return parser
 
 
@@ -2613,7 +2702,7 @@ def join_offsets(argv):
 def named_ids(args):
     # the task ids a command names, for a store that may need to look one up
     found = []
-    for name in ("id", "task", "depends_on", "parent", "depends", "blocks"):
+    for name in ("id", "task", "depends_on", "parent", "depends", "blocks", "full_ids"):
         value = getattr(args, name, None)
         found += value if isinstance(value, list) else [value] if isinstance(value, int) else []
     return found
