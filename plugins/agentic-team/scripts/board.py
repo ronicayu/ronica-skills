@@ -19,6 +19,9 @@ from host import HostError
 GUARDED_META = ("sessions", "mailbox", "mailbox_ids", "ci_refs", "rounds")
 
 
+CONFLICT_EXIT = 3  # the exit code of a command that stops on a Conflict; 2 is a refusal, 1 a tool failure
+
+
 class NotLoaded(LookupError):
     """The snapshot does not hold this task, or not its results."""
 
@@ -32,7 +35,7 @@ class Conflict(HostError):
     Board dropped its copy and its queue; `ops` is the dropped queue, `index` the operation whose guard failed."""
 
     def __init__(self, message, index, expect, actual, ops):
-        super().__init__(message, 2)
+        super().__init__(message, CONFLICT_EXIT)
         self.index, self.expect, self.actual, self.ops = index, expect, actual, ops
 
 
@@ -116,6 +119,7 @@ class Board:
         self.call, self.project, self.refused = call, project, refused
         self.slim_meta = tuple(dict.fromkeys([*GUARDED_META, *slim_meta]))
         self.queue = []  # [(operation, Pending)]
+        self.basis = {}  # id -> the guarded meta values as the caller last saw them; it outlives the copy
         self.drop()
 
     def drop(self):
@@ -197,20 +201,32 @@ class Board:
             self.stale.discard(i)
         self.ready_ids = data["ready"]
 
+    def expire(self, ids):
+        """These tasks may have changed outside: send the queue, then read them again at their next read."""
+        self.flush()
+        if self.loaded:
+            self.stale.update(int(i) for i in ids)
+
     # --- reads
 
     def _fresh(self, tid):
         if tid in self.stale:
             self.reload([tid])
 
+    def _see(self, task):
+        """Note the guarded values of a task that goes to a caller: a write built from them expects exactly these."""
+        meta = task["meta"]
+        self.basis[task["id"]] = {k: copy.deepcopy(meta.get(k)) for k in GUARDED_META}
+        return task
+
     def get(self, tid):
         """A copy of the task: full, or slim (which raises on what it lacks). NotLoaded when the snapshot lacks it."""
         tid = int(tid)
         self._fresh(tid)
         if tid in self.full:
-            return copy.deepcopy(self.full[tid])
+            return self._see(copy.deepcopy(self.full[tid]))
         if tid in self.slim:
-            return copy.deepcopy(self.slim[tid])
+            return self._see(copy.deepcopy(self.slim[tid]))
         raise NotLoaded(f"task {tid} is not in the snapshot")
 
     def has_full(self, tid):
@@ -226,16 +242,22 @@ class Board:
             raise NotLoaded(f"the results of task {tid} are not in the snapshot")
         return copy.deepcopy(self.results.get(tid, []))
 
+    def _all_fresh(self):
+        if self.stale:
+            self.reload(sorted(self.stale))
+
     def tasks(self):
         """Every task that is not done, as full copies, by id."""
-        return [copy.deepcopy(t) for _, t in sorted(self.full.items()) if t["status"] != "done"]
+        self._all_fresh()
+        return [self._see(copy.deepcopy(t)) for _, t in sorted(self.full.items()) if t["status"] != "done"]
 
     def everything(self):
         """Every task the Board holds, full where it has the full task, by id."""
-        return [copy.deepcopy(t) for _, t in sorted({**self.slim, **self.full}.items())]
+        self._all_fresh()
+        return [self._see(copy.deepcopy(t)) for _, t in sorted({**self.slim, **self.full}.items())]
 
     def slims(self):
-        return [copy.deepcopy(t) for _, t in sorted(self.slim.items())]
+        return [self._see(copy.deepcopy(t)) for _, t in sorted(self.slim.items())]
 
     def ready(self):
         return list(self.ready_ids)
@@ -267,8 +289,11 @@ class Board:
             op["title"] = title
         keys = [k for k in dict.fromkeys([*meta, *unset]) if k in GUARDED_META]
         if keys:
-            source = self._held(tid)["meta"]
-            op["expect"] = {"meta": {k: copy.deepcopy(source.get(k)) for k in keys}}
+            if tid not in self.basis:
+                self._see(copy.deepcopy(self._held(tid)))
+            op["expect"] = {"meta": {k: copy.deepcopy(self.basis[tid][k]) for k in keys}}
+            for k in keys:
+                self.basis[tid][k] = copy.deepcopy(meta[k]) if k in meta else None
         held = None if tid in self.stale else self.full.get(tid) or self.slim.get(tid)
         if held is not None:
             held["meta"].update(copy.deepcopy(meta))
@@ -321,7 +346,7 @@ class Board:
         if code == 3:
             found = json.loads(out)
             index = found.get("index", 0)
-            raise Conflict(f"another writer changed what operation {index + 1} ({self._name(ops, index)}) was built from: "
+            raise Conflict(f"conflict: another writer changed what operation {index + 1} ({self._name(ops, index)}) was built from: "
                            f"expected {json.dumps(found.get('expect'))}, found {json.dumps(found.get('actual'))}; nothing was "
                            "written; run the command again", index, found.get("expect"), found.get("actual"), ops)
         if code == 4:

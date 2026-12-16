@@ -146,6 +146,33 @@ class BoardTest(unittest.TestCase):
         board.flush()
         self.assertEqual(self.meta(tid)["sessions"], [{"id": "a"}])
 
+    def test_the_guard_expects_what_the_caller_last_saw_after_a_silent_reload(self):
+        tid = self.add(start=True, sessions=["a"])
+        board = self.board()
+        board.load(full=[tid])
+        seen = board.get(tid)["meta"]["sessions"]
+        self.tg("edit", str(tid), "--meta", 'sessions=["a", "b"]')
+        board.result_add(tid, "task", 1, "x", "PASS", "b")
+        board.flush()
+        board.edit(tid, meta={"sessions": seen + ["c"]})
+        with self.assertRaises(boards.Conflict) as caught:
+            board.flush()
+        self.assertEqual(caught.exception.expect, {"meta": {"sessions": ["a"]}})
+        self.assertEqual(self.meta(tid)["sessions"], ["a", "b"])
+
+    def test_a_second_edit_expects_the_value_the_first_one_wrote(self):
+        tid = self.add(start=True, sessions=["a"])
+        board = self.board()
+        board.load(full=[tid])
+        board.get(tid)
+        board.edit(tid, meta={"sessions": ["a", "b"]})
+        board.edit(tid, meta={"sessions": ["a", "b", "c"]})
+        board.flush()
+        self.assertEqual(self.meta(tid)["sessions"], ["a", "b", "c"])
+
+    def test_a_conflict_carries_exit_code_3(self):
+        self.assertEqual(boards.Conflict("m", 0, {}, {}, []).code, 3)
+
     def test_a_guarded_edit_needs_the_task_in_the_board(self):
         tid = self.add(start=True, sessions=[])
         board = self.board()

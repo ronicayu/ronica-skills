@@ -316,7 +316,15 @@ GIT_READS = frozenset({"rev-parse", "merge-base", "status", "ls-remote", "rev-li
 GIT_OPTION_ARGS = ("-C", "-c")  # git options that take a value
 CLAUDE_READS = frozenset({"agents", "logs", "plugin", "--version", "-v"})
 TG_READS = frozenset({"show", "ls", "ready", "report", "version", "graph-data", "changes", "agenda", "export", ("result", "ls")})
-SLIM_META = ("attempt",)  # what the Board loads of a done task, besides the keys it guards
+SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `status`, `wait`, `sessions` and their callees read of one
+    "abandoned", "abandoned_why", "approval_for", "approval_id", "approval_level", "approval_state", "area", "asks", "attempt", "base",
+    "caught_up_from", "cleanup_kept", "decide_by", "decided_by", "decided_choice", "decided_delivery", "decided_row", "decided_seen",
+    "decider", "default", "due_at", "gates", "host_rebase", "independent", "legacy_default_warned", "long_term", "maintenance",
+    "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "options", "phase", "pr", "pr_branch", "premise", "pushed",
+    "recommended", "replanned_at", "replanned_row", "repointed_at", "repointed_branch", "repointed_from", "repointed_pushed", "revision",
+    "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
+    "stage_part", "stage_state", "started_at", "target", "tier", "tokens", "verdict", "verdict_ref", "verify", "verify_kind",
+    "verify_mode", "workflow", "workflow_notes", "workflow_record")
 ACTIVE_BOARD = None  # the Board of this command; `sh` checks it under tests (AGENTIC_TEAM_TEST_EFFECT_CHECK)
 
 
@@ -342,6 +350,25 @@ def changes_state(cmd):
     if sub == "remote":
         return not rest or rest[0] not in ("get-url", "-v", "show")
     return True
+
+
+def flush_at_release(run, failing):
+    """Send the queued writes before a lock is released, so a process that takes the lock next reads them. When the block
+    already failed, a failed flush is reported and the first failure goes on."""
+    try:
+        run.board.flush()
+    except codehost.HostError as exc:
+        if not failing:
+            raise
+        print(f"run.py: {exc}", file=sys.stderr)
+
+
+def release_flush(run):
+    """An ExitStack callback that flushes the Board before the locks entered earlier are released."""
+    def leave(exc_type, exc, tb):
+        flush_at_release(run, exc_type is not None)
+        return False
+    return leave
 
 
 def sh(cmd, cwd=None, input=None, env=None):
@@ -611,6 +638,7 @@ class Run:
         """File a result row. A report, a revision mark or a long ask or answer also gets the short summary that
         Taskgraph shows on the issue comment (report_summary.summarize)."""
         summary = summarize(kind, status, body) or ""
+        self.board.flush()  # the edits queued before it go first; a conflict in them stops here, before the row
         pending = self.board.result_add(tid, kind, attempt, by, status, body, summary)
         self.board.flush()
         return {"id": pending.value["row"], "task_id": int(tid), "at": utc_stamp(), "status": status, "kind": kind,
@@ -906,6 +934,7 @@ def stop_session(run, sid, check=True, profile=None):
     process died; Run.sessions reads this file to tell them apart."""
     out = run.claude("stop", sid, check=check, profile=profile)
     if out.returncode == 0:
+        effect()
         try:
             with stopped_file_lock(run):  # another task's command may rewrite the file at the same moment
                 with open(os.path.join(run.run_dir, STOPPED_FILE), "a", encoding="utf-8") as fh:
@@ -1681,9 +1710,6 @@ class Snapshot:
     def __init__(self, run, ready=True):
         board = run.board
         board.load(results="all")  # a new read: the Board's copy is as old as the last one
-        done = [t["id"] for t in board.slims() if t.get("project") == run.project]
-        if done:
-            board.reload(done)  # the reads below need their whole meta
         everything = [ls_shape(t) for t in board.everything() if t.get("project") == run.project]
         self.by_id = {t["id"]: t for t in everything}
         started = [t for t in everything if t["status"] == "in_progress" and t["type"] == "task"]
@@ -2642,11 +2668,14 @@ def task_lock(run, tid):
         raise Refused(str(exc), exc.code)
     run.locks[tid] = 1
     try:
-        run.board.invalidate()  # what other processes wrote before the lock is read again
+        run.board.expire([tid])  # what other processes wrote before the lock is read again
         yield
     finally:
         run.locks.pop(tid, None)
-        guard.__exit__(None, None, None)
+        try:
+            flush_at_release(run, sys.exc_info()[0] is not None)
+        finally:
+            guard.__exit__(None, None, None)
 
 
 def mailbox_script():
@@ -2685,6 +2714,7 @@ def write_ctx(run, task, attempt, session, cap):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(ctx, fh)
+    effect()
     if os.path.lexists(attempt_file(run, tid, attempt, "addr")):
         os.remove(attempt_file(run, tid, attempt, "addr"))
     write_hooks_config(run, tid, attempt)
@@ -4872,6 +4902,7 @@ def touch_flag(run, tid, attempt, text):
 
 def lower_flag(run, tid, attempt=None):
     """Remove the pointer flag of one attempt, or of every attempt of the task."""
+    effect()
     folder = inbox_path(run, "")
     for name in (os.listdir(folder) if os.path.isdir(folder) else []):
         m = re.fullmatch(rf"task-{tid}-(\d+)\.flag", name)
@@ -5014,6 +5045,7 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
     entry["tries"] = entry.get("tries", 0) + 1  # a resume is a try
     # No flag after --resume: on CLI 2.1.319 a flag (--settings, --name ...) starts a copy under a new id, and without
     # flags the same command wakes the same session with its saved options, hooks included.
+    effect()
     if os.path.lexists(attempt_file(run, tid, attempt, "addr")):
         os.remove(attempt_file(run, tid, attempt, "addr"))  # its socket is the old process's: the wake's SessionStart writes a new one
     flags = rowless_flags(run, task, s) if getattr(s, "rowless", False) else []
@@ -5331,6 +5363,7 @@ def cmd_revise(run, args):
     verifier = newest_entry(task, "verify", attempt) or {}
     stash_leftovers(run, task, attempt)
     old_report = report_path(run, f"task-{tid}", str((task.get("meta") or {}).get("session") or worker.get("name")))
+    effect()
     if os.path.lexists(old_report):  # the revision's report must be new: record never salvages the old one as it
         os.replace(old_report, old_report[:-len(".md")] + f".r{number - 1}.md")
     head = tail_or_none(HEAD_ANY.search((latest_worker(rows, attempt) or {}).get("body") or "")) or "None"
@@ -6389,6 +6422,7 @@ def read_lines(path):
 
 def append_lines(path, lines):
     if lines:
+        effect()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write("".join(f"{line}\n" for line in lines))
@@ -8216,6 +8250,7 @@ def check_head(run, task, sha, merge=None):
     if hit:
         return hit[0], hit[1]
     path = os.path.join(run.root, ".claude", "worktrees", f"after-rebase-{task['id']}")
+    effect()
     if os.path.isfile(path):
         os.remove(path)
     shutil.rmtree(path, ignore_errors=True)
@@ -10177,13 +10212,16 @@ def workflow_lock(run):
         held.__enter__()
     except mbx.Fail as exc:
         raise Refused(str(exc), exc.code)
-    run.board.invalidate()
+    run.board.invalidate()  # the stage commands read the children and decisions of a whole workflow again
     run.workflow_held = True
     try:
         yield
     finally:
         run.workflow_held = False
-        held.__exit__(None, None, None)
+        try:
+            flush_at_release(run, sys.exc_info()[0] is not None)
+        finally:
+            held.__exit__(None, None, None)
 
 
 def stage_approval(run, stage, rules, path_set, area):
@@ -12906,7 +12944,8 @@ def decision_lock(run, node):
                                            mbx.lock_seconds(DECISION_LOCK_SECONDS)))
         except mbx.Fail as exc:
             raise Refused(str(exc), 1)
-        run.board.invalidate()
+        stack.push(release_flush(run))
+        run.board.expire([node["id"]])
         yield
 
 
@@ -13719,6 +13758,13 @@ def main(argv=None):
             print("[]")
         print(f"run.py: {exc}", file=sys.stderr)
         sys.exit(exc.code)
+    except BaseException:  # an interrupt or a bug: a write the command made lands, as it did when each write was its own call
+        if run is not None:
+            try:
+                run.board.flush()
+            except codehost.HostError as late:
+                print(f"run.py: {late}", file=sys.stderr)
+        raise
     run.flush()
     if run.exit_code:
         sys.exit(run.exit_code)

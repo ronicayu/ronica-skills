@@ -248,7 +248,7 @@ class DecideTest(Base):
         with open(count) as fh:
             started = len(fh.read().splitlines())
         print(f"process budget decide: 9 -> {started} tg processes", file=sys.stderr)  # 9 before run.py read through the Board
-        self.assertEqual(started, 7)
+        self.assertEqual(started, 8)
 
     def test_the_answer_text_output_without_json_is_one_decide_line(self):
         did, _ = self.decision()

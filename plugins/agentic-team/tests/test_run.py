@@ -17407,27 +17407,40 @@ class NotifyTest(Base):
 class ProcessBudgetTest(Base):
     """How many tg.py processes one run.py command starts on a fixed path. A change that adds per-call reads back fails here."""
 
-    BUDGET = {"launch": 3, "close": 9, "record": 6, "status": 2}
+    BUDGET = {"launch": 3, "close": 8, "record": 6, "status": 2}
     BEFORE_THE_BOARD = {"launch": 8, "close": 14, "record": 13, "status": 5}  # counted before run.py read through the Board
 
     def counted_tg(self):
-        """A `--tg` wrapper that appends one line to $FAKE_TG_COUNT for each process, then runs the real tg.py."""
+        """A `--tg` wrapper that runs the real tg.py and appends one line to $FAKE_TG_COUNT for each process: the command
+        word and the size of its answer."""
         wrapper = os.path.join(self.dir, "tg-counted.py")
         with open(wrapper, "w") as fh:
-            fh.write(f"import os, runpy, sys\nwith open(os.environ['FAKE_TG_COUNT'], 'a') as fh:\n    fh.write('x\\n')\n"
-                     f"sys.path.insert(0, {os.path.dirname(TG)!r})\nsys.argv[0] = {TG!r}\nrunpy.run_path({TG!r}, run_name='__main__')\n")
+            fh.write("import os, subprocess, sys\n"
+                     f"done = subprocess.run([sys.executable, {TG!r}] + sys.argv[1:], capture_output=True, text=True)\n"
+                     "word = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
+                     "with open(os.environ['FAKE_TG_COUNT'], 'a') as fh:\n"
+                     "    fh.write(' '.join(a for a in sys.argv[1:] if a in ('snapshot', 'apply', 'report')) + f' {len(done.stdout)}\\n')\n"
+                     "sys.stdout.write(done.stdout)\nsys.stderr.write(done.stderr)\nsys.exit(done.returncode)\n")
         return wrapper
 
     def count_of(self, *args):
-        """(run.py output, number of tg processes it started)."""
+        """(run.py output, number of tg processes it started). `self.answers` holds (command, bytes) of each."""
         count = os.path.join(self.dir, "tg-count.txt")
         with contextlib.suppress(OSError):
             os.remove(count)
         out = self.ok(*args, tg=self.counted_tg(), env=dict(self.env, FAKE_TG_COUNT=count))
-        if not os.path.isfile(count):
-            return out, 0
-        with open(count) as fh:
-            return out, len(fh.read().splitlines())
+        self.answers = []
+        if os.path.isfile(count):
+            with open(count) as fh:
+                self.answers = [(line.rsplit(" ", 1)[0], int(line.rsplit(" ", 1)[1])) for line in fh.read().splitlines()]
+        return out, len(self.answers)
+
+    def done_tasks(self, count, size=20000):
+        """`count` finished tasks, each with a result row of `size` bytes."""
+        for i in range(count):
+            task = self.add_task(title=f"finished {i}", start=True, attempt=1, sessions="[]")
+            self.add_result(task, "PASS", "B" * size + "\n")
+            self.tg("done", str(task))
 
     def report(self, name, count):
         print(f"process budget {name}: {self.BEFORE_THE_BOARD[name]} -> {count} tg processes", file=sys.stderr)
@@ -17461,6 +17474,26 @@ class ProcessBudgetTest(Base):
         self.agents(self.row("task-1"))
         out, count = self.count_of("status")
         self.report("status", count)
+
+    def test_status_reads_finished_tasks_in_the_one_snapshot(self):
+        self.running_task()
+        self.agents(self.row("task-1"))
+        self.done_tasks(5)
+        out, count = self.count_of("status")
+        snapshots = [size for word, size in self.answers if word == "snapshot"]
+        print(f"process budget status with 5 finished tasks of 20 KB: {count} tg processes, snapshot bytes {snapshots}", file=sys.stderr)
+        self.assertEqual((count, len(snapshots)), (self.BUDGET["status"], 1))
+        self.assertLess(snapshots[0], 130000)
+
+    def test_record_reads_finished_tasks_in_the_one_snapshot(self):
+        self.running_task()
+        self.agents(self.row("task-1"))
+        self.done_tasks(5)
+        out, count = self.count_of("record")
+        snapshots = [size for word, size in self.answers if word == "snapshot"]
+        print(f"process budget record with 5 finished tasks of 20 KB: {count} tg processes, snapshot bytes {snapshots}", file=sys.stderr)
+        self.assertLess(max(snapshots), 130000)
+        self.assertLessEqual(count, self.BUDGET["record"])
 
 
 class EffectTest(Base):
@@ -17536,17 +17569,20 @@ class EffectTest(Base):
             self.assertEqual(self.runner.ring_manager(None, 1, 2), "socket")
         self.assertEqual(self.calls_seen, ["apply"])
 
-    def drive(self, command):
-        """Run `main` in this process with `command` as the `status` command; (exit code, stderr)."""
+    def drive(self, command, name="status", *argv):
+        """Run `main` in this process with `command` as the command `name`; (exit code, stderr). A KeyboardInterrupt is
+        the code "interrupted"."""
         import io
         err = io.StringIO()
         code = 0
-        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.dict(self.runner.COMMANDS, {"status": command}), \
+        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.dict(self.runner.COMMANDS, {name: command}), \
                 contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             try:
-                self.runner.main(["--root", self.root, "--tg", TG, "status"])
+                self.runner.main(["--root", self.root, "--tg", TG, name, *argv])
             except SystemExit as exc:
                 code = exc.code or 0
+            except KeyboardInterrupt:
+                code = "interrupted"
         return code, err.getvalue()
 
     def test_a_write_made_before_a_refusal_lands(self):
@@ -17569,6 +17605,124 @@ class EffectTest(Base):
             run.board.edit(task, meta={"phase": "end"})
         self.assertEqual(self.drive(command)[0], 0)
         self.assertEqual(self.meta(task)["phase"], "end")
+
+    def test_a_write_made_under_a_task_lock_is_in_taskgraph_when_the_lock_is_released(self):
+        task = self.add_task(start=True)
+        for fail in (False, True):
+            seen = []
+            real = self.runner.mbx.locked
+
+            @contextlib.contextmanager
+            def watching(path, *a, **k):
+                with real(path, *a, **k):
+                    try:
+                        yield
+                    finally:
+                        seen.append(self.meta(task).get("phase"))
+
+            def command(run, args):
+                run.board.load(full=[task])
+                run.board.edit(task, meta={"phase": "under-lock"})
+                if fail:
+                    raise self.runner.Refused("stop here")
+            with unittest.mock.patch.object(self.runner.mbx, "locked", watching):
+                self.drive(command, "launch", str(task))
+            self.assertEqual(seen, ["under-lock"], f"failing={fail}")
+            self.tg("edit", str(task), "--unset-meta", "phase")
+
+    def test_a_write_made_under_a_decision_or_workflow_lock_lands_before_the_release(self):
+        task = self.add_task(start=True)
+        run = self.in_process_run()
+        for lock, args in ((self.runner.workflow_lock, ()), (self.runner.decision_lock, ({"id": task, "meta": {}},))):
+            seen = []
+            real = self.runner.mbx.locked
+
+            @contextlib.contextmanager
+            def watching(path, *a, **k):
+                with real(path, *a, **k):
+                    try:
+                        yield
+                    finally:
+                        seen.append(self.meta(task).get("phase"))
+            with unittest.mock.patch.object(self.runner.mbx, "locked", watching):
+                with self.assertRaises(RuntimeError):
+                    with lock(run, *args):
+                        run.board.reload([task])
+                        run.board.edit(task, meta={"phase": "locked"})
+                        raise RuntimeError("inside")
+            self.assertEqual(seen, ["locked"])
+            self.tg("edit", str(task), "--unset-meta", "phase")
+
+    def in_process_run(self):
+        with unittest.mock.patch.dict(os.environ, self.env):
+            run = self.runner.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
+        self.addCleanup(setattr, self.runner, "ACTIVE_BOARD", self.runner.ACTIVE_BOARD)
+        return run
+
+    def test_a_write_is_sent_when_the_command_is_interrupted(self):
+        task = self.add_task(start=True)
+
+        def command(run, args):
+            run.board.load(full=[task])
+            run.board.edit(task, meta={"phase": "before"})
+            raise KeyboardInterrupt
+        self.assertEqual(self.drive(command)[0], "interrupted")
+        self.assertEqual(self.meta(task)["phase"], "before")
+
+    def test_a_conflict_has_its_own_exit_code_and_message(self):
+        task = self.add_task(start=True, sessions="[]")
+
+        def command(run, args):
+            run.show(task)
+            run.set_meta(run.show(task), sessions=[{"id": "a"}])
+            self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
+        code, err = self.drive(command)
+        self.assertEqual(code, 3)
+        self.assertIn("conflict", err)
+
+    def test_the_row_of_add_result_is_sent_alone_after_the_edits_queued_before_it(self):
+        task = self.add_task(start=True, sessions="[]")
+        run = self.in_process_run()
+        sent = []
+        real = run.board.call
+        run.board.call = lambda args, input=None: sent.append(
+            [o["op"] for o in json.loads(input)["ops"]] if args[0] == "apply" else args[0]) or real(args, input)
+        held = run.show(task)
+        run.set_meta(held, phase="queued")
+        run.add_result(task, "task", 1, "manager", "STOPPED", "b")
+        self.assertEqual([x for x in sent if isinstance(x, list)], [["edit"], ["result_add"]])
+
+    def test_a_conflict_in_an_edit_queued_before_add_result_files_no_row(self):
+        task = self.add_task(start=True, sessions="[]")
+        run = self.in_process_run()
+        held = run.show(task)
+        run.set_meta(held, sessions=[{"id": "a"}])
+        self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
+        with self.assertRaises(self.boards.Conflict):
+            run.add_result(task, "task", 1, "manager", "STOPPED", "b")
+        self.assertEqual(self.results(task), [])
+        self.assertEqual(self.meta(task)["sessions"], [{"id": "other"}])
+
+    def test_a_guarded_edit_after_a_result_made_the_task_stale_still_conflicts_with_another_writer(self):
+        task = self.add_task(start=True, sessions='["a"]')
+        run = self.in_process_run()
+        held = run.show(task)
+        self.tg("edit", str(task), "--meta", 'sessions=["a", "b"]')
+        run.add_result(task, "task", 1, "manager", "STOPPED", "b")
+        run.set_meta(held, sessions=held["meta"]["sessions"] + ["c"])
+        with self.assertRaises(self.boards.Conflict):
+            run.board.flush()
+        self.assertEqual(self.meta(task)["sessions"], ["a", "b"])
+
+    def test_files_that_another_process_reads_are_written_after_the_queued_writes_are_sent(self):
+        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"))
+        os.makedirs(os.path.join(run.run_dir, "inbox"))
+        self.runner.lower_flag(run, 1)
+        self.runner.append_lines(os.path.join(self.dir, "lines.txt"), ["x"])
+        self.assertEqual(self.calls_seen, ["apply"])
+        self.board_.queue.append(({"op": "edit", "id": 1, "meta": {"a": 3}}, self.boards.Pending()))
+        self.runner.append_lines(os.path.join(self.dir, "lines.txt"), ["y"])
+        self.assertEqual(self.calls_seen, ["apply", "apply"])
 
     def test_a_refusal_whose_flush_conflicts_still_prints_the_refusal(self):
         task = self.add_task(start=True, sessions="[]")
