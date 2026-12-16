@@ -60,10 +60,10 @@ stateDiagram-v2
       s0 --> s1: the command reads one Taskgraph snapshot
       s1 --> s2: the command takes the task lock and marks the task stale
       s2 --> s3: the command reads the task again under the lock [task open, no live worker]
-      s3 --> s4: the command queues a guarded list write and a plain write
+      s3 --> s4: the command queues a guarded list write, with or without a plain write
       s4 --> s6: Taskgraph applies the whole batch
       s4 --> s5: the command refuses or crashes with writes queued
-      s5 --> s7: Taskgraph applies the final flush
+      s5 --> s7: Taskgraph applies the final flush, less any write with a failed guard
       s7 --> s0: the Manager runs the command again
       s6 --> s8: Taskgraph applies the whole batch
       s8 --> s9: the command queues the guarded mailbox listing

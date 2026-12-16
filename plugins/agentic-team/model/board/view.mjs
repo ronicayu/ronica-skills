@@ -56,7 +56,8 @@ const STEP = {
   CSnapshot: "the command reads one Taskgraph snapshot",
   CLock: "the command takes the task lock and marks the task stale",
   CGet: "the command reads the task again under the lock",
-  CQueue1: "the command queues a guarded list write and a plain write",
+  CQueue1: "the command queues a guarded list write, with or without a plain write",
+  CQueue1Alone: "the command queues a guarded list write, with or without a plain write",
   CDirectWrite: "the command writes through a direct tg call",
   CQueueRow: "the command queues its result row",
   CQueue2: "the command queues the guarded mailbox listing",
@@ -65,13 +66,13 @@ const STEP = {
   CQueueRepair: "the command queues start for the live worker",
   CFlushOK: "Taskgraph applies the whole batch",
   CSkipEffectFlush: "the command skips the flush before the effect",
-  CFlushConflict: "Taskgraph refuses the batch on a failed guard",
+  CFlushConflict: "Taskgraph drops the write with a failed guard and applies the rest",
   CUnlock: "the command releases the task lock",
   CRestart: "the command starts over from a new snapshot",
   CConflictExit: "the command exits on the conflict",
   CRefuseStarted: "the command refuses the started task",
-  CFailFlushOK: "Taskgraph applies the final flush",
-  CFailFlushLost: "the command exits and drops the queue",
+  CFailFlush: "Taskgraph applies the final flush, less any write with a failed guard",
+  CFailNoFlush: "the command exits and drops the queue",
   CExitOK: "the command exits normally",
   CRerun: "the Manager runs the command again",
   BRead: "record reads the session list",
@@ -87,7 +88,7 @@ export const step = (action, from, to) => {
     : to.pc === "repair" ? "the command reads the task again under the lock [task open, worker live]"
     : "the command reads the task again under the lock [task already started]";
   if (action === "BApply") return to.bpc === "done" ? "record writes the usage with a guard [the list is unchanged]" : "record writes the usage with a guard [the list has changed]";
-  if (action === "CFlushConflict" || action === "CFlushOK" || action === "CFailFlushOK" || action === "CFailFlushLost") return STEP[action];
+  if (action === "CFlushConflict" || action === "CFlushOK" || action === "CFailFlush" || action === "CFailNoFlush") return STEP[action];
   return STEP[action] ?? null;
 };
 

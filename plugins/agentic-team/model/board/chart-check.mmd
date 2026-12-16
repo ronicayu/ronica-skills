@@ -6,8 +6,8 @@ stateDiagram-v2
   state "Legend" as legend {
     lg0: ended
     lg1: running
-    lg2: Breaks ConflictExitKeepsWrites or FailedExitKeepsWrites
-    lg3: Path to the ConflictExitKeepsWrites or FailedExitKeepsWrites bug
+    lg2: Breaks StartHasAttempt in some cases
+    lg3: Path to the StartHasAttempt bug
     state "Terms" as terms {
       direction TB
       state " " as tc0 {
@@ -39,7 +39,7 @@ stateDiagram-v2
   }
   class lg0 teal
   class lg1 blue
-  class lg2 breaks
+  class lg2 mayBreak
   class lg3 bugPath
   state "At the same time" as all {
     state "Command" as r0 {
@@ -49,36 +49,42 @@ stateDiagram-v2
       s3: Task read again under the lock
       s4: Writes queued before the result row
       s5: Result row being filed
-      s6: Command refused or crashed, final flush pending
-      s7: Result row filed in Taskgraph
-      s8: Command refused or crashed
-      s9: Mailbox write queued before the effect
-      s10: Conflict found at a flush
-      s11: Command stopped on a conflict
+      s6: Result row filed in Taskgraph
+      s7: Mailbox write queued before the effect
+      s8: Writes sent, worker not started
+      s9: Worker session started
+      s10: Start writes queued after the effect
+      s11: Command refused or crashed, final flush pending
+      s12: Command refused or crashed
+      s13: Task found already started
       [*] --> s0
       s0 --> s1: the command reads one Taskgraph snapshot
       s1 --> s2: the command takes the task lock and marks the task stale
       s2 --> s3: the command reads the task again under the lock [task open, no live worker]
-      s3 --> s4: the command queues a guarded list write and a plain write
+      s3 --> s4: the command queues a guarded list write, with or without a plain write
       s4 --> s5: Taskgraph applies the whole batch
-      s4 --> s6: the command refuses or crashes with writes queued
-      s5 --> s7: Taskgraph applies the whole batch
-      s6 --> s8: the command exits and drops the queue [when Record usage value written]
-      s7 --> s9: the command queues the guarded mailbox listing
-      s9 --> s10: Taskgraph refuses the batch on a failed guard [when Record usage value written]
-      s10 --> s11: the command exits on the conflict
+      s5 --> s6: Taskgraph applies the whole batch
+      s6 --> s7: the command queues the guarded mailbox listing
+      s7 --> s8: Taskgraph applies the whole batch
+      s8 --> s9: the command starts the worker session
+      s9 --> s10: the command queues start and the session entry
+      s10 --> s11: the command refuses or crashes with writes queued
+      s11 --> s12: Taskgraph applies the final flush, less any write with a failed guard [when Record usage value written]
+      s12 --> s0: the Manager runs the command again
+      s2 --> s13: the command reads the task again under the lock [task already started]
+      s13 --> s11: the command refuses the started task
     }
     --
     state "Record" as r1 {
-      s12: Record usage write not started
-      s13: Record usage value read
-      s14: Record usage value written
-      [*] --> s12
-      s12 --> s13: record reads the session list [when Command refused or crashed, final flush pending or Mailbox write queued before the effect]
-      s13 --> s14: record writes the usage with a guard [the list is unchanged]
+      s14: Record usage write not started
+      s15: Record usage value read
+      s16: Record usage value written
+      [*] --> s14
+      s14 --> s15: record reads the session list [when Command refused or crashed, final flush pending]
+      s15 --> s16: record writes the usage with a guard [the list is unchanged]
     }
   }
-  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
   class s0 blue
   class s0 bugPath
   class s1 blue
@@ -95,18 +101,21 @@ stateDiagram-v2
   class s6 bugPath
   class s7 blue
   class s7 bugPath
-  class s8 teal
-  class s8 breaks
+  class s8 blue
   class s8 bugPath
   class s9 blue
   class s9 bugPath
   class s10 blue
   class s10 bugPath
-  class s11 teal
-  class s11 breaks
+  class s11 blue
   class s11 bugPath
-  class s12 blue
+  class s12 teal
+  class s12 mayBreak
   class s12 bugPath
   class s13 blue
   class s13 bugPath
+  class s14 blue
   class s14 bugPath
+  class s15 blue
+  class s15 bugPath
+  class s16 bugPath

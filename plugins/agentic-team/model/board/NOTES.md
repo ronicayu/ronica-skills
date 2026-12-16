@@ -1,6 +1,8 @@
 # Board model notes
 
-Commit aa31014a8227ba7e13506002f5a1fc955ce0a04b. Line numbers are of that commit.
+Modelled at aa31014a8227ba7e13506002f5a1fc955ce0a04b, updated to 7cae6356f158ad162adacf8bf3c4abfbfd35808a. Line
+numbers are of aa31014 unless marked; 7cae635 moves run.py by 2 lines after 578 and rewrites board.py `flush`
+(now 411-460).
 
 ## Actions and code
 
@@ -9,15 +11,15 @@ Commit aa31014a8227ba7e13506002f5a1fc955ce0a04b. Line numbers are of that commit
 | `CSnapshot` | board.py `load` 194-213 |
 | `CLock` | run.py `task_lock` 2728-2752 (`board.expire` 2746); board.py `expire` 233-237 |
 | `CGet` | run.py `show` 708-716; board.py `_fresh`/`reload` 241-243, 215-231; `get` 258-266 and `_see` 245-251 set the basis; launch refusals and the live-session repair, run.py 3803-3832 |
-| `CQueue1`, `CQueue2`, `CQueueAfter`, `CQueueRepair` | board.py `edit` 316-351 (guard 333-339), `start` 353-357; run.py `set_meta` 656, `edit_meta` 677, `attempt_edit` 4068-4080, `file_message` 5350-5358, launch 3961-3977 |
+| `CQueue1`, `CQueue1Alone`, `CQueue2`, `CQueueAfter`, `CQueueRepair` | board.py `edit` 316-351 (guard 333-339), `start` 353-357; run.py `set_meta` 656, `edit_meta` 677, `attempt_edit` 4068-4080, `file_message` 5350-5358, launch 3961-3977 |
 | `CQueueRow` and the two flushes around it | run.py `add_result` 661-671 |
-| `CFlushOK`, `CFlushConflict` | board.py `flush` 406-423 (`effects += 1` at 414; exit 3 drops copy and queue, raises Conflict) |
+| `CFlushOK`, `CFlushConflict` | board.py `flush` at 7cae635: on exit 3 the failed operation is dropped and the rest sent again (bounded); `effects += 1` when a batch wrote; Conflict names the dropped operations. Model: `Surv`, `Named`, `Applied` |
 | flush before `CSpawn`, `CSpawn` | run.py `effect` 406-411 |
 | flush at `rel` | run.py `flush_at_release` 372-380 (not failing) |
 | flush at `end` | run.py `execute` 13816 |
 | `CRestart`, `CConflictExit` | run.py `execute` 13808-13823; board.py `restart` 163-168 |
-| `CFail`, `CFailFlushOK`, `CFailFlushLost` | `flush_at_release(failing=True)` swallows a failed flush (372-380); run.py `main` 13841-13857 flushes again (queue empty by then) |
-| `CDirectWrite` | run.py `Run.tg` 573-584: a direct write; it drops the copy and forgets the basis but does not touch `board.effects` |
+| `CFail`, `CFailFlush`, `CFailNoFlush` | `flush_at_release(failing=True)` swallows a failed flush (372-380); run.py `main` 13841-13857 flushes again (queue empty by then) |
+| `CDirectWrite` | run.py `Run.tg` 573-586 at 7cae635: a direct write that succeeds adds to `board.effects`, drops the copy and forgets the basis |
 | `WTakeLock`, `WAppend` | another LOCKED run.py command (run.py 13799) |
 | `BRead`, `BApply` | run.py `cmd_record` 6458-6460 calls `fill_usage` 9351-9384 after the task lock is released; it writes `sessions` guarded |
 | `AAsk` | mailbox.py `cmd_ask` 347, `cmd_ack` 427: `tg result add`, no lock, no meta |
@@ -52,3 +54,19 @@ points before the flush.
 - NoRestartAfterWrite (direct-write): latent. `Run.tg` writes (`cmd_add` 10229, `stage_escalate`, `stage_split`,
   `stage_replace`) do not raise `board.effects`; no path found where a guarded flush that can conflict follows one
   before any effect.
+
+## Update to 7cae635
+
+New regress configs keep the old behaviour reachable: `regress-drop-whole-batch.cfg` (breaks FailedExitKeepsWrites and
+ConflictExitKeepsWrites) and `regress-direct-not-counted.cfg` (breaks NoRestartAfterWrite). `CQueue1Alone` was added
+so that a batch can hold only guarded writes: without it every conflicting batch had a plain survivor that counted as
+an effect, and the direct-write regress could not break.
+
+Predicted for check.cfg: every rule holds. Found: StartHasAttempt breaks (new rule, added with this update; it holds on
+`regress-drop-whole-batch.cfg`). Path (23 steps): launch spawns the worker and queues `start`, then `attempt_edit`
+(one edit: `session`, `attempt`, `started_at`, `phase` and the guarded `sessions`); record's lock-free `fill_usage`
+writes `sessions`; the next flush (release, end, or the final flush after a refusal) drops `attempt_edit` and applies
+`start`; the Manager's rerun sees an in-progress task with a live session and refuses (run.py 3831). The Conflict
+names the dropped edit, but the task stays started without the attempt meta. Before 7cae635 the whole batch dropped,
+the task stayed open, and the rerun's repair (3803-3815) recorded both. Not checked: whether a later `record` repairs
+the attempt meta (it may add a `sessions` entry through `record_row`).
