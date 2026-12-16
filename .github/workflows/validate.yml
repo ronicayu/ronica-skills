@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -51,8 +51,10 @@ jobs:
           }
           touched evidence-search '^plugins/evidence-search/'
           touched architecture-design '^plugins/architecture-design/'
-          # The tests run taskgraph's tg.py and its fake gh, read plugins/principles, and read the root marketplace.json.
-          touched agentic-team '^plugins/(agentic-team|taskgraph|principles)/' '^\.claude-plugin/marketplace\.json$'
+          # The tests run taskgraph's tg.py and its fake gh, and read plugins/principles. They also compare marketplace.json
+          # versions with the manifests, but the always-on validate job checks that for every plugin, so a change to
+          # marketplace.json alone (a version bump of another plugin) does not run them.
+          touched agentic-team '^plugins/(agentic-team|taskgraph|principles)/'
           touched taskgraph '^plugins/taskgraph/'
           # The app tests run taskgraph's tg.py and fake gh, and agentic-team's run.py.
           touched taskgraph-app '^apps/taskgraph-app/' '^plugins/(taskgraph|agentic-team)/'
