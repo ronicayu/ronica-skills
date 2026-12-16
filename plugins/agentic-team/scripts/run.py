@@ -576,6 +576,8 @@ class Run:
         self.board.flush()
         code, out, err = self.tg_call(cmd, input)
         if tuple(cmd[:2]) not in TG_READS and cmd[0] not in TG_READS:
+            if code == 0:
+                self.board.effects += 1  # written outside the Board: a restart would write it again
             self.board.drop()
             self.board.forget(written_ids(cmd))
         if code != 0:

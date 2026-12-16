@@ -97,6 +97,51 @@ class BoardTest(unittest.TestCase):
         self.assertFalse(board.dirty)
         self.assertFalse(board.loaded)
 
+    def test_a_conflict_drops_only_the_operation_whose_guard_failed(self):
+        tid, other = self.add(start=True, sessions=[{"id": "a1"}]), self.add("Other", start=True, sessions=[])
+        board = self.board()
+        board.load(full=[tid, other])
+        board.edit(tid, meta={"sessions": [{"id": "a1"}, {"id": "a2"}]})
+        board.edit(other, meta={"phase": "plain"})
+        board.edit(tid, meta={"attempt": 2})
+        self.tg("edit", str(tid), "--meta", 'sessions=[{"id": "a1"}, {"id": "x"}]')
+        with self.assertRaises(boards.Conflict) as caught:
+            board.flush()
+        self.assertEqual(self.meta(tid)["sessions"], [{"id": "a1"}, {"id": "x"}])
+        self.assertEqual(self.meta(other)["phase"], "plain")
+        self.assertEqual(self.meta(tid)["attempt"], 2)
+        self.assertEqual([op["id"] for op in caught.exception.dropped], [tid])
+        self.assertIn(f"edit #{tid}", str(caught.exception))
+        self.assertFalse(board.dirty)
+
+    def test_a_conflict_keeps_the_start_queued_beside_the_guarded_edit(self):
+        tid = self.add(start=False, sessions=[])
+        board = self.board()
+        board.load(full=[tid])
+        board.get(tid)
+        board.start(tid)
+        board.edit(tid, meta={"sessions": [{"id": "mine"}]})
+        self.tg("edit", str(tid), "--meta", 'sessions=[{"id": "other"}]')
+        with self.assertRaises(boards.Conflict):
+            board.flush()
+        self.assertEqual(self.tg("show", str(tid))["status"], "in_progress")
+        self.assertEqual(self.meta(tid)["sessions"], [{"id": "other"}])
+
+    def test_every_failing_guard_of_a_batch_is_dropped_and_named(self):
+        a, b = self.add("A", start=True, sessions=[]), self.add("B", start=True, sessions=[])
+        board = self.board()
+        board.load(full=[a, b])
+        board.edit(a, meta={"sessions": ["mine"]})
+        board.edit(b, meta={"sessions": ["mine"]})
+        board.edit(b, meta={"phase": "p"})
+        for t in (a, b):
+            self.tg("edit", str(t), "--meta", 'sessions=["other"]')
+        with self.assertRaises(boards.Conflict) as caught:
+            board.flush()
+        self.assertEqual([op["id"] for op in caught.exception.dropped], [a, b])
+        self.assertEqual(self.meta(b)["phase"], "p")
+        self.assertEqual(self.meta(a)["sessions"], ["other"])
+
     def test_a_guarded_key_that_nobody_else_changed_is_written(self):
         tid = self.add(start=True, sessions=[{"id": "a1"}])
         board = self.board()

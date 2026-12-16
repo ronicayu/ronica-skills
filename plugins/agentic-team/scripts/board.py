@@ -5,6 +5,10 @@ One `tg snapshot` fills the Board; reads come from memory. Writes are queued, ap
 from the old one (the keys in GUARDED_META) carries a guard on the value it read, so another writer's change is a
 Conflict and not a lost update.
 
+Rule for a guarded write: build the new value from the dict that the last `get()` of that task returned. `get()` sets what
+the guard expects; a value built from an older dict, after a `get()` that read newer state, carries a guard that matches the
+newer state and so does not catch the lost update. The Board cannot check this: it hands out copies.
+
 The Board never starts a process itself: `call(args, input)` runs `tg` with the arguments after `--db --project
 --json` and returns (exit code, stdout, stderr).
 """
@@ -31,12 +35,13 @@ class SlimRead(LookupError):
 
 
 class Conflict(HostError):
-    """A guard failed at flush: another writer changed the state the write was built from. Nothing was written. The
-    Board dropped its copy and its queue; `ops` is the dropped queue, `index` the operation whose guard failed."""
+    """A guard failed at flush: another writer changed the state the write was built from. The Board dropped the
+    operation whose guard failed (`dropped` lists them all) and its copy, and sent the rest of the batch; `ops` is the batch
+    of the first failure, `index` its operation whose guard failed."""
 
-    def __init__(self, message, index, expect, actual, ops):
+    def __init__(self, message, index, expect, actual, ops, dropped=()):
         super().__init__(message, CONFLICT_EXIT)
-        self.index, self.expect, self.actual, self.ops = index, expect, actual, ops
+        self.index, self.expect, self.actual, self.ops, self.dropped = index, expect, actual, ops, list(dropped)
 
 
 class SlimMeta(dict):
@@ -404,23 +409,46 @@ class Board:
         return pending
 
     def flush(self):
-        """Send the queue as one `tg apply`, in order, and replace the changed tasks with the answer."""
+        """Send the queue as one `tg apply`, in order, and replace the changed tasks with the answer. An operation whose guard
+        failed is dropped alone and the rest is sent again (a plain write or a status change queued beside it must land); the
+        Conflict then names every dropped operation."""
         if not self.queue:
             return
         queue, self.queue = self.queue, []
-        ops = [op for op, _ in queue]
-        code, out, err = self.call(["apply"], json.dumps({"ops": ops}))
-        if code == 0:
+        dropped = []
+        for _ in range(1 + sum(1 for op, _ in queue if "expect" in op)):
+            ops = [op for op, _ in queue]
+            code, out, err = self.call(["apply"], json.dumps({"ops": ops}))
+            if code == 3:
+                found = json.loads(out)
+                index = found.get("index", 0)
+                dropped.append((ops[index] if 0 <= index < len(ops) else {}, found, ops))
+                if 0 <= index < len(queue):
+                    del queue[index]
+                if not queue:
+                    break
+                continue
+            break
+        else:
+            code = 3
+        if code == 0 and queue:
             self.effects += 1  # a write reached Taskgraph: a command that restarts would write it again
-            self._applied(queue, json.loads(out))
+            answer = json.loads(out)
+            if dropped:
+                self.drop()
+            self._applied(queue, answer)
+        if dropped:
+            self.drop()
+            names = "; ".join(f"operation {self._name([op], 0)} expected {json.dumps(f.get('expect'))}, found {json.dumps(f.get('actual'))}"
+                              for op, f, _ in dropped)
+            first = dropped[0][1]
+            kept = "the other writes of the batch were applied" if queue and code == 0 else "nothing was written"
+            raise Conflict(f"conflict: another writer changed what a write was built from: {names}; {kept}; "
+                           "run the command again", first.get("index", 0), first.get("expect"), first.get("actual"),
+                           dropped[0][2], dropped=[op for op, _, _ in dropped])
+        if code == 0:
             return
         self.drop()
-        if code == 3:
-            found = json.loads(out)
-            index = found.get("index", 0)
-            raise Conflict(f"conflict: another writer changed what operation {index + 1} ({self._name(ops, index)}) was built from: "
-                           f"expected {json.dumps(found.get('expect'))}, found {json.dumps(found.get('actual'))}; nothing was "
-                           "written; run the command again", index, found.get("expect"), found.get("actual"), ops)
         if code == 4:
             self.fresh_next = True
             try:

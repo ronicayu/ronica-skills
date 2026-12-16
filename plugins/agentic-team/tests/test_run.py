@@ -17613,6 +17613,21 @@ class EffectTest(Base):
         self.assertEqual((code, len(runs)), (6, 1))
         self.assertEqual(len([r for r in self.tg("result", "ls", str(task)) if r["kind"] == "steer"]), 1)
 
+    def test_a_conflict_after_a_direct_write_ends_the_command_and_leaves_one_new_task(self):
+        task = self.add_task(start=True, sessions="[]")
+        runs = []
+
+        def command(run, args):
+            runs.append(1)
+            node = run.show(task)
+            if len(runs) == 1:
+                self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
+            run.tg("add", "Created once", "--meta", "x=1")
+            run.edit_meta(task, sessions=[*node["meta"]["sessions"], {"id": "mine"}])
+        code, err = self.drive(command)
+        self.assertEqual((code, len(runs)), (6, 1))
+        self.assertEqual(len([t for t in self.tg("ls") if t["title"] == "Created once"]), 1)
+
     def test_a_conflict_after_an_outside_effect_ends_the_command_with_exit_6(self):
         task = self.add_task(start=True)
         self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}]')
