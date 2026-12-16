@@ -114,7 +114,7 @@ def test_page_button_saves_the_same_svg(db, tmp_path):
 def test_chrome_fallback_without_playwright(db, tmp_path):
     sys.path.insert(0, str(SCRIPT.parent))
     try:
-        import tg as tgmod
+        import tgcli as tgmod
     finally:
         sys.path.pop(0)
     if not tgmod.find_chrome():

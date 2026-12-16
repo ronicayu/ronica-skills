@@ -9,7 +9,7 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 
 import pytest
 
-import tg
+import tgcli as tg
 from tgstore.cached import CachedRemoteStore
 from tgstore.base import RemoteError
 from tgstore.config import Entry
