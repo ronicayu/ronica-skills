@@ -27,6 +27,7 @@ A tool that is not in the build cannot run ephemerally in a useful way: report i
 | `dependency-check` | deps_audit | the OWASP plugin in the build | only with consent when the data is stale: recommend only unless configured; it downloads the NVD database (slow; an NVD API key is advised) | Dependabot or Renovate plus GitHub's dependency graph is the light alternative. |
 | `archunit` | arch | `archunit` in build dependencies | runs inside the tests | Counts when CI runs the suite that holds the ArchUnit tests. Freeze existing violations with `FreezingArchRule`. |
 | `spring-modulith` | arch | `spring-modulith` in build dependencies | runs inside the tests (`ApplicationModules.of(App.class).verify()`) | Module boundaries for Spring Boot apps. |
+| `pitest` | mutation | `pitest` in the build (`pitest-maven`, `info.solidsoft.pitest`) | not run in tier 1 (slow): `./mvnw org.pitest:pitest-maven:mutationCoverage` | Mutation testing; limit `targetClasses` to a hotspot package; a scheduled CI run is enough. |
 
 ## Suppressions
 

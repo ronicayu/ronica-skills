@@ -1031,7 +1031,8 @@ class Profile(unittest.TestCase):
             ("lint", "."): "lint.na", ("types", "."): "types.na", ("static", "."): "static.0",
             ("secrets", "."): "secrets.unknown", ("tests", "."): "tests.0", ("coverage", "."): "coverage.na",
             ("ci", "."): "ci.1", ("setup", "."): "setup.0", ("docs", "."): "docs.2", ("agents", "."): "agents.na",
-            ("deps", "."): "deps.0", ("arch", "."): "arch.na"})
+            ("deps", "."): "deps.0", ("arch", "."): "arch.na", ("deadcode", "."): "deadcode.na",
+            ("testdepth", "."): "testdepth.na", ("evals", "."): "evals.na"})
         self.assertEqual(dim(result, "agents")["summary"],
                          "No code in supported languages: a documents repository needs no tech stack or decisions pointer.")
         self.assertEqual(run(docs_det(files=5))["profile"]["kind"], "documents")
@@ -1557,6 +1558,10 @@ def code_findings(result):
     return findings
 
 
+# The dimensions that came after the pins below (dead code, test depth, evals): the pinned rows and gaps
+# are those of the earlier dimensions, which must not change.
+LATER_DIMENSIONS = ("deadcode", "testdepth", "evals")
+
 # What score.py and render.py gave for build_code_repository at the commit before the documents profile
 # (ebfbed5): every row, every gap and the SHA-256 of the report. The same values must come out now.
 PINNED_ROWS = [['lint',
@@ -1672,7 +1677,7 @@ PINNED_GAPS = [['tests:.:missing-suite:other/tests',
   'Add run, test commands to the README',
   ['detect.json#/docs/run/found = False', 'detect.json#/docs/test/found = False']],
  ['agents:.:agents.0', 3.0, 'add', 'Add AGENTS.md with the tech stack and where the architecture decisions are', []]]
-PINNED_REPORT = '860ec3a01db3b51f1291e9bb9ae352edfa828c2530729aa48165d5c120469eaa'
+PINNED_REPORT = 'cb1d2183aca947f6222e365aafb03ea2abb75186a31d20d95240d2fefc16cdcd'
 
 
 class CodeRepositoryPinned(Fixture):
@@ -1692,8 +1697,9 @@ class CodeRepositoryPinned(Fixture):
         result = score.build(found, hot([hfile("app/main.py")]), None, None, now=NOW)
         self.assertEqual(result["profile"]["kind"], "application")
         rows = [[r["id"], r["subproject"], r["level"], r["status"], r["rule"], r["summary"], r["needs"], r["facts"]]
-                for r in result["dimensions"]]
-        gaps = [[g["id"], g["priority"], g["effort"], g["what"], g["facts"]] for g in result["gaps"]]
+                for r in result["dimensions"] if r["id"] not in LATER_DIMENSIONS]
+        gaps = [[g["id"], g["priority"], g["effort"], g["what"], g["facts"]] for g in result["gaps"]
+                if g["dimension"] not in LATER_DIMENSIONS]
         self.assertEqual(rows, PINNED_ROWS)
         self.assertEqual(gaps, PINNED_GAPS)
         report = render.render(code_findings(result), result)
@@ -1911,8 +1917,9 @@ class OtherLanguageRepositoryPinned(Fixture):
             self.assertIsNone(found["doc_links"])
             result = score.build(found, hot(), None, None, now=NOW)
             rows = [[r["id"], r["subproject"], r["level"], r["status"], r["rule"], r["summary"], r["needs"], r["facts"]]
-                    for r in result["dimensions"]]
-            gaps = [[g["id"], g["priority"], g["effort"], g["what"], g["facts"]] for g in result["gaps"]]
+                    for r in result["dimensions"] if r["id"] not in LATER_DIMENSIONS]
+            gaps = [[g["id"], g["priority"], g["effort"], g["what"], g["facts"]] for g in result["gaps"]
+                    if g["dimension"] not in LATER_DIMENSIONS]
             self.assertEqual([result["profile"]["kind"], rows, gaps], PINNED_OTHER[kind], kind)
 
     def test_under_300_lines_the_same_repository_is_a_documents_repository(self):

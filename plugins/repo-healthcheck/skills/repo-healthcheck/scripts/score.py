@@ -53,8 +53,8 @@ Output (score.json)
     ci_health    from ghfacts: {available, default_branch_pass_rate, median_duration_s,
                  rerun_rate, last_failure, completed_runs, workflows, pull_requests, why}
     gaps[]       {id, dimension, subproject, rule, what, facts, hotspot_files,
-                  effort enforce|add|large, priority, decision?}, sorted by priority
-                 (high first), then dimension order, then id. id = dimension:subproject:slug,
+                  effort enforce|add|large, priority, layer, decision?}, sorted by priority
+                 (high first), then layer (lower first), then dimension order, then id. id = dimension:subproject:slug,
                  where slug is the rule that set the level, or rule and a detail for
                  a specific cause (tests:.:missing-suite:plugins/x/tests).
     dismissed[], regressed[], deferred[], not_applicable[]   see "Decisions"
@@ -160,9 +160,27 @@ A documents repository (profile.kind documents)
       of a code repository apply. Without a manifest docs still asks for a README (docs.0).
     * No hotspot gap asks for tests (hotspots:<sub>:no-tests:<path>).
 
+deadcode, testdepth and evals (rules in dimensions.md)
+    * deadcode and testdepth are per subproject and not_applicable for a scripts project or
+      under 3,000 source lines (arch.na); deadcode also for a subproject with no language that
+      has a dead-code tool (Java, Kotlin). evals is not_applicable without an LLM SDK in the
+      subproject's llm_sdks. In a documents repository all three are not_applicable.
+    * testdepth reads the subproject's test_techniques. A technique counts as run when the
+      deepest suite whose folder holds its file is covered by blocking CI (a file that is in no
+      suite: any covered suite of the subproject). Mutation tools count as run by any CI row of
+      the subproject's languages.
+    * evals reads detect's evals[]: evidence at the top of the repository, or inside the
+      subproject. A CI row runs it when it is a row of the same tool, a script row inside the
+      eval folder, or a command that names the folder.
+    * assurance (formal, runtime, hermetic) is copied from detect.json with the layer of each
+      group (4, 5, 6). It sets no level and no gap.
+    * Every row, gap, hotspot, security_freshness entry and ci_health carries a `layer` (1-7;
+      LAYER_NAMES). Gaps of equal priority rank the lower layer first.
+
 Priority = weight x hotspot factor x effort factor x moot, as in dimensions.md. Weights:
 tests 10, ci 9, hotspots 8 (a hotspot gap), lint 7, types 6, secrets 6 (public) or 3
-(otherwise), coverage 4, setup 4, deps 4, static 3, docs 3, agents 3, arch 3. A wrong README
+(otherwise), coverage 4, setup 4, deps 4, evals 4, static 3, docs 3, agents 3, arch 3,
+deadcode 3, testdepth 3. A wrong README
 command, a decisions pointer in the agent instructions whose target does not exist and broken
 in-repository links count as "enforce" (a quick fix), a missing one as "add".
 
@@ -193,9 +211,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import detect  # noqa: E402  (tool names, languages and manifests are one table)
 
 DIMENSION_ORDER = ["lint", "types", "static", "secrets", "tests", "coverage", "ci", "setup", "docs", "agents",
-                   "deps", "arch", "hotspots"]
+                   "deps", "arch", "deadcode", "testdepth", "evals", "hotspots"]
 WEIGHTS = {"tests": 10, "ci": 9, "hotspots": 8, "lint": 7, "types": 6, "secrets": 6, "coverage": 4, "setup": 4,
-           "deps": 4, "static": 3, "docs": 3, "agents": 3, "arch": 3}
+           "deps": 4, "evals": 4, "static": 3, "docs": 3, "agents": 3, "arch": 3, "deadcode": 3, "testdepth": 3}
+# The seven guardrail layers, lowest first: a rule belongs in the lowest layer that can decide it.
+LAYER_NAMES = {1: "Codebase shape", 2: "Static analysis", 3: "Testing", 4: "Formal methods", 5: "Runtime",
+               6: "Feedback loop", 7: "Agent judgment"}
+DIMENSION_LAYER = {"lint": 2, "types": 2, "static": 2, "secrets": 2, "deadcode": 2, "arch": 2,
+                   "tests": 3, "coverage": 3, "testdepth": 3, "hotspots": 3,
+                   "ci": 6, "setup": 6, "deps": 6, "evals": 6, "docs": 7, "agents": 7}
+ASSURANCE_LAYER = {"formal": 4, "runtime": 5, "hermetic": 6}
+AGENT_LONG_LINES = 200
+AGENT_LONG_CHARS = 40000
+DEADCODE_LANGUAGES = frozenset(row[0] for row in detect.TOOLS if row[2] == "deadcode")
+TECHNIQUES_IN_SUITES = ("property", "fuzz", "snapshot", "contract")
 EFFORT_FACTOR = {"enforce": 1.5, "add": 1.0, "large": 0.7}
 LANGUAGES = list(detect.LANGUAGES)
 TOOL_LANGUAGE = {row[1]: row[0] for row in detect.TOOLS}
@@ -566,7 +595,8 @@ class Scorer(object):
         if words(summary) > 15:
             raise ValueError("summary too long: " + summary)
         self.rows.append({"id": dim, "subproject": sub, "level": level, "status": status, "rule": rule,
-                          "partial": partial, "needs": needs, "facts": list(facts)[:8], "summary": summary})
+                          "partial": partial, "needs": needs, "facts": list(facts)[:8], "summary": summary,
+                          "layer": DIMENSION_LAYER[dim]})
 
     def gap(self, dim, sub, rule, detail, what, facts, effort, hotspots=(), moot=None):
         gap_id = "%s:%s:%s" % (dim, sub, rule if detail is None else "%s:%s" % (rule, detail))
@@ -578,7 +608,7 @@ class Scorer(object):
             return
         self.gaps.append({"id": gap_id, "dimension": dim, "subproject": sub, "rule": rule, "what": what,
                           "facts": list(facts)[:6], "hotspot_files": list(hotspots), "effort": effort,
-                          "priority": 0.0})
+                          "priority": 0.0, "layer": DIMENSION_LAYER[dim]})
 
     def hot_in(self, sub, languages):
         """Paths of the top hotspots in the subproject with one of the languages, hottest first."""
@@ -1114,7 +1144,7 @@ class Scorer(object):
 
     def ci_health(self):
         if not self.gh:
-            return {"available": False, "why": "ghfacts unavailable"}
+            return {"available": False, "why": "ghfacts unavailable", "layer": 6}
         runs = self.gh.get("runs") or {}
         overall = runs.get("overall") or {}
         return {
@@ -1122,7 +1152,7 @@ class Scorer(object):
             "default_branch_pass_rate": overall.get("pass_rate"),
             "median_duration_s": overall.get("median_duration_s"), "rerun_rate": overall.get("rerun_rate"),
             "last_failure": overall.get("last_failure"), "workflows": runs.get("workflows") or {},
-            "pull_requests": self.gh.get("pull_requests"), "why": None}
+            "pull_requests": self.gh.get("pull_requests"), "why": None, "layer": 6}
 
     def ci_health_gaps(self):
         health = self.ci_health()
@@ -1241,6 +1271,77 @@ class Scorer(object):
                     for v in (sub.get("stats") or {}).values() if v)
         return total + sum(m.get("loc") or 0 for m in self.det.get("more_subprojects") or [])
 
+    def agent_loading_gaps(self, info, files):
+        """Gaps about how Claude Code loads the instruction files; none of them changes the agents level."""
+        ok = lambda items: [i for i in items or [] if isinstance(i, dict)]
+        name = lambda item: "%s:%s" % (item.get("path"), item.get("line", "?"))
+        main = next((f["path"] for f in files if f.get("kind") in ("agents", "claude", "local")), files[0]["path"])
+        agents_md = info.get("agents_md") if isinstance(info.get("agents_md"), dict) else {}
+        if agents_md.get("paths") and agents_md.get("claude_roots") and not agents_md.get("imported"):
+            root = agents_md["claude_roots"][0]
+            self.gap("agents", ".", "agents-md-not-loaded", None,
+                     "Import AGENTS.md from %s with a line `@%s`: Claude Code reads CLAUDE.md, not AGENTS.md"
+                     % (root, posixpath.relpath(agents_md["paths"][0], posixpath.dirname(root) or ".")),
+                     ["detect.json#/agent_docs/agents_md/paths = %s" % ", ".join(agents_md["paths"][:2]),
+                      "detect.json#/agent_docs/agents_md/imported = false"], "enforce")
+        team = self.profile["authors"] == "team"
+        for item in ok(info.get("imports")):
+            target = str(item.get("target"))
+            if item.get("kind") == "repo" and item.get("exists") is False:
+                self.gap("agents", ".", "broken-import", target_slug(target),
+                         "Fix the import `@%s` in %s (the file does not exist)" % (target, item.get("path")),
+                         [name(item)], "enforce")
+            elif item.get("kind") in ("home", "absolute"):
+                self.gap("agents", ".", "external-import", target_slug(target.replace("~/", "home/", 1)),
+                         "Remove the import `@%s` from %s: it points outside the repository, so teammates do not "
+                         "get it" % (target, item.get("path")), [name(item)], "enforce",
+                         moot=None if team else "solo repository: one active author")
+        for entry in files:
+            path = entry["path"]
+            front = entry.get("frontmatter") if isinstance(entry.get("frontmatter"), dict) else {}
+            if entry.get("kind") == "rule" and front.get("status") == "invalid":
+                self.gap("agents", ".", "rule-frontmatter", target_slug(path),
+                         "Fix the front matter of %s (%s): Claude Code then loads the rule for every file"
+                         % (path, front.get("reason") or "not valid"),
+                         ["%s:%s" % (path, front.get("line") or 1)], "enforce")
+            lines, chars = entry.get("lines") or 0, entry.get("chars") or 0
+            if (entry.get("kind") != "import" and lines > AGENT_LONG_LINES) or chars > AGENT_LONG_CHARS:
+                self.gap("agents", ".", "long-file", target_slug(path),
+                         "Shorten %s (%d lines, %d characters): long instructions are followed less well; "
+                         "move procedures into skills and area-specific text into path-scoped rules"
+                         % (path, lines, chars), ["detect.json#/agent_docs/files %s lines = %d chars = %d" % (
+                             path, lines, chars)], "add")
+        for path in info.get("local_tracked") or []:
+            self.gap("agents", ".", "local-committed", None,
+                     "Stop tracking %s and add it to .gitignore: it holds personal instructions" % path,
+                     ["%s is tracked by git" % path], "enforce")
+        for item in ok(info.get("stale_paths")):
+            target = str(item.get("target"))
+            self.gap("agents", ".", "stale-path", target_slug(target),
+                     "Fix or remove `%s` in %s (the path does not exist)" % (target, item.get("path")),
+                     [name(item)], "enforce")
+        hooked = {t for h in ok(info.get("hooks")) for t in h.get("tools") or []}
+        hosts = {}
+        for sub in self.subs:
+            for rows in (sub.get("categories") or {}).values():
+                for row in rows:
+                    if row.get("rides_on"):
+                        hosts[row.get("tool")] = row["rides_on"]
+        mentions = {}
+        for item in ok(info.get("tool_mentions")):
+            mentions.setdefault(item.get("tool"), []).append(item)
+        languages = {lang for sub in self.subs for lang in sub.get("languages") or []} | {"shared"}
+        for tool in sorted(t for t in mentions if t):
+            if TOOL_LANGUAGE.get(tool, "shared") not in languages:
+                continue
+            host = hosts.get(tool, tool)
+            if tool in hooked or any(blocking(r) and r.get("tool") in (tool, host) for r in self.ci_rows_all):
+                continue
+            self.gap("agents", ".", "unenforced", tool,
+                     "Run %s in a blocking CI job or a hook, then delete the sentence in %s that tells the "
+                     "agent to use it: nothing checks it now"
+                     % (tool, mentions[tool][0].get("path")), [name(m) for m in mentions[tool][:3]], "enforce")
+
     def agents(self):
         if self.documents:
             return self.documents_na("agents", ".")
@@ -1258,6 +1359,7 @@ class Scorer(object):
             self.add("agents", ".", 0, "agents.0", "No AGENTS.md or CLAUDE.md.", [])
             return self.gap("agents", ".", "agents.0", None,
                             "Add AGENTS.md with the tech stack and where the architecture decisions are", [], "add")
+        self.agent_loading_gaps(info, files)
         stack = info.get("stack") if isinstance(info.get("stack"), dict) else {}
         decisions = info.get("decisions") if isinstance(info.get("decisions"), dict) else {}
         heading = stack.get("heading") if isinstance(stack.get("heading"), dict) else None
@@ -1269,7 +1371,7 @@ class Scorer(object):
                 wrong.setdefault(pointer["target"], pointer)
         wrong = list(wrong.values())
         stated = bool(heading) or (bool(stack.get("languages_named")) and not missing)
-        main = files[0]["path"]
+        main = next((f["path"] for f in files if f.get("kind") in ("agents", "claude", "local")), files[0]["path"])
         unnamed = ", ".join(LANGUAGE_TITLES.get(lang, lang) for lang in missing)
         place = lambda item: "%s:%s" % (item.get("path", main), item.get("line", "?"))
         facts = ["%s (%s does not exist)" % (place(p), p["target"]) for p in wrong[:3]]
@@ -1453,7 +1555,8 @@ class Scorer(object):
             counts = {"tools": sorted({r["tool"] for r in runs}), "high": sum(r["high"] for r in runs),
                       "critical": sum(r["critical"] for r in runs), "findings": sum(r["findings"] for r in runs),
                       "ran_at": max(r["ran_at"] for r in runs)} if runs else None
-            entries.append({"dimension": dimension, "tools": tools, "last_data": last[0] if last else None,
+            entries.append({"dimension": dimension, "layer": DIMENSION_LAYER[dimension], "tools": tools,
+                            "last_data": last[0] if last else None,
                             "source": last[2] if last else None, "age_days": age, "stale": stale, "why": why,
                             "run": counts})
         return entries
@@ -1509,6 +1612,156 @@ class Scorer(object):
         self.add("arch", path, 0, "arch.0", "No architecture doc or rule tool.", [])
         self.gap("arch", path, "arch.0", None, "Write ARCHITECTURE.md and add one enforced architecture rule", [], "add")
 
+    # ---- deadcode, testdepth, evals ---------------------------------------------
+
+    def small_or_scripts(self, sub):
+        """The arch.na rule: why the dimension does not apply to the subproject, or None."""
+        path = sub["path"]
+        loc = sum((v or {}).get("loc", 0) for v in (sub.get("stats") or {}).values())
+        if self.kinds[path] == "scripts":
+            return "Scripts project."
+        if loc < ARCH_MIN_LOC:
+            return "Under 3,000 source lines."
+        return None
+
+    def deadcode(self, sub):
+        path = sub["path"]
+        why = self.small_or_scripts(sub)
+        if why:
+            return self.add("deadcode", path, None, "deadcode.na", why, [], status="not_applicable")
+        langs = [l for l in self.langs(sub) if l in DEADCODE_LANGUAGES]
+        if not langs:
+            return self.add("deadcode", path, None, "deadcode.na",
+                            "No well-known dead-code tool for %s." % ", ".join(
+                                LANGUAGE_TITLES.get(l, l) for l in self.langs(sub)), [], status="not_applicable")
+        has, block, facts = {}, {}, []
+        for lang in langs:
+            cfg = [r for r in self.cfg_rows(sub, "deadcode") if r["language"] == lang]
+            ci = self.ci_of("deadcode", [lang], sub=sub)
+            has[lang] = bool(cfg or ci)
+            block[lang] = any(blocking(r) for r in ci)
+            facts += [evidence(r) for r in (cfg + ci)[:1]]
+        hot = self.hot_in(sub, langs)
+        named = ", ".join(LANGUAGE_TITLES.get(l, l) for l in langs)
+        if not any(has.values()):
+            self.add("deadcode", path, 0, "deadcode.0", "No dead-code tool for %s." % named, [])
+            return self.gap("deadcode", path, "deadcode.0", None,
+                            "Add a dead-code tool for %s (vulture, knip, cargo-machete, deadcode) and run it in CI"
+                            % named, [], "add", hot)
+        if not any(block.values()):
+            self.add("deadcode", path, 1, "deadcode.1", "Dead-code tool configured, not blocking in CI.", facts)
+            return self.gap("deadcode", path, "deadcode.1", None, "Run the dead-code tool as a blocking CI step",
+                            facts, "enforce", hot)
+        missing = [l for l in langs if not block[l]]
+        if missing:
+            partial = {"covered": len(langs) - len(missing), "total": len(langs), "missing": missing,
+                       "unit": "languages"}
+            self.add("deadcode", path, 2, "deadcode.2", "Dead-code tool blocks for some languages.", facts,
+                     partial=partial)
+            return self.gap("deadcode", path, "deadcode.2", None,
+                            "Run a dead-code tool in blocking CI for %s" % ", ".join(
+                                LANGUAGE_TITLES.get(l, l) for l in missing), facts,
+                            "enforce" if any(has[l] for l in missing) else "add", hot)
+        self.add("deadcode", path, 3, "deadcode.3", "Dead-code tools block in CI for every language.", facts)
+
+    def suite_runs_in_ci(self, sub, technique):
+        """The file of a test technique is in a suite that blocking CI runs (a manifest or config file: any suite)."""
+        suites = self.suites[sub["path"]]
+        file = technique["file"]
+        holding = [(norm(suite_scope(s["path"])), s) for s in suites if under(file, norm(suite_scope(s["path"])))]
+        deepest = max([len(scope) for scope, _s in holding] or [0])
+        pool = [s for scope, s in holding if len(scope) == deepest] or suites
+        return any(self.suite_state(sub, s) is True for s in pool)
+
+    def testdepth(self, sub):
+        path = sub["path"]
+        why = self.small_or_scripts(sub)
+        if why:
+            return self.add("testdepth", path, None, "testdepth.na", why, [], status="not_applicable")
+        langs = self.langs(sub)
+        techniques = [t for t in sub.get("test_techniques") or [] if isinstance(t, dict)]
+        hot = self.hot_in(sub, langs)
+        facts = [evidence(t) for t in techniques[:3]]
+        if not techniques:
+            self.add("testdepth", path, 0, "testdepth.0", "No property, fuzz, snapshot, contract or mutation tests.",
+                     [])
+            return self.gap("testdepth", path, "testdepth.0", None,
+                            "Add a property-based, snapshot or fuzz test to the most changed module and run it in CI",
+                            [], "add", hot)
+        core = [t for t in techniques if t.get("technique") in TECHNIQUES_IN_SUITES]
+        running = [t for t in core if self.suite_runs_in_ci(sub, t)]
+        mutation = [t for t in techniques if t.get("technique") == "mutation"]
+        mutation_ci = [r for r in self.ci_of("mutation", langs, sub=sub)]
+        if not running:
+            if core:
+                self.add("testdepth", path, 1, "testdepth.1", "Test technique present, but no blocking CI step runs it.",
+                         facts)
+                return self.gap("testdepth", path, "testdepth.1", None,
+                                "Run the suite that holds %s in blocking CI" % core[0].get("tool"), facts, "enforce",
+                                hot)
+            self.add("testdepth", path, 1, "testdepth.1", "Mutation testing only; no property, fuzz, snapshot or contract test.",
+                     facts)
+            return self.gap("testdepth", path, "testdepth.1", None,
+                            "Add a property-based, snapshot or fuzz test and run it in blocking CI", facts, "add", hot)
+        if not mutation_ci:
+            self.add("testdepth", path, 2, "testdepth.2", "Property, snapshot, fuzz or contract tests run in blocking CI.",
+                     facts)
+            return self.gap("testdepth", path, "testdepth.2", None,
+                            "Run a mutation tool (mutmut, Stryker, cargo-mutants, PIT) in CI, on a schedule if it is slow",
+                            facts + [evidence(t) for t in mutation[:1]], "enforce" if mutation else "add", hot)
+        self.add("testdepth", path, 3, "testdepth.3", "Deep tests run in blocking CI; a mutation tool runs in CI.",
+                 facts + [evidence(mutation_ci[0])])
+
+    def eval_item_runs(self, item):
+        """The CI rows that run one eval fact."""
+        rows = []
+        folder = item.get("folder")
+        pattern = re.compile(r"(?<![\w./-])(?:\./)?%s(?:/|\s|$)" % re.escape(folder)) if folder else None
+        for row in self.ci_rows_all:
+            if item["tool"] not in ("evals-folder", "openai-evals") and row.get("tool") == item["tool"]:
+                rows.append(row)
+            elif folder and row.get("tool") == "eval-script" and under(row.get("via_file") or "", folder):
+                rows.append(row)
+            elif pattern and any(pattern.search(c) for c in row.get("commands") or []):
+                rows.append(row)
+            elif item["tool"] == "openai-evals" and any("oaieval" in c for c in row.get("commands") or []):
+                rows.append(row)
+        return rows
+
+    def evals(self, sub):
+        path = sub["path"]
+        sdks = [s for s in sub.get("llm_sdks") or [] if isinstance(s, dict)]
+        if not sdks:
+            return self.add("evals", path, None, "evals.na", "No LLM SDK dependency.", [], status="not_applicable")
+        items = [i for i in self.det.get("evals") or [] if isinstance(i, dict) and
+                 (under(dir_of(i.get("file") or "."), path) or self.owner_of(i.get("file") or ".") in (None, "."))]
+        facts = ["%s:%s (%s SDK)" % (sdks[0]["file"], sdks[0].get("line", 1), sdks[0]["sdk"])]
+        facts += [evidence(i) for i in items[:2]]
+        ci_runs = self.ci_of("evals", sub=sub)
+        facts += [evidence(r) for r in ci_runs[:1]]
+        if not items and not ci_runs:
+            self.add("evals", path, 0, "evals.0", "LLM SDK in use; no eval suite found.", facts)
+            return self.gap("evals", path, "evals.0", None,
+                            "Add an eval suite for the LLM calls (promptfoo, inspect_ai or deepeval) and run it in CI",
+                            facts, "add")
+        runs = [r for i in items for r in self.eval_item_runs(i)] + (ci_runs if not items else [])
+        if not runs:
+            self.add("evals", path, 1, "evals.1", "Evals exist; no CI step runs them.", facts)
+            return self.gap("evals", path, "evals.1", None, "Run the evals in CI", facts, "enforce")
+        if not any(blocking(r) for r in runs):
+            self.add("evals", path, 2, "evals.2", "CI runs the evals, but not on pull requests.", facts)
+            return self.gap("evals", path, "evals.2", None, "Run the evals on pull requests as a blocking step",
+                            facts, "enforce")
+        self.add("evals", path, 3, "evals.3", "Evals run in blocking CI.", facts)
+
+    def assurance(self):
+        """The assurance signal of detect.json: formal methods (layer 4), runtime (5) and hermetic builds (6)."""
+        info = self.det.get("assurance") if isinstance(self.det.get("assurance"), dict) else {}
+        out = {}
+        for key, layer in ASSURANCE_LAYER.items():
+            out[key] = [dict(item, layer=layer) for item in info.get(key) or [] if isinstance(item, dict)]
+        return out
+
     # ---- hotspots --------------------------------------------------------------
 
     def hotspot_table(self):
@@ -1533,7 +1786,7 @@ class Scorer(object):
                         "loc": item.get("loc"), "commits": item.get("commits"), "authors": item.get("authors"),
                         "top_author_share": item.get("top_author_share"), "tests_in_ci": state,
                         "test_suite": suite_path, "suppressions": supp.get(item["path"]),
-                        "linted_in_ci": linted, "rank": index + 1})
+                        "linted_in_ci": linted, "rank": index + 1, "layer": DIMENSION_LAYER["hotspots"]})
         return out
 
     def hotspot_gaps(self, table):
@@ -1573,7 +1826,7 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
     scorer = Scorer(det, hot, gh, tier1, now)
     for sub in scorer.subs:
         if scorer.documents:
-            for dim in ("types", "tests", "coverage", "arch"):
+            for dim in ("types", "tests", "coverage", "arch", "deadcode", "testdepth", "evals"):
                 scorer.documents_na(dim, sub["path"])
             scorer.setup(sub)
             continue
@@ -1583,6 +1836,9 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
         scorer.coverage(sub)
         scorer.setup(sub)
         scorer.arch(sub)
+        scorer.deadcode(sub)
+        scorer.testdepth(sub)
+        scorer.evals(sub)
     if scorer.documents:
         scorer.documents_lint()
         scorer.documents_static()
@@ -1616,12 +1872,13 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
             regressed.append({"id": gap["id"], "what": gap["what"], "reason": decision.get("reason", ""),
                               "date": decision.get("date", "")})
         ranking.append(gap)
-    ranking.sort(key=lambda g: (-g["priority"], order[g["dimension"]], g["id"]))
+    ranking.sort(key=lambda g: (-g["priority"], g["layer"], order[g["dimension"]], g["id"]))
     scorer.not_applicable.sort(key=lambda n: n["id"])
     result = {
         "as_of": scorer.now.isoformat(), "repo": det.get("repo"), "commit": det.get("commit"),
         "default_branch": det.get("default_branch"), "profile": scorer.profile, "dimensions": scorer.rows,
         "hotspots": table, "ci_health": scorer.ci_health(), "security_freshness": scorer.security_freshness(),
+        "assurance": scorer.assurance(),
         "gaps": ranking,
         "dismissed": sorted(dismissed, key=lambda d: d["id"]), "regressed": sorted(regressed, key=lambda d: d["id"]),
         "deferred": sorted(deferred), "not_applicable": scorer.not_applicable,

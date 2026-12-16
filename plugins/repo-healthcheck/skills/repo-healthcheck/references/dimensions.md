@@ -84,7 +84,7 @@ Each rule has an id (`tests.2`, `ci.3a`). `score.json` names the rule that set e
 - `docs.3`: `docs.2` and a CONTRIBUTING file or a development section that also gives the lint command.
 
 ### agents (agent instructions state the stack and point to the decisions)
-- Facts: `agent_docs`. The agent instructions are `AGENTS.md`, `CLAUDE.md` and `.claude/CLAUDE.md` at the root (these exact names; in a scan of a subfolder also `AGENTS.md` and `CLAUDE.md` of the folders above it), and the repository files these import with `@path`, one level deep; each has `last_commit`. Fenced code blocks, HTML comments and lines of more than 2,000 characters are not read. Scored once for the repository.
+- Facts: `agent_docs`. The agent instructions are `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` and every `.claude/rules/**/*.md` at the root (these exact names; in a scan of a subfolder also `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` of the folders above it), and the repository files these import with `@path`, up to 4 hops deep (as Claude Code does; at most 50 files); each has `kind` (`agents`, `claude`, `local`, `rule`, `import`), `hops`, `lines`, `chars`, `counts` and `last_commit`. A git-ignored `CLAUDE.local.md` is not in the repository file list and is not read. A rule file with valid `paths:` front matter is scoped: Claude Code loads it only for matching files, so it and the files only it imports have `counts` false and give no stack heading, language or decisions pointer. An unscoped rule counts. An import is resolved from the folder of the importing file only, as Claude Code does (`@AGENTS.md` in `.claude/CLAUDE.md` is `.claude/AGENTS.md`). It counts as a file only with a known file extension (md, mdx, txt, rst, adoc, json, yaml, yml, toml, py, ts, js, sh and similar), or as a path of 3 parts or more, or one that starts with `~/`, `/`, `./` or `../`. `@"x"` (quoted), `@alice`, `@pytest.fixture`, `@app.route`, `@types/node`, `@scope/pkg` and an `@` inside a word or in code are not imports. A file that is a symbolic link to a file already read (`CLAUDE.md` linked to `AGENTS.md`) is read once and counts as loading it. A file with a NUL byte is skipped. A rule's front matter may hold block scalars (`key: >`) and indented continuation lines. Fenced code blocks, HTML comments and lines of more than 2,000 characters are not read. Scored once for the repository.
 - Stack heading (`stack.heading`): a heading of at most 60 characters (`# Title`, a line over `===` or `---`, or a line that is one bold phrase) that says "Tech stack", "Technology stack", "Technical stack", "技术栈" or "技术选型", or starts with "Stack" or "Technologies" followed by nothing, "and", "&", ",", "/" or ":" ("Stack and tools", not "Stack traces").
 - Languages (`stack.languages_named`, `languages_missing`): the primary languages (20% or more of the source lines) that the prose names or does not name. Prose only: a name in a code block, in inline code (`python -m pytest`) or in a comment does not count. Names: Python, TypeScript, JavaScript or Node.js, Rust, Java, Kotlin, golang, and "Go" with a capital where it is not the verb ("Go to docs/") and not part of "No-Go" or "No/Go".
 - Decisions pointer (`decisions.pointers[]`): a path written as inline code, a Markdown link target, an `@import` or in plain prose that names a place for architecture decisions: a folder or document named `adr`, `adrs`, `decisions`, `architecture-decisions` or `architecture` at any depth (also `ARCHITECTURE.md`, `docs/architecture*`), or `design` at the top level or directly under `docs/` or `doc/` (`design/…`, `docs/design/…`, `DESIGN.md`, `docs/design.md`; not `src/design/tokens.ts`). A file counts only as a document (`.md`, `.mdx`, `.rst`, `.adoc`, `.txt` or no extension): `app/decisions/models.py` and `design/logo.svg` are not pointers. Nothing in a skipped folder (`node_modules`, `.repo-healthcheck`) and no URL is a pointer.
@@ -96,6 +96,15 @@ Each rule has an id (`tests.2`, `ci.3a`). `score.json` names the rule that set e
 - `agents.1`: instructions exist, but the tech stack is not stated (stated: a stack heading, or every primary language named in prose, at least one; gap `agents:.:agents.1:stack`), or no pointer to the architecture decisions (gap `agents:.:agents.1:decisions`; its text says to create an ADR folder when the repository has neither one nor an architecture doc), or one or more pointers whose target does not exist (one gap `agents:.:dangling-pointer:<target>` per target; a target over 60 characters is cut and ends in a hash). A wrong pointer ranks above a missing one: list each.
 - `agents.2`: the stack is stated, at least one decisions pointer exists, and every pointer's target exists.
 - `agents.3`: `agents.2`, every primary language is named, and an instruction file changed in the last 12 months (365 days). When no file is that recent: if a file has no commit date (no git, not committed), level 2 with `needs` naming it and no gap; if every file has a date, level 2 and the gap `agents:.:agents.2`.
+- Claude Code loading gaps. They show how the files are loaded; **none of them changes the agents level**. They are listed only when instruction files exist. All have effort `enforce` (x1.5) except `long-file` (`add`). Each can be dismissed with `score.py decide <gap id> --dismiss --reason "..."`.
+  - `agents:.:agents-md-not-loaded`: `AGENTS.md` and a Claude file (`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`) both exist, and no file Claude loads imports `AGENTS.md` (also through another file). Claude Code reads `CLAUDE.md`, not `AGENTS.md`. Fix: a line `@AGENTS.md` in `CLAUDE.md`. `CLAUDE.md` or `.claude/CLAUDE.md` that is a symbolic link to `AGENTS.md` counts as loading it. Known false alarm: a team that uses only tools that read `AGENTS.md` and keeps a stub `CLAUDE.md` on purpose.
+  - `agents:.:broken-import:<target>`: an `@path` import of a repository file that does not exist (a missing file is silently dropped by Claude Code). Known false alarm: an import of a file that a setup step generates.
+  - `agents:.:external-import:<target>`: an import of `~/...` or an absolute path. Teammates and CI do not have that file. Counts for a `team` profile only; in a `solo` repository it is listed under `not_applicable`. The `~/` target is written `home/...` in the id.
+  - `agents:.:rule-frontmatter:<file>`: the front matter of a rule file is not valid for Claude Code (not closed, a line that is not `key: value`, empty `paths`, an unbalanced quote or bracket, an unquoted glob that starts with `*`). The rule then loads for every file instead of the scoped files. Known false alarm: a front matter key this check does not know that uses other YAML syntax.
+  - `agents:.:long-file:<file>`: an instruction file (not an imported file) of over 200 lines, or any loaded file of over 40,000 characters. Long instructions are followed less well. Known false alarm: a generated or reference file that is long on purpose.
+  - `agents:.:local-committed`: `CLAUDE.local.md` is tracked by git. It holds personal instructions; add it to `.gitignore`.
+  - `agents:.:stale-path:<target>`: an instruction file writes a path as inline code (not in a fence), its first folder exists, and the target does not (at most 20, from the first 2,000 code spans). It is flagged only when its last part has a file extension or it ends with `/`; a target that is the start of an existing path (`docs/02` for `docs/02-x.md`) and a target in a sentence that says no, not, never, don't, do not or without before it are skipped. A place for architecture decisions is a pointer with its own gap `dangling-pointer`, never a stale path. Known false alarm: a path the agent is told to create, or a generated one.
+  - `agents:.:unenforced:<tool>`: an instruction file names a lint, format, type, static, secrets, dead-code or architecture tool (in prose or as code; a name that is also an English word, such as `black`, and a name of several words written with a space, such as "import linter", count only as code; a sentence that says no, not, never, don't, do not or without before the name does not count; only tools of a language the repository has, or shared tools; imported files do not count), and no blocking CI row runs it (a tool that rides on a host tool uses the host) and no Claude hook in `.claude/settings.json` runs it (a hook that runs a script is followed; `$CLAUDE_PROJECT_DIR` is the repository root). The advice is to enforce the tool and then delete the sentence. Known false alarm: an instruction that tells the agent not to use the tool, or a tool that a pre-commit hook runs.
 - `agents:.:unnamed-languages`: a stack heading exists and a primary language is not named (one gap, listing them; at level 1 or 2).
 
 ### arch (architecture written down and enforced)
@@ -105,6 +114,38 @@ Each rule has an id (`tests.2`, `ci.3a`). `score.json` names the rule that set e
 - `arch.1`: an architecture doc exists, or a rule tool is configured but not run by blocking CI.
 - `arch.2`: architecture rules run in blocking CI. A CLI tool (`lint-imports`, `tach check`, `depcruise`, `go-arch-lint`) needs its own blocking row. A tool that runs inside the tests (ArchUnit, Spring Modulith, Konsist, pytestarch) counts when CI runs the suite that holds its tests. A linter plugin (eslint-plugin-boundaries, Nx module boundaries, depguard) counts when its host linter has a blocking row. Rust: a Cargo workspace of two or more member crates counts, because the compiler rejects a dependency the manifest does not declare.
 - `arch.3`: `arch.2`, and an architecture doc changed in the last 12 months.
+
+### deadcode (dead code; layer 2)
+- Facts: the rows of the `deadcode` category: vulture (Python), knip (TypeScript and JavaScript), cargo-machete and cargo-udeps (Rust), deadcode (Go). Java and Kotlin have no well-known tool: they are left out of "every language" of the rules below, and a subproject whose languages are all Java or Kotlin is `deadcode.na` ("No well-known dead-code tool for ...").
+- `deadcode.na`: profile `scripts`, or a subproject under 3,000 source lines (the `arch.na` rule).
+- `deadcode.0`: no dead-code tool for any of the subproject's languages.
+- `deadcode.1`: configured (config, package script, hook), but no blocking CI row. Effort `enforce`.
+- `deadcode.2`: a blocking CI row for some of the subproject's languages. Partial: `missing` lists the others. Effort `enforce` when a missing language already has a configured tool, else `add`.
+- `deadcode.3`: a blocking CI row for every language that has a tool.
+
+### testdepth (test depth; layer 3)
+- Facts: `test_techniques[]` of each subproject, `{technique, tool, file, line, how}` with `technique` property, fuzz, snapshot, contract or mutation. They come from dependency names in the manifests, read only in their dependency places (pyproject `[project] dependencies`, `[project.optional-dependencies]`, `[dependency-groups]`, the poetry, uv and pdm tables, setup.cfg `install_requires` and `extras_require`, Pipfile packages, tox `deps`; a keyword, a pytest path or a script name is not read) (`pyproject.toml`, requirements files, `package.json`, `Cargo.toml`, `go.mod`, Maven and Gradle files), config files, folders and test files:
+  - property: hypothesis, fast-check, proptest, quickcheck, jqwik, kotest-property, gopter, rapid.
+  - fuzz: atheris, cargo-fuzz (`libfuzzer-sys` or `cargo-fuzz = true` in `fuzz/Cargo.toml`; the technique belongs to the crate above `fuzz/`), a Go `func Fuzz...(f *testing.F)` in a `_test.go` file, jazzer, `@jazzer.js/*`.
+  - snapshot: syrupy, pytest-snapshot, snapshottest, insta, approvaltests, `__snapshots__/` folders, `toMatchSnapshot`, `toMatchInlineSnapshot` and `toMatchFileSnapshot` in JavaScript or TypeScript tests, Go `testdata/*.golden`.
+  - contract: pact (pact-python, `@pact-foundation/*`, pact_consumer, `au.com.dius.pact`, pact-go).
+  - mutation: mutmut, cosmic-ray, Stryker (`@stryker-mutator/*`, `stryker.conf.*`), cargo-mutants (`.cargo/mutants.toml`), PIT (pitest), gremlins, go-mutesting. The mutation tools are rows of the `mutation` category, so CI rows say whether a run exists.
+- A dependency is read where a manifest lists it as a dependency: a name inside a description or a comment is not one.
+- `testdepth.na`: as `deadcode.na`.
+- `testdepth.0`: no technique.
+- `testdepth.1`: a technique is present, but not in a suite that blocking CI runs; or only mutation testing is present. The file of a technique is in the deepest suite whose folder holds it; a manifest or config file counts as in every suite of the subproject.
+- `testdepth.2`: a property, fuzz, snapshot or contract technique is in a suite that blocking CI runs.
+- `testdepth.3`: `testdepth.2`, and a mutation tool runs in any CI row of the subproject's languages (a scheduled workflow counts; it need not block pull requests).
+
+### evals (layer 6)
+- Applies only to a subproject that depends on an LLM SDK (`llm_sdks[]`): Python anthropic, openai, google-genai, google-generativeai, litellm, mistralai, cohere, `langchain*`, `llama-index*`; npm `@anthropic-ai/sdk`, `openai`, `@google/genai`, `ai`, `@ai-sdk/*`, `langchain`, `@langchain/*`; Go anthropic-sdk-go, go-openai, openai-go; Rust async-openai; Java and Kotlin `com.anthropic`, `com.openai`. `langchain-openai` is a LangChain package, not the OpenAI SDK.
+- Facts: `evals[]` of detect, `{tool, file, line, how, subproject, folder?}`: promptfoo (`promptfooconfig.*` or the dependency), inspect_ai, deepeval, ragas, braintrust and autoevals, OpenAI evals (the `evals` dependency), and a folder named `evals/` or `eval/` that holds files, at the top or directly under a subproject folder. langsmith is out of scope. Evidence at the top of the repository applies to every subproject; evidence in another subproject does not.
+- A CI row runs an eval fact when it is a row of the same tool (`promptfoo eval`, `inspect eval`, `deepeval test run`, `braintrust eval`), or, for a folder, a script row of a file inside it (`python evals/run.py`) or any row whose command names the folder (`pytest evals/`).
+- `evals.na`: no LLM SDK dependency ("No LLM SDK dependency."), no gap.
+- `evals.0`: an SDK and no evidence. A CI row of an eval tool (category `evals`, such as `npx promptfoo eval -c x.yaml`) is evidence by itself, and it is the CI row that runs it.
+- `evals.1`: evidence, no CI row runs it.
+- `evals.2`: a CI row runs it, but not on pull requests (a scheduled run counts).
+- `evals.3`: a blocking CI row runs it on pull requests.
 
 ## Guardrails of a documents repository
 
@@ -151,7 +192,7 @@ On the first run after the profile became `documents` or stopped being it, `chan
 - `ci.2`: the Markdown lint blocks on pull requests; the link check does not (`static` under 2; gap `ci:.:ci.2:links`), or it does and the checks are not required (gap `ci:.:ci.2`, as in a code repository).
 - `ci.3`: both block, and ghfacts shows required status checks (`ci.3a`), or the repository is `solo` and the default branch pass rate is 90% or more (`ci.3s`). Protection not visible → level 2, `needs`.
 
-### tests, coverage, types, arch, agents
+### tests, coverage, types, arch, agents, deadcode, testdepth, evals
 - Not applicable: rule `<dimension>.na`, summary "Documents repository.", no gap. A helper script in the repository changes nothing. No hotspot gap asks for tests.
 
 ### setup, deps, docs
@@ -175,18 +216,40 @@ From ghfacts: default-branch pass rate, median duration, re-run rate, last failu
 ### security_freshness
 One entry per security dimension that has a tool configured (static, secrets, deps; nothing configured → no entry, the gap covers it): tools, last data date and its source, age. The last data is the newest of the last completed run of a workflow that holds a CI row of the dimension's tool, the newest code scanning analysis (static) and a tier 1 security run; a lockfile commit is not audit data. It is stale when older than 30 days or when no date is visible ("no run date visible"); GitHub secret scanning or push protection on makes secrets continuous, never stale. It sets no level. A stale entry makes the skill offer to re-run the configured security tools.
 
+### assurance (formal methods, runtime, hermetic builds; layers 4 to 6)
+`detect.json` `assurance` is `{formal[], runtime[], hermetic[]}` of items `{kind, tool, file, line}`. `score.json` copies it with the layer of each group: formal 4, runtime 5, hermetic 6. It sets no level and no gap; the report lists it in one short section.
+- formal: `*.tla` (TLA+; `ci: true` when a CI file runs TLC: `tla2tools.jar`, `tlc2.TLC` or the word TLC), Lean (`lakefile.lean`, `lakefile.toml`, `lean-toolchain`), Coq or Rocq (`_CoqProject`, `_RocqProject`, a `dune-project` that uses coq), Alloy `*.als`, Dafny `*.dfy`, z3 (z3-solver, the z3 crate), crosshair, icontract, deal, Kani (`#[kani::proof]`), prusti, creusot, loom, shuttle.
+- runtime: OpenTelemetry (any `opentelemetry` package), a Prometheus client, the Sentry SDK, feature flags (LaunchDarkly, Unleash, Flagsmith, OpenFeature, GrowthBook), deterministic simulation (madsim, turmoil, Antithesis).
+- hermetic: `flake.nix`, `shell.nix`, `default.nix`, `MODULE.bazel`, `WORKSPACE`, `WORKSPACE.bazel`, `devbox.json` and a `.devcontainer/` folder, at the top.
+
 ## Tier 2 reviews (no level)
 
-- `review`: one reader with two lenses, structure (boundaries, layering, cycles, god modules) and error handling (swallowed errors, broad catches, missing context, unbounded retries, secrets in logs).
-- `testquality`: do the tests of the top hotspots check behaviour; mocks, missing edge cases, flaky patterns.
+- `review`: one reader with four lenses: structure (boundaries, layering, cycles, god modules), error handling (swallowed errors, broad catches, missing context, unbounded retries, secrets in logs), shape (layer 1 of the report: types that allow states the domain forbids, shallow pass-through modules, two APIs for one job, a stateful core with no model and no property tests) and instructions (agent instruction files, at most 8,000 characters: text that repeats the code, procedures that belong in a skill, area-specific text that belongs in a path-scoped rule, contradictions, vague rules). Its recommendations may set `layer`; shape ones use 1.
+- `testquality`: do the tests of the top hotspots check behaviour; mocks, missing edge cases, flaky patterns; also mock-heavy suites with no integration or end-to-end test over a hotspot flow.
 
 Each finding cites `path:line`. See `tier2-prompts.md`.
+
+## Layers
+
+Each dimension, gap and assurance item has a `layer` in `score.json`; the report groups the scorecard under the layer names and prints a layer on every recommendation. Names: 1 Codebase shape, 2 Static analysis, 3 Testing, 4 Formal methods, 5 Runtime, 6 Feedback loop, 7 Agent judgment.
+
+| Layer | Holds |
+| --- | --- |
+| 1 | Tier 2 `shape` findings; no dimension, no level. Shown only when the `review` found some. |
+| 2 | lint, types, static, secrets, deadcode, arch |
+| 3 | tests, coverage, testdepth, the hotspot gaps |
+| 4 | assurance: formal (shown only when found) |
+| 5 | assurance: runtime (shown only when found) |
+| 6 | ci, setup, deps, evals, ci_health, assurance: hermetic |
+| 7 | docs, agents |
+
+An empty layer is not printed. A recommendation from a tier 2 finding (`extra:<slug>`) may set `layer` (1–7). Gaps of equal priority rank the lower layer first, then the dimension order, then the id.
 
 ## Gaps and ranking
 
 `score.py` turns every level under 3, every partial and every hotspot gap into a gap with a stable `id` (`<dimension>:<subproject>:<rule or slug>`), the facts that caused it, and a `priority`:
 
-1. Weight by dimension: tests 10, ci 9, lint 7, types 6, secrets 6 (public) or 3 (private), coverage 4, setup 4, deps 4, static 3, docs 3, agents 3, arch 3.
+1. Weight by dimension: tests 10, ci 9, lint 7, types 6, secrets 6 (public) or 3 (private), coverage 4, setup 4, deps 4, evals 4, static 3, docs 3, agents 3, arch 3, deadcode 3, testdepth 3.
 2. Times the hotspot factor: 2 when the gap covers one of the top 5 hotspots (a missing suite that holds a hotspot, a hotspot's language without a linter), 1.5 for the top 15, 1 otherwise.
 3. Times the effort factor: 1.5 when an existing tool only needs to move into CI or block (enforce, not add) or a written command, pointer or link only needs correcting, 1 otherwise, 0.7 for a large change.
 4. Times 0 when the profile makes the advice moot (required reviews in a `solo` repo, a lockfile for a `library`), and the gap is listed under "Not applicable" instead.

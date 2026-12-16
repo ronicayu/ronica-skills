@@ -33,6 +33,8 @@ Most tier 1 tools run without the project's dependencies (ruff, bandit, vulture,
 | `import-linter` | arch | `.importlinter`, `[importlinter]` in `setup.cfg`, `[tool.importlinter]` in `pyproject.toml` | `uvx --from import-linter lint-imports` (needs the package importable) | Contracts: layers, forbidden, independence. CI word: `lint-imports`. |
 | `tach` | arch | `tach.toml` | `uvx tach check` | Module boundaries and declared interfaces; fast (Rust). |
 | `pytestarch` | arch | `pytestarch` in the dependencies | runs inside `pytest` | Counts when CI runs the suite that holds its tests. |
+| `mutmut` | mutation | `mutmut_config.py`, `[tool.mutmut]`, `[mutmut]` in `setup.cfg` | not run in tier 1 (slow): recommend `uvx mutmut run` on one hotspot module | Mutation testing; a scheduled CI run is enough. |
+| `cosmic-ray` | mutation | `cosmic-ray.toml`, `[tool.cosmic-ray]` | not run in tier 1 (slow) | Mutation testing; needs a session file; a scheduled CI run is enough. |
 
 ## Suppressions
 

@@ -19,6 +19,7 @@ As in `java.md`: tools run through Gradle, build the project, and write `build/`
 | `kotest` | tests | Kotest in build dependencies | `./gradlew test` | |
 | `kover` | coverage | the plugin in the build | `./gradlew koverLog` or `koverXmlReport` (check the task list) | Gate: `kover { reports { verify { rule { minBound(70) } } } }`. |
 | `konsist` | arch | `konsist` in build dependencies | runs inside the tests | Kotlin-aware architecture and convention checks; ArchUnit also works (inherited from Java). |
+| `pitest` | mutation | `pitest` in the build (the Gradle plugin `info.solidsoft.pitest`) | not run in tier 1 (slow) | Inherited from Java; add `pitest-kotlin-plugin` for Kotlin. |
 
 ## Suppressions
 

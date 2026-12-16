@@ -1,6 +1,6 @@
 ---
 name: repo-healthcheck
-description: Measure how well a repository is guarded and where it needs work, then write a short ranked Markdown report that says what to do first, with a paste-ready first step and a command that proves it worked. Scripts check lint, types, static analysis, secrets, tests and coverage, CI enforcement and health, setup, dependencies, docs, agent instructions (tech stack and decisions pointer in AGENTS.md) and architecture rules, joined with git hotspots, for Python, TypeScript/JavaScript, Rust, Java, Go and Kotlin. A documents repository (PRDs, a handbook) gets Markdown lint and a check of its in-repository links instead of tests. Levels from absent to effective are set by script, not by judgement. Cheap checks run at once; the project's lint, type, test and stale security tools, and LLM code reading, run only after the user agrees. Reruns show what changed. Runs only when the user invokes /repo-healthcheck. Reports only. For a debt list from reading code, use a tech-debt skill; for reviewing a diff, use code review.
+description: Measure how well a repository is guarded, then write a short ranked Markdown report: what to do first, a paste-ready first step and a command that proves it worked. Scripts check lint, types, static analysis, secrets, dead code, tests, coverage, test depth (property, fuzz, mutation), CI, setup, dependencies, LLM evals, docs, agent instructions (stack, decisions pointer, how Claude Code loads CLAUDE.md, rules and imports) and architecture rules, joined with git hotspots and a formal-methods, runtime and hermetic-build signal, grouped into seven layers, lowest first. Python, TypeScript/JavaScript, Rust, Java, Go, Kotlin; a documents repository gets Markdown lint and link checks instead of tests. Levels are set by script, not judgement. Cheap checks run at once; project tools and LLM code reading only after the user agrees. Reruns show what changed. Runs only on /repo-healthcheck. Reports only; for a debt list or a diff review, use a tech-debt or code-review skill.
 disable-model-invocation: true
 ---
 
@@ -24,7 +24,7 @@ A **documents repository** (`profile.kind` is `documents` in `score.json`: 5 or 
 |---|---|---|
 | 0 | `detect.py`, `hotspots.py`, `ghfacts.py` (read-only `gh`, only when `gh` is signed in), `score.py` | None. Always runs. |
 | 1 | The project's own lint, type and test commands, coverage; its configured security tools, only when their data is stale | Asked: it runs project code and downloads tools |
-| 2 | Two code readers: `review` (structure, error handling, stated architecture) and `testquality` | Asked, with a token estimate |
+| 2 | Two code readers: `review` (structure, error handling, stated architecture, shape: invalid states, pass-through modules, duplicate APIs, an unmodelled stateful core; and the agent instructions) and `testquality` (also mock-heavy suites with no integration test) | Asked, with a token estimate |
 
 Security tools (secret scanners, static security analysis, dependency audits) are checked by config, CI rows and GitHub settings. When their data is older than 30 days or has no visible run date, the skill says so and runs them only if the user agrees.
 
@@ -128,6 +128,7 @@ How to write the advice:
 4. **One tool per job, the ecosystem's usual one.** Do not add a second linter where one covers the job.
 5. **Documents repositories.** Take the first steps from `references/markdown.md`: fix the broken links that `doc_links` lists (gap `static:.:broken-links`) before adding a link checker, check in-repository links offline (`lychee --offline`), and never recommend unit tests, a type checker or a tech stack.
 6. **Agent instructions from the facts.** For an `agents` gap (the tech stack or the pointer to the architecture decisions is missing from `AGENTS.md` / `CLAUDE.md`), the first step is the snippet in `references/shared.md`, "Agent instructions", filled from `detect.json`. Never guess a stack line.
+7. **Lowest layer that can decide the rule.** Every gap carries a `layer` (1 codebase shape, 2 static analysis, 3 testing, 4 formal methods, 5 runtime, 6 feedback loop, 7 agent judgment). Gaps of equal priority are already ranked lower layer first. Recommend the cheapest check that settles the rule at the lowest layer: a lint or architecture rule before a test, a test before a CI-only check, a check before an instruction file that asks the agent to remember. When a gap in layer 7 (an instruction) names a tool or rule that a lower layer can enforce (`agents:.:unenforced:<tool>`), the first step runs that tool in a blocking CI job or a hook, not more prose. A tier 2 recommendation (`extra:<slug>`) may carry `layer` (1–7); a recommendation from a `shape` finding uses 1. The report prints it.
 
 ### 7. Render and report
 
