@@ -246,11 +246,13 @@ class Board:
             raise NotLoaded(f"task {tid} is not in the snapshot")
         return held
 
-    def edit(self, tid, meta=None, unset=(), notes=None, title=None):
-        """Queue an edit of meta keys (set `meta`, remove `unset`). A key in GUARDED_META expects the value held now."""
-        held = self._held(tid)
+    def edit(self, tid, meta=None, unset=(), notes=None, title=None, read=None):
+        """Queue an edit of meta keys (set `meta`, remove `unset`). A key in GUARDED_META expects the value the writer built
+        its new value from: the one in `read` (the meta the writer holds), else the one this Board holds. The edit is applied to
+        the copy when the Board holds the task; a Board that does not hold it needs no read to queue an edit."""
+        tid = int(tid)
         meta, unset = dict(meta or {}), list(unset)
-        op = {"op": "edit", "id": int(tid)}
+        op = {"op": "edit", "id": tid}
         if meta:
             op["meta"] = meta
         if unset:
@@ -259,17 +261,19 @@ class Board:
             op["notes"] = notes
         if title is not None:
             op["title"] = title
-        held_meta = held["meta"]
-        guarded = {k: copy.deepcopy(held_meta.get(k)) for k in dict.fromkeys([*meta, *unset]) if k in GUARDED_META}
-        if guarded:
-            op["expect"] = {"meta": guarded}
-        held_meta.update(copy.deepcopy(meta))
-        for key in unset:
-            held_meta.pop(key, None)
-        if notes is not None:
-            held["notes"] = notes
-        if title is not None:
-            held["title"] = title
+        keys = [k for k in dict.fromkeys([*meta, *unset]) if k in GUARDED_META]
+        if keys:
+            source = read if read is not None else self._held(tid)["meta"]
+            op["expect"] = {"meta": {k: copy.deepcopy(source.get(k)) for k in keys}}
+        held = None if tid in self.stale else self.full.get(tid) or self.slim.get(tid)
+        if held is not None:
+            held["meta"].update(copy.deepcopy(meta))
+            for key in unset:
+                held["meta"].pop(key, None)
+            if notes is not None:
+                held["notes"] = notes
+            if title is not None:
+                held["title"] = title
         return self._queue(op)
 
     def start(self, tid):
@@ -288,10 +292,10 @@ class Board:
         if summary:
             op["summary"] = summary
         pending = self._queue(op)
-        self.results.setdefault(int(tid), []).append({"id": None, "task_id": int(tid), "at": _now(), "status": status,
-                                                      "kind": kind, "attempt": attempt, "author": by, "body": body,
-                                                      "summary": summary})
-        self.known_results.add(int(tid))
+        if self.loaded and int(tid) in self.known_results:
+            self.results.setdefault(int(tid), []).append({"id": None, "task_id": int(tid), "at": _now(), "status": status,
+                                                          "kind": kind, "attempt": attempt, "author": by, "body": body,
+                                                          "summary": summary})
         return pending
 
     def _queue(self, op):
@@ -335,6 +339,13 @@ class Board:
         return f"{op.get('op', '?')} #{op.get('id', op.get('task', '?'))}"
 
     def _applied(self, queue, answer):
+        if self.loaded:
+            self._take(queue, answer)
+        else:
+            for (_, pending), item in zip(queue, answer.get("applied", [])):
+                pending.value = item
+
+    def _take(self, queue, answer):
         self.token = answer.get("token", self.token)
         for task in (answer.get("changed") or {}).values():
             tid = task["id"]

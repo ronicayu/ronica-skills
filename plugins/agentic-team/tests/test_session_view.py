@@ -20,6 +20,7 @@ import time
 import unittest
 import unittest.mock
 
+os.environ.setdefault("AGENTIC_TEAM_TEST_EFFECT_CHECK", "1")  # run.py: a plain `sh` that changes state while writes are queued raises
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
 RUN = os.path.join(PLUGIN, "scripts", "run.py")

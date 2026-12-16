@@ -31,6 +31,7 @@ import unittest
 import unittest.mock
 from urllib.parse import quote as urlquote
 
+os.environ.setdefault("AGENTIC_TEAM_TEST_EFFECT_CHECK", "1")  # run.py: a plain `sh` that changes state while writes are queued raises
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGINS = os.path.dirname(os.path.dirname(HERE))
 RUN = os.path.join(os.path.dirname(HERE), "scripts", "run.py")
@@ -17453,6 +17454,128 @@ class ProcessBudgetTest(Base):
         self.agents(self.row("task-1"))
         out, count = self.count_of("status")
         self.report("status", count)
+
+
+class EffectTest(Base):
+    """The Board sends its queued writes before an outside effect and before a refusal ends the command."""
+
+    def setUp(self):
+        super().setUp()
+        import run as runner
+        import board as boards
+        self.runner, self.boards = runner, boards
+        self.calls_seen = []
+        self.board_ = boards.Board(self.fake_call, "demo")
+        self.board_.loaded, self.board_.full = True, {1: {"id": 1, "status": "open", "meta": {}}}
+        self.board_.queue.append(({"op": "edit", "id": 1, "meta": {"a": 1}}, boards.Pending()))
+        self.addCleanup(setattr, runner, "ACTIVE_BOARD", runner.ACTIVE_BOARD)
+        runner.ACTIVE_BOARD = self.board_
+        patch = unittest.mock.patch.dict(os.environ, {"AGENTIC_TEAM_TEST_EFFECT_CHECK": "1"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def fake_call(self, args, input=None):
+        self.calls_seen.append(args[0])
+        return 0, json.dumps({"ok": True, "token": "t", "applied": [{"op": "edit", "id": 1}], "changed": {}, "ready": []}), ""
+
+    def test_state_changing_commands_are_told_apart_from_reads(self):
+        changes = self.runner.changes_state
+        for cmd in (["git", "push", "origin", "x"], ["git", "-C", "/r", "merge", "b"], ["git", "worktree", "add", "p"],
+                    ["git", "-c", "a=b", "branch", "-D", "x"], ["git", "branch", "-f", "x", "y"], ["git", "reset", "--hard"],
+                    ["git", "worktree", "prune"], ["git", "update-ref", "r", "h"], ["claude", "--bg", "x"], ["claude", "stop", "s"],
+                    ["claude", "rm", "s"]):
+            self.assertTrue(changes(cmd), cmd)
+        for cmd in (["git", "rev-parse", "HEAD"], ["git", "-C", "/r", "status", "--porcelain"], ["git", "branch", "--show-current"],
+                    ["git", "branch", "--list", "x"], ["git", "worktree", "list", "--porcelain"], ["git", "merge-base", "a", "b"],
+                    ["git", "remote", "get-url", "origin"], ["git", "-c", "core.quotePath=false", "status"], ["claude", "agents", "--json"],
+                    ["claude", "logs", "s"], ["python3", "x.py"], ["bash", "t.sh"]):
+            self.assertFalse(changes(cmd), cmd)
+
+    def test_a_plain_sh_that_changes_state_raises_while_writes_are_queued(self):
+        with self.assertRaises(AssertionError):
+            self.runner.sh(["git", "-C", self.root, "worktree", "prune"])
+        with self.assertRaises(AssertionError):
+            self.runner.sh(["claude", "stop", "x"])
+        self.assertEqual(self.calls_seen, [])
+        self.assertEqual(self.runner.sh(["git", "-C", self.root, "rev-parse", "HEAD"]).returncode, 0)
+
+    def test_a_plain_sh_is_checked_only_under_the_test_variable(self):
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("AGENTIC_TEAM_TEST_EFFECT_CHECK")
+            self.assertEqual(self.runner.sh(["git", "-C", self.root, "worktree", "prune"]).returncode, 0)
+
+    def test_effect_sends_the_writes_before_the_effect_runs(self):
+        order = []
+        self.board_.call = lambda args, input=None: order.append("flush") or self.fake_call(args, input)
+        self.runner.effect(order.append, "effect")
+        self.assertEqual(order, ["flush", "effect"])
+        self.assertFalse(self.board_.dirty)
+
+    def test_a_state_changing_sh_through_outside_sends_the_writes_first(self):
+        out = self.runner.outside(["git", "-C", self.root, "worktree", "prune"])
+        self.assertEqual((out.returncode, self.calls_seen), (0, ["apply"]))
+
+    def test_a_host_call_sends_the_writes_first(self):
+        self.runner.host_sh(["true"])
+        self.assertEqual(self.calls_seen, ["apply"])
+
+    def test_a_brief_write_sends_the_writes_first(self):
+        self.runner.write_brief(types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd")), "b.md", "text")
+        self.assertEqual(self.calls_seen, ["apply"])
+
+    def test_a_socket_post_sends_the_writes_first(self):
+        with unittest.mock.patch.object(self.runner, "recorded_socket", return_value="/x.sock"), \
+                unittest.mock.patch.object(self.runner.mbx, "post_line", return_value=(True, "")):
+            self.assertEqual(self.runner.ring_manager(None, 1, 2), "socket")
+        self.assertEqual(self.calls_seen, ["apply"])
+
+    def drive(self, command):
+        """Run `main` in this process with `command` as the `status` command; (exit code, stderr)."""
+        import io
+        err = io.StringIO()
+        code = 0
+        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.dict(self.runner.COMMANDS, {"status": command}), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                self.runner.main(["--root", self.root, "--tg", TG, "status"])
+            except SystemExit as exc:
+                code = exc.code or 0
+        return code, err.getvalue()
+
+    def test_a_write_made_before_a_refusal_lands(self):
+        task = self.add_task(start=True)
+
+        def command(run, args):
+            run.board.load(full=[task])
+            run.board.edit(task, meta={"phase": "before"})
+            raise self.runner.Refused("stop here")
+        code, err = self.drive(command)
+        self.assertEqual(code, 2)
+        self.assertIn("stop here", err)
+        self.assertEqual(self.meta(task)["phase"], "before")
+
+    def test_a_command_that_ends_normally_sends_its_writes(self):
+        task = self.add_task(start=True)
+
+        def command(run, args):
+            run.board.load(full=[task])
+            run.board.edit(task, meta={"phase": "end"})
+        self.assertEqual(self.drive(command)[0], 0)
+        self.assertEqual(self.meta(task)["phase"], "end")
+
+    def test_a_refusal_whose_flush_conflicts_still_prints_the_refusal(self):
+        task = self.add_task(start=True, sessions="[]")
+
+        def command(run, args):
+            run.board.load(full=[task])
+            run.board.edit(task, meta={"sessions": [{"id": "a"}]})
+            self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
+            raise self.runner.Refused("stop here")
+        code, err = self.drive(command)
+        self.assertEqual(code, 2)
+        self.assertIn("stop here", err)
+        self.assertIn("another writer changed", err)
+        self.assertEqual(self.meta(task)["sessions"], [{"id": "other"}])
 
 
 class PushCwdTest(unittest.TestCase):

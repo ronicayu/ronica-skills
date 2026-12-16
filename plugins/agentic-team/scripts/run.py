@@ -157,6 +157,7 @@ import workflow_stats as wst  # noqa: E402
 import lessons as lsn  # noqa: E402
 import orders as ords  # noqa: E402
 import mailbox as mbx  # noqa: E402  (the plugin's own scripts/mailbox.py, found first on the path)
+import board as brd  # noqa: E402
 import transcript_tail  # noqa: E402
 from events import EVENTS  # noqa: E402
 from config import (ADJACENT_KINDS, DEFAULT_PROFILE, DISPOSABLE_DEFAULT, SCHEMA, ConfigError, load, problems as config_problems,  # noqa: E402
@@ -308,7 +309,40 @@ class Refused(codehost.HostError):
         super().__init__(message, code)
 
 
+GIT_READS = frozenset({"rev-parse", "merge-base", "status", "ls-remote", "rev-list", "cat-file", "diff", "cherry", "log", "for-each-ref",
+                       "check-ref-format", "merge-tree", "show", "ls-files", "ls-tree", "show-ref", "check-ignore", "fetch"})
+GIT_OPTION_ARGS = ("-C", "-c")  # git options that take a value
+CLAUDE_READS = frozenset({"agents", "logs", "plugin", "--version", "-v"})
+ACTIVE_BOARD = None  # the Board of this command; `sh` checks it under tests (AGENTIC_TEAM_TEST_EFFECT_CHECK)
+
+
+def changes_state(cmd):
+    """True when the argv is a git or claude command that changes something outside Taskgraph: a push, a merge, a worktree or
+    branch change, `claude --bg`, `claude stop`. A command that is neither git nor claude is not one."""
+    program, args = os.path.basename(str(cmd[0])), list(cmd[1:])
+    if program == "claude":
+        return bool(args) and args[0] not in CLAUDE_READS
+    if program != "git":
+        return False
+    while args and args[0].startswith("-"):
+        args = args[2:] if args[0] in GIT_OPTION_ARGS else args[1:]
+    if not args:
+        return False
+    sub, rest = args[0], args[1:]
+    if sub in GIT_READS:
+        return False
+    if sub == "branch":
+        return not any(a in ("--show-current", "--list", "--contains", "--merged", "--no-merged") for a in rest)
+    if sub == "worktree":
+        return not rest or rest[0] != "list"
+    if sub == "remote":
+        return not rest or rest[0] not in ("get-url", "-v", "show")
+    return True
+
+
 def sh(cmd, cwd=None, input=None, env=None):
+    if ACTIVE_BOARD is not None and ACTIVE_BOARD.dirty and os.environ.get("AGENTIC_TEAM_TEST_EFFECT_CHECK") and changes_state(cmd):
+        raise AssertionError(f"{' '.join(map(str, cmd[:3]))} changes state while the Board holds unsent writes; use effect()")
     try:  # no git call may wait on a credential prompt
         return subprocess.run(cmd, cwd=cwd, input=input, capture_output=True, text=True,
                               env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})})
@@ -316,8 +350,21 @@ def sh(cmd, cwd=None, input=None, env=None):
         raise Refused(f"cannot run {cmd[0]}: {exc.strerror}", 1)
 
 
+def outside(cmd, **kw):
+    """`sh` for a git or claude command: one that changes state sends the Board's writes first."""
+    return effect(sh, cmd, **kw) if changes_state(cmd) else sh(cmd, **kw)
+
+
+def effect(fn=None, *args, **kw):
+    """Send the Board's queued writes, then run an outside effect (a call, or nothing: the caller does it next)."""
+    if ACTIVE_BOARD is not None:
+        ACTIVE_BOARD.flush()
+    return fn(*args, **kw) if fn else None
+
+
 def host_sh(cmd, cwd=None, input=None, env=None):
     """The process callback for host.py: it adds the host's environment and lets a missing program raise."""
+    effect()
     return subprocess.run(cmd, cwd=cwd, input=input, capture_output=True, text=True, stdin=subprocess.DEVNULL if input is None else None,
                           env={**os.environ, **(env or {})})
 
@@ -435,6 +482,8 @@ class Run:
         if found:
             raise Refused("fix the config before you continue (or run /agentic-team:setup):\n  " + "\n  ".join(found))
         self.project = self.config["taskgraph"]["project"]
+        global ACTIVE_BOARD
+        self.board = ACTIVE_BOARD = brd.Board(self.tg_call, self.project, refused=Refused)
         store = taskgraph_store(self.root, self.project)
         self.local_meta = set(store["local"]) if store else set()  # the meta keys that tg keeps in this machine's cache only
         self.db = os.path.abspath(os.path.expanduser(os.environ.get("TASKGRAPH_DB") or "~/.taskgraph/tasks.db"))
@@ -470,11 +519,16 @@ class Run:
     def tg(self, *cmd, input=None):
         # TASKGRAPH_SETTLE=manual: this tg does not settle after its write; record settles once per drain (settle_milestones) and
         # reports what it closed. The Manager's own direct tg writes still settle automatically.
+        code, out, err = self.tg_call(cmd, input)
+        if code != 0:
+            raise Refused(f"tg {' '.join(cmd[:2])} failed: {err.strip()}", 1)
+        return json.loads(out or "null")
+
+    def tg_call(self, cmd, input=None):
+        """(exit code, stdout, stderr) of one tg process, whatever its exit code."""
         out = sh([sys.executable, self.tg_path, "--db", self.db, "--project", self.project, "--json", *cmd],
                  cwd=self.root, input=input, env={"TASKGRAPH_SETTLE": "manual"})
-        if out.returncode != 0:
-            raise Refused(f"tg {' '.join(cmd[:2])} failed: {out.stderr.strip()}", 1)
-        return json.loads(out.stdout or "null")
+        return out.returncode, out.stdout, out.stderr
 
     def profile_dir(self, name):
         """The CLAUDE_CONFIG_DIR of a profile, or None for `default` (the environment run.py inherited)."""
@@ -485,13 +539,13 @@ class Run:
 
     def claude(self, *cmd, check=True, profile=None, cwd=None):
         directory = self.profile_dir(profile)
-        out = sh(["claude", *cmd], cwd=cwd or self.root, env={"CLAUDE_CONFIG_DIR": directory} if directory else None)
+        out = outside(["claude", *cmd], cwd=cwd or self.root, env={"CLAUDE_CONFIG_DIR": directory} if directory else None)
         if check and out.returncode != 0:
             raise Refused(f"claude {cmd[0]} failed: {out.stderr.strip() or out.stdout.strip()}", 1)
         return out
 
     def git(self, *cmd, cwd=None, check=True):
-        out = sh(["git", "-C", cwd or self.root, *cmd])
+        out = outside(["git", "-C", cwd or self.root, *cmd])
         if check and out.returncode != 0:
             raise Refused(f"git {' '.join(cmd[:2])} failed: {out.stderr.strip()}", 1)
         return out
@@ -2588,6 +2642,7 @@ def write_ctx(run, task, attempt, session, cap):
            "scope": str((task.get("meta") or {}).get("scope", "")).strip(),
            "inbox_dir": os.path.join(run.run_dir, INBOX_DIR)}
     path = attempt_file(run, tid, attempt, "ctx.json")
+    effect()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(ctx, fh)
@@ -2611,6 +2666,7 @@ def write_hooks_config(run, tid, attempt):
     if not cfg["enabled"]:
         return
     path = hooks_config_file(run, tid, attempt)
+    effect()
     os.makedirs(hooks_dir(run), exist_ok=True)
     data = {"layered": cfg["layered"], "compact_pins": cfg["compact_pins"], "summarize_fallback": cfg["summarize_fallback"],
             "passthrough_chars": cfg["passthrough_chars"], "large_chars": cfg["large_chars"], "summarize_seconds": cfg["summarize_seconds"], "commands": cfg["commands"],
@@ -3112,6 +3168,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
 
 
 def write_brief(run, name, text):
+    effect()
     path = os.path.join(run.run_dir, "briefs", name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as fh:
@@ -4768,6 +4825,7 @@ def forget_stopped(run, sid):
 
 def touch_flag(run, tid, attempt, text):
     """Raise the attempt's pointer flag: the worker's PostToolUse hook shows its text after each tool call."""
+    effect()
     os.makedirs(os.path.dirname(flag_file(run, tid, attempt)), exist_ok=True)
     with open(flag_file(run, tid, attempt), "w", encoding="utf-8") as fh:
         fh.write(text + "\n")
@@ -4847,6 +4905,7 @@ def deliver(run, task, row, interrupt=False, name=None):
         path, token, why = socket_address(run, tid, attempt, s)
         if path:
             entry["tries"] = entry.get("tries", 0) + 1  # a socket post is a try; a flag touch is not
+            effect()
             ok, why = mbx.post_line(path, text, token)
             if ok:
                 return settle("socket", "socket")
@@ -8053,6 +8112,7 @@ def after_rebase_check(run, cwd):
     command = run.config["merge"]["after_rebase"]
     if not command:
         return CHECK_PASS, ""
+    effect()
     proc = subprocess.Popen(command, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace", stdin=subprocess.DEVNULL, start_new_session=True)
     try:
@@ -11879,6 +11939,7 @@ def run_check(command, cwd, timeout):
     """Run one check through the shell in `cwd`. (exit code or None for a timeout, the last lines of its output). The output
     goes to a temp file, not a pipe, so a grandchild that keeps it open cannot hold this call: after a timeout, SIGTERM or
     SIGINT the whole tree is killed and the file is read as it is."""
+    effect()
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(command, shell=True, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -12945,6 +13006,7 @@ def ring_manager(run, did, row_id):
     path = recorded_socket(run)
     if not path:
         return "queued"
+    effect()
     ok, _ = mbx.post_line(path, mbx.DECISION_DOORBELL.format(id=did, row=row_id, record=quote(os.path.join(PLUGIN_ROOT, "scripts", "run")) + " record"))
     return "socket" if ok else "failed"
 
@@ -13603,8 +13665,13 @@ def main(argv=None):
                 COMMANDS[args.command](run, args)
         else:
             COMMANDS[args.command](run, args)
+        run.board.flush()
     except codehost.HostError as exc:  # Refused is one
         if run is not None:
+            try:  # a write made before the refusal lands, as it did when each write was its own call
+                run.board.flush()
+            except codehost.HostError as late:
+                print(f"run.py: {late}", file=sys.stderr)
             run.flush()
         elif args.json:
             print("[]")
