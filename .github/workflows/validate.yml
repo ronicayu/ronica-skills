@@ -5,8 +5,61 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A pull request runs a job only when it touches a path that the job reads. A push to main and a manual run
+  # run every job. A path that a job's tests read in another plugin is named here, so keep this list in step with them.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      evidence-search: ${{ steps.filter.outputs.evidence-search }}
+      architecture-design: ${{ steps.filter.outputs.architecture-design }}
+      agentic-team: ${{ steps.filter.outputs.agentic-team }}
+      taskgraph: ${{ steps.filter.outputs.taskgraph }}
+      taskgraph-app: ${{ steps.filter.outputs.taskgraph-app }}
+      repo-healthcheck: ${{ steps.filter.outputs.repo-healthcheck }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            git diff --name-only "$BASE_SHA" HEAD > changed.txt
+            echo "Changed files:"; cat changed.txt
+          fi
+          # touched NAME ERE...: set the output NAME to true when a changed file matches one of the patterns
+          touched() {
+            local name=$1; shift
+            local pattern='^\.github/workflows/validate\.yml$'
+            for p in "$@"; do pattern="$pattern|$p"; done
+            if [ "$EVENT" != pull_request ] || grep -Eq "$pattern" changed.txt; then
+              echo "$name=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$name=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          touched evidence-search '^plugins/evidence-search/'
+          touched architecture-design '^plugins/architecture-design/'
+          # The tests run taskgraph's tg.py and its fake gh, and read plugins/principles. They also compare marketplace.json
+          # versions with the manifests, but the always-on validate job checks that for every plugin, so a change to
+          # marketplace.json alone (a version bump of another plugin) does not run them.
+          touched agentic-team '^plugins/(agentic-team|taskgraph|principles)/'
+          touched taskgraph '^plugins/taskgraph/'
+          # The app tests run taskgraph's tg.py and fake gh, and agentic-team's run.py.
+          touched taskgraph-app '^apps/taskgraph-app/' '^plugins/(taskgraph|agentic-team)/'
+          touched repo-healthcheck '^plugins/repo-healthcheck/'
+
   validate:
     runs-on: ubuntu-latest
     steps:
@@ -16,6 +69,8 @@ jobs:
         run: ./scripts/validate.sh
 
   evidence-search:
+    needs: changes
+    if: needs.changes.outputs.evidence-search == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +88,8 @@ jobs:
           python -m unittest discover -s plugins/evidence-search/tests
 
   architecture-design:
+    needs: changes
+    if: needs.changes.outputs.architecture-design == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +111,14 @@ jobs:
         run: python plugins/architecture-design/skills/architecture-design/scripts/check_provenance.py
 
   agentic-team:
+    name: agentic-team (${{ matrix.shard }}/6)
+    needs: changes
+    if: needs.changes.outputs.agentic-team == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
 
@@ -62,10 +126,12 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Unit tests, in parallel
-        run: python plugins/agentic-team/tests/run_parallel.py
+      - name: Unit tests, shard ${{ matrix.shard }} of 6, in parallel
+        run: python plugins/agentic-team/tests/run_parallel.py --shard ${{ matrix.shard }}/6
 
   taskgraph:
+    needs: changes
+    if: needs.changes.outputs.taskgraph == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -84,6 +150,8 @@ jobs:
           python -m pytest -q -p no:cacheprovider plugins/taskgraph/skills/taskgraph/tests --backend=${{ matrix.backend }}
 
   taskgraph-ui:
+    needs: changes
+    if: needs.changes.outputs.taskgraph == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -131,6 +199,8 @@ jobs:
           if-no-files-found: ignore
 
   taskgraph-app:
+    needs: changes
+    if: needs.changes.outputs.taskgraph-app == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -210,6 +280,8 @@ jobs:
           npm run typecheck
 
   repo-healthcheck:
+    needs: changes
+    if: needs.changes.outputs.repo-healthcheck == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

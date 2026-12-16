@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the agentic-team tests in parallel worker processes, with the same result as the serial run.
 
-    python3.11 plugins/agentic-team/tests/run_parallel.py [-j N] [-k PATTERN] [--timeout S] [TEST ...]
+    python3.11 plugins/agentic-team/tests/run_parallel.py [-j N] [-k PATTERN] [--shard I/N] [--timeout S] [TEST ...]
 
 It finds the tests as `python3.11 -m unittest discover -s plugins/agentic-team/tests` does, then hands them one
 at a time to `-j` worker processes (default: the number of CPUs). A worker takes the next test when it is free, so
@@ -11,7 +11,11 @@ seconds, is reported as an error and the run goes on. The exit code is 0 only wh
 
 TEST is a module, a class, a test (dotted, as for unittest) or a path to a test file; with none, all tests run.
 -k PATTERN works as for unittest: a test runs when its name holds PATTERN (a pattern with `*` is a glob); repeat it
-for more than one. `-j 1` runs the tests in a single worker, in the order of the serial run when there is no
+for more than one. `--shard I/N` runs one of N slices of the tests that the other arguments select (I from 1 to N):
+the ids are sorted and test number i (from 0) belongs to shard i % N + 1, so the slices are disjoint, together they hold
+every test, and each test class is spread over all slices. A module that fails to import is reported by shard 1 only. A
+shard with no tests exits 0. A sharded run merges its times into `.durations.json` and keeps the times of the other
+shards. `-j 1` runs the tests in a single worker, in the order of the serial run when there is no
 .durations.json file.
 
 Every test builds its own temporary folders, so tests do not share state across processes (see docs/architecture.md). The
@@ -64,6 +68,23 @@ def load(start, names, patterns):
 
     walk(suite)
     return ids, broken
+
+
+def parse_shard(text):
+    """`I/N` as (I, N) with 1 <= I <= N; ValueError with a message for anything else."""
+    index, sep, count = text.partition("/")
+    if not (sep and index.isdecimal() and count.isdecimal()):
+        raise ValueError(f"--shard must look like I/N, for example 2/4, not {text!r}")
+    index, count = int(index), int(count)
+    if count < 1 or not 1 <= index <= count:
+        raise ValueError(f"--shard I/N needs 1 <= I <= N, not {text!r}")
+    return index, count
+
+
+def pick_shard(ids, shard):
+    """The ids of one shard: sort them, then deal them out in turn."""
+    index, count = shard
+    return [test_id for position, test_id in enumerate(sorted(ids)) if position % count == index - 1]
 
 
 def execute(test):
@@ -224,16 +245,28 @@ def main(argv=None):
     parser.add_argument("-j", "--jobs", type=int, default=0, help="worker processes (default: the number of CPUs)")
     parser.add_argument("-k", dest="patterns", action="append", default=[], metavar="PATTERN",
                         help="run only tests whose name holds PATTERN (as for unittest)")
+    parser.add_argument("--shard", metavar="I/N", help="run only slice I of N slices of the selected tests (I from 1 to N)")
     parser.add_argument("--start-dir", default=HERE, help="where the tests are (default: this folder)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="seconds one test may run")
     args = parser.parse_args(argv)
     if args.jobs < 0:
         parser.error("-j must not be negative")
+    shard = None
+    if args.shard is not None:
+        try:
+            shard = parse_shard(args.shard)
+        except ValueError as error:
+            parser.error(str(error))
 
     start = os.path.abspath(args.start_dir)
     durations = os.path.join(start, ".durations.json")
     ids, broken = load(start, args.tests, args.patterns)
     old = read_durations(durations)
+    existing = set(ids)
+    if shard:
+        ids = pick_shard(ids, shard)
+        if shard[0] != 1:
+            broken = []
     order = {test_id: index for index, test_id in enumerate(ids)}
     # unknown tests first (in discovery order), then the known ones, longest first
     ids.sort(key=lambda i: (i in old, -old.get(i, 0.0), order[i]))
@@ -272,7 +305,10 @@ def main(argv=None):
     for flavour, key in (("ERROR", "errors"), ("FAIL", "failures")):
         for description, text in sorted(total[key]):
             stream.write(f"{LINE}\n{flavour}: {description}\n{THIN}\n{text}\n")
-    stream.write(f"{THIN}\nRan {total['run']} test{'s' if total['run'] != 1 else ''} in {elapsed:.3f}s (-j {jobs})\n\n")
+    label = f", shard {shard[0]}/{shard[1]}" if shard else ""
+    stream.write(f"{THIN}\nRan {total['run']} test{'s' if total['run'] != 1 else ''} in {elapsed:.3f}s (-j {jobs}{label})\n\n")
+    if shard and not total["run"]:
+        stream.write(f"Shard {shard[0]}/{shard[1]} has no tests.\n")
     infos = []
     for label, key in (("failures", "failures"), ("errors", "errors"), ("skipped", "skipped"),
                        ("expected failures", "xfail"), ("unexpected successes", "xpass")):
@@ -285,7 +321,7 @@ def main(argv=None):
         stream.write(f"  {seconds:8.2f}s  {test_id}\n")
     stream.flush()
 
-    write_durations(durations, old, times, None if args.tests or args.patterns else set(ids))
+    write_durations(durations, old, times, None if args.tests or args.patterns else existing)
     return 0 if success else 1
 
 
