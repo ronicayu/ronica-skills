@@ -230,6 +230,10 @@ class Board:
         """Every task that is not done, as full copies, by id."""
         return [copy.deepcopy(t) for _, t in sorted(self.full.items()) if t["status"] != "done"]
 
+    def everything(self):
+        """Every task the Board holds, full where it has the full task, by id."""
+        return [copy.deepcopy(t) for _, t in sorted({**self.slim, **self.full}.items())]
+
     def slims(self):
         return [copy.deepcopy(t) for _, t in sorted(self.slim.items())]
 
@@ -246,12 +250,12 @@ class Board:
             raise NotLoaded(f"task {tid} is not in the snapshot")
         return held
 
-    def edit(self, tid, meta=None, unset=(), notes=None, title=None, read=None):
-        """Queue an edit of meta keys (set `meta`, remove `unset`). A key in GUARDED_META expects the value the writer built
-        its new value from: the one in `read` (the meta the writer holds), else the one this Board holds. The edit is applied to
-        the copy when the Board holds the task; a Board that does not hold it needs no read to queue an edit."""
+    def edit(self, tid, meta=None, unset=(), notes=None, title=None):
+        """Queue an edit of meta keys (set `meta`, remove `unset`). A key in GUARDED_META expects the value this Board holds
+        for it, so the Board must hold the task then (NotLoaded otherwise). The edit is applied to the copy when the Board holds
+        the task; an edit of other keys needs no read."""
         tid = int(tid)
-        meta, unset = dict(meta or {}), list(unset)
+        meta, unset = copy.deepcopy(dict(meta or {})), list(unset)
         op = {"op": "edit", "id": tid}
         if meta:
             op["meta"] = meta
@@ -263,7 +267,7 @@ class Board:
             op["title"] = title
         keys = [k for k in dict.fromkeys([*meta, *unset]) if k in GUARDED_META]
         if keys:
-            source = read if read is not None else self._held(tid)["meta"]
+            source = self._held(tid)["meta"]
             op["expect"] = {"meta": {k: copy.deepcopy(source.get(k)) for k in keys}}
         held = None if tid in self.stale else self.full.get(tid) or self.slim.get(tid)
         if held is not None:

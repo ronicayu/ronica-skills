@@ -299,6 +299,8 @@ def poll_pause(seconds):
         scale = float(os.environ["AGENTIC_TEAM_TEST_POLL_SCALE"])
     except (KeyError, ValueError):
         scale = 1.0
+    if ACTIVE_BOARD is not None:
+        ACTIVE_BOARD.invalidate()
     time.sleep(seconds * max(scale, 0.0))
 
 
@@ -313,6 +315,8 @@ GIT_READS = frozenset({"rev-parse", "merge-base", "status", "ls-remote", "rev-li
                        "check-ref-format", "merge-tree", "show", "ls-files", "ls-tree", "show-ref", "check-ignore", "fetch"})
 GIT_OPTION_ARGS = ("-C", "-c")  # git options that take a value
 CLAUDE_READS = frozenset({"agents", "logs", "plugin", "--version", "-v"})
+TG_READS = frozenset({"show", "ls", "ready", "report", "version", "graph-data", "changes", "agenda", "export", ("result", "ls")})
+SLIM_META = ("attempt",)  # what the Board loads of a done task, besides the keys it guards
 ACTIVE_BOARD = None  # the Board of this command; `sh` checks it under tests (AGENTIC_TEAM_TEST_EFFECT_CHECK)
 
 
@@ -483,7 +487,7 @@ class Run:
             raise Refused("fix the config before you continue (or run /agentic-team:setup):\n  " + "\n  ".join(found))
         self.project = self.config["taskgraph"]["project"]
         global ACTIVE_BOARD
-        self.board = ACTIVE_BOARD = brd.Board(self.tg_call, self.project, refused=Refused)
+        self.board = ACTIVE_BOARD = brd.Board(self.tg_call, self.project, refused=Refused, slim_meta=SLIM_META)
         store = taskgraph_store(self.root, self.project)
         self.local_meta = set(store["local"]) if store else set()  # the meta keys that tg keeps in this machine's cache only
         self.db = os.path.abspath(os.path.expanduser(os.environ.get("TASKGRAPH_DB") or "~/.taskgraph/tasks.db"))
@@ -519,7 +523,10 @@ class Run:
     def tg(self, *cmd, input=None):
         # TASKGRAPH_SETTLE=manual: this tg does not settle after its write; record settles once per drain (settle_milestones) and
         # reports what it closed. The Manager's own direct tg writes still settle automatically.
+        self.board.flush()
         code, out, err = self.tg_call(cmd, input)
+        if tuple(cmd[:2]) not in TG_READS and cmd[0] not in TG_READS:
+            self.board.drop()
         if code != 0:
             raise Refused(f"tg {' '.join(cmd[:2])} failed: {err.strip()}", 1)
         return json.loads(out or "null")
@@ -603,17 +610,25 @@ class Run:
     def add_result(self, tid, kind, attempt, by, status, body):
         """File a result row. A report, a revision mark or a long ask or answer also gets the short summary that
         Taskgraph shows on the issue comment (report_summary.summarize)."""
-        summary = summarize(kind, status, body)
-        return self.tg("result", "add", str(tid), "--kind", kind, "--attempt", str(attempt), "--by", by,
-                       "--status", status, *([f"--summary={summary}"] if summary else []), "--body-file", "-", input=body)
+        summary = summarize(kind, status, body) or ""
+        pending = self.board.result_add(tid, kind, attempt, by, status, body, summary)
+        self.board.flush()
+        return {"id": pending.value["row"], "task_id": int(tid), "at": utc_stamp(), "status": status, "kind": kind,
+                "attempt": attempt, "author": by, "body": body, "summary": summary}
+
+    def hold(self, tid, keys):
+        """Have the Board hold the task when an edit of `keys` is guarded: the guard expects what the Board read."""
+        if any(k in brd.GUARDED_META for k in keys) and not self.board.has_full(tid):
+            self.board.reload([tid])
 
     def edit_meta(self, tid, **meta):
-        self.tg("edit", str(tid), "--meta", *[meta_arg(k, v) for k, v in meta.items()])
+        self.hold(tid, meta)
+        self.board.edit(tid, meta=meta)
 
     def write_meta(self, task, unset=(), **meta):
         """Write `meta` and remove the `unset` keys in one tg edit, in Taskgraph and in the task dict this command holds."""
-        self.tg("edit", str(task["id"]), "--meta", *[meta_arg(k, v) for k, v in meta.items()],
-                *(["--unset-meta", *unset] if unset else []))
+        self.hold(task["id"], [*meta, *unset])
+        self.board.edit(task["id"], meta=meta, unset=unset)
         held = task.setdefault("meta", {})
         held.update(meta)
         for key in unset:
@@ -621,7 +636,8 @@ class Run:
 
     def unset_meta(self, task, *keys):
         """Remove meta keys in Taskgraph and in the task dict this command is holding. A missing key is fine."""
-        self.tg("edit", str(task["id"]), "--unset-meta", *keys)
+        self.hold(task["id"], keys)
+        self.board.edit(task["id"], unset=keys)
         for key in keys:
             task.setdefault("meta", {}).pop(key, None)
 
@@ -629,10 +645,19 @@ class Run:
 
     def show(self, tid, fresh=False):
         # fresh: the store re-reads what a cache may miss (on GitHub, the task's dependencies)
-        return self.tg("show", *(["--fresh"] if fresh else []), str(tid))
+        if fresh or not self.board.has_full(tid):
+            try:
+                self.board.reload([tid], fresh=fresh)
+            except Refused as exc:
+                raise Refused(str(exc).replace("tg snapshot failed", f"tg show {tid} failed", 1), exc.code)
+        return self.board.get(tid)
 
     def results_for(self, tid):
-        return self.tg("result", "ls", str(tid)) or []
+        try:
+            return self.board.rows(tid)
+        except (brd.NotLoaded, brd.SlimRead):
+            self.board.reload([tid])
+            return self.board.rows(tid)
 
     def agents(self, profile):
         """The rows of `claude agents --json --all` under one profile."""
@@ -655,7 +680,9 @@ class Run:
             index = {}  # session id -> (task id, kind, attempt, worktree name, name, revision), from the `sessions` meta
             recorded = {}  # session id -> the profile its entry names
             lost, running_lost = set(), False  # tasks whose `sessions` meta went with this machine's Taskgraph cache
-            for task in self.tg("ls", "--status", "open", "in_progress", "done") or []:
+            if not self.board.loaded:
+                self.board.load()
+            for task in (t for t in self.board.everything() if t.get("project") == self.project):
                 entries = (task.get("meta") or {}).get("sessions")
                 if self.cache_lost(task):
                     lost.add(task["id"])
@@ -1640,22 +1667,33 @@ def revision_possible(run, task, rows=None):
     return True, ""
 
 
+def ls_shape(task):
+    """A task as `tg ls` lists it: the fields of `show` without its results, baseline and claimant, and ids for the edges."""
+    out = {k: v for k, v in task.items() if k not in ("baseline", "results", "claimant")}
+    for key in ("depends_on", "blocks"):
+        out[key] = [d["id"] if isinstance(d, dict) else d for d in out.get(key) or []]
+    return out
+
+
 class Snapshot:
     """Taskgraph state that `record` and `status` both read."""
 
     def __init__(self, run, ready=True):
-        everything = run.tg("ls", "--status", "open", "in_progress", "done") or []
+        board = run.board
+        board.load(results="all")  # a new read: the Board's copy is as old as the last one
+        done = [t["id"] for t in board.slims() if t.get("project") == run.project]
+        if done:
+            board.reload(done)  # the reads below need their whole meta
+        everything = [ls_shape(t) for t in board.everything() if t.get("project") == run.project]
         self.by_id = {t["id"]: t for t in everything}
         started = [t for t in everything if t["status"] == "in_progress" and t["type"] == "task"]
         self.in_progress = [t for t in started if not awaiting(t)]  # a closed task that waits for its merge is not in flight
         self.awaiting = [t for t in started if awaiting(t)]
         self.done = [t for t in everything if t["status"] == "done" and t["type"] == "task"]
         self.closed = sorted(self.awaiting + self.done, key=lambda t: t["id"])
-        self.results = {}
-        for row in run.tg("result", "ls") or []:
-            self.results.setdefault(row["task_id"], []).append(row)
-        self.decisions = run.tg("ls", "--type", "decision", "--status", "open", "in_progress") or []
-        self.ready = (run.tg("ready") or []) if ready else []
+        self.results = {t["id"]: rows for t in everything if (rows := board.rows(t["id"]))}
+        self.decisions = [t for t in everything if t["type"] == "decision" and t["status"] in ("open", "in_progress")]
+        self.ready = [self.by_id[i] for i in board.ready() if i in self.by_id] if ready else []
 
     def rows(self, tid):
         return self.results.get(tid, [])
@@ -2604,6 +2642,7 @@ def task_lock(run, tid):
         raise Refused(str(exc), exc.code)
     run.locks[tid] = 1
     try:
+        run.board.invalidate()  # what other processes wrote before the lock is read again
         yield
     finally:
         run.locks.pop(tid, None)
@@ -6584,6 +6623,7 @@ def cmd_wait(run, args):
         return
     host_read = agents_read = start
     while True:
+        run.board.invalidate()
         time.sleep(max(0.0, min(tick, start + args.timeout - time.monotonic())))
         now = time.monotonic()
         if run.pr_mode and now - host_read >= args.host_interval:
@@ -10137,6 +10177,7 @@ def workflow_lock(run):
         held.__enter__()
     except mbx.Fail as exc:
         raise Refused(str(exc), exc.code)
+    run.board.invalidate()
     run.workflow_held = True
     try:
         yield
@@ -12865,6 +12906,7 @@ def decision_lock(run, node):
                                            mbx.lock_seconds(DECISION_LOCK_SECONDS)))
         except mbx.Fail as exc:
             raise Refused(str(exc), 1)
+        run.board.invalidate()
         yield
 
 

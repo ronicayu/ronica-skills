@@ -5824,7 +5824,7 @@ class RunTest(Base):
         wrapper = os.path.join(self.dir, "tg-show-fails.py")
         with open(wrapper, "w") as fh:
             fh.write("import subprocess, sys\n"
-                     "if 'show' in sys.argv:\n    sys.stderr.write('database is locked\\n')\n    sys.exit(1)\n"
+                     "if 'show' in sys.argv or 'snapshot' in sys.argv:\n    sys.stderr.write('database is locked\\n')\n    sys.exit(1)\n"
                      f"sys.exit(subprocess.call([sys.executable, {TG!r}] + sys.argv[1:]))\n")
         events = json.loads(self.ok("cleanup", "--scratch", "--older-than", "7", "--apply", pre=["--json"], tg=wrapper).stdout)
         self.assertTrue(all(os.path.isdir(p) for p in folders.values()))
@@ -11222,6 +11222,7 @@ class DeliveryTest(Base):
         with unittest.mock.patch.dict(os.environ, self.env):
             run = runmod.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
             self.assertEqual(runmod.deliver(run, run.show(task), old), "carried")
+            run.board.flush()
         time.sleep(0.2)
         self.assertEqual((bell.lines, self.resumes(), self.calls("stop")), ([], [], []))
         self.assertTrue(self.mailbox_meta(task)[str(old["id"])]["carried"])
@@ -12723,10 +12724,15 @@ class PhaseTest(Base):
         log = os.path.join(self.dir, "tg-calls.jsonl")
         wrapper = os.path.join(self.dir, "logging-tg.py")
         with open(wrapper, "w") as fh:
-            fh.write("import json, os, runpy, sys\n"
+            fh.write("import io, json, os, runpy, sys\n"
                      f"sys.path.insert(0, {os.path.dirname(TG)!r})\n"
                      f"with open({log!r}, 'a') as fh:\n"
                      "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                     "    if 'apply' in sys.argv:\n"
+                     "        text = sys.stdin.read()\n"
+                     "        sys.stdin = io.StringIO(text)\n"
+                     "        for op in json.loads(text)['ops']:\n"
+                     "            fh.write(json.dumps([op['op'], str(op['id'])]) + '\\n')\n"
                      f"sys.argv[0] = {TG!r}\n"
                      f"runpy.run_path({TG!r}, run_name='__main__')\n")
         finished = []
@@ -17401,7 +17407,8 @@ class NotifyTest(Base):
 class ProcessBudgetTest(Base):
     """How many tg.py processes one run.py command starts on a fixed path. A change that adds per-call reads back fails here."""
 
-    BUDGET = {"launch": 8, "close": 14, "record": 13, "status": 5}
+    BUDGET = {"launch": 3, "close": 9, "record": 6, "status": 2}
+    BEFORE_THE_BOARD = {"launch": 8, "close": 14, "record": 13, "status": 5}  # counted before run.py read through the Board
 
     def counted_tg(self):
         """A `--tg` wrapper that appends one line to $FAKE_TG_COUNT for each process, then runs the real tg.py."""
@@ -17423,7 +17430,7 @@ class ProcessBudgetTest(Base):
             return out, len(fh.read().splitlines())
 
     def report(self, name, count):
-        print(f"process budget {name}: {count} tg processes", file=sys.stderr)
+        print(f"process budget {name}: {self.BEFORE_THE_BOARD[name]} -> {count} tg processes", file=sys.stderr)
         self.assertEqual(count, self.BUDGET[name])
 
     def test_first_attempt_launch(self):

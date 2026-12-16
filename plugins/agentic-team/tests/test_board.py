@@ -136,28 +136,33 @@ class BoardTest(unittest.TestCase):
             board.flush()
         self.assertEqual(self.meta(tid)["ci_refs"], [1, 2])
 
-    def test_a_guard_expects_the_value_the_writer_holds_when_it_says_so(self):
-        tid = self.add(start=True, sessions=[{"id": "a1"}])
+    def test_a_queued_value_changed_in_place_by_the_caller_is_sent_as_it_was_queued(self):
+        tid = self.add(start=True, sessions=[])
         board = self.board()
         board.load(full=[tid])
-        self.tg("edit", str(tid), "--meta", 'sessions=[{"id": "other"}]')
-        board.reload([tid])
-        board.edit(tid, meta={"sessions": [{"id": "a2"}]}, read={"sessions": [{"id": "a1"}]})
-        with self.assertRaises(boards.Conflict) as caught:
-            board.flush()
-        self.assertEqual(caught.exception.expect, {"meta": {"sessions": [{"id": "a1"}]}})
+        entries = [{"id": "a"}]
+        board.edit(tid, meta={"sessions": entries})
+        entries.append({"id": "b"})
+        board.flush()
+        self.assertEqual(self.meta(tid)["sessions"], [{"id": "a"}])
+
+    def test_a_guarded_edit_needs_the_task_in_the_board(self):
+        tid = self.add(start=True, sessions=[])
+        board = self.board()
+        with self.assertRaises(boards.NotLoaded):
+            board.edit(tid, meta={"sessions": []})
 
     def test_a_board_that_holds_nothing_queues_a_write_without_a_read(self):
         tid = self.add(start=True, sessions=[])
         calls = []
         board = boards.Board(lambda args, input=None: calls.append(args[0]) or self.call(args, input), "demo")
-        board.edit(tid, meta={"sessions": [{"id": "a"}]}, read={"sessions": []})
+        board.edit(tid, meta={"phase": "a"})
         board.result_add(tid, "task", 1, "w", "PASS", "b")
         self.assertEqual(calls, [])
         board.flush()
         self.assertEqual(calls, ["apply"])
         self.assertFalse(board.loaded)
-        self.assertEqual(self.meta(tid)["sessions"], [{"id": "a"}])
+        self.assertEqual(self.meta(tid)["phase"], "a")
 
     def test_start_expects_the_task_to_be_open(self):
         tid = self.add()
