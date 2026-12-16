@@ -133,6 +133,18 @@ def change_digest(conn, extra=()):
     return digest.hexdigest()
 
 
+@contextmanager
+def joined(conn, immediate=False):
+    """A transaction for the block, or the transaction the caller has open."""
+    if conn.in_transaction:
+        yield
+        return
+    with conn:
+        if immediate:
+            conn.execute("BEGIN IMMEDIATE")
+        yield
+
+
 def db_path(conn):
     return conn.execute("PRAGMA database_list").fetchone()[2]
 
@@ -181,7 +193,8 @@ class SqliteStore:
 
     def add_result(self, conn, task_id, row):
         # One statement: it checks the task and inserts in the same transaction, and reads nothing it later writes.
-        with conn:
+        # Inside a write of the caller (tg apply) the row joins that transaction.
+        with joined(conn):
             cur = conn.execute(
                 "INSERT INTO results (task_id, at, status, kind, attempt, author, body, summary) SELECT id, ?, ?, ?, ?, ?, ?, ? FROM tasks WHERE id=?",
                 (now(), row.status, row.kind, row.attempt, row.author, row.body, row.summary, task_id),

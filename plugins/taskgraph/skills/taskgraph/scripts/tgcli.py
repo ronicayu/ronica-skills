@@ -13,13 +13,14 @@ import sys
 import tempfile
 import urllib.request
 import webbrowser
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 
 from tgstore import open_store as open_tgstore
-from tgstore.base import ResultInput, StoreError, now
+from tgstore.base import RemoteError, ResultInput, StoreError, now
 from tgstore.changes import DUE_KEYS, PRIORITIES, normal, parse_date, priority_of
 
 FILTERS = ("open", "in_progress", "done", "ready", "blocked")
@@ -644,6 +645,11 @@ def place(conn, task_id, kind, parent_id, before=None):
 
 
 def cmd_add(store, conn, args):
+    task_id = store.resolve_id(add_task(store, conn, args))
+    emit(args, load_task(conn, task_id)[task_id], task_id)
+
+
+def add_task(store, conn, args):
     meta = parse_meta(args.meta)
     if args.type is not None:
         meta["type"] = args.type
@@ -674,22 +680,29 @@ def cmd_add(store, conn, args):
             add_dep(conn, task_id, dep, store.before)
         for blocked in args.blocks:
             add_dep(conn, blocked, task_id, store.before)
-    task_id = store.resolve_id(task_id)
-    emit(args, load_task(conn, task_id)[task_id], task_id)
+    return task_id
 
 
 def cmd_dep_add(store, conn, args):
-    with store.write(conn):
-        add_dep(conn, args.task, args.depends_on, store.before)
+    dep_add(store, conn, args)
     emit(args, {"task_id": args.task, "depends_on": args.depends_on}, f"#{args.task} depends on #{args.depends_on}")
 
 
+def dep_add(store, conn, args):
+    with store.write(conn):
+        add_dep(conn, args.task, args.depends_on, store.before)
+
+
 def cmd_dep_rm(store, conn, args):
+    dep_rm(store, conn, args)
+    emit(args, {"task_id": args.task, "removed": args.depends_on}, f"#{args.task} no longer depends on #{args.depends_on}")
+
+
+def dep_rm(store, conn, args):
     with store.write(conn):
         cur = conn.execute("DELETE FROM deps WHERE task_id=? AND depends_on=?", (args.task, args.depends_on))
     if cur.rowcount == 0:
         raise Fail(f"no such dependency: #{args.task} -> #{args.depends_on}")
-    emit(args, {"task_id": args.task, "removed": args.depends_on}, f"#{args.task} no longer depends on #{args.depends_on}")
 
 
 def cmd_ls(store, conn, args):
@@ -772,19 +785,6 @@ def show_data(store, conn, tasks, task, base, found):
     return data, holder
 
 
-def show_data(store, conn, tasks, task, base, found):
-    """What `show` prints as JSON, and who holds the task."""
-
-    def ref(i):
-        return {k: tasks[i][k] for k in ("id", "title", "status", "derived_status")}
-
-    holder = store.claimant_of(conn, task["id"])
-    data = dict(task, depends_on=[ref(i) for i in task["depends_on"]], blocks=[ref(i) for i in task["blocks"]], baseline=base, results=found)
-    if holder:
-        data["claimant"] = holder
-    return data, holder
-
-
 def cmd_show(store, conn, args):
     tasks = load_task(conn, args.id)
     task = get(tasks, args.id)
@@ -849,11 +849,25 @@ def cmd_show(store, conn, args):
 
 
 def set_status(store, conn, args, status):
+    skipped, warnings = change_status(store, conn, args, status)
+    if skipped is not None:
+        return left_as_is(args, skipped)
+    data = load_task(conn, args.id)[args.id]
+    holder = store.claimant_of(conn, args.id) if status == "in_progress" else None
+    if holder:
+        data = dict(data, claimant=holder)
+    if warnings:
+        data = dict(data, warnings=warnings)
+    emit(args, data, f"#{args.id} {status}" + (f" (claimed by {holder})" if holder else ""))
+
+
+def change_status(store, conn, args, status):
+    """Returns (task, []) when `start --if-open` left a task that is not open as it is, else (None, warnings)."""
     tasks = load_task(conn, args.id)
     task = get(tasks, args.id)
     if_open = getattr(args, "if_open", False)  # `start --if-open`: only an open task changes
     if if_open and task["status"] != "open":
-        return left_as_is(args, task)
+        return task, []
     if is_summary(task):
         raise Fail(f"status of #{task['id']} is derived from its children")
     if task["type"] == "milestone":
@@ -878,7 +892,7 @@ def set_status(store, conn, args, status):
         if strict and open_gates(get(load_task(conn, args.id), args.id)):  # a gate set while this write waited for the lock
             raise Fail(f"#{args.id} has open gates: {waiting(get(load_task(conn, args.id), args.id)).removeprefix('waiting: ')}")
         if if_open and get(load_task(conn, args.id), args.id)["status"] != "open":  # closed while this write waited for the lock
-            return left_as_is(args, get(load_task(conn, args.id), args.id))
+            return get(load_task(conn, args.id), args.id), []
         if status == "in_progress":
             store.claim(conn, args.id)
         else:
@@ -889,13 +903,7 @@ def set_status(store, conn, args, status):
             " status=?, updated_at=CASE WHEN status=? THEN updated_at ELSE ? END WHERE id=?",
             (status, ts, status, status, ts, args.id),
         )
-    data = load_task(conn, args.id)[args.id]
-    holder = store.claimant_of(conn, args.id) if status == "in_progress" else None
-    if holder:
-        data = dict(data, claimant=holder)
-    if warnings:
-        data = dict(data, warnings=warnings)
-    emit(args, data, f"#{args.id} {status}" + (f" (claimed by {holder})" if holder else ""))
+    return None, warnings
 
 
 def left_as_is(args, task):
@@ -1033,6 +1041,15 @@ def auto_settle(store, conn, args):
 
 
 def cmd_gate(store, conn, args):
+    cleared = set_gate(store, conn, args)
+    data = load_task(conn, args.id)[args.id]
+    if args.clear:
+        emit(args, dict(data, cleared=cleared), f"#{args.id} gate {args.key} " + ("cleared" if cleared else "not set"))
+    else:
+        emit(args, data, f"#{args.id} gate {args.key} set")
+
+
+def set_gate(store, conn, args):
     if args.clear and (args.label is not None or args.ref is not None or args.no_ref):
         raise Fail("--clear cannot be combined with --label, --ref or --no-ref")
     if args.ref is not None and args.no_ref:
@@ -1063,11 +1080,7 @@ def cmd_gate(store, conn, args):
             else:
                 meta.pop("gates", None)
             conn.execute("UPDATE tasks SET meta=?, updated_at=? WHERE id=?", (json.dumps(meta), now(), args.id))
-    data = load_task(conn, args.id)[args.id]
-    if args.clear:
-        emit(args, dict(data, cleared=cleared), f"#{args.id} gate {args.key} " + ("cleared" if cleared else "not set"))
-    else:
-        emit(args, data, f"#{args.id} gate {args.key} set")
+    return cleared
 
 
 def cmd_start(store, conn, args):
@@ -1083,6 +1096,11 @@ def cmd_reopen(store, conn, args):
 
 
 def cmd_edit(store, conn, args):
+    edit_task(store, conn, args)
+    emit(args, load_task(conn, args.id)[args.id], f"#{args.id} updated")
+
+
+def edit_task(store, conn, args):
     if args.parent is not None and args.no_parent:
         raise Fail("--parent and --no-parent cannot be combined")
     changes = parse_meta(args.meta)
@@ -1110,10 +1128,14 @@ def cmd_edit(store, conn, args):
             (args.title if args.title is not None else task["title"], args.notes if args.notes is not None else task["notes"], json.dumps(meta), now(), args.id),
         )
         place(conn, args.id, meta.get("type", "task"), parent, store.before)
-    emit(args, load_task(conn, args.id)[args.id], f"#{args.id} updated")
 
 
 def cmd_rm(store, conn, args):
+    data, text = remove_task(store, conn, args)
+    emit(args, data, text)
+
+
+def remove_task(store, conn, args):
     tasks = load(conn)
     get(tasks, args.id)
     below = descendants(tasks, args.id)
@@ -1123,7 +1145,7 @@ def cmd_rm(store, conn, args):
     with store.write(conn):
         conn.execute(f"DELETE FROM tasks WHERE id IN ({','.join('?' * len(doomed))})", doomed)
     data = {"deleted": args.id, **({"descendants": below} if below else {})}
-    emit(args, data, f"deleted #{args.id}" + (f" and {len(below)} descendants" if below else ""))
+    return data, f"deleted #{args.id}" + (f" and {len(below)} descendants" if below else "")
 
 
 def subtree(tasks, task_id, kids, seen, via=None):
@@ -1589,6 +1611,12 @@ def result_rows(conn, where="", params=()):
 
 
 def cmd_result_add(store, conn, args):
+    row = add_result_row(store, conn, args)
+    suffix = f", attempt {row['attempt']}" if row["attempt"] is not None else ""
+    emit(args, without_body(row) if args.brief else row, f"result #{row['id']} added to #{args.id} ({args.kind} {args.status}{suffix})")
+
+
+def add_result_row(store, conn, args):
     status = result_word("--status", args.status)
     kind = result_word("--kind", args.kind)
     if args.attempt is not None and args.attempt < 1:
@@ -1599,9 +1627,7 @@ def cmd_result_add(store, conn, args):
     summary = read_text_option(args, "summary").strip()
     if len(summary) > SUMMARY_MAX:
         raise Fail(f"--summary has {len(summary):,} characters; the limit is {SUMMARY_MAX:,}. A summary is a few lines.")
-    row = store.add_result(conn, args.id, ResultInput(status, kind, args.attempt, args.by, body, summary))
-    suffix = f", attempt {row['attempt']}" if row["attempt"] is not None else ""
-    emit(args, without_body(row) if args.brief else row, f"result #{row['id']} added to #{args.id} ({kind} {status}{suffix})")
+    return store.add_result(conn, args.id, ResultInput(status, kind, args.attempt, args.by, body, summary))
 
 
 def cmd_result_ls(store, conn, args):
@@ -2396,6 +2422,13 @@ def cmd_decisions(store, conn, args):
     emit(args, {"contract": CONTRACT, "project": args.project, **fields, "decisions": out}, f"{len(out)} decisions, token {fields['token']}")
 
 
+class Exit(Exception):
+    # a command that has said why on its own and ends with this exit code
+    def __init__(self, code):
+        super().__init__(f"exit {code}")
+        self.code = code
+
+
 def snapshot_data(store, conn, args):
     """Everything a caller reads to plan its work, from one read transaction. The token is read before the data it stands for."""
     began = not conn.in_transaction
@@ -2450,7 +2483,333 @@ def cmd_snapshot(store, conn, args):
     emit(args, data, f"{len(data['tasks'])} tasks, {len(data['slim'])} slim, {len(data['ready'])} ready, token {data['token']}")
 
 
-WRITES = ("add", "dep add", "dep rm", "start", "done", "reopen", "edit", "rm", "date", "gate", "settle")
+class JoinedStore:
+    """The store as one operation of a batch sees it: the batch holds one write, so an operation's own write opens no second transaction."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def __getattr__(self, name):
+        return getattr(self.store, name)
+
+    @contextmanager
+    def write(self, conn, *, journal=True):
+        yield
+
+
+class GuardFailed(Exception):
+    def __init__(self, index, expect, actual):
+        super().__init__(f"operation {index}: the task is not as expected: {json.dumps(actual)}")
+        self.index, self.expect, self.actual = index, expect, actual
+
+
+REF = re.compile(r"@(r?)(\d+)")
+ID_FIELDS = ("id", "task", "depends_on", "parent")
+ID_LISTS = ("depends", "blocks")
+OP_FIELDS = {
+    "add": {"title", "notes", "meta", "type", "parent", "depends", "blocks", "start", "due", "promised", "priority"},
+    "edit": {"id", "title", "notes", "meta", "unset_meta", "type", "parent", "priority"},
+    "result_add": {"id", "status", "kind", "attempt", "by", "body", "summary"},
+    "start": {"id"},
+    "done": {"id", "require_gates"},
+    "dep_add": {"task", "depends_on"},
+    "dep_rm": {"task", "depends_on"},
+    "rm": {"id", "recursive"},
+    "gate": {"id", "key", "label", "ref", "clear"},
+    "settle": set(),
+}
+REQUIRED = {"add": {"title"}, "edit": {"id"}, "result_add": {"id", "status"}, "start": {"id"}, "done": {"id"}, "dep_add": {"task", "depends_on"},
+            "dep_rm": {"task", "depends_on"}, "rm": {"id"}, "gate": {"id", "key"}}
+OP_COMMANDS = {"add": ["add", "x"], "edit": ["edit", "0"], "result_add": ["result", "add", "0", "--status", "x"], "start": ["start", "0"], "done": ["done", "0"],
+               "dep_add": ["dep", "add", "0", "0"], "dep_rm": ["dep", "rm", "0", "0"], "rm": ["rm", "0"], "gate": ["gate", "0", "x"], "settle": ["settle"]}
+BATCH_SETTLES = ("add", "dep_add", "dep_rm", "start", "done", "edit", "rm")
+EXPECT_KEYS = {"status", "meta"}
+
+
+def read_ops(args):
+    try:
+        batch = json.loads(sys.stdin.read())
+    except ValueError as e:
+        raise Fail(f"apply reads JSON on stdin: {e}")
+    if not isinstance(batch, dict) or not isinstance(batch.get("ops"), list) or not batch["ops"]:
+        raise Fail('apply reads {"ops": [ … ]} on stdin with at least one operation')
+    ops = []
+    for i, spec in enumerate(batch["ops"]):
+        if not isinstance(spec, dict) or spec.get("op") not in OP_FIELDS:
+            raise Fail(f"operation {i}: \"op\" must be one of {', '.join(OP_FIELDS)}")
+        kind = spec["op"]
+        unknown = set(spec) - OP_FIELDS[kind] - {"op", "expect"}
+        if unknown:
+            raise Fail(f"operation {i} ({kind}): unknown field {', '.join(sorted(unknown))}")
+        missing = REQUIRED.get(kind, set()) - set(spec)
+        if missing:
+            raise Fail(f"operation {i} ({kind}): missing field {', '.join(sorted(missing))}")
+        expect = spec.get("expect", {})
+        if not isinstance(expect, dict) or set(expect) - EXPECT_KEYS or not isinstance(expect.get("meta", {}), dict):
+            raise Fail(f"operation {i}: expect takes status and meta (an object)")
+        if expect and not any(f in spec for f in ("id", "task")):
+            raise Fail(f"operation {i} ({kind}): expect needs an operation on one task")
+        ops.append(spec)
+    return ops
+
+
+def op_namespace(args, kind, spec):
+    """The arguments the single command of this operation would have parsed."""
+    base = argparse.Namespace(db=args.db, project=args.project, json=True, brief=False, fresh=False, stale_ok=False)
+    ns = build_parser().parse_args(OP_COMMANDS[kind], base)
+    ns.json = True
+    for key in ("id", "task", "depends_on", "parent", "title", "notes", "type", "priority", "start", "due", "promised", "status", "kind", "attempt", "body", "summary",
+                "key", "label", "ref"):
+        if key in spec:
+            setattr(ns, key, spec[key])
+    if "by" in spec:
+        ns.by = spec["by"]
+    for key in ("depends", "blocks", "unset_meta"):
+        if key in spec:
+            setattr(ns, key, list(spec[key]))
+    if "meta" in spec:
+        ns.meta = [f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in spec["meta"].items()]
+    for key in ("require_gates", "recursive", "clear"):
+        if key in spec:
+            setattr(ns, key, bool(spec[key]))
+    if kind == "edit":
+        ns.no_parent = "parent" in spec and spec["parent"] is None
+        ns.no_priority = "priority" in spec and spec["priority"] is None
+    if kind == "gate":
+        ns.no_ref = "ref" in spec and spec["ref"] is None
+    return ns
+
+
+def named_in(spec):
+    found = []
+    for key in ID_FIELDS:
+        if isinstance(spec.get(key), int) and not isinstance(spec.get(key), bool):
+            found.append(spec[key])
+    for key in ID_LISTS:
+        found += [v for v in spec.get(key, []) if isinstance(v, int) and not isinstance(v, bool)]
+    return found
+
+
+def refresh_edges_of(ops):
+    # the tasks whose edges the single commands start, done and dep add read from the remote before they write
+    found = []
+    for spec in ops:
+        if spec["op"] in ("start", "done", "dep_add"):
+            found += named_in(spec)
+    return found
+
+
+def apply_mode(store, ops, args):
+    """The store mode the single commands of these operations would use together."""
+    if all(s["op"] == "result_add" for s in ops):
+        return "none"
+    quiet = getattr(store, "quiet", None)
+    if quiet and all(s["op"] == "result_add" or s["op"] == "edit" and quiet(op_namespace(args, "edit", s)) for s in ops):
+        return "read"
+    return "write"
+
+
+class Batch:
+    """The state of one tg apply: which operation created which task or result row, and what each operation touched."""
+
+    def __init__(self, store, conn, args, ops):
+        self.store, self.conn, self.args, self.ops = store, conn, args, ops
+        self.tasks, self.rows, self.applied, self.touched, self.posted = {}, {}, [], {}, []
+        self.embedded = False  # a reference is being read inside a value or a note
+
+    def lookup(self, m, index, strict):
+        kind, n = ("row" if m.group(1) else "task"), int(m.group(2))
+        table = self.rows if kind == "row" else self.tasks
+        if n >= index or n not in table:
+            if strict:
+                what = "a result_add" if kind == "row" else "an add"
+                raise Fail(f"operation {index}: {m.group(0)} must name {what} operation before it")
+            return None
+        if kind == "task" and self.store.name == "github" and self.embedded:
+            raise Fail(f"operation {index}: {m.group(0)} is a task that does not exist on GitHub until the batch is pushed; use it as an id, not inside a value or a note")
+        return table[n]
+
+    def number(self, value, index, field):
+        if isinstance(value, str):
+            m = REF.fullmatch(value)
+            if not m or m.group(1):
+                raise Fail(f"operation {index}: {field} must be a task id or a reference like @0, not {value!r}")
+            return self.lookup(m, index, strict=True)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise Fail(f"operation {index}: {field} must be a task id or a reference like @0")
+        return value
+
+    def value(self, value, index):
+        # a meta value: a string that is exactly one reference becomes the number; everything else is kept
+        if isinstance(value, str):
+            m = REF.fullmatch(value)
+            if m:
+                self.embedded = True
+                try:
+                    return self.lookup(m, index, strict=True)
+                finally:
+                    self.embedded = False
+            return value
+        if isinstance(value, list):
+            return [self.value(v, index) for v in value]
+        if isinstance(value, dict):
+            return {k: self.value(v, index) for k, v in value.items()}
+        return value
+
+    def text(self, value, index):
+        def sub(m):
+            self.embedded = True
+            try:
+                found = self.lookup(m, index, strict=False)
+            finally:
+                self.embedded = False
+            return m.group(0) if found is None else str(found)
+
+        return REF.sub(sub, value) if isinstance(value, str) else value
+
+    def resolve(self, spec, index):
+        out = dict(spec)
+        for key in ID_FIELDS:
+            if key in out and out[key] is not None:
+                out[key] = self.number(out[key], index, key)
+        for key in ID_LISTS:
+            if key in out:
+                out[key] = [self.number(v, index, key) for v in out[key]]
+        if "meta" in out:
+            if not isinstance(out["meta"], dict):
+                raise Fail(f"operation {index}: meta must be an object")
+            out["meta"] = self.value(out["meta"], index)
+        if "notes" in out:
+            out["notes"] = self.text(out["notes"], index)
+        if "expect" in out:
+            out["expect"] = dict(out["expect"], **({"meta": self.value(out["expect"]["meta"], index)} if "meta" in out["expect"] else {}))
+        return out
+
+    def guard(self, index, spec):
+        expect = spec.get("expect")
+        if not expect:
+            return
+        task_id = spec.get("id", spec.get("task"))
+        row = self.conn.execute("SELECT status, meta FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row is None:
+            raise Fail(f"no such task: {task_id}")
+        meta = json.loads(row["meta"])
+        actual, ok = {}, True
+        if "status" in expect:
+            allowed = expect["status"] if isinstance(expect["status"], list) else [expect["status"]]
+            actual["status"] = row["status"]
+            ok = row["status"] in allowed
+        if "meta" in expect:
+            actual["meta"] = {k: meta.get(k) for k in expect["meta"]}
+            ok = ok and all(json.dumps(meta.get(k), sort_keys=True) == json.dumps(v, sort_keys=True) for k, v in expect["meta"].items())
+        if not ok:
+            raise GuardFailed(index, expect, actual)
+
+    def run(self, index, spec):
+        kind = spec["op"]
+        spec = self.resolve(spec, index)
+        self.guard(index, spec)
+        remote_only = self.store.name == "github" and getattr(self.store, "caps", None) and self.store.caps.claim
+        for key in ("id", "task"):
+            if remote_only and kind in ("start", "result_add") and isinstance(spec.get(key), int) and spec[key] < 0:
+                raise Fail(f"operation {index}: #{spec[key]} was added in this batch and does not exist on GitHub until the batch is pushed; {kind} it in a later call")
+        ns = op_namespace(self.args, kind, spec)
+        store = JoinedStore(self.store)
+        entry = {"op": kind}
+        touched = {spec[k] for k in ("id", "task") if isinstance(spec.get(k), int)}
+        if kind == "add":
+            entry["id"] = self.tasks[index] = add_task(store, self.conn, ns)
+            touched = {entry["id"]}
+        elif kind == "edit":
+            edit_task(store, self.conn, ns)
+            entry["id"] = ns.id
+        elif kind == "result_add":
+            row = add_result_row(store, self.conn, ns)
+            self.rows[index] = row["id"]
+            if self.store.name == "github":
+                self.posted.append(row["id"])
+            entry.update(id=ns.id, row=row["id"])
+        elif kind in ("start", "done"):
+            change_status(store, self.conn, ns, "in_progress" if kind == "start" else "done")
+            entry["id"] = ns.id
+        elif kind == "dep_add":
+            dep_add(store, self.conn, ns)
+            entry.update(task=ns.task, depends_on=ns.depends_on)
+        elif kind == "dep_rm":
+            dep_rm(store, self.conn, ns)
+            entry.update(task=ns.task, depends_on=ns.depends_on)
+        elif kind == "rm":
+            data, _ = remove_task(store, self.conn, ns)
+            entry.update(id=ns.id, deleted=[ns.id, *data.get("descendants", [])])
+            touched = set(entry["deleted"])
+        elif kind == "gate":
+            cleared = set_gate(store, self.conn, ns)
+            entry["id"] = ns.id
+            if ns.clear:
+                entry["cleared"] = cleared
+        elif kind == "settle":
+            items = settle(store, self.conn)
+            entry["items"] = items
+            touched = {i["id"] for i in items}
+        self.applied.append(entry)
+        self.touched[index] = touched
+
+
+def batch_failure(batch, error):
+    """A push that stopped halfway. An operation did not reach GitHub when a step of the push that did not run is about its task, or creates it."""
+    steps = [step for step in error.not_applied if not step.startswith("put the new task")]
+    subjects = {int(m.group(1)) for step in steps for m in [re.search(r"#(-?\d+)", step)] if m}
+    done = len(batch.applied)
+    if not error.applied and not error.not_applied:  # it failed before or outside the push: only the posted results are on GitHub
+        sent = [i for i in range(done) if batch.ops[i]["op"] == "result_add"]
+        return {"ok": False, "error": str(error).splitlines()[0], "reached": sent, "not_reached": [i for i in range(len(batch.ops)) if i not in sent],
+                "created": {}, "applied": [], "not_applied": [], "posted": batch.posted}
+    missed = [i for i in range(done) if batch.touched.get(i, set()) & subjects
+              or batch.ops[i]["op"] == "add" and any(step == f"create {batch.ops[i]['title']!r}" for step in steps)]
+    made = [int(m.group(1)) for step in error.applied for m in [re.fullmatch(r"created #(\d+)", step)] if m]
+    adds = sorted((batch.tasks[i], i) for i in batch.tasks)  # the plan creates tasks by provisional id
+    return {"ok": False, "error": str(error).splitlines()[0], "reached": [i for i in range(done) if i not in missed], "not_reached": sorted(missed) + list(range(done, len(batch.ops))),
+            "created": {str(i): number for (_, i), number in zip(adds, made)}, "applied": list(error.applied), "not_applied": list(error.not_applied), "posted": batch.posted}
+
+
+def cmd_apply(store, conn, args):
+    ops = args.ops
+    batch = Batch(store, conn, args, ops)
+    needs_write = any(s["op"] != "result_add" for s in ops)
+    try:
+        with store.write(conn) if needs_write or store.name == "sqlite" else nullcontext():
+            before = load(conn)
+            for index, spec in enumerate(ops):
+                batch.run(index, spec)
+    except GuardFailed as e:
+        data = {"ok": False, "index": e.index, "expect": e.expect, "actual": e.actual, **({"posted": batch.posted} if batch.posted else {})}
+        emit(args, data, f"error: {e}")
+        print(f"error: {e}", file=sys.stderr)
+        raise Exit(3)
+    except RemoteError as e:
+        emit(args, batch_failure(batch, e), f"error: {e}")
+        print(f"error: {e}", file=sys.stderr)
+        raise Exit(4)
+    if os.environ.get("TASKGRAPH_SETTLE") != "manual" and any(s["op"] in BATCH_SETTLES for s in ops):
+        auto_settle(store, conn, args)
+    after = load(conn)
+    for entry in batch.applied:
+        if entry["op"] == "add":
+            entry["id"] = store.resolve_id(entry["id"])
+    stored = ("title", "notes", "meta", "status", "parent", "depends_on", "done_at", "project")
+    moved = sorted(i for i, t in after.items() if i not in before or any(t[k] != before[i][k] for k in stored))
+    bases = latest_baselines(conn, sorted({after[i]["project"] for i in moved}))
+    rows = result_rows(conn, "WHERE r.task_id IN (SELECT value FROM json_each(?))", (json.dumps(moved),))
+    found = {}
+    for r in rows:
+        found.setdefault(r["task_id"], []).append(without_body({k: r[k] for k in RESULT_COLUMNS}))
+    changed = {i: show_data(store, conn, after, after[i], bases.get(i), found.get(i, []))[0] for i in moved}
+    ready = [t["id"] for t in select_tasks(after, ready_args(argparse.Namespace(project=args.project, all_projects=False)))]
+    token = contract_fields(store, conn)["token"]
+    emit(args, {"ok": True, "token": token, "applied": batch.applied, "changed": changed, "ready": ready}, f"applied {len(batch.applied)} operations, token {token}")
+
+
+WRITES = ("add", "dep add", "dep rm", "start", "done", "reopen", "edit", "rm", "date", "gate", "settle", "apply")
 AUTO_SETTLE = ("add", "dep add", "dep rm", "start", "done", "reopen", "edit", "rm")
 COMMANDS = {
     "add": cmd_add,
@@ -2490,6 +2849,7 @@ COMMANDS = {
     "decisions": cmd_decisions,
     "sync": cmd_sync,
     "snapshot": cmd_snapshot,
+    "apply": cmd_apply,
 }
 
 
@@ -2686,6 +3046,8 @@ def build_parser():
     p.add_argument("--results", choices=("open", "all"), default="open")
     p.add_argument("--slim-meta", default="", help="comma-separated meta keys that slim tasks keep")
     p.add_argument("--full", dest="full_ids", type=int, nargs="+", action="extend", default=[], help="tasks to give in full, whatever their status")
+
+    command("apply")
     return parser
 
 
@@ -2705,6 +3067,8 @@ def named_ids(args):
     for name in ("id", "task", "depends_on", "parent", "depends", "blocks", "full_ids"):
         value = getattr(args, name, None)
         found += value if isinstance(value, list) else [value] if isinstance(value, int) else []
+    for spec in getattr(args, "ops", ()):
+        found += named_in(spec)
     return found
 
 
@@ -2727,18 +3091,24 @@ def main(argv=None):
     key = f"{args.command} {getattr(args, args.command + '_command')}" if args.command in ("dep", "baseline", "result") else args.command
     try:
         check_in_config(args.project)
+        if key == "apply":
+            args.ops = read_ops(args)
         store = open_store(args)
         mode = "write" if key in WRITES else "none" if key in ("result add", "sync") else "read"
         if key == "edit" and getattr(store, "quiet", lambda a: False)(args):
             mode = "read"  # only local-only and deferred keys: nothing goes to the remote, so there is nothing to refresh for
+        if key == "apply":
+            mode = apply_mode(store, args.ops, args)
         conn = store.connect(fresh=args.fresh, mode=mode, stale_ok=args.stale_ok and mode == "read")
         if hasattr(store, "ensure"):
             store.ensure(conn, named_ids(args))
-        if hasattr(store, "fresh_edges") and (key in ("start", "done", "dep add") or args.fresh):
-            store.fresh_edges(conn, named_ids(args))  # an edge alone moves no updated_at on the remote, so a refresh may not have seen it
+        if hasattr(store, "fresh_edges") and (key in ("start", "done", "dep add") or args.fresh or key == "apply" and refresh_edges_of(args.ops)):
+            store.fresh_edges(conn, named_ids(args) if key != "apply" or args.fresh else refresh_edges_of(args.ops))  # an edge alone moves no updated_at on the remote, so a refresh may not have seen it
         COMMANDS[key](store, conn, args)
         if key in AUTO_SETTLE and mode == "write" and os.environ.get("TASKGRAPH_SETTLE") != "manual":
             auto_settle(store, conn, args)
+    except Exit as e:
+        return e.code
     except OutsideConfig as e:
         print(f"error: {e}", file=sys.stderr)
         return 3

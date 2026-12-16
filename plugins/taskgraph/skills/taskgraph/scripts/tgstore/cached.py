@@ -15,7 +15,7 @@ from tgstore.base import Capabilities, StoreError, now
 from tgstore.changes import PRIORITIES, ChangeSet, changeset, event_rows
 from tgstore.github import body as bodies
 from tgstore.remote import KEEP, Create, Edit, Plan, Probe, SyncState, canon
-from tgstore.sqlite import DB_TIMEOUT, SCHEMA, change_digest, migrate
+from tgstore.sqlite import DB_TIMEOUT, SCHEMA, change_digest, joined, migrate
 
 EXTRA = """
 CREATE TABLE IF NOT EXISTS remote_tasks (
@@ -678,12 +678,13 @@ class CachedRemoteStore:
         if not exists:
             raise StoreError(f"no such task: {task_id}")
         if conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
-            self.refresh(conn, wait=True)
+            if not conn.in_transaction:  # inside a write the cache was refreshed when it began
+                self.refresh(conn, wait=True)
             if conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
                 raise StoreError(f"no such task: {task_id}")
         out = self.remote.post_result(task_id, row)
         self.check_remote_ids([out["id"]])
-        with conn:
+        with joined(conn):
             conn.execute(
                 "INSERT INTO results (id, task_id, at, status, kind, attempt, author, body, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (out["id"], task_id, out["at"], row.status, row.kind, row.attempt, row.author, row.body, row.summary),
@@ -693,11 +694,11 @@ class CachedRemoteStore:
     def add_local_result(self, conn, task_id, row):
         # No call to GitHub: the row lives in this cache only. It sorts after every result the cache holds now.
         if conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
-            self.refresh(conn, wait=True)
+            if not conn.in_transaction:
+                self.refresh(conn, wait=True)
             if conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
                 raise StoreError(f"no such task: {task_id}")
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with joined(conn, immediate=True):
             last = get_state(conn, "local_result_id", LOCAL_RESULT_BASE)
             high = conn.execute("SELECT MAX(id) FROM local_results").fetchone()[0]
             new = max(last, high or LOCAL_RESULT_BASE) + 1
