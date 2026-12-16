@@ -17628,6 +17628,26 @@ class EffectTest(Base):
         self.assertEqual((code, len(runs)), (6, 1))
         self.assertEqual(len([t for t in self.tg("ls") if t["title"] == "Created once"]), 1)
 
+    def test_filling_session_ids_holds_the_task_lock_while_it_writes_sessions(self):
+        task = self.add_task(start=True)
+        self.tg("edit", str(task), "--meta", 'sessions=[{"id": "s1"}]')
+        held = []
+
+        def command(run, args):
+            node = run.show(task)
+            listed = [types.SimpleNamespace(sid="s1", row={"sessionId": "s1-full"})]
+            real = run.set_meta
+
+            def spy(*a, **kw):
+                held.append(run.locks.get(task, 0))
+                return real(*a, **kw)
+            with unittest.mock.patch.object(run, "sessions", return_value=listed), unittest.mock.patch.object(run, "set_meta", spy):
+                self.runner.fill_session_ids(run, node)
+        code, err = self.drive(command)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(held, [1])
+        self.assertEqual(self.meta(task)["sessions"], [{"id": "s1", "sessionId": "s1-full"}])
+
     def test_a_conflict_after_an_outside_effect_ends_the_command_with_exit_6(self):
         task = self.add_task(start=True)
         self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}]')

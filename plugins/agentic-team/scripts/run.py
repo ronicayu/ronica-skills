@@ -3808,12 +3808,13 @@ def cmd_launch(run, args):
         # An earlier launch started the session but died before it recorded the start.
         s = live[0]
         if not args.dry_run:
-            run.board.start(tid)
             sessions = recorded_sessions(task)
             if not any(e.get("id") == s.sid for e in sessions):
                 sessions.append({"id": s.sid, "kind": "task", "attempt": 1, "name": s.name or s.wtname,
                                  "worktree": f"task-{tid}", **profile_field(s.profile), **plugin_field()})
-            run.edit_meta(tid, session=s.name or s.wtname, attempt=s.attempt or 1, started_at=run.now(), sessions=sessions, phase=phase)
+            with run.board.together():
+                run.board.start(tid)
+                run.edit_meta(tid, session=s.name or s.wtname, attempt=s.attempt or 1, started_at=run.now(), sessions=sessions, phase=phase)
         run.emit("repaired", tid, s.attempt or 1, s.sid, f"live session {s.sid} found for an open task; "
                  f"recorded the start", "run.py record")
         return
@@ -3961,22 +3962,23 @@ def cmd_launch(run, args):
         stop_kept(run, task, current, f"attempt {nxt} starts")
         drop_verifier_folders(run, task)
     path, said, drift, entry, id_note = start_worker(run, task, nxt, session, text, model, effort, profile, base, cap, created)
-    if task["status"] == "open":
-        run.board.start(tid)
-    # Never unset pr, pr_branch, pushed or target: one request per task across attempts. A repointed task (run.py
-    # repoint) gets its own request back: its pr meta is another task's request. `base` is the commit the task branch
-    # forked from: the first launch writes it, a retry keeps it. A round that an abandon ended is over: its meta goes
-    # (#119), and `rounds` stays.
-    keep, drop = own_request_meta(task)
-    keep += [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
-    keep += [meta_arg(k, v) for k, v in premise_meta.items()]
-    if not meta.get("base") and mode in ("first", "base", "head"):
-        keep.append(meta_arg("base", base))
-    cause = args.cause or launch_cause(task, rows, current)
-    if cause is None:
-        notes.append("no cause recorded for this attempt (the state of the attempt before it does not say); run.py launch --cause sets one")
-    attempt_edit(run, task, nxt, session, model, {**entry, **picked.stored, **({"cause": cause} if cause else {})}, "launch", keep,
-                 ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS, *drop])
+    with run.board.together():  # the start and the attempt's meta stand or fall together
+        if task["status"] == "open":
+            run.board.start(tid)
+        # Never unset pr, pr_branch, pushed or target: one request per task across attempts. A repointed task (run.py
+        # repoint) gets its own request back: its pr meta is another task's request. `base` is the commit the task branch
+        # forked from: the first launch writes it, a retry keeps it. A round that an abandon ended is over: its meta goes
+        # (#119), and `rounds` stays.
+        keep, drop = own_request_meta(task)
+        keep += [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
+        keep += [meta_arg(k, v) for k, v in premise_meta.items()]
+        if not meta.get("base") and mode in ("first", "base", "head"):
+            keep.append(meta_arg("base", base))
+        cause = args.cause or launch_cause(task, rows, current)
+        if cause is None:
+            notes.append("no cause recorded for this attempt (the state of the attempt before it does not say); run.py launch --cause sets one")
+        attempt_edit(run, task, nxt, session, model, {**entry, **picked.stored, **({"cause": cause} if cause else {})}, "launch", keep,
+                     ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS, *drop])
     where = f"base {base[:7]}" if mode in ("first", "base") else f"continues at {base[:7]}"
     notify = notify_target(run)
     detail = (f"{model}{'/' + effort if effort else ''}{' ' + profile_label(profile) if profile_label(profile) else ''} "
@@ -4148,12 +4150,13 @@ def cmd_adopt(run, args):
     if not base:
         raise Refused(f"cannot find a base for {head[:7]}; pass --base <sha>")
     nxt, now, phase = current + 1, run.now(), next_phase(task, "adopt")
-    if task["status"] == "open":
-        run.board.start(tid)
     # No session ran, so the entry has no id; it holds the attempt's role, tier and verify kind for later commands.
     sessions = recorded_sessions(task) + [{"kind": "task", "attempt": nxt, "name": "adopted", **plugin_field(), **chosen.stored}]
-    run.write_meta(task, unset=("verdict", "verdict_ref", "abandoned", "abandoned_why"), attempt=nxt, session="adopted", started_at=now,
-                   base=base, sessions=sessions, phase=phase, **extra)
+    with run.board.together():
+        if task["status"] == "open":
+            run.board.start(tid)
+        run.write_meta(task, unset=("verdict", "verdict_ref", "abandoned", "abandoned_why"), attempt=nxt, session="adopted",
+                       started_at=now, base=base, sessions=sessions, phase=phase, **extra)
     run.add_result(tid, "task", nxt, "manager", "PASS",
                    f"Task: {tid}\nStatus: PASS\nBranch: {branch}\nHead: {head}\nWorktree: None\nRan: not stated (adopted)\n"
                    f"Files: None\nIssues: None\nDeviations: adopted by the Manager at {now}; the work was done outside run.py\n"
@@ -5193,14 +5196,20 @@ def new_row(run, profile, folder, since, exclude=()):
 def fill_session_ids(run, task):
     """Write the full session id of each `sessions` entry that has none, once `claude agents` lists it (a resume's new
     row can appear after the command that recorded it)."""
-    entries, changed = recorded_sessions(task), False
     rows = {s.sid: s for s in run.sessions()}
-    for e in entries:
-        row = rows.get(str(e.get("id") or ""))
-        if e.get("id") and not e.get("sessionId") and row is not None and row.row.get("sessionId"):
-            e["sessionId"], changed = row.row["sessionId"], True
-    if changed:
-        run.set_meta(task, sessions=entries)
+    found = {e["id"]: rows[e["id"]].row["sessionId"] for e in recorded_sessions(task)
+             if e.get("id") and not e.get("sessionId") and e["id"] in rows and rows[e["id"]].row.get("sessionId")}
+    if not found:
+        return
+    try:
+        with task_lock(run, task["id"]):  # every writer of `sessions` holds the task lock; the entries are read again under it
+            entries = recorded_sessions(run.show(task["id"]))
+            for e in entries:
+                if e.get("id") in found and not e.get("sessionId"):
+                    e["sessionId"] = found[e["id"]]
+            run.set_meta(task, sessions=entries)
+    except Refused:
+        pass  # the lock is busy: the next call tries again
 
 
 def record_resumed(run, task, kind, attempt, s, new):
@@ -9361,7 +9370,7 @@ def fill_usage(run, task):
         return
     listed = {s.sid: s for s in run.sessions()}
     entries = recorded_sessions(run.show(task["id"]))
-    changed = False
+    found_for = {}  # entry id -> the fields to write into it
     for e in entries:
         if not e.get("id") or e.get("usage") or (e["id"] in listed and listed[e["id"]].live):
             continue
@@ -9371,18 +9380,29 @@ def fill_usage(run, task):
         skip = earlier_message_ids(run, task, e, listed=listed)
         partial = skip is None
         if partial:
-            e["usage_tries"], changed = e.get("usage_tries", 0) + 1, True
-            if e["usage_tries"] < USAGE_TRIES:
+            tries = e.get("usage_tries", 0) + 1
+            found_for[e["id"]] = {"usage_tries": tries}
+            if tries < USAGE_TRIES:
                 continue
             skip = earlier_message_ids(run, task, e, listed=listed, partial=True)
         try:
             out, uncached, read, write = transcript_usage(found, skip)
         except OSError:
             continue
-        e["usage"] = {"out": out, "in": uncached, "cache_read": read, "cache_write": write, **({"partial": True} if partial else {})}
-        changed = True
-    if changed:
-        run.set_meta(task, sessions=entries)
+        found_for[e["id"]] = {**found_for.get(e["id"], {}),
+                              "usage": {"out": out, "in": uncached, "cache_read": read, "cache_write": write,
+                                        **({"partial": True} if partial else {})}}
+    if not found_for:
+        return
+    try:
+        with task_lock(run, task["id"]):  # every writer of `sessions` holds the task lock; the entries are read again under it
+            now = recorded_sessions(run.show(task["id"]))
+            for e in now:
+                if e.get("id") in found_for and not e.get("usage"):
+                    e.update(found_for[e["id"]])
+            run.set_meta(task, sessions=now)
+    except Refused:
+        pass  # the lock is busy: the next record tries again
 
 
 def find_transcript(run, worktree, sid, row, profile=None):
@@ -9623,11 +9643,12 @@ def finish_merged(run, task):
     """phase merged, clear the merge gate, then `tg done`. A command that stops between them leaves phase merged on a task
     in progress or with its gate, and record calls this again. The task may be done already: a code host can close its
     issue, and `tg done` then keeps done_at and removes the tg:in-progress label the close left on the GitHub backend."""
-    if not (task.get("meta") or {}).get("abandoned"):
-        transition(run, task, "merged")
-    if merge_gate(task):
-        clear_merge_gate(run, task)
-    run.board.done(task["id"])
+    with run.board.together():
+        if not (task.get("meta") or {}).get("abandoned"):
+            transition(run, task, "merged")
+        if merge_gate(task):
+            clear_merge_gate(run, task)
+        run.board.done(task["id"])
     if task["status"] != "done":
         task["status"] = "done"
         run.marked_done.append(task["id"])

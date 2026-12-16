@@ -127,6 +127,23 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(self.tg("show", str(tid))["status"], "in_progress")
         self.assertEqual(self.meta(tid)["sessions"], [{"id": "other"}])
 
+    def test_operations_queued_together_stand_or_fall_together(self):
+        tid, other = self.add(start=False, sessions=[]), self.add("Other", start=True, sessions=[])
+        board = self.board()
+        board.load(full=[tid, other])
+        board.get(tid)
+        with board.together():
+            board.start(tid)
+            board.edit(tid, meta={"attempt": 2, "sessions": [{"id": "mine"}]})
+        board.edit(other, meta={"phase": "plain"})
+        self.tg("edit", str(tid), "--meta", 'sessions=[{"id": "other"}]')
+        with self.assertRaises(boards.Conflict) as caught:
+            board.flush()
+        self.assertEqual(self.tg("show", str(tid))["status"], "open")
+        self.assertNotIn("attempt", self.meta(tid))
+        self.assertEqual(self.meta(other)["phase"], "plain")
+        self.assertEqual([op["op"] for op in caught.exception.dropped], ["edit", "start"])
+
     def test_every_failing_guard_of_a_batch_is_dropped_and_named(self):
         a, b = self.add("A", start=True, sessions=[]), self.add("B", start=True, sessions=[])
         board = self.board()

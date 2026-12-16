@@ -13,6 +13,7 @@ The Board never starts a process itself: `call(args, input)` runs `tg` with the 
 --json` and returns (exit code, stdout, stderr).
 """
 
+import contextlib
 import copy
 import datetime
 import json
@@ -122,6 +123,7 @@ class Pending:
     def __init__(self):
         self.value = None
         self.local = None  # the row of a queued result_add as the copy holds it, until the flush gives its id
+        self.group = None  # the operations queued in one `together()` block stand or fall with each other
 
 
 def gates_after(gates, key, label=None, ref=UNSET, clear=False):
@@ -145,6 +147,7 @@ class Board:
         self.call, self.project, self.refused = call, project, refused
         self.slim_meta = tuple(dict.fromkeys([*GUARDED_META, *slim_meta]))
         self.queue = []  # [(operation, Pending)]
+        self.group = None
         self.basis = {}  # id -> the guarded meta values as the caller last saw them; it outlives the copy
         self.effects = 0  # outside effects and flushes that wrote, since the command started; a restart is allowed while it is 0
         self.drop()
@@ -168,6 +171,7 @@ class Board:
     def restart(self):
         """Start over after a Conflict: nothing queued, nothing seen, nothing held; the next read takes a new snapshot."""
         self.queue = []
+        self.group = None
         self.basis = {}
         self.effects = 0
         self.drop()
@@ -403,8 +407,20 @@ class Board:
             self.results.setdefault(int(tid), []).append(pending.local)
         return pending
 
+    @contextlib.contextmanager
+    def together(self):
+        """Operations queued in this block stand or fall together: when the guard of one fails at the flush, the others of the
+        block are dropped with it (a status change that belongs to a guarded edit must not land without it)."""
+        outer = self.group
+        self.group = outer if outer is not None else object()
+        try:
+            yield
+        finally:
+            self.group = outer
+
     def _queue(self, op):
         pending = Pending()
+        pending.group = self.group
         self.queue.append((op, pending))
         return pending
 
@@ -424,7 +440,10 @@ class Board:
                 index = found.get("index", 0)
                 dropped.append((ops[index] if 0 <= index < len(ops) else {}, found, ops))
                 if 0 <= index < len(queue):
-                    del queue[index]
+                    group = queue[index][1].group
+                    gone = [i for i, (_, p) in enumerate(queue) if i != index and group is not None and p.group is group]
+                    dropped.extend((ops[i], found, ops) for i in gone)
+                    queue[:] = [item for i, item in enumerate(queue) if i != index and i not in gone]
                 if not queue:
                     break
                 continue
