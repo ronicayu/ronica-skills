@@ -1,6 +1,6 @@
 # Architecture inputs: agentic orchestration platform for teams
 
-- **Status:** Draft, 1 blocking gap
+- **Status:** Ready for design. The owner gave the four answers that must be theirs (threat, stage and freedom, ranking, expected change) on 2026-12-16; nobody has approved the page yet
 - **Covers:** the whole product across taskgraph (`plugins/taskgraph`), agentic-team (`plugins/agentic-team`) and the Taskgraph app (`apps/taskgraph-app`)
 - **Last updated:** 2026-12-16
 - **Sources read:** the owner's answers in the conversation of 2026-12-16; `docs/plans/2026-11-08-taskgraph-github-backend-adr.md`; `docs/design/taskgraph-app-standalone.md`; `plugins/agentic-team/docs/design/session-view-and-decisions.md`; `plugins/agentic-team/docs/architecture.md`; `plugins/taskgraph/skills/taskgraph/references/cli.md`; `docs/plans/2026-09-04-codex-copilot-installation-design.md`
@@ -10,8 +10,7 @@ Each line carries its source, in square brackets. `said`: the owner said it, on 
 
 ## Blocking questions
 
-1. **(first)** Which changes do you expect in the next year or two (section 7)?
-   Default: as the rows marked `default` in section 7. A change confirmed as likely gets a boundary in the design; one marked unlikely gets nothing.
+None [said 2026-12-16, the owner answered all three]
 
 ## Conflicts between sources
 
@@ -103,11 +102,11 @@ Each line carries its source, in square brackets. `said`: the owner said it, on 
 
 | Direction | Likely, possible or unlikely | Horizon | Source |
 | --- | --- | --- | --- |
-| Another issue tracker (GitLab, Jira) | Possible | gap | [found docs/plans/2026-11-08-taskgraph-github-backend-adr.md; default for likelihood] |
-| Two Managers or runners on one project at once | Likely | gap | [default; follows from registered runners; adds claim and conflict handling] |
-| Other agent tools than Claude Code (Codex, Copilot) | Possible | gap | [found docs/plans/2026-09-04-codex-copilot-installation-design.md; default for likelihood] |
-| One service for many teams | Unlikely | gap | [default; owner chose per-team installs on 2026-12-16] |
-| Budgets and cross-project dependencies | Possible | gap | [default; not chosen for now on 2026-12-16] |
+| Another issue tracker (GitLab, Jira) | Possible | Next one or two years | [said 2026-12-16] |
+| Other agent tools than Claude Code (Codex, Copilot) | Possible | Next one or two years | [said 2026-12-16] |
+| Budgets and cross-project dependencies as controls | Possible | Next one or two years | [said 2026-12-16] |
+| One service for many teams | Possible | Next one or two years | [said 2026-12-16] |
+| Two Managers or runners on one project at once | Unlikely | Next one or two years | [said 2026-12-16] |
 
 ## 8 Decided and open
 
@@ -145,11 +144,6 @@ Each line carries its source, in square brackets. `said`: the owner said it, on 
 | The owner judges success | Nothing until a second team uses it |
 | Core, supporting and generic areas as in section 4 | Nothing; it only directs effort |
 | A missing success measure does not block the top-level design | The first version's scope stays open until a measure exists |
-| Two Managers or runners on one project is likely | Claim and conflict handling on every write |
-| Another issue tracker is possible | The issue sync stays behind an interface |
-| Other agent tools than Claude Code are possible | The agent runner stays behind an interface |
-| One service for many teams is unlikely | No boundary for multi-tenancy; adding it later means rework |
-| Budgets and cross-project dependencies as controls are possible later | No budget or cross-project control in the first version |
 
 ## Appendix A: Glossary
 
