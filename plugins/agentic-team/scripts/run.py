@@ -637,10 +637,11 @@ class Run:
         self.edit_meta(task["id"], **meta)
         task.setdefault("meta", {}).update(meta)
 
-    def add_result(self, tid, kind, attempt, by, status, body):
+    def add_result(self, tid, kind, attempt, by, status, body, summary=None):
         """File a result row. A report, a revision mark or a long ask or answer also gets the short summary that
-        Taskgraph shows on the issue comment (report_summary.summarize)."""
-        summary = summarize(kind, status, body) or ""
+        Taskgraph shows on the issue comment (report_summary.summarize), unless the caller gives one."""
+        if summary is None:
+            summary = summarize(kind, status, body) or ""
         self.board.flush()  # the edits queued before it go first; a conflict in them stops here, before the row
         pending = self.board.result_add(tid, kind, attempt, by, status, body, summary)
         self.board.flush()
@@ -655,6 +656,15 @@ class Run:
     def edit_meta(self, tid, **meta):
         self.hold(tid, meta)
         self.board.edit(tid, meta=meta)
+
+    def edit_args(self, tid, args=(), unset=()):
+        """One edit of meta given as `key=<json>` strings (meta_arg) and keys to remove."""
+        meta = {}
+        for text in args:
+            key, _, value = text.partition("=")
+            meta[key] = json.loads(value)
+        self.hold(tid, [*meta, *unset])
+        self.board.edit(tid, meta=meta, unset=unset)
 
     def write_meta(self, task, unset=(), **meta):
         """Write `meta` and remove the `unset` keys in one tg edit, in Taskgraph and in the task dict this command holds."""
@@ -1739,9 +1749,16 @@ def ls_shape(task):
 class Snapshot:
     """Taskgraph state that `record` and `status` both read."""
 
-    def __init__(self, run, ready=True):
+    def __init__(self, run, ready=True, reread=True):
+        """`reread` False takes the tasks and the ready list as the Board holds them (the flush answer keeps them current) and
+        holds no result rows; the Board reads the project only when it holds nothing."""
         board = run.board
-        board.load(results="all")  # a new read: the Board's copy is as old as the last one
+        if reread:
+            board.load(results="all")  # a new read: the Board's copy is as old as the last one
+        else:
+            board.flush()
+            if not board.loaded:
+                board.load()
         everything = [ls_shape(t) for t in board.everything() if t.get("project") == run.project]
         self.by_id = {t["id"]: t for t in everything}
         started = [t for t in everything if t["status"] == "in_progress" and t["type"] == "task"]
@@ -1749,7 +1766,7 @@ class Snapshot:
         self.awaiting = [t for t in started if awaiting(t)]
         self.done = [t for t in everything if t["status"] == "done" and t["type"] == "task"]
         self.closed = sorted(self.awaiting + self.done, key=lambda t: t["id"])
-        self.results = {t["id"]: rows for t in everything if (rows := board.rows(t["id"]))}
+        self.results = {t["id"]: rows for t in everything if reread and (rows := board.rows(t["id"]))}
         self.decisions = [t for t in everything if t["type"] == "decision" and t["status"] in ("open", "in_progress")]
         self.ready = [self.by_id[i] for i in board.ready() if i in self.by_id] if ready else []
 
@@ -3763,13 +3780,12 @@ def cmd_launch(run, args):
         # An earlier launch started the session but died before it recorded the start.
         s = live[0]
         if not args.dry_run:
-            run.tg("start", str(tid))
+            run.board.start(tid)
             sessions = recorded_sessions(task)
             if not any(e.get("id") == s.sid for e in sessions):
                 sessions.append({"id": s.sid, "kind": "task", "attempt": 1, "name": s.name or s.wtname,
                                  "worktree": f"task-{tid}", **profile_field(s.profile), **plugin_field()})
-            run.tg("edit", str(tid), "--meta", meta_arg("session", s.name or s.wtname), meta_arg("attempt", s.attempt or 1),
-                   meta_arg("started_at", run.now()), meta_arg("sessions", sessions), meta_arg("phase", phase))
+            run.edit_meta(tid, session=s.name or s.wtname, attempt=s.attempt or 1, started_at=run.now(), sessions=sessions, phase=phase)
         run.emit("repaired", tid, s.attempt or 1, s.sid, f"live session {s.sid} found for an open task; "
                  f"recorded the start", "run.py record")
         return
@@ -3918,7 +3934,7 @@ def cmd_launch(run, args):
         drop_verifier_folders(run, task)
     path, said, drift, entry, id_note = start_worker(run, task, nxt, session, text, model, effort, profile, base, cap, created)
     if task["status"] == "open":
-        run.tg("start", str(tid))
+        run.board.start(tid)
     # Never unset pr, pr_branch, pushed or target: one request per task across attempts. A repointed task (run.py
     # repoint) gets its own request back: its pr meta is another task's request. `base` is the commit the task branch
     # forked from: the first launch writes it, a retry keeps it. A round that an abandon ended is over: its meta goes
@@ -4033,10 +4049,9 @@ def attempt_edit(run, task, attempt, session, model, entry, event, keep, unset):
     if left != table and left:
         keep = keep + [meta_arg("mailbox", left)]
     lower_flag(run, tid)
-    run.tg("edit", str(tid), "--meta", meta_arg("session", session), meta_arg("model", model),
-           meta_arg("attempt", attempt), meta_arg("started_at", run.now()),
-           meta_arg("sessions", recorded_sessions(task) + [entry]), meta_arg("phase", phase),
-           *keep, "--unset-meta", *unset, *(["mailbox"] if table and not left else []))
+    run.edit_args(tid, [meta_arg("session", session), meta_arg("model", model), meta_arg("attempt", attempt),
+                        meta_arg("started_at", run.now()), meta_arg("sessions", recorded_sessions(task) + [entry]),
+                        meta_arg("phase", phase), *keep], [*unset, *(["mailbox"] if table and not left else [])])
 
 
 def refuse_past_cap(tid, nxt, latest, override):
@@ -9445,7 +9460,7 @@ def resume_close(run, task):
     else:
         run.emit("resumed", tid, attempt, None, f"closed earlier; continuing at the merge of {branch}")
         merge_branch(run, task, branch)
-    ready_events(run, Snapshot(run))
+    ready_events(run, Snapshot(run, reread=False))
 
 
 def choose_verdict(run, args, task, rows, attempt):
@@ -9515,20 +9530,11 @@ def merge_gate(task):
     return gate if isinstance(gate, dict) else None
 
 
-def tg_gate(run, task, *args):
-    """`tg gate <id> merge <args>`; the task dict takes the gates Taskgraph holds afterwards. A Taskgraph without the
-    gate command gets one warn event per command, and the lifecycle goes on without the gate."""
-    try:
-        node = run.tg("gate", str(task["id"]), MERGE_GATE, *args)
-    except Refused as exc:
-        if not re.search(r"invalid choice: '?gate\b", str(exc)):
-            raise
-        if "tg gate" not in run.warned:
-            run.warned.add("tg gate")
-            run.emit("warn", task["id"], None, None, "this Taskgraph has no tg gate; the merge gate is not shown",
-                     "update the taskgraph plugin to 1.19.0 or later")
-        return
-    meta, gates = task.setdefault("meta", {}), ((node or {}).get("meta") or {}).get("gates")
+def tg_gate(run, task, **fields):
+    """Queue `tg gate <id> merge` with these fields (label, ref, clear); the task dict takes the gates the Board holds after it."""
+    run.board.gate(task["id"], MERGE_GATE, **fields)
+    meta = task.setdefault("meta", {})
+    gates = brd.gates_after(meta.get("gates"), MERGE_GATE, **fields)
     if gates:
         meta["gates"] = gates
     else:
@@ -9543,7 +9549,7 @@ def set_merge_gate(run, task, label, ref=None):
     gate = merge_gate(task)
     if gate and gate.get("label") == label and (gate.get("ref") or None) == (ref or None):
         return
-    tg_gate(run, task, "--label", label, *(["--ref", ref] if ref else ["--no-ref"]))
+    tg_gate(run, task, label=label, ref=ref or None)
 
 
 def branch_gate(run, task, branch):
@@ -9568,7 +9574,7 @@ def request_gate(run, task, number, url=None):
 
 def clear_merge_gate(run, task):
     """Clear the merge gate. `tg gate --clear` exits 0 when it is not set, so a repeat after a crash is fine."""
-    tg_gate(run, task, "--clear")
+    tg_gate(run, task, clear=True)
 
 
 def mark_merged(run, task, by, unset=(), **extra):
@@ -9596,7 +9602,7 @@ def finish_merged(run, task):
         transition(run, task, "merged")
     if merge_gate(task):
         clear_merge_gate(run, task)
-    run.tg("done", str(task["id"]))
+    run.board.done(task["id"])
     if task["status"] != "done":
         task["status"] = "done"
         run.marked_done.append(task["id"])
@@ -9714,7 +9720,7 @@ def cmd_close(run, args):
             post_verdict(run, task, attempt, level, str(task["meta"].get("verdict_ref") or ref), kind)
     else:
         merge_branch(run, task, branch)
-    ready_events(run, Snapshot(run))
+    ready_events(run, Snapshot(run, reread=False))
 
 
 def merge_branch(run, task, branch):
@@ -9762,7 +9768,7 @@ def cmd_merged(run, args):
     else:
         run.emit("merged", tid, None, None, f"recorded merged_by={args.by}")
     cleanup(run, task)
-    ready_events(run, Snapshot(run))
+    ready_events(run, Snapshot(run, reread=False))
 
 
 def cmd_stop(run, args):
@@ -13055,8 +13061,7 @@ def answer_fields(run, node, req, replan_row=None):
 
 def add_row(run, did, status, by, summary, fields):
     """Step 5: the row that records the answer. Its id is the record: the lowest decision row wins."""
-    return run.tg("result", "add", str(did), "--kind", DECISION_KIND, "--status", status, "--by", by,
-                  f"--summary={summary}", "--body-file", "-", input=answer_body(fields))
+    return run.add_result(did, DECISION_KIND, None, by, status, answer_body(fields), summary)
 
 
 def row_summary(fields):
@@ -13085,7 +13090,7 @@ def finish_answer(run, node, row_id, fields, by):
     meta = {"decided_choice": fields["choice"], "decided_by": by, "decided_at": fields["at"], "decided_row": row_id}
     if custom:
         meta["needs_replan"] = True
-    run.tg("edit", str(did), "--meta", *[meta_arg(k, v) for k, v in meta.items()])
+    run.edit_meta(did, **meta)
     notes = answer_notes(node, row_id, fields)
     if is_approval(node) and not custom:
         text = (f"Approved by default at {run.now()}: nobody answered by {(node.get('meta') or {}).get('due_at')}."
@@ -13093,25 +13098,30 @@ def finish_answer(run, node, row_id, fields, by):
         close_approval(run, node, text, outcome="defaulted" if fields["via"] == "default" else "operator", by=by)
         return
     if notes is not None:
-        run.tg("edit", str(did), "--notes", notes)
+        run.board.edit(did, notes=notes)
     if custom:
         if node["status"] == "open":
-            run.tg("start", "--if-open", str(did))  # a bare `tg done` takes no decision lock: a node closed meanwhile stays done
+            run.board.flush()  # the meta and the notes stand even when the node was closed meanwhile
+            run.board.start(did)
+            try:
+                run.board.flush()
+            except brd.Conflict:
+                pass  # a bare `tg done` took it: it stays done, as `tg start --if-open` left it
         return
     if node["status"] != "done":
-        run.tg("done", str(did))
+        run.board.done(did)
         run.marked_done.append(did)
 
 
 def finish_replan(run, node, row_id, plan):
     """The write of `--replanned`: the plan in the notes, `needs_replan` removed, then `tg done`."""
     did, mark = node["id"], f"Re-planned #{row_id}:"
-    run.tg("edit", str(did), "--meta", meta_arg("replanned_row", row_id), meta_arg("replanned_at", run.now()), "--unset-meta", "needs_replan")
+    run.board.edit(did, meta={"replanned_row": row_id, "replanned_at": run.now()}, unset=["needs_replan"])
     old = node.get("notes") or ""
     if mark not in old:
-        run.tg("edit", str(did), "--notes", old.rstrip() + f"\n\n---\n{mark}\n{plan}")
+        run.board.edit(did, notes=old.rstrip() + f"\n\n---\n{mark}\n{plan}")
     if node["status"] != "done":
-        run.tg("done", str(did))
+        run.board.done(did)
         run.marked_done.append(did)
 
 
@@ -13163,6 +13173,7 @@ def run_decide(run, did, req):
     """The steps of section 7.2, in order, for one call: the lock, the fresh read, the guards, the rows, the new row, the
     state, the release, the doorbell. Each step is one function or one block, so the order is easy to change."""
     pre = decision_node(run, did)
+    rings = req.override or req.via not in ("manager", "default")  # a doorbell follows the answer
     with decision_lock(run, pre):                                          # step 1
         node = decision_node(run, did, fresh=True)                         # step 2
         check_allowed(run, node, req)                                      # step 3
@@ -13198,13 +13209,17 @@ def run_decide(run, did, req):
                 finish_answer(run, node, row["id"], fields, "run.py" if req.default else "operator")
                 if req.via == "manager":
                     run.edit_meta(did, decided_seen=row["id"])  # the Manager that files it needs no later `decided` line
+                if not rings:  # no doorbell, so nothing outside runs between this write and step 6: they go out together
+                    run.edit_meta(did, decided_delivery="none")
+                run.board.flush()
             except Refused:
                 pass  # the row stands; the next record or decide finishes it (repair)
     waits = needs_replan(node, winner, replanned) if req.override else fields["choice"] == CUSTOM
-    word = "none" if req.via in ("manager", "default") and not req.override else ring_manager(run, did, row["id"])  # step 8
-    if not req.override:
+    word = ring_manager(run, did, row["id"]) if rings else "none"  # step 8
+    if rings and not req.override:
         with contextlib.suppress(Refused):
             run.edit_meta(did, decided_delivery=word)  # the page's History shows it; the row stands without it
+            run.board.flush()
     return 0, answer_payload("recorded", delivery_message(word, waits), needs_replan=waits, delivery=word, row=row["id"])
 
 
@@ -13244,6 +13259,7 @@ def file_replan(run, node, winner, replanned, req):
     try:
         finish_replan(run, node, row["id"], req.note)
         run.edit_meta(did, decided_seen=row["id"])  # the Manager that filed it needs no later line
+        run.board.flush()
         run.emit("decision-replanned", did, None, None, f'"{node["title"]}": the plan after the custom answer is filed; its tasks are released')
     except Refused:
         pass  # the row stands; record repairs the state and prints the line
@@ -13380,6 +13396,7 @@ def finish_winner(run, node, winner, replanned):
         finish_replan(run, node, replanned["id"], parse_answer(replanned.get("body"))["plan"] or "")
     else:
         finish_answer(run, node, winner["id"], parse_answer(winner.get("body")), "run.py" if winner["status"] == DEFAULTED else "operator")
+    run.board.flush()  # inside the caller's try: a failed write is a repair for the next call, not a crash
     return True
 
 

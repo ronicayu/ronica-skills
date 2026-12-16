@@ -116,6 +116,19 @@ class Pending:
 
     def __init__(self):
         self.value = None
+        self.local = None  # the row of a queued result_add as the copy holds it, until the flush gives its id
+
+
+def gates_after(gates, key, label=None, ref=UNSET, clear=False):
+    """The `gates` meta after `tg gate` set or cleared `key` (the gate's `since` is the time of this call when it is new)."""
+    gates = dict(gates) if isinstance(gates, dict) else {}
+    if clear:
+        gates.pop(key, None)
+    else:
+        old = gates.get(key) if isinstance(gates.get(key), dict) else {}
+        gates[key] = {"label": label if label is not None else old.get("label") or key,
+                      "ref": old.get("ref") if ref is UNSET else ref, "since": old.get("since") or _now()}
+    return gates
 
 
 def _now():
@@ -287,6 +300,11 @@ class Board:
             raise NotLoaded(f"task {tid} is not in the snapshot")
         return held
 
+    def _copy(self, tid):
+        """The copy of a task that a status or gate change is applied to, or None when the Board holds no copy. It does not
+        read again after a result row (only the rows are out of date)."""
+        return self.full.get(int(tid)) or self.slim.get(int(tid))
+
     def edit(self, tid, meta=None, unset=(), notes=None, title=None):
         """Queue an edit of meta keys (set `meta`, remove `unset`). A key in GUARDED_META expects the value this Board holds
         for it, so the Board must hold the task then (NotLoaded otherwise). The edit is applied to the copy when the Board holds
@@ -321,37 +339,35 @@ class Board:
         return self._queue(op)
 
     def start(self, tid):
-        held = self._held(tid)
-        held["status"] = "in_progress"
+        held = self._copy(tid)
+        if held is not None:
+            held["status"] = "in_progress"
         return self._queue({"op": "start", "id": int(tid), "expect": {"status": ["open"]}})
 
     def done(self, tid):
-        held = self._held(tid)
-        held["status"] = "done"
+        held = self._copy(tid)
+        if held is not None:
+            held["status"] = "done"
         return self._queue({"op": "done", "id": int(tid)})
 
     def gate(self, tid, key, label=None, ref=UNSET, clear=False):
         """Queue a gate set (`ref` None: no ref; left out: keep the old one) or its clear. The copy takes the gate as `tg gate`
         stores it, apart from `since` when the gate is new; the flush replaces it with the stored one."""
-        held = self._held(tid)
+        held = self._copy(tid)
         op = {"op": "gate", "id": int(tid), "key": key}
-        meta = held["meta"]
-        gates = dict(meta.get("gates") or {})
         if clear:
             op["clear"] = True
-            gates.pop(key, None)
         else:
-            old = gates.get(key) if isinstance(gates.get(key), dict) else {}
             if label is not None:
                 op["label"] = label
             if ref is not UNSET:
                 op["ref"] = ref
-            gates[key] = {"label": label if label is not None else old.get("label") or key,
-                          "ref": old.get("ref") if ref is UNSET else ref, "since": old.get("since") or _now()}
-        if gates:
-            meta["gates"] = gates
-        else:
-            meta.pop("gates", None)
+        if held is not None:
+            gates = gates_after(held["meta"].get("gates"), key, label, ref, clear)
+            if gates:
+                held["meta"]["gates"] = gates
+            else:
+                held["meta"].pop("gates", None)
         return self._queue(op)
 
     def settle(self):
@@ -365,9 +381,9 @@ class Board:
             op["summary"] = summary
         pending = self._queue(op)
         if self.loaded and int(tid) in self.known_results:
-            self.results.setdefault(int(tid), []).append({"id": None, "task_id": int(tid), "at": _now(), "status": status,
-                                                          "kind": kind, "attempt": attempt, "author": by, "body": body,
-                                                          "summary": summary})
+            pending.local = {"id": None, "task_id": int(tid), "at": _now(), "status": status, "kind": kind, "attempt": attempt,
+                             "author": by, "body": body, "summary": summary}
+            self.results.setdefault(int(tid), []).append(pending.local)
         return pending
 
     def _queue(self, op):
@@ -426,5 +442,12 @@ class Board:
         self.ready_ids = answer.get("ready", self.ready_ids)
         for (op, pending), item in zip(queue, answer.get("applied", [])):
             pending.value = item
-            if op["op"] == "result_add":
+            if op["op"] != "result_add":
+                continue
+            if pending.local is None:
                 self.stale.add(op["id"])
+                continue
+            pending.local["id"] = item["row"]
+            held = self.full.get(op["id"])
+            if held is not None and item["row"] not in [r["id"] for r in held.get("results") or []]:
+                held.setdefault("results", []).append({k: v for k, v in pending.local.items() if k != "body"})

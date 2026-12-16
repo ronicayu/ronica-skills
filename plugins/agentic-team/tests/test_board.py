@@ -321,15 +321,28 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(self.meta(tid)["phase"], "queued")
         self.assertEqual(board.get(tid)["meta"]["phase"], "queued")
 
-    def test_a_flushed_result_makes_the_task_read_again_with_real_rows(self):
+    def test_a_flushed_result_row_takes_its_real_id_from_the_answer_without_a_read(self):
         tid = self.add(start=True, sessions=[])
-        board = self.board()
+        calls = []
+        board = boards.Board(lambda args, input=None: calls.append(args[0]) or self.call(args, input), "demo")
         board.load(full=[tid])
-        board.result_add(tid, "task", 1, "w", "PASS", "b")
+        pending = board.result_add(tid, "task", 1, "w", "PASS", "b")
         board.flush()
         (row,) = board.rows(tid)
-        self.assertIsInstance(row["id"], int)
+        self.assertEqual(row["id"], pending.value["row"])
         self.assertEqual([r["id"] for r in board.get(tid)["results"]], [row["id"]])
+        self.assertEqual(calls, ["snapshot", "apply"])
+
+    def test_a_result_row_of_a_task_whose_rows_were_not_loaded_makes_it_read_again(self):
+        tid = self.add(sessions=[])
+        self.finish(tid)
+        board = self.board()
+        board.load()
+        board.result_add(tid, "task", 1, "w", "PASS", "b")
+        board.flush()
+        self.assertIn(tid, board.stale)
+        (row,) = board.rows(tid)
+        self.assertIsInstance(row["id"], int)
 
     def test_the_queue_is_sent_in_the_order_it_was_made(self):
         tid = self.add(start=True, sessions=[])
