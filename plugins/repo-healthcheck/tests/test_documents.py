@@ -1030,7 +1030,7 @@ class Profile(unittest.TestCase):
         self.assertEqual(rules(result), {
             ("lint", "."): "lint.na", ("types", "."): "types.na", ("static", "."): "static.0",
             ("secrets", "."): "secrets.unknown", ("tests", "."): "tests.0", ("coverage", "."): "coverage.na",
-            ("ci", "."): "ci.1", ("setup", "."): "setup.0", ("docs", "."): "docs.2", ("agents", "."): "agents.na",
+            ("ci", "."): "ci.1", ("ci_speed", "."): "ci_speed.unknown", ("setup", "."): "setup.0", ("docs", "."): "docs.2", ("agents", "."): "agents.na",
             ("deps", "."): "deps.0", ("arch", "."): "arch.na", ("deadcode", "."): "deadcode.na",
             ("testdepth", "."): "testdepth.na", ("evals", "."): "evals.na"})
         self.assertEqual(dim(result, "agents")["summary"],
@@ -1560,7 +1560,7 @@ def code_findings(result):
 
 # The dimensions that came after the pins below (dead code, test depth, evals): the pinned rows and gaps
 # are those of the earlier dimensions, which must not change.
-LATER_DIMENSIONS = ("deadcode", "testdepth", "evals")
+LATER_DIMENSIONS = ("deadcode", "testdepth", "evals", "ci_speed", "contention")
 
 # What score.py and render.py gave for build_code_repository at the commit before the documents profile
 # (ebfbed5): every row, every gap and the SHA-256 of the report. The same values must come out now.
@@ -1702,7 +1702,9 @@ class CodeRepositoryPinned(Fixture):
                 if g["dimension"] not in LATER_DIMENSIONS]
         self.assertEqual(rows, PINNED_ROWS)
         self.assertEqual(gaps, PINNED_GAPS)
-        report = render.render(code_findings(result), result)
+        earlier = dict(result, dimensions=[r for r in result["dimensions"] if r["id"] != "ci_speed"],
+                       gaps=[g for g in result["gaps"] if g["dimension"] != "ci_speed"])
+        report = render.render(code_findings(earlier), earlier)
         self.assertNotIn("Profile:", report)
         self.assertEqual(hashlib.sha256(report.encode("utf-8")).hexdigest(), PINNED_REPORT)
 

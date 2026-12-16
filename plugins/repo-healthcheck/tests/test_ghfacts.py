@@ -181,7 +181,9 @@ class Happy(FakeGh):
         self.assertEqual(overall["median_duration_s"], 150.0)
         self.assertEqual(result["branch_protection"], {
             "state": "protected", "required_status_checks": ["lint", "test"], "required_approving_reviews": 2,
-            "enforce_admins": True, "sources": {"rulesets": "ok", "classic": "ok"}})
+            "enforce_admins": True, "strict_up_to_date": True, "merge_queue": False,
+            "merge_queue_depth": None, "merge_queue_group": None,
+            "sources": {"rulesets": "ok", "classic": "ok"}})
         self.assertEqual(result["security_and_analysis"], {
             "advanced_security": "enabled", "secret_scanning": "enabled", "secret_scanning_push_protection": "disabled"})
         self.assertEqual(result["pull_requests"], {"prs": 4, "median_time_to_merge_s": 18000.0,

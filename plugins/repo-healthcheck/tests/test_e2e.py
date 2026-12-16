@@ -233,6 +233,7 @@ class AgentInstructions(TempRepo):
             ("tests", None, "tests.na", "Documents repository."),
             ("coverage", None, "coverage.na", "Documents repository."),
             ("ci", 0, "ci.0", "No CI configuration."),
+            ("ci_speed", None, "ci_speed.na", "No CI."),
             ("setup", None, "setup.na", "Documents repository without a manifest."),
             ("docs", None, "docs.na", "Documents repository without a manifest."),
             ("agents", None, "agents.na", "Documents repository."),
@@ -268,7 +269,8 @@ class AgentInstructions(TempRepo):
             "lint": "lint.na", "types": "types.na", "coverage": "coverage.na", "deps": "deps.na", "arch": "arch.na",
             "deadcode": "deadcode.na", "testdepth": "testdepth.na", "evals": "evals.na",
             "agents": "agents.na", "secrets": "secrets.unknown",
-            "static": "static.0", "tests": "tests.0", "ci": "ci.0", "setup": "setup.0", "docs": "docs.1"})
+            "static": "static.0", "tests": "tests.0", "ci": "ci.0", "ci_speed": "ci_speed.na", "setup": "setup.0",
+            "docs": "docs.1"})
         self.assertEqual(sorted(g["id"] for g in result["gaps"]),
                          ["ci:.:ci.0", "docs:.:docs.1", "setup:.:setup.0", "static:.:static.0", "tests:.:tests.0"])
         self.assertEqual(result["profile"]["kind"], "scripts")

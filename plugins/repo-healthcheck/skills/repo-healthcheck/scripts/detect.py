@@ -135,7 +135,7 @@ they sit in a migrations folder (db/migrate, alembic/versions). A symlink whose 
 is outside the repository is never read; it is listed in excluded.symlinks_outside.
 
 ci.files[]
-    {file, provider, pull_request, trigger_note, events, tools[], jobs[], installs[],
+    {file, provider, pull_request, trigger_note, events, tools[], jobs[], installs[], speed,
      inherited_from?}
     pull_request is true, false or "push-default" (CircleCI, Travis, Buildkite, Azure
     Pipelines, Jenkins and Drone build branch pushes by default, as does GitLab with no
@@ -148,6 +148,19 @@ ci.files[]
     events lists the GitHub triggers. jobs[] is {name, pull_request, rows[]}.
     installs[] is {line, command, manager, packages}: install commands are evidence of
     setup and never count as a run.
+    speed is {cache[], cancel_in_progress[], affected_only[], test_parallel[], shard[], merge_group[]},
+    each a list of {line, evidence, job?} (at most 10; job is the CI job it was found in): what makes this CI file fast, read from the
+    file only. cache: actions/cache, Swatinem/rust-cache, a setup-node|python|go|java step
+    with `cache:`, cache-dependency-path, GitLab `cache:`, CircleCI save_cache and
+    restore_cache; also setup-go v4+ (caches unless `cache: false`), setup-uv with `enable-cache`,
+    setup-ruby with `bundler-cache`, setup-gradle and gradle-build-action. cancel_in_progress:
+    GitHub `cancel-in-progress` true (or any `${{ }}` expression), GitLab `interruptible: true`.
+    affected_only: `paths` or
+    `paths-ignore` under a pull_request trigger, dorny/paths-filter, tj-actions/changed-files,
+    `nx affected`, `turbo --filter` with `[` or `...`, GitLab `rules: changes:`. test_parallel:
+    `pytest -n` or --numprocesses, pytest-xdist, `cargo nextest` (parallel inside one machine).
+    shard: `--shard`, and a strategy.matrix (GitHub), parallel (GitLab) or parallelism
+    (CircleCI) in a job that runs tests (the tests spread over several machines). merge_group: the workflow triggers on merge_group.
     tools[] rows (merged over jobs by tool, via and writes):
         {tool, category, language, file, line, how: "ci", lines[], commands[],
          non_blocking, pull_request, jobs[], via?, via_file?, via_line?, writes?, dir?}
@@ -986,10 +999,13 @@ class Repo(object):
                         continue
                     for token in parts[1:]:
                         m = re.match(r"^([-!]?)(linguist-(?:generated|vendored))(?:=(\w+))?$", token)
-                        if not m:
-                            continue
-                        value = not m.group(1) and (m.group(3) is None or m.group(3).lower() in ("true", "1"))
-                        rules.append((base, attr_pattern_regex(parts[0]), m.group(2), value))
+                        if m:
+                            value = not m.group(1) and (m.group(3) is None or m.group(3).lower() in ("true", "1"))
+                            rules.append((base, attr_pattern_regex(parts[0]), m.group(2), value))
+                        elif re.match(r"^merge(?:=\S*)?$", token):
+                            rules.append((base, attr_pattern_regex(parts[0]), "merge-union", token == "merge=union"))
+                        elif re.match(r"^[-!]merge$", token):
+                            rules.append((base, attr_pattern_regex(parts[0]), "merge-union", False))
             self._attr_rules = rules
         return self._attr_rules
 
@@ -3206,6 +3222,137 @@ def ci_structure(provider, text):
 
 
 # --------------------------------------------------------------------------
+# CI speed facts: caches, cancelled runs, affected-only runs, parallel tests
+# --------------------------------------------------------------------------
+
+SPEED_KINDS = ("cache", "cancel_in_progress", "affected_only", "test_parallel", "shard", "merge_group")
+SPEED_CAP = 10                  # entries per kind and CI file
+SETUP_ACTION_RE = re.compile(r"^actions/setup-(?:node|python|go|java)$")
+AFFECTED_ACTIONS = ("dorny/paths-filter", "tj-actions/changed-files")
+SPEED_RUN_PATTERNS = (
+    ("affected_only", re.compile(r"(?<![\w./-])nx\s+affected\b"), "nx affected"),
+    ("affected_only", re.compile(r"(?<![\w./-])turbo\b[^\n]*--filter[= ]\s*\S*(?:\[|\.\.\.)"), "turbo --filter with [ or ..."),
+    ("test_parallel", re.compile(r"\bpytest\b[^\n]*\s(?:-n\s*\w+|--numprocesses[=\s]+\S+)"), "pytest -n"),
+    ("test_parallel", re.compile(r"\bpytest-xdist\b|(?<!no:)\bxdist\b"), "pytest-xdist"),
+    ("shard", re.compile(r"--shard\b"), "--shard"),
+    ("test_parallel", re.compile(r"\bcargo\s+(?:\+\S+\s+)?nextest\b"), "cargo nextest"),
+)
+CIRCLE_CACHE_RE = re.compile(r"^\s*-?\s*(save_cache|restore_cache)\b", re.M)
+CANCEL_VALUE_RE = re.compile(r"^\s*(?:true|\$\{\{.*\}\})\s*$", re.I | re.S)
+
+
+def speed_entries(node):
+    """(map, key, value, line) of every mapping entry of a YAML tree, depth first."""
+    if isinstance(node, dict):
+        lines = getattr(node, "lines", None)
+        for key, value in node.items():
+            yield node, key, value, lines.get(key) if isinstance(lines, dict) else None
+            for item in speed_entries(value):
+                yield item
+    elif isinstance(node, list):
+        for item in node:
+            for found in speed_entries(item):
+                yield found
+
+
+def ci_speed(provider, structure, text, test_jobs):
+    """What makes a CI file fast: {kind: [{line, evidence}]} for the five SPEED_KINDS.
+
+    test_jobs is the set of job names that run tests (for strategy.matrix, parallel and parallelism).
+    """
+    found = {kind: [] for kind in SPEED_KINDS}
+
+    def add(kind, line, evidence, job=None):
+        item = {"line": line if isinstance(line, int) else 1, "evidence": evidence}
+        if job is not None:
+            item["job"] = str(job)
+        if len(found[kind]) < SPEED_CAP and item not in found[kind]:
+            found[kind].append(item)
+
+    tree = structure.get("tree")
+    if provider == "circleci":
+        for m in CIRCLE_CACHE_RE.finditer(text):
+            add("cache", text.count("\n", 0, m.start(1)) + 1, m.group(1))
+    if isinstance(tree, dict):
+        for node, key, value, line in speed_entries(tree):
+            key = str(key)
+            if provider == "github":
+                if key == "uses" and isinstance(value, str):
+                    action = value.split("@")[0].strip().lower()
+                    with_map = node.get("with")
+                    version = re.match(r"v?(\d+)", value.split("@", 1)[1].strip()) if "@" in value else None
+                    options = with_map if isinstance(with_map, dict) else {}
+
+                    def option(name):
+                        return str(options.get(name, "")).strip().lower()
+
+                    if action.startswith("actions/cache") or action == "swatinem/rust-cache":
+                        add("cache", line, action)
+                    elif action == "actions/setup-go" and version and int(version.group(1)) >= 4 \
+                            and option("cache") not in ("false", "0"):
+                        add("cache", line, "actions/setup-go (caches by default from v4)")
+                    elif action == "astral-sh/setup-uv" and option("enable-cache") not in ("", "false", "0"):
+                        add("cache", line, "astral-sh/setup-uv with enable-cache")
+                    elif action == "ruby/setup-ruby" and option("bundler-cache") not in ("", "false", "0"):
+                        add("cache", line, "ruby/setup-ruby with bundler-cache")
+                    elif action in ("gradle/actions/setup-gradle", "gradle/gradle-build-action") \
+                            and option("cache-disabled") not in ("true", "1"):
+                        add("cache", line, "%s (caches by default)" % action)
+                    elif SETUP_ACTION_RE.match(action) and option("cache") not in ("", "false", "0"):
+                        add("cache", with_map.lines.get("cache"), "%s with cache: %s" % (action, with_map["cache"]))
+                    elif action in AFFECTED_ACTIONS:
+                        add("affected_only", line, action)
+                elif key == "cache-dependency-path":
+                    add("cache", line, "cache-dependency-path")
+                elif key == "cancel-in-progress" and isinstance(value, str) and CANCEL_VALUE_RE.match(value):
+                    add("cancel_in_progress", line, "cancel-in-progress: %s" % value.strip()[:60])
+            elif provider == "gitlab":
+                if key == "cache" and isinstance(value, (dict, list)) and value:
+                    add("cache", line, "cache:")
+                elif key == "interruptible" and truthy(value):
+                    add("cancel_in_progress", line, "interruptible: true")
+                elif key == "rules" and isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, dict) and "changes" in item:
+                            add("affected_only", item.lines.get("changes"), "rules: changes:")
+        if provider == "github":
+            on = tree.get("on")
+            if isinstance(on, dict):
+                for event in ("pull_request", "pull_request_target"):
+                    body = on.get(event)
+                    for key in ("paths", "paths-ignore"):
+                        if isinstance(body, dict) and key in body:
+                            add("affected_only", body.lines.get(key), "%s: under %s" % (key, event))
+                if "merge_group" in on:
+                    add("merge_group", on.lines.get("merge_group"), "merge_group trigger")
+            elif "merge_group" in structure.get("events", []):
+                add("merge_group", 1 + next((n for n, row in enumerate(text.split("\n")) if "merge_group" in row), 0),
+                    "merge_group trigger")
+            jobs = tree.get("jobs")
+            for name, job in (jobs.items() if isinstance(jobs, dict) else []):
+                strategy = job.get("strategy") if isinstance(job, dict) else None
+                if isinstance(strategy, dict) and "matrix" in strategy and str(name) in test_jobs:
+                    add("shard", strategy.lines.get("matrix"), "strategy.matrix in job %s" % name, name)
+        elif provider in ("gitlab", "circleci"):
+            parallel = "parallel" if provider == "gitlab" else "parallelism"
+            for name, job in tree.items():
+                if isinstance(job, dict) and parallel in job and str(name) in test_jobs:
+                    add("shard", job.lines.get(parallel), "%s in job %s" % (parallel, name), name)
+            if provider == "circleci" and isinstance(tree.get("jobs"), dict):
+                for name, job in tree["jobs"].items():
+                    if isinstance(job, dict) and "parallelism" in job and str(name) in test_jobs:
+                        add("shard", job.lines.get("parallelism"), "parallelism in job %s" % name, name)
+    for _name, _pr, steps in structure.get("jobs", []):
+        for step in steps:
+            if step.kind != "run":
+                continue
+            for kind, pattern, label in SPEED_RUN_PATTERNS:
+                for m in pattern.finditer(step.text):
+                    add(kind, step.line + step.text.count("\n", 0, m.start()), label, step.job)
+    return found
+
+
+# --------------------------------------------------------------------------
 # Files a CI command points at: tox.ini, noxfile.py
 # --------------------------------------------------------------------------
 
@@ -5294,12 +5441,14 @@ class Detector(object):
             locked.extend(dict(lock, file=rel) for lock in file_locks)
             rows = self.ci_rows(rel, all_steps)
             pull_request = structure["pull_request"]
+            job_entries = [{"name": name, "pull_request": pr, "rows": self.ci_rows(rel, steps)}
+                           for name, pr, steps in structure["jobs"]]
+            test_jobs = {str(j["name"]) for j in job_entries
+                         if j["name"] is not None and any(r["category"] == "tests" for r in j["rows"])}
             entry = {"file": rel, "provider": provider, "pull_request": pull_request,
                      "trigger_note": PUSH_DEFAULT_NOTE.get(provider) if pull_request == "push-default" else None,
-                     "events": structure["events"], "tools": rows,
-                     "jobs": [{"name": name, "pull_request": pr, "rows": self.ci_rows(rel, steps)}
-                              for name, pr, steps in structure["jobs"]],
-                     "installs": installs}
+                     "events": structure["events"], "tools": rows, "jobs": job_entries,
+                     "installs": installs, "speed": ci_speed(provider, structure, repo.text(rel), test_jobs)}
             if rel.startswith("../"):
                 entry["inherited_from"] = dir_of(rel)
             files.append(entry)

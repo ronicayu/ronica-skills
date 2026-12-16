@@ -63,6 +63,35 @@ Each rule has an id (`tests.2`, `ci.3a`). `score.json` names the rule that set e
 - `ci.2`: pull requests run the tests (`tests` at 1p or above).
 - `ci.3`: `ci.2`, lint also runs, and ghfacts shows required status checks on the default branch (`ci.3a`). Protection not visible → level 2, `needs`. A `solo` repository reaches 3 without required checks when the default branch pass rate is 90% or more (`ci.3s`).
 
+### ci_speed (how long a pull request waits for CI; layer 6, weight 6)
+With coding agents, pull requests arrive in parallel and merge one by one, each after it catches up with the default branch and waits for CI again, so throughput is about 1 / CI time.
+- Wall time of a pull request: from ghfacts `pr_ci`, the last `--runs` runs of the `pull_request` event grouped by head SHA. Only first attempts (`attempt` 1) that succeeded count. A run is skipped, and tallied in `pr_ci.skipped`, when it is a rerun (`reruns`), when it did not succeed (`not_success`: a run GitHub closed hours later, a cancelled run, a failure) or when it was created more than 10 minutes after the first run of its SHA (`late`: a later label or reopen). A SHA's wall time is the newest `updatedAt` minus the oldest `createdAt` over its counted runs (workflows run in parallel). `pr_ci` holds the number of SHAs, `counted` runs, `skipped`, the median, the p90 (nearest rank) and the slowest job of the run of the SHA nearest the median; the row's facts say what was counted and skipped.
+- Constants in `score.py`: `CI_SPEED_LEVEL2_S` = 600, `CI_SPEED_LEVEL1_S` = 1800, `CI_SPEED_P90_S` = 1200.
+- `ci_speed.na`: no CI (`ci.0`).
+- Unknown: no `pr_ci` wall time (no ghfacts, or `shas` 0). The median of the default-branch runs (`runs.overall.median_duration_s`) stands in and the summary says so (this never gives level 3: it has no p90). With neither: status `unknown`, `needs`: ghfacts pull request runs.
+- `ci_speed.0`: median over 30 minutes (1,800 s).
+- `ci_speed.1`: median over 10 minutes (600 s) and at most 30 minutes.
+- `ci_speed.2`: median at most 10 minutes.
+- `ci_speed.3`: `ci_speed.2`, and p90 at most 20 minutes (1,200 s).
+- The summary gives the median, the p90 and the slowest job, for example "Median 29 min, p90 96 min; slowest job agentic-team (40 min).".
+- Facts of a CI file (`detect.json` `ci.files[].speed`, lists of `{line, evidence}`, plus `job` where the entry sits in a named job): `cache` (actions/cache, a setup-node|python|go|java step with `cache:` other than false, setup-go v4 or later unless `cache: false`, setup-uv with `enable-cache`, setup-ruby with `bundler-cache`, setup-gradle and gradle-build-action unless `cache-disabled`, `cache-dependency-path`, Swatinem/rust-cache, GitLab `cache:`, CircleCI save_cache/restore_cache), `cancel_in_progress` (GitHub `cancel-in-progress: true` or any `${{ }}` expression, GitLab `interruptible: true`), `affected_only` (`paths` or `paths-ignore` under a `pull_request` trigger, dorny/paths-filter, tj-actions/changed-files, `nx affected`, `turbo --filter` with `[` or `...`, GitLab `rules: changes:`), `test_parallel` (in one machine: `pytest -n` or `--numprocesses`, pytest-xdist (`-p no:xdist` is not), `cargo nextest`), `shard` (over several machines: `--shard`, a `strategy.matrix`, GitLab `parallel` or CircleCI `parallelism` in a job that runs tests), `merge_group` (the workflow triggers on `merge_group`).
+- ghfacts `branch_protection` also gives `merge_queue_depth` and `merge_queue_group` (the queue rule's parameters, null when not known), `strict_up_to_date` (classic `required_status_checks.strict`, or a ruleset `required_status_checks` rule with `strict_required_status_checks_policy`) and `merge_queue` (a ruleset rule of type `merge_queue`), each true, false or null.
+
+Merge queue throughput. When `merge_queue` is true and the default-branch pass rate is known, the summary and the facts give E, the merges per CI cycle: with depth k (`merge_queue_depth`, the rule's `max_entries_to_build`; 5 and marked "assumed" when ghfacts does not give it) and p = 1 − pass rate, E = (1−p)·(1−(1−p)^k)/p, and E = k when p is 0, rounded to one decimal (k = 10, p = 0.1 gives 5.9). The estimate is left out when the pass rate is unknown. ghfacts also records `merge_queue_group` (`max_entries_to_merge`). The queue does not remove textual conflicts: a pull request that conflicts with the entries ahead of it is ejected, so contention (layer 1) is still the limit.
+
+Lever gaps, effort `enforce` (except `queue-failures`) (a configuration change, ×1.5). All but the first appear when the level is under 3 or unknown, and only when detect gave `speed` facts:
+
+| Gap | When |
+|---|---|
+| `ci_speed:.:serial-merge` | `strict_up_to_date` is true and `merge_queue` is not true: every pull request must catch up and rerun CI before it merges, so merges are serial and each one waits a full CI run. A merge queue tests queued pull requests in parallel, on top of each other, so up to its depth merges per CI run. Priority ×2. Appears at any level, because it limits throughput even when CI is fast. |
+| `ci_speed:.:queue-failures` | `merge_queue` is true and the default-branch failure rate p (1 minus `runs.overall.pass_rate`, rounded to 3 decimals) is 0.10 or more. p comes from the `merge_group` runs (ghfacts `merge_group`, first attempts that ended in a verdict; one more `run list --event merge_group` call, made only when a queue exists); without them it is the default branch's failure rate, and the text and facts say so. Each failure in the queue rebuilds every entry behind it. The text gives p, the depth, E and the workflow with the lowest pass rate, and says to fix the flaky or failing tests first. Effort `add`. Appears at any level. |
+| `ci_speed:.:no-cache` | No CI file that runs tests has a `cache` entry, and the repository has a lockfile or a dependency that needs an install. |
+| `ci_speed:.:no-cancel` | No workflow that runs on pull requests has `cancel_in_progress`. |
+| `ci_speed:.:no-affected` | 2 or more subprojects or workspace members, and no `affected_only` entry. |
+| `ci_speed:.:no-test-parallel` | Slowest job known and matched (workflow path from ghfacts plus job name, equal to a CI job id or starting with it and a space and `(`): the gap fires when that job is a test job (its name matches test, pytest, spec, unit, e2e or integration, or its CI job runs a test tool) and has no `shard` entry of its own. A matrix in another job does not count. A `test_parallel` entry does not count: it stays on one machine. Text: split the slowest job over several jobs. Slowest job unknown, or not matched (the facts say so): the gap fires when no CI file has a `test_parallel` or `shard` entry, and a test row exists. |
+
+The gap texts name the slowest job when it is known.
+
 ### setup
 - Lockfile rule by profile: `application` needs a lockfile per ecosystem; `library` and `scripts` do not, and the summary says so.
 - `setup.0`: none of: lockfile (when needed), toolchain pin, task entry (Makefile, justfile, package scripts, Taskfile, tox/nox, a script CI or the README runs).
@@ -211,7 +240,23 @@ A gap whose rule means something else in a documents repository carries a detail
 From `hotspots.json`: the top files by commits × indent complexity, their size, authors and top-author share; co-change pairs; size buckets; files over 1,000 lines. `score.py` joins each hotspot with its guardrails: is it under a test suite CI runs, its suppressions, whether its language has a blocking linter. A hotspot with no CI-run tests, or with a top-author share of 0.9 or more in a `team` repository, becomes a gap.
 
 ### ci_health
-From ghfacts: default-branch pass rate, median duration, re-run rate, last failure, per workflow; median time to merge and the share of PRs merged with no review (`team` only). These feed `tests.3`, `ci.3s` and gaps (a pass rate under 80% is a gap of its own: a red main teaches people to ignore CI).
+From ghfacts: default-branch pass rate, median duration, re-run rate, last failure, per workflow; median time to merge and the share of PRs merged with no review (`team` only). `pr_ci` (the wall time of a pull request's CI) feeds `ci_speed`. These feed `tests.3`, `ci.3s` and gaps (a pass rate under 80% is a gap of its own: a red main teaches people to ignore CI).
+
+### contention (layer 1, weight 5; no level)
+Which files most changes edit, so that parallel pull requests conflict. Measured on one repository over 60 days: `.claude-plugin/marketplace.json` changed in 109 of 122 commits on main (mostly version bumps), a 13,600-line `run.py` in 61, a changelog in 27.
+- Facts (`hotspots.json` `contention`, from git only): the window is `--contention-days` (90). A change is one commit of the first-parent history of HEAD, counted back from the committer date of HEAD (not the clock, so the output does not change from day to day); the root commit is not a change; a merge commit is read against its first parent; a commit that touches more than 50 files (a bulk edit) is skipped. Every tracked file counts, not only source files. `{window_days, changes, min_changes: 20, files[]}`. With fewer than 20 changes `files` is empty and `note` says why (and says so when the clone is shallow). `files` holds up to 15 files with a share of 0.10 or more, most changed first, then by path: `{path, changes, share, kind, additive_share, version_only_share, union_merge}`.
+- `additive_share`: the share of changes that only add lines. `version_only_share`: the share whose changed lines are all version lines (`"version": "…"`, `version = "…"`, `__version__ = "…"`, `<version>…</version>`, a bare semver in a `VERSION` file). `union_merge`: `.gitattributes` gives the file `merge=union`.
+- `kind`, the first that applies: `version` (`version_only_share` of 0.6 or more), `changelog` (CHANGELOG, CHANGES, HISTORY or NEWS, any extension), `lockfile` (the names `detect.py` knows), `generated` (`detect.py`'s generated rule, or `linguist-generated`), `registry` (`index.ts|js|tsx|mjs`, `__init__.py`, `mod.rs`, `lib.rs`, a name that holds routes, urls, registry or events, a JSON, YAML or TOML file that is not a package manifest; a file under `.github`, a CI file and a tool config file such as `.eslintrc*`, `tsconfig*.json`, `*.config.*` or `.pre-commit-config.yaml` are `other`), `large_module` (a source file, a test file too, of 1,000 non-blank lines or more), `docs` (`.md`, `.rst`, `.adoc`), `other`.
+- Gaps: every listed file with a share of 0.30 or more and at least 10 changes gets `contention:.:<kind>:<target_slug(path)>` (layer 1, weight 5, ×2 at a share of 0.6 or more). Shares are compared on whole numbers. Advice by kind:
+  - `version`: bump versions when releasing, not in each pull request (changesets, release-please, semantic-release, or a version computed in CI). Effort `add`.
+  - `changelog`: one fragment file per change (changesets, towncrier, scriv, changie), joined at release. Effort `add`.
+  - `registry`: let the code find its entries (a glob or an import scan), or keep one file per entry. Effort `add`.
+  - `generated`: generate the file in CI and do not commit it, or give it a merge driver. Effort `add`.
+  - `large_module`: split the file along its co-change clusters; the co-change pairs from hotspots are named when they exist. Effort `large` (×0.7).
+  - `docs`: split the file per area, or generate the part that every change edits. Effort `add`.
+  - `lockfile` and `other`: no gap; they show in the signal only.
+- Additive files: when `additive_share` is 0.8 or more and `union_merge` is not set, for any kind except `lockfile` and `generated`, and never for a JSON, YAML, TOML or XML file (structured formats break under union merge), the gap adds "Changes only add lines: `merge=union` in .gitattributes removes most conflicts until the file is split." and its effort becomes `enforce`.
+- `score.json` copies the signal to `contention`; the report prints at most 8 rows under layer 1.
 
 ### security_freshness
 One entry per security dimension that has a tool configured (static, secrets, deps; nothing configured → no entry, the gap covers it): tools, last data date and its source, age. The last data is the newest of the last completed run of a workflow that holds a CI row of the dimension's tool, the newest code scanning analysis (static) and a tier 1 security run; a lockfile commit is not audit data. It is stale when older than 30 days or when no date is visible ("no run date visible"); GitHub secret scanning or push protection on makes secrets continuous, never stale. It sets no level. A stale entry makes the skill offer to re-run the configured security tools.
@@ -235,12 +280,12 @@ Each dimension, gap and assurance item has a `layer` in `score.json`; the report
 
 | Layer | Holds |
 | --- | --- |
-| 1 | Tier 2 `shape` findings; no dimension, no level. Shown only when the `review` found some. |
+| 1 | Tier 2 `shape` findings and the `contention` signal; no dimension, no level. Shown only when the `review` found some shape findings or `contention` lists a file. |
 | 2 | lint, types, static, secrets, deadcode, arch |
 | 3 | tests, coverage, testdepth, the hotspot gaps |
 | 4 | assurance: formal (shown only when found) |
 | 5 | assurance: runtime (shown only when found) |
-| 6 | ci, setup, deps, evals, ci_health, assurance: hermetic |
+| 6 | ci, ci_speed, setup, deps, evals, ci_health, assurance: hermetic |
 | 7 | docs, agents |
 
 An empty layer is not printed. A recommendation from a tier 2 finding (`extra:<slug>`) may set `layer` (1–7). Gaps of equal priority rank the lower layer first, then the dimension order, then the id.
@@ -249,9 +294,10 @@ An empty layer is not printed. A recommendation from a tier 2 finding (`extra:<s
 
 `score.py` turns every level under 3, every partial and every hotspot gap into a gap with a stable `id` (`<dimension>:<subproject>:<rule or slug>`), the facts that caused it, and a `priority`:
 
-1. Weight by dimension: tests 10, ci 9, lint 7, types 6, secrets 6 (public) or 3 (private), coverage 4, setup 4, deps 4, evals 4, static 3, docs 3, agents 3, arch 3, deadcode 3, testdepth 3.
+1. Weight by dimension: tests 10, ci 9, lint 7, types 6, ci_speed 6, secrets 6 (public) or 3 (private), contention 5, coverage 4, setup 4, deps 4, evals 4, static 3, docs 3, agents 3, arch 3, deadcode 3, testdepth 3.
 2. Times the hotspot factor: 2 when the gap covers one of the top 5 hotspots (a missing suite that holds a hotspot, a hotspot's language without a linter), 1.5 for the top 15, 1 otherwise.
 3. Times the effort factor: 1.5 when an existing tool only needs to move into CI or block (enforce, not add) or a written command, pointer or link only needs correcting, 1 otherwise, 0.7 for a large change.
+3a. Times 2 for `ci_speed:.:serial-merge` and for a `contention` gap with a share of 0.6 or more.
 4. Times 0 when the profile makes the advice moot (required reviews in a `solo` repo, a lockfile for a `library`), and the gap is listed under "Not applicable" instead.
 5. A gap whose id is `dismissed` in `.repo-healthcheck/decisions.json` drops out of the ranking and appears once, collapsed, with its reason.
 

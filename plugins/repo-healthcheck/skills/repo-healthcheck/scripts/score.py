@@ -50,6 +50,9 @@ Output (score.json)
                   commit is not audit data. Stale: older than SECURITY_STALE_DAYS, or no
                   date visible ("no run date visible"). GitHub secret scanning or push
                   protection on makes secrets continuous: never stale. Levels ignore freshness.
+    contention   from hotspots.json: {available, window_days, changes, min_changes, note, layer 1,
+                 files[] {path, changes, share, kind, additive_share, version_only_share,
+                 union_merge}}: the files that most changes edit. Gaps: see "ci_speed and contention".
     ci_health    from ghfacts: {available, default_branch_pass_rate, median_duration_s,
                  rerun_rate, last_failure, completed_runs, workflows, pull_requests, why}
     gaps[]       {id, dimension, subproject, rule, what, facts, hotspot_files,
@@ -160,6 +163,22 @@ A documents repository (profile.kind documents)
       of a code repository apply. Without a manifest docs still asks for a README (docs.0).
     * No hotspot gap asks for tests (hotspots:<sub>:no-tests:<path>).
 
+ci_speed and contention (rules in dimensions.md)
+    * ci_speed (layer 6, weight 6) is one row for the repository: n/a without CI, unknown without a
+      run time, else level 0 to 3 from the median wall time of a pull request's CI (ghfacts pr_ci;
+      without it the default-branch median, never level 3). Thresholds: CI_SPEED_LEVEL2_S,
+      CI_SPEED_LEVEL1_S, CI_SPEED_P90_S. Lever gaps (effort enforce) below level 3 or unknown:
+      no-cache, no-cancel, no-affected, no-test-parallel, read from the `speed` facts of detect's
+      CI files (none are raised when detect.json has no `speed`). serial-merge needs
+      branch_protection.strict_up_to_date true and merge_queue not true; it ignores the level and
+      has double priority.
+    * contention (layer 1, weight 5) has no row. Each listed file with a share of 0.30 or more and at
+      least 10 changes gets contention:.:<kind>:<target_slug(path)> (kinds version, changelog,
+      registry, generated, large_module, docs; lockfile and other get none); a share of 0.6 or more
+      doubles the weight. A file that only adds lines (additive_share 0.8 or more, no merge=union,
+      kind not lockfile or generated) gets one sentence about merge=union and effort enforce.
+      Shares are compared on whole numbers (changes against the window's changes).
+
 deadcode, testdepth and evals (rules in dimensions.md)
     * deadcode and testdepth are per subproject and not_applicable for a scripts project or
       under 3,000 source lines (arch.na); deadcode also for a subproject with no language that
@@ -177,9 +196,10 @@ deadcode, testdepth and evals (rules in dimensions.md)
     * Every row, gap, hotspot, security_freshness entry and ci_health carries a `layer` (1-7;
       LAYER_NAMES). Gaps of equal priority rank the lower layer first.
 
-Priority = weight x hotspot factor x effort factor x moot, as in dimensions.md. Weights:
+Priority = weight x hotspot factor x effort factor x moot (x 2 for ci_speed:.:serial-merge and for a
+contention gap with a share of 0.6 or more), as in dimensions.md. Weights:
 tests 10, ci 9, hotspots 8 (a hotspot gap), lint 7, types 6, secrets 6 (public) or 3
-(otherwise), coverage 4, setup 4, deps 4, evals 4, static 3, docs 3, agents 3, arch 3,
+(otherwise), ci_speed 6, contention 5, coverage 4, setup 4, deps 4, evals 4, static 3, docs 3, agents 3, arch 3,
 deadcode 3, testdepth 3. A wrong README
 command, a decisions pointer in the agent instructions whose target does not exist and broken
 in-repository links count as "enforce" (a quick fix), a missing one as "add".
@@ -210,16 +230,17 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import detect  # noqa: E402  (tool names, languages and manifests are one table)
 
-DIMENSION_ORDER = ["lint", "types", "static", "secrets", "tests", "coverage", "ci", "setup", "docs", "agents",
-                   "deps", "arch", "deadcode", "testdepth", "evals", "hotspots"]
-WEIGHTS = {"tests": 10, "ci": 9, "hotspots": 8, "lint": 7, "types": 6, "secrets": 6, "coverage": 4, "setup": 4,
-           "deps": 4, "evals": 4, "static": 3, "docs": 3, "agents": 3, "arch": 3, "deadcode": 3, "testdepth": 3}
+DIMENSION_ORDER = ["contention", "lint", "types", "static", "secrets", "tests", "coverage", "ci", "ci_speed", "setup",
+                   "docs", "agents", "deps", "arch", "deadcode", "testdepth", "evals", "hotspots"]
+WEIGHTS = {"tests": 10, "ci": 9, "hotspots": 8, "lint": 7, "types": 6, "secrets": 6, "ci_speed": 6, "contention": 5,
+           "coverage": 4, "setup": 4, "deps": 4, "evals": 4, "static": 3, "docs": 3, "agents": 3, "arch": 3,
+           "deadcode": 3, "testdepth": 3}
 # The seven guardrail layers, lowest first: a rule belongs in the lowest layer that can decide it.
 LAYER_NAMES = {1: "Codebase shape", 2: "Static analysis", 3: "Testing", 4: "Formal methods", 5: "Runtime",
                6: "Feedback loop", 7: "Agent judgment"}
-DIMENSION_LAYER = {"lint": 2, "types": 2, "static": 2, "secrets": 2, "deadcode": 2, "arch": 2,
+DIMENSION_LAYER = {"contention": 1, "lint": 2, "types": 2, "static": 2, "secrets": 2, "deadcode": 2, "arch": 2,
                    "tests": 3, "coverage": 3, "testdepth": 3, "hotspots": 3,
-                   "ci": 6, "setup": 6, "deps": 6, "evals": 6, "docs": 7, "agents": 7}
+                   "ci": 6, "ci_speed": 6, "setup": 6, "deps": 6, "evals": 6, "docs": 7, "agents": 7}
 ASSURANCE_LAYER = {"formal": 4, "runtime": 5, "hermetic": 6}
 AGENT_LONG_LINES = 200
 AGENT_LONG_CHARS = 40000
@@ -246,6 +267,28 @@ FRESH_DOC_DAYS = 365
 LANGUAGE_TITLES = {"python": "Python", "typescript": "TypeScript/JavaScript", "rust": "Rust", "java": "Java",
                    "go": "Go", "kotlin": "Kotlin"}
 MIN_RUNS = 10
+CI_SPEED_LEVEL2_S = 600        # median wall time of a pull request's CI: at most this is level 2
+CI_SPEED_LEVEL1_S = 1800       # at most this is level 1; above it is level 0
+CI_SPEED_P90_S = 1200          # level 3 also needs the p90 wall time at most this
+QUEUE_DEPTH_ASSUMED = 5        # merge queue depth when ghfacts does not give max_entries_to_build
+QUEUE_FAILURE_P = 0.10         # a default-branch failure rate of at least this raises queue-failures
+CONTENTION_GAP_SHARE = (3, 10)      # a listed file in at least this share of the changes gets a gap
+CONTENTION_GAP_CHANGES = 10         # ... and needs at least this many changes
+CONTENTION_DOUBLE_SHARE = (3, 5)    # a share of at least this doubles the weight
+CONTENTION_ADDITIVE_SHARE = 0.8
+STRUCTURED_EXT = frozenset((".json", ".yaml", ".yml", ".toml", ".xml"))   # break under merge=union
+CONTENTION_UNION_ADVICE = ("Changes only add lines: `merge=union` in .gitattributes removes most conflicts "
+                           "until the file is split.")
+CONTENTION_ADVICE = {
+    "version": ("bump versions when releasing, not in each pull request (changesets, release-please, "
+                "semantic-release, or a version computed in CI)", "add"),
+    "changelog": ("write one fragment file per change (changesets, towncrier, scriv, changie) and join them "
+                  "at release", "add"),
+    "registry": ("let the code find its entries (a glob or an import scan), or keep one file per entry", "add"),
+    "generated": ("generate the file in CI and do not commit it, or give it a merge driver", "add"),
+    "large_module": ("split the file along its co-change clusters", "large"),
+    "docs": ("split the file per area, or generate the part that every change edits", "add"),
+}
 SUPPRESSIONS_PER_KLOC = 2.0
 FAST_SUITE_SECONDS = 600
 HOTSPOT_TOP = 15
@@ -473,6 +516,7 @@ class Scorer(object):
         self.subs = sorted(det.get("subprojects") or [], key=lambda s: s["path"])
         self.rows = []
         self.gaps = []
+        self.boosts = {}
         self.not_applicable = []
         self.sub_index = {s["path"]: i for i, s in enumerate(det.get("subprojects") or [])}
         ci = det.get("ci") or {}
@@ -1173,6 +1217,214 @@ class Scorer(object):
             self.gap("ci", ".", "unreviewed-merges", None, "Require a review before merging (%d%% merge with none)"
                      % round(share * 100), ["ghfacts.json#/pull_requests/no_review_share = %s" % share], "enforce")
 
+    # ---- ci_speed ----------------------------------------------------------------
+
+    @staticmethod
+    def minutes(seconds):
+        return "%d s" % round(seconds) if seconds < 60 else "%d min" % int(seconds / 60.0 + 0.5)
+
+    def speed_wall(self):
+        """(median_s, p90_s, slowest, from_pull_requests); median_s is None when no run time is known."""
+        pr_ci = self.gh_get("pr_ci")
+        if isinstance(pr_ci, dict) and (pr_ci.get("shas") or 0) > 0 and pr_ci.get("median_wall_s") is not None:
+            slowest = pr_ci.get("slowest") if isinstance(pr_ci.get("slowest"), dict) else None
+            return pr_ci["median_wall_s"], pr_ci.get("p90_wall_s"), slowest, True
+        fallback = (self.gh_get("runs", "overall") or {}).get("median_duration_s")
+        return fallback, None, None, False
+
+    def speed_level(self, median, p90):
+        if median > CI_SPEED_LEVEL1_S:
+            return 0, "ci_speed.0"
+        if median > CI_SPEED_LEVEL2_S:
+            return 1, "ci_speed.1"
+        if p90 is not None and p90 <= CI_SPEED_P90_S:
+            return 3, "ci_speed.3"
+        return 2, "ci_speed.2"
+
+    def queue_estimate(self):
+        """{E, k, p, assumed, source} for a merge queue, or None: no queue, or no pass rate at all.
+
+        p is the failure rate of the merge_group runs (the queue's own runs); without them it is the
+        default branch's (source "default-branch").
+        E = (1-p)(1-(1-p)^k)/p merges per CI cycle (k when p is 0): a failure rebuilds every entry behind it.
+        """
+        protection = self.gh_get("branch_protection") or {}
+        if protection.get("merge_queue") is not True:
+            return None
+        group = self.gh_get("merge_group") or {}
+        rate, source = group.get("pass_rate"), "merge_group"
+        if not isinstance(rate, (int, float)) or not group.get("completed"):
+            rate, source = (self.gh_get("runs", "overall") or {}).get("pass_rate"), "default-branch"
+        if not isinstance(rate, (int, float)):
+            return None
+        depth = protection.get("merge_queue_depth")
+        assumed = not (isinstance(depth, int) and depth > 0)
+        k = QUEUE_DEPTH_ASSUMED if assumed else depth
+        p = round(1 - rate, 3)
+        merged = float(k) if p <= 0 else (1 - p) * (1 - (1 - p) ** k) / p
+        return {"E": round(merged, 1), "k": k, "p": p, "assumed": assumed, "source": source}
+
+    def ci_speed(self):
+        if not self.ci_files:
+            self.add("ci_speed", ".", None, "ci_speed.na", "No CI.", [], status="not_applicable")
+            return
+        median, p90, slowest, from_prs = self.speed_wall()
+        if median is None:
+            self.add("ci_speed", ".", None, "ci_speed.unknown", "Pull request CI time is not known.", [],
+                     status="unknown", needs="ghfacts pull request runs")
+            level = None
+        else:
+            level, rule = self.speed_level(median, p90)
+            facts = []
+            if from_prs:
+                facts.append("ghfacts.json#/pr_ci/median_wall_s = %s" % median)
+                facts.append("ghfacts.json#/pr_ci/p90_wall_s = %s" % p90)
+                pr_ci = self.gh_get("pr_ci") or {}
+                skipped = pr_ci.get("skipped") or {}
+                if pr_ci.get("counted") is not None:
+                    facts.append("counted %d first-attempt successful runs of %d pull request SHAs; skipped %d "
+                                 "reruns, %d not successful, %d late" % (
+                                     pr_ci["counted"], pr_ci.get("shas") or 0, skipped.get("reruns", 0),
+                                     skipped.get("not_success", 0), skipped.get("late", 0)))
+                if slowest:
+                    facts.append("ghfacts.json#/pr_ci/slowest = %s: %s (%s)" % (
+                        slowest.get("workflow"), slowest.get("job"), self.minutes(slowest.get("duration_s") or 0)))
+                summary = "Median %s" % self.minutes(median)
+                if p90 is not None:
+                    summary += ", p90 %s" % self.minutes(p90)
+                job = "slowest job %s (%s)" % (slowest["job"], self.minutes(slowest.get("duration_s") or 0)) \
+                    if slowest and slowest.get("job") else None
+                est = self.queue_estimate()
+                queue = None
+                if est:
+                    facts.append("merge queue estimate: E = %s merges per CI cycle, k = %d%s, p = %s (from %s runs)" % (
+                        est["E"], est["k"], " (assumed)" if est["assumed"] else "", est["p"], est["source"]))
+                    queue = "queue merges %.1f per CI run%s" % (
+                        est["E"], " (depth %d assumed)" % est["k"] if est["assumed"] else "")
+                chosen = summary + "."
+                for parts in ((job, queue), (None, queue), (job, None)):
+                    pieces = [x for x in parts if x]
+                    candidate = "; ".join([summary] + pieces) + "."
+                    if words(candidate) <= 15:
+                        chosen = candidate
+                        break
+                summary = chosen
+            else:
+                facts.append("ghfacts.json#/runs/overall/median_duration_s = %s" % median)
+                summary = "Default-branch median %s; no pull request runs." % self.minutes(median)
+            self.add("ci_speed", ".", level, rule, summary, facts)
+        self.speed_gaps(level, slowest)
+
+    def speed_gaps(self, level, slowest):
+        protection = self.gh_get("branch_protection") or {}
+        if protection.get("strict_up_to_date") is True and protection.get("merge_queue") is not True:
+            self.gap("ci_speed", ".", "serial-merge", None,
+                     "Add a merge queue: merges are serial and each one waits a full CI run; a merge queue tests "
+                     "queued pull requests in parallel on top of each other, so up to %d merges per CI run "
+                     "(depth %d assumed)" % (QUEUE_DEPTH_ASSUMED, QUEUE_DEPTH_ASSUMED),
+                     ["ghfacts.json#/branch_protection/strict_up_to_date = true",
+                      "ghfacts.json#/branch_protection/merge_queue = %s" % str(protection.get("merge_queue")).lower()],
+                     "enforce")
+            self.boosts["ci_speed:.:serial-merge"] = 2.0
+        est = self.queue_estimate()
+        if est and est["p"] >= QUEUE_FAILURE_P:
+            workflows = {n: w for n, w in (self.gh_get("runs", "workflows") or {}).items()
+                         if isinstance(w, dict) and w.get("completed") and w.get("pass_rate") is not None}
+            worst = min(workflows, key=lambda n: (workflows[n]["pass_rate"], n)) if workflows else None
+            self.gap("ci_speed", ".", "queue-failures", None,
+                     "Fix the flaky or failing tests behind the merge queue: each failure in the queue rebuilds "
+                     "every entry behind it; with p=%s and depth %d%s, about %s pull requests merge per CI cycle "
+                     "instead of %d%s%s" % (est["p"], est["k"], " (assumed)" if est["assumed"] else "", est["E"],
+                                            est["k"], "; start with the workflow %s" % worst if worst else "",
+                                            " (p is from the default-branch runs: no merge_group runs)"
+                                            if est["source"] == "default-branch" else ""),
+                     ["ghfacts.json#/merge_group/pass_rate = %s" % (self.gh_get("merge_group") or {}).get("pass_rate"),
+                      "ghfacts.json#/runs/overall/pass_rate = %s" % (self.gh_get("runs", "overall") or {}).get("pass_rate"),
+                      "ghfacts.json#/branch_protection/merge_queue = true"], "add")
+        if level == 3 or not any("speed" in f for f in self.ci_files):
+            return
+        job = (" (slowest job: %s)" % slowest["job"]) if slowest and slowest.get("job") else ""
+        pr_files = [f for f in self.ci_files if f.get("pull_request") in (True, "push-default")]
+        test_files = [f for f in self.ci_files if any(r.get("category") == "tests" for r in f.get("tools") or [])]
+
+        def has(files, kind):
+            return any((f.get("speed") or {}).get(kind) for f in files)
+
+        setup = self.det.get("setup") or {}
+        needs_install = bool(setup.get("lockfiles")) or any((s.get("dependencies") or {}).get("direct", 0) > 0
+                                                            for s in self.subs)
+        if test_files and needs_install and not has(test_files, "cache"):
+            self.gap("ci_speed", ".", "no-cache", None,
+                     "Cache the dependency install in the CI jobs that run tests%s" % job,
+                     [self.pointer("detect", "ci", "files", "speed", "cache") + " = none"], "enforce")
+        if pr_files and not has(pr_files, "cancel_in_progress"):
+            self.gap("ci_speed", ".", "no-cancel", None,
+                     "Cancel the CI runs that a newer push to the same pull request makes useless "
+                     "(concurrency with cancel-in-progress)%s" % job,
+                     [self.pointer("detect", "ci", "files", "speed", "cancel_in_progress") + " = none"], "enforce")
+        members = {norm(path) for sub in self.subs for path in self.owned(sub)}
+        members |= {norm(m.get("path", ".")) for m in self.det.get("more_subprojects") or []}
+        if len(members) >= 2 and not has(self.ci_files, "affected_only"):
+            self.gap("ci_speed", ".", "no-affected", None,
+                     "Run CI only for the projects a pull request changes; the repository has %d projects%s" % (len(members), job),
+                     [self.pointer("detect", "ci", "files", "speed", "affected_only") + " = none"], "enforce")
+        self.test_parallel_gap(slowest, job)
+
+    def slowest_job_entry(self, slowest):
+        """(CI file entry, job entry) of the slowest job: the workflow's file from ghfacts and the job name, or None."""
+        if not slowest or not slowest.get("job"):
+            return None
+        path = ((self.gh_get("runs", "workflows") or {}).get(slowest.get("workflow")) or {}).get("path")
+        name = str(slowest["job"]).lower()
+        found = []
+        for f in self.ci_files:
+            if path and f.get("file") != path:
+                continue
+            for job in f.get("jobs") or []:
+                ident = str(job.get("name") or "").lower()
+                if ident and (name == ident or name.startswith(ident + " (")):
+                    found.append((f, job))
+        return found[0] if len(found) == 1 else None
+
+    def test_parallel_gap(self, slowest, job):
+        matched = self.slowest_job_entry(slowest)
+        if matched:
+            f, ci_job = matched
+            is_test = any(r.get("category") == "tests" for r in ci_job.get("rows") or []) or \
+                bool(re.search(r"test|pytest|spec\b|unit|e2e|integration", str(slowest["job"]).lower()))
+            sharded = any(e.get("job") == ci_job.get("name") for e in (f.get("speed") or {}).get("shard") or [])
+            if is_test and not sharded:
+                self.gap("ci_speed", ".", "no-test-parallel", None,
+                         "Split the slowest job (%s) over several jobs (a job matrix, --shard or parallel): it runs "
+                         "its tests on one machine" % slowest["job"],
+                         [self.pointer("detect", "ci", "files", "speed", "shard") + " = none for job %s of %s" % (
+                             ci_job.get("name"), f.get("file"))], "enforce")
+            return
+        parallel = any((f.get("speed") or {}).get(k) for f in self.ci_files for k in ("test_parallel", "shard"))
+        if not parallel and self.slowest_is_tests(slowest):
+            facts = [self.pointer("detect", "ci", "files", "speed", "test_parallel") + " = none"]
+            if slowest and slowest.get("job"):
+                facts.append("the slowest job %s could not be matched to a CI job: any test row was used" %
+                             slowest["job"])
+            self.gap("ci_speed", ".", "no-test-parallel", None,
+                     "Run the tests in parallel (pytest -n, --shard, cargo nextest or a job matrix)%s" % job, facts,
+                     "enforce")
+
+    def slowest_is_tests(self, slowest):
+        """The slowest job runs a test tool by its name or its steps; unknown slowest job: any blocking test row."""
+        if not slowest or not slowest.get("job"):
+            return bool(self.test_rows)
+        name = str(slowest["job"]).lower()
+        if re.search(r"test|pytest|spec\b|unit|e2e|integration", name):
+            return True
+        for f in self.ci_files:
+            for job in f.get("jobs") or []:
+                ident = str(job.get("name") or "").lower()
+                if ident and (name == ident or name.startswith(ident + " (")) and \
+                        any(r.get("category") == "tests" for r in job.get("rows") or []):
+                    return True
+        return False
+
     # ---- setup ----------------------------------------------------------------
 
     def setup(self, sub):
@@ -1806,6 +2058,57 @@ class Scorer(object):
                          ["hotspots.json#/files/%d/top_author_share = %s" % (row["rank"] - 1, share)], "large",
                          [row["path"]])
 
+    # ---- contention ----------------------------------------------------------------
+
+    def contention_signal(self):
+        info = self.hot.get("contention")
+        if not isinstance(info, dict):
+            return {"available": False, "why": "hotspots.json has no contention signal", "layer": 1}
+        keep = ("path", "changes", "share", "kind", "additive_share", "version_only_share", "union_merge")
+        return {"available": True, "window_days": info.get("window_days"), "changes": info.get("changes"),
+                "min_changes": info.get("min_changes"), "note": info.get("note"), "layer": 1,
+                "files": [{k: f.get(k) for k in keep} for f in info.get("files") or [] if isinstance(f, dict)]}
+
+    def cochange_partners(self, path):
+        pairs = []
+        for item in self.hot.get("cochange") or []:
+            if item.get("a") == path:
+                pairs.append((item.get("b"), item.get("commits") or 0))
+            elif item.get("b") == path:
+                pairs.append((item.get("a"), item.get("commits") or 0))
+        return sorted(pairs, key=lambda p: (-p[1], str(p[0])))[:3]
+
+    def contention_gaps(self):
+        signal = self.contention_signal()
+        total = signal.get("changes") or 0
+        for index, item in enumerate(signal.get("files") or []):
+            advice = CONTENTION_ADVICE.get(item["kind"])
+            count = item.get("changes") or 0
+            num, den = CONTENTION_GAP_SHARE
+            if advice is None or count < CONTENTION_GAP_CHANGES or count * den < total * num:
+                continue
+            text, effort = advice
+            if item["kind"] == "large_module":
+                partners = self.cochange_partners(item["path"])
+                if partners:
+                    text += " (it changes together with %s)" % ", ".join("%s: %d commits" % p for p in partners)
+            what = "Cut merge conflicts on %s (%d of %d changes in %d days): %s." % (
+                item["path"], count, total, signal.get("window_days") or 0, text)
+            if (item.get("additive_share") or 0) >= CONTENTION_ADDITIVE_SHARE and not item.get("union_merge") \
+                    and item["kind"] not in ("lockfile", "generated") \
+                    and posixpath.splitext(item["path"])[1].lower() not in STRUCTURED_EXT:
+                what += " " + CONTENTION_UNION_ADVICE
+                effort = "enforce"
+            gap_id = "contention:.:%s:%s" % (item["kind"], target_slug(item["path"]))
+            facts = ["hotspots.json#/contention/files/%d: %d changes of %d, kind %s, share %s" % (
+                index, count, total, item["kind"], item.get("share")),
+                "hotspots.json#/contention/files/%d/additive_share = %s" % (index, item.get("additive_share")),
+                "hotspots.json#/contention/files/%d/version_only_share = %s" % (index, item.get("version_only_share"))]
+            self.gap("contention", ".", item["kind"], target_slug(item["path"]), what, facts, effort)
+            num2, den2 = CONTENTION_DOUBLE_SHARE
+            if count * den2 >= total * num2:
+                self.boosts[gap_id] = 2.0
+
     # ---- priority -----------------------------------------------------------------
 
     def prioritise(self):
@@ -1817,7 +2120,7 @@ class Scorer(object):
                 weight = 3
             files = gap["hotspot_files"]
             factor = 2.0 if any(f in top5 for f in files) else (1.5 if any(f in top15 for f in files) else 1.0)
-            gap["priority"] = round(weight * factor * EFFORT_FACTOR[gap["effort"]], 3)
+            gap["priority"] = round(weight * factor * EFFORT_FACTOR[gap["effort"]] * self.boosts.get(gap["id"], 1), 3)
 
 
 def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None, compared_with=None,
@@ -1846,12 +2149,14 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
         scorer.static()
     scorer.secrets()
     scorer.ci()
+    scorer.ci_speed()
     scorer.docs()
     scorer.agents()
     scorer.deps()
     table = scorer.hotspot_table()
     scorer.hotspot_gaps(table)
     scorer.ci_health_gaps()
+    scorer.contention_gaps()
     scorer.prioritise()
     order = {d: i for i, d in enumerate(DIMENSION_ORDER)}
     scorer.rows.sort(key=lambda r: (order[r["id"]], r["subproject"]))
@@ -1877,7 +2182,7 @@ def build(det, hot, gh=None, tier1=None, decisions=None, previous=None, now=None
     result = {
         "as_of": scorer.now.isoformat(), "repo": det.get("repo"), "commit": det.get("commit"),
         "default_branch": det.get("default_branch"), "profile": scorer.profile, "dimensions": scorer.rows,
-        "hotspots": table, "ci_health": scorer.ci_health(), "security_freshness": scorer.security_freshness(),
+        "hotspots": table, "contention": scorer.contention_signal(), "ci_health": scorer.ci_health(), "security_freshness": scorer.security_freshness(),
         "assurance": scorer.assurance(),
         "gaps": ranking,
         "dismissed": sorted(dismissed, key=lambda d: d["id"]), "regressed": sorted(regressed, key=lambda d: d["id"]),

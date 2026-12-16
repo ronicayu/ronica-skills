@@ -574,7 +574,7 @@ class AssuranceAndLayers(unittest.TestCase):
 
     def test_every_row_and_gap_carries_its_layer(self):
         layer_of = {"lint": 2, "types": 2, "static": 2, "secrets": 2, "deadcode": 2, "arch": 2, "tests": 3,
-                    "coverage": 3, "testdepth": 3, "hotspots": 3, "ci": 6, "setup": 6, "deps": 6, "evals": 6,
+                    "coverage": 3, "testdepth": 3, "hotspots": 3, "ci": 6, "ci_speed": 6, "contention": 1, "setup": 6, "deps": 6, "evals": 6,
                     "docs": 7, "agents": 7}
         result = run(det([sub(llm_sdks=SDK)]), hotspots=None)
         for row in result["dimensions"]:

@@ -407,11 +407,11 @@ class OneLogCall(Fixture):
             hotspots.analyse(self.root)
         finally:
             hotspots.detect.run_git = real
-        self.assertEqual(len([c for c in calls if "log" in c]), 1)
-        log = [c for c in calls if "log" in c][0]
-        self.assertIn("--no-show-signature", log)
-        self.assertIn("-M", log)
-        self.assertNotIn("--no-renames", log)
+        history = [c for c in calls if "log" in c and "-M" in c]
+        self.assertEqual(len(history), 1)
+        self.assertIn("--no-show-signature", history[0])
+        self.assertNotIn("--no-renames", history[0])
+        self.assertEqual(len([c for c in calls if "log" in c and "--first-parent" in c]), 1)
 
 
 class Measure(unittest.TestCase):
