@@ -407,6 +407,7 @@ def effect(fn=None, *args, **kw):
     """Send the Board's queued writes, then run an outside effect (a call, or nothing: the caller does it next)."""
     if ACTIVE_BOARD is not None:
         ACTIVE_BOARD.flush()
+        ACTIVE_BOARD.effects += 1
     return fn(*args, **kw) if fn else None
 
 
@@ -517,8 +518,6 @@ class Run:
         self.json = args.json
         self.events = []
         self.dry_run = bool(getattr(args, "dry_run", False))
-        self.payload = None  # `status` prints this instead of the events
-        self.text = None
         top = sh(["git", "-C", self.root, "rev-parse", "--show-toplevel"])
         if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(self.root):
             raise Refused(f"{self.root} is not a repository root; run from the repository root")
@@ -537,19 +536,26 @@ class Run:
         self.db = os.path.abspath(os.path.expanduser(os.environ.get("TASKGRAPH_DB") or "~/.taskgraph/tasks.db"))
         self.run_dir = os.path.abspath(args.run_dir or os.path.join(self.root, ".agentic-team"))
         self.wt_dir = os.path.realpath(os.path.join(self.root, ".claude", "worktrees"))
+        self._host = self._default = None
+        self._fetched = set()
+        self._docker = None  # (what docker_read() returned,) once containers() has asked
+        self.reset_command()
+
+    def reset_command(self):
+        """The state that one run of the command builds up: it starts empty, and a restart after a Conflict empties it again."""
         self._sessions = self._users = self._worktrees = self._sweep_cache = None
         self.sweep_dirty = False
         self.extra_profiles = set()  # profiles to list although no `sessions` entry names them yet (a launch in flight)
-        self._host = self._default = None
         self.host_failed = False
-        self._fetched = set()
-        self._docker = None  # (what docker_read() returned,) once containers() has asked
         self.warned = set()  # role problems already printed as a warn event by this command
         self.resumed = set()  # (task, attempt) that this command resumed: the CLI's rows may lag, so it holds for the rest of the command
         self.marked_done = []  # the tasks this command marked done after their merge: `tg ready` changed
         self.locks = {}  # task id -> how deep this command holds the task's lock (task_lock)
         self.socket_failures, self.socket_off = 0, False  # failed socket posts of this command; two turn them off
         self.exit_code = 0  # a command that ends with a code of its own (`decide`) sets it; main exits with it after the output
+        self.payload = None  # `status` prints this instead of the events
+        self.text = None
+        self.workflow_held = False
 
     def find_tg(self, given):
         if given:
@@ -13792,6 +13798,30 @@ ADDR_COMMANDS = ("record", "launch", "round", "revise", "notify-to")  # the only
 LOCKED = ("launch", "adopt", "verify", "close", "revise", "round", "merged", "repoint", "stop", "abandon", "answer", "steer")  # the commands that take a task id and change it
 
 
+def execute(run, args):
+    """Run the command and send its writes. A Conflict (another writer changed what a write was built from) before any outside
+    effect ran starts the command over once, from a new snapshot; the events it made are dropped, and the files it wrote are
+    written again, as a repeat of a command does. After an outside effect the Conflict ends the command (exit 6): what the
+    effect did cannot be taken back, and the Manager runs the command again."""
+    mark = len(run.events)
+    for restarted in (False, True):
+        run.board.effects = 0
+        try:
+            if args.command in LOCKED:  # one lock per task, so two run.py commands cannot interleave a stop with a resume
+                with task_lock(run, args.id):
+                    COMMANDS[args.command](run, args)
+            else:
+                COMMANDS[args.command](run, args)
+            run.board.flush()
+            return
+        except brd.Conflict:
+            if restarted or run.board.effects:
+                raise
+            del run.events[mark:]
+            run.reset_command()
+            run.board.restart()
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.command == "check-report":  # before Run: a session runs it in its worktree, with no config or Taskgraph
@@ -13806,12 +13836,7 @@ def main(argv=None):
         if args.command in ("record", "notify-to") and not getattr(args, "dry_run", False):
             # notify-to with a name or --clear is the Manager's Start step 4; printing the name replaces nothing
             refresh_manager_session(run, replace=args.command == "notify-to" and (args.name is not None or args.clear))
-        if args.command in LOCKED:  # one lock per task, so two run.py commands cannot interleave a stop with a resume
-            with task_lock(run, args.id):
-                COMMANDS[args.command](run, args)
-        else:
-            COMMANDS[args.command](run, args)
-        run.board.flush()
+        execute(run, args)
     except codehost.HostError as exc:  # Refused is one
         if run is not None:
             try:  # a write made before the refusal lands, as it did when each write was its own call

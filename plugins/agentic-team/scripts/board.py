@@ -141,6 +141,7 @@ class Board:
         self.slim_meta = tuple(dict.fromkeys([*GUARDED_META, *slim_meta]))
         self.queue = []  # [(operation, Pending)]
         self.basis = {}  # id -> the guarded meta values as the caller last saw them; it outlives the copy
+        self.effects = 0  # outside effects the command has run (counted by run.py's effect()); a restart is allowed while it is 0
         self.drop()
 
     def drop(self):
@@ -158,6 +159,13 @@ class Board:
     @property
     def dirty(self):
         return bool(self.queue)
+
+    def restart(self):
+        """Start over after a Conflict: nothing queued, nothing seen, nothing held; the next read takes a new snapshot."""
+        self.queue = []
+        self.basis = {}
+        self.effects = 0
+        self.drop()
 
     def invalidate(self):
         """Flush what is queued, then forget the copy: the next read takes a new snapshot."""

@@ -388,6 +388,17 @@ class BoardTest(unittest.TestCase):
         self.assertEqual([(i["id"], i["action"]) for i in settled.value["items"]], [(milestone, "done")])
         self.assertEqual(board.get(milestone)["status"], "done")
 
+    def test_a_restart_forgets_the_copy_the_queue_the_basis_and_the_effects(self):
+        tid = self.add(start=True, sessions=[{"id": "a1"}])
+        board = self.board()
+        board.load(full=[tid])
+        board.get(tid)
+        board.edit(tid, meta={"sessions": [{"id": "a2"}]})
+        board.effects = 2
+        board.restart()
+        self.assertEqual((board.queue, board.basis, board.effects, board.loaded), ([], {}, 0, False))
+        self.assertEqual(self.meta(tid)["sessions"], [{"id": "a1"}])
+
     def test_an_empty_queue_starts_no_process(self):
         calls = []
         board = boards.Board(lambda args, input=None: calls.append(args) or (0, "", ""), "demo")

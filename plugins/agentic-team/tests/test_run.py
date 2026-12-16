@@ -17565,10 +17565,10 @@ class EffectTest(Base):
         """Run `main` in this process with `command` as the command `name`; (exit code, stderr). A KeyboardInterrupt is
         the code "interrupted"."""
         import io
-        err = io.StringIO()
+        err, self.driven_out = io.StringIO(), io.StringIO()
         code = 0
         with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.dict(self.runner.COMMANDS, {name: command}), \
-                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(self.driven_out):
             try:
                 self.runner.main(["--root", self.root, "--tg", TG, name, *argv])
             except SystemExit as exc:
@@ -17576,6 +17576,40 @@ class EffectTest(Base):
             except KeyboardInterrupt:
                 code = "interrupted"
         return code, err.getvalue()
+
+    def test_a_conflict_before_any_outside_effect_restarts_the_command_once_from_a_new_snapshot(self):
+        task = self.add_task(start=True)
+        self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}]')
+        seen = []
+
+        def command(run, args):
+            node = run.show(task)
+            seen.append([e["id"] for e in node["meta"]["sessions"]])
+            run.emit("warn", None, None, None, f"read {len(seen)}")
+            if len(seen) == 1:
+                self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}, {"id": "other"}]')  # another writer
+            run.edit_meta(task, sessions=[*node["meta"]["sessions"], {"id": "mine"}])
+        code, err = self.drive(command)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(seen, [["first"], ["first", "other"]])
+        self.assertEqual([e["id"] for e in self.meta(task)["sessions"]], ["first", "other", "mine"])
+        self.assertEqual(self.driven_out.getvalue().count("warn: read"), 1)  # the events of the first run were dropped
+
+    def test_a_conflict_after_an_outside_effect_ends_the_command_with_exit_6(self):
+        task = self.add_task(start=True)
+        self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}]')
+        seen, touched = [], os.path.join(self.dir, "effect.txt")
+
+        def command(run, args):
+            node = run.show(task)
+            seen.append(1)
+            self.runner.effect(open(touched, "a").close)
+            self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}, {"id": "other"}]')
+            run.edit_meta(task, sessions=[*node["meta"]["sessions"], {"id": "mine"}])
+        code, err = self.drive(command)
+        self.assertEqual((code, len(seen)), (6, 1))
+        self.assertIn("conflict", err)
+        self.assertEqual([e["id"] for e in self.meta(task)["sessions"]], ["first", "other"])
 
     def test_a_write_made_before_a_refusal_lands(self):
         task = self.add_task(start=True)
@@ -17673,12 +17707,15 @@ class EffectTest(Base):
     def test_a_conflict_has_its_own_exit_code_and_message(self):
         task = self.add_task(start=True, sessions="[]")
 
-        def command(run, args):
+        runs = []
+
+        def command(run, args):  # another writer changes the value each time the command reads it: the restart conflicts too
             run.show(task)
             run.set_meta(run.show(task), sessions=[{"id": "a"}])
-            self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
+            runs.append(1)
+            self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other%d"}]' % len(runs))
         code, err = self.drive(command)
-        self.assertEqual(code, 6)
+        self.assertEqual((code, len(runs)), (6, 2))
         self.assertIn("conflict", err)
 
     def test_the_row_of_add_result_is_sent_alone_after_the_edits_queued_before_it(self):
