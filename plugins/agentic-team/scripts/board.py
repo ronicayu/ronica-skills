@@ -305,7 +305,7 @@ class Board:
         read again after a result row (only the rows are out of date)."""
         return self.full.get(int(tid)) or self.slim.get(int(tid))
 
-    def edit(self, tid, meta=None, unset=(), notes=None, title=None):
+    def edit(self, tid, meta=None, unset=(), notes=None, title=None, parent=UNSET):
         """Queue an edit of meta keys (set `meta`, remove `unset`). A key in GUARDED_META expects the value this Board holds
         for it, so the Board must hold the task then (NotLoaded otherwise). The edit is applied to the copy when the Board holds
         the task; an edit of other keys needs no read."""
@@ -320,6 +320,8 @@ class Board:
             op["notes"] = notes
         if title is not None:
             op["title"] = title
+        if parent is not UNSET:
+            op["parent"] = parent
         keys = [k for k in dict.fromkeys([*meta, *unset]) if k in GUARDED_META]
         if keys:
             if tid not in self.basis:
@@ -336,6 +338,8 @@ class Board:
                 held["notes"] = notes
             if title is not None:
                 held["title"] = title
+            if parent is not UNSET:
+                held["parent"] = parent
         return self._queue(op)
 
     def start(self, tid):

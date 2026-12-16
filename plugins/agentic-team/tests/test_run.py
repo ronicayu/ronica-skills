@@ -5815,22 +5815,21 @@ class RunTest(Base):
         self.assertFalse(os.path.exists(scratch))
         self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o640)
 
-    def test_cleanup_scratch_keeps_a_folder_when_tg_show_fails_and_one_of_an_unknown_task_goes_when_old(self):
+    def test_cleanup_scratch_removes_nothing_when_tg_cannot_be_read(self):
         folders = self.scratch_tasks()
         orphan = self.scratch_folder("verify-9-1", big=1024)
         for path in list(folders.values()) + [orphan]:
             self.age(path, 10)
         self.agents()
-        wrapper = os.path.join(self.dir, "tg-show-fails.py")
+        wrapper = os.path.join(self.dir, "tg-snapshot-fails.py")
         with open(wrapper, "w") as fh:
             fh.write("import subprocess, sys\n"
-                     "if 'show' in sys.argv or 'snapshot' in sys.argv:\n    sys.stderr.write('database is locked\\n')\n    sys.exit(1)\n"
+                     "if 'snapshot' in sys.argv:\n    sys.stderr.write('database is locked\\n')\n    sys.exit(1)\n"
                      f"sys.exit(subprocess.call([sys.executable, {TG!r}] + sys.argv[1:]))\n")
-        events = json.loads(self.ok("cleanup", "--scratch", "--older-than", "7", "--apply", pre=["--json"], tg=wrapper).stdout)
-        self.assertTrue(all(os.path.isdir(p) for p in folders.values()))
-        self.assertIn("kept, tg failed: tg show 1 failed: database is locked",
-                      [e for e in self.named(events, "scratch") if e["task"] == 1][0]["detail"])
-        self.assertFalse(os.path.exists(orphan))  # Taskgraph has no task 9: old, so it goes
+        out = self.run_cmd("cleanup", "--scratch", "--older-than", "7", "--apply", tg=wrapper)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("database is locked", out.stderr)
+        self.assertTrue(all(os.path.isdir(p) for p in [*folders.values(), orphan]))
 
     def test_cleanup_needs_scratch(self):
         self.assertEqual(self.run_cmd("cleanup").returncode, 2)
@@ -17512,6 +17511,17 @@ class EffectTest(Base):
                     ["git", "remote", "get-url", "origin"], ["git", "-c", "core.quotePath=false", "status"], ["claude", "agents", "--json"],
                     ["claude", "logs", "s"], ["python3", "x.py"], ["bash", "t.sh"]):
             self.assertFalse(changes(cmd), cmd)
+
+    def test_a_direct_write_forgets_only_the_task_it_names(self):
+        ids = self.runner.written_ids
+        self.assertEqual(ids(["edit", "5", "--meta", "attempt=2", "--unset-meta", "7"]), [5])
+        self.assertEqual(ids(["start", "--if-open", "7"]), [7])
+        self.assertEqual(ids(["gate", "3", "merge", "--label", "9"]), [3])
+        self.assertEqual(ids(["done", "4"]), [4])
+        self.assertEqual(ids(["dep", "add", "3", "4"]), [3, 4])
+        self.assertEqual(ids(["dep", "rm", "8", "6"]), [8, 6])
+        self.assertEqual(ids(["result", "add", "9", "--attempt", "2"]), [])
+        self.assertEqual(ids(["add", "Title", "--depends", "2"]), [])
 
     def test_a_plain_sh_that_changes_state_raises_while_writes_are_queued(self):
         with self.assertRaises(AssertionError):

@@ -294,6 +294,20 @@ AFTER_REBASE_CACHE = 100  # results that .agentic-team/after-rebase-cache.json k
 CHECK_PASS, CHECK_FAIL, CHECK_SKIPPED = "pass", "fail", "could not check"
 
 
+def written_ids(cmd):
+    """The task ids that a tg write names: the first plain argument of edit, start, done, gate and rm, both ids of dep add and
+    dep rm. Another number on the line (`--attempt 2`, a result row) is not a task."""
+    if cmd[0] == "dep":
+        words = [w for w in cmd[2:] if not str(w).startswith("-")]
+        ids = words[:2]
+    elif cmd[0] in ("edit", "start", "done", "gate", "rm"):
+        words = [w for w in cmd[1:] if not str(w).startswith("-")]
+        ids = words[:1]
+    else:
+        ids = []
+    return [int(w) for w in ids if re.fullmatch(r"[0-9]+", str(w))]
+
+
 def poll_pause(seconds, ids=()):
     """Sleep between two polls. AGENTIC_TEAM_TEST_POLL_SCALE (a number, set by tests only) scales the pause; default 1. The
     Board sends its writes first, and the tasks in `ids` (the ones the poll waits on) are read again when next needed."""
@@ -325,7 +339,8 @@ SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `s
     "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "options", "phase", "pr", "pr_branch", "premise", "pushed",
     "recommended", "replanned_at", "replanned_row", "repointed_at", "repointed_branch", "repointed_from", "repointed_pushed", "revision",
     "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
-    "stage_part", "stage_state", "premise_for", "estimate", "started_at", "target", "tier", "tokens", "verdict", "verdict_ref", "verify", "verify_kind",
+    "stage_part", "stage_state", "premise_for", "ask", "lesson_class", "approval_stage", "approved_by", "approval_outcome", "answered_at",
+    "opened_at", "skipped_why", "split_declined", "replaced_by", "decided_at", "estimate", "started_at", "target", "tier", "tokens", "verdict", "verdict_ref", "verify", "verify_kind",
     "verify_mode", "workflow", "workflow_notes", "workflow_record")
 ACTIVE_BOARD = None  # the Board of this command; `sh` checks it under tests (AGENTIC_TEAM_TEST_EFFECT_CHECK)
 
@@ -556,7 +571,7 @@ class Run:
         code, out, err = self.tg_call(cmd, input)
         if tuple(cmd[:2]) not in TG_READS and cmd[0] not in TG_READS:
             self.board.drop()
-            self.board.forget(int(w) for w in cmd if re.fullmatch(r"[0-9]+", str(w)))
+            self.board.forget(written_ids(cmd))
         if code != 0:
             raise Refused(f"tg {' '.join(cmd[:2])} failed: {err.strip()}", 1)
         return json.loads(out or "null")
@@ -692,6 +707,12 @@ class Run:
             except Refused as exc:
                 raise Refused(str(exc).replace("tg snapshot failed", f"tg show {tid} failed", 1), exc.code)
         return self.board.get(tid)
+
+    def all_rows(self):
+        """Every result row of the project as `tg result ls` lists them, by id, from one fresh snapshot of all rows."""
+        self.board.load(results="all")
+        return sorted((r for t in self.board.everything() if t.get("project") == self.project for r in self.board.rows(t["id"])),
+                      key=lambda r: r["id"])
 
     def listing(self, types=(), statuses=(), parent=None):
         """The tasks of this project as `tg ls` lists them (the fields of `show` without results, baseline and claimant; edges
@@ -2222,14 +2243,15 @@ def stage_dict(task, rows, decisions):
 
 def collect_stats(run, since):
     """The instance dicts of `workflow_stats` for the instances created since `since` (None: all)."""
-    tasks = run.tg("ls", "--status", *STAGE_STATUSES) or []
-    decisions = {t["id"]: t for t in run.tg("ls", "--type", "decision", "--status", *STAGE_STATUSES) or []}
+    rows = run.all_rows()
+    tasks = run.listing(statuses=STAGE_STATUSES)
+    decisions = {t["id"]: t for t in run.listing(("decision",), STAGE_STATUSES)}
     children: dict = {}
     for t in tasks:
         if (t.get("meta") or {}).get("stage") and t.get("parent") is not None and t["type"] == "task":
             children.setdefault(t["parent"], []).append(t)
     results: dict = {}
-    for r in run.tg("result", "ls") or []:  # one call for every row: the number of tg calls does not grow with the tasks
+    for r in rows:
         results.setdefault(r["task_id"], []).append(r)
     found = []
     for t in sorted(tasks, key=lambda x: x["id"]):
@@ -2259,12 +2281,10 @@ def workflow_stats_command(run, args):
 
 
 def collect_lessons(run):
-    """The data of `lessons.compute`: every result row of the project, and every task and decision. Two `tg ls` calls and one
-    `tg result ls`, whatever the number of tasks."""
-    tasks = []
-    for kind in ("task", "decision"):
-        tasks += run.tg("ls", "--type", kind, "--status", *STAGE_STATUSES) or []
-    return {"rows": run.tg("result", "ls") or [], "tasks": tasks}
+    """The data of `lessons.compute`: every result row of the project, and every task and decision. One snapshot, whatever the
+    number of tasks."""
+    rows = run.all_rows()
+    return {"rows": rows, "tasks": run.listing(("task", "decision"), STAGE_STATUSES)}
 
 
 def cmd_lessons(run, args):
@@ -4121,12 +4141,11 @@ def cmd_adopt(run, args):
         raise Refused(f"cannot find a base for {head[:7]}; pass --base <sha>")
     nxt, now, phase = current + 1, run.now(), next_phase(task, "adopt")
     if task["status"] == "open":
-        run.tg("start", str(tid))
+        run.board.start(tid)
     # No session ran, so the entry has no id; it holds the attempt's role, tier and verify kind for later commands.
     sessions = recorded_sessions(task) + [{"kind": "task", "attempt": nxt, "name": "adopted", **plugin_field(), **chosen.stored}]
-    run.tg("edit", str(tid), "--meta", *[meta_arg(k, v) for k, v in {"attempt": nxt, "session": "adopted", "started_at": now,
-           "base": base, "sessions": sessions, "phase": phase, **extra}.items()],
-           "--unset-meta", "verdict", "verdict_ref", "abandoned", "abandoned_why")
+    run.write_meta(task, unset=("verdict", "verdict_ref", "abandoned", "abandoned_why"), attempt=nxt, session="adopted", started_at=now,
+                   base=base, sessions=sessions, phase=phase, **extra)
     run.add_result(tid, "task", nxt, "manager", "PASS",
                    f"Task: {tid}\nStatus: PASS\nBranch: {branch}\nHead: {head}\nWorktree: None\nRan: not stated (adopted)\n"
                    f"Files: None\nIssues: None\nDeviations: adopted by the Manager at {now}; the work was done outside run.py\n"
@@ -8689,10 +8708,7 @@ def cmd_repoint(run, args):
     if not repointed(task):  # the first repoint keeps the task's own request; a later one only changes what it follows
         kept = {"repointed_from": own, "repointed_branch": meta.get("pr_branch"), "repointed_pushed": meta.get("pushed")}
         fields.update({k: v for k, v in kept.items() if v})
-    run.tg("edit", str(tid), "--meta", *[meta_arg(k, v) for k, v in fields.items()], "--unset-meta", "pushed", "host_rebase")
-    meta.update(fields)
-    for key in ("pushed", "host_rebase"):
-        meta.pop(key, None)
+    run.write_meta(task, unset=("pushed", "host_rebase"), **fields)
     request_gate(run, task, p.number, p.url)
     was = f"its own request {old_label}" if own else "no request of its own"
     run.emit("repointed", tid, wanted_attempt(task), None,
@@ -10150,7 +10166,7 @@ def link_gate(run, args, is_decision, quiet=False):
         raise Refused('--independent takes the reason: --independent "<why no task is related>"')
     if independent is not None and linked:
         raise Refused("give --depends/--blocks or --independent, not both")
-    everything = run.tg("ls") or []  # not --status: a milestone or a parent has a computed status that the filter skips
+    everything = run.listing()  # no status filter: a milestone or a parent has a computed status that the filter skips
     found = [] if is_decision or quiet else add_candidates(everything, args.title, args.notes, meta_pairs(args.meta).get("scope"))
     reached = link_paths(everything, args.depends, args.blocks)
 
@@ -10590,7 +10606,7 @@ def stage_parts_of(run, stage):
     sid, parent = (stage.get("meta") or {}).get("stage"), stage.get("parent")
     if not sid or parent is None:
         return [stage]
-    return [t for t in run.tg("ls", "--parent", str(parent), "--status", *STAGE_STATUSES) or []
+    return [t for t in run.listing(statuses=STAGE_STATUSES, parent=parent)
             if (t.get("meta") or {}).get("stage") == sid and t["type"] == "task"]
 
 
@@ -10652,8 +10668,8 @@ def close_approval(run, node, text, state="done", outcome=None, by=None):
     if outcome:
         fields.update(approval_outcome=outcome, approved_by=by, answered_at=run.now())
     run.write_meta(node, **fields)
-    run.tg("edit", str(node["id"]), "--notes", text)
-    run.tg("done", str(node["id"]))
+    run.board.edit(node["id"], notes=text)
+    run.board.done(node["id"])
     node["status"] = "done"
     run.marked_done.append(node["id"])
 
@@ -10702,7 +10718,7 @@ def instance_stages(run, args):
     if not isinstance(record, dict):
         raise Refused(f"#{args.id} is not a workflow instance; run.py add --workflow creates one")
     found = {}
-    for task in run.tg("ls", "--parent", str(args.id), "--status", "open", "in_progress", "done", "ready", "blocked") or []:
+    for task in run.listing(statuses=STAGE_STATUSES, parent=args.id):
         sid = (task.get("meta") or {}).get("stage")
         if sid:
             found.setdefault(sid, []).append(task)
@@ -10880,7 +10896,7 @@ def raise_for_rule(run, rule, record, found, started=None):
                 fields["decider"] = "operator"
         else:
             fields.update(on_timeout="hold" if hold else nmeta.get("on_timeout") or "approve", default="hold" if hold else nmeta.get("default") or "approve")
-            run.tg("edit", str(node["id"]), "--notes", approval_notes(entry["id"], asked, hold))
+            run.board.edit(node["id"], notes=approval_notes(entry["id"], asked, hold))
         run.write_meta(node, **fields)
         if state == "open" and asked == "human":
             queue_notice(run, "decision", node["id"], None, decision_line(run, node["id"], node["title"]),
@@ -11072,8 +11088,7 @@ def stage_rechoose(run, args):
     record.update(workflow=wf.name, version=wfl.file_version(wf.path), optional=plan.optional, rule=rules[0]["name"] if rules else None,
                   rules=[*(record.get("rules") or []), *rows], stages=entries, scope=scope)
     record.setdefault("overrides", []).append({"from": old, "to": wf.name, "by": args.by, "why": (args.note or "").strip(), "at": now})
-    run.tg("edit", str(args.id), "--meta", meta_arg("workflow", wf.name))
-    run.edit_meta(args.id, workflow_record=record)
+    run.edit_meta(args.id, workflow=wf.name, workflow_record=record)
     run.emit("workflow-rechosen", args.id, None, None,
              f"{old} -> {wf.name} by {args.by}; stages " + ", ".join(f"{e['id']} #{e['task']}" for e in entries) + choice_text({"answers": None}, applied),
              f"run.py launch {created[plan.stages[0].id]}" if plan.stages else None)
@@ -11106,7 +11121,7 @@ def stage_split(run, args):
     others = [p for p in parts if (p.get("meta") or {}).get("stage_part")]
     number = len(others) + 1
     if number == 1:
-        run.tg("edit", str(first["id"]), "--title", title, "--meta", meta_arg("scope", scope), "stage_part=1")
+        run.board.edit(first["id"], title=title, meta={"scope": scope, "stage_part": 1})
         run.emit("split", first["id"], None, None, f"{args.stage} of #{args.id}: part 1 is #{first['id']}: {args.part.strip()}",
                  f'run.py stage {args.id} split {args.stage} --part "<title>" --meta scope=...')
         parts_ids = [first["id"]]
@@ -11439,7 +11454,7 @@ def skip_task(run, tid, why):
     """End a task that never started: stage_state=skipped, then `tg done`. run.py treats a done task with no attempt and
     stage_state=skipped as terminal and never derives a merge for it."""
     run.edit_meta(tid, stage_state="skipped", skipped_why=why)
-    run.tg("done", str(tid))
+    run.board.done(tid)
     run.marked_done.append(tid)
 
 
@@ -11544,7 +11559,7 @@ def stage_replace(run, args):
         if new is not None:
             rm_new(run, [new])
         raise
-    run.tg("edit", str(old["id"]), "--no-parent", "--meta", meta_arg("replaced_by", new))
+    run.board.edit(old["id"], meta={"replaced_by": new}, parent=None)
     if entry.get("task") == old["id"]:
         entry["task"] = new
     if entry.get("parts"):
@@ -11712,8 +11727,7 @@ def stage_expand(run, args):
     record["expanded"] = {"workflow": wf.name if named is not None else "adhoc", "from": base.name, "row": plan_row, "why": plan_why, "at": now,
                           "stages": [s.id for s in plan.stages]}
     record["workflow"] = wf.name if named is not None else "adhoc"
-    run.edit_meta(args.id, workflow_record=record)
-    run.tg("edit", str(args.id), "--meta", meta_arg("workflow", record["workflow"]))
+    run.edit_meta(args.id, workflow_record=record, workflow=record["workflow"])
     approval = decider.get("approval_id")
     state = (run.show(approval).get("meta") or {}).get("approval_state") if approval else None
     roots = [created[s.id] for s in plan.stages if not plan.after[s.id]]
@@ -11843,7 +11857,7 @@ def cmd_cleanup(run, args):
         raise Refused("--older-than takes a number of days, 0 or more")
     run._sessions = None
     names = scratch_folders(run)
-    known = {t["id"] for t in run.tg("ls", "--status", "open", "in_progress", "done", "ready", "blocked") or []} if names else set()  # every status
+    known = {t["id"] for t in run.listing(statuses=STAGE_STATUSES)} if names else set()  # every status
     found = removed = 0
     for name in names:
         tid = int(VERIFY_WT.match(name).group(1))
@@ -12716,10 +12730,10 @@ def cmd_session(run, args):
     nothing. The Manager's own session is left out (its transcript is the owner's chat)."""
     run.json = True
     request = session_request()
-    tasks = request["tasks"] or [t["id"] for t in run.tg("ls", "--type", "task", "--status", "in_progress") or []]
+    tasks = request["tasks"] or [t["id"] for t in run.listing(("task",), ("in_progress",))]
     redactor = transcript_tail.Redactor.for_project(run.root, run.config["view"]["redact"])
     by_ask = {}
-    for d in run.tg("ls", "--type", "decision", "--status", "open", "in_progress", "done") or []:
+    for d in run.listing(("decision",), ("open", "in_progress", "done")):
         if (d.get("meta") or {}).get("ask") is not None:
             by_ask[str((d["meta"])["ask"])] = d["id"]
     found = {}
@@ -13405,7 +13419,7 @@ def pickup_decisions(run, snap, answered):
     written, the standing `needs re-plan` line, and the decisions closed with no answer."""
     rows = [r for rs in snap.results.values() for r in rs if r["kind"] == DECISION_KIND]
     if answered:  # a default written by this drain
-        rows = run.tg("result", "ls", "--kind", DECISION_KIND) or []
+        rows = [r for d in run.listing(("decision",), STAGE_STATUSES) for r in run.results_for(d["id"]) if r["kind"] == DECISION_KIND]
     by_task = {}
     for r in rows:
         by_task.setdefault(r["task_id"], []).append(r)
@@ -13414,7 +13428,7 @@ def pickup_decisions(run, snap, answered):
                        and not (t.get("meta") or {}).get("approval_state") and t["id"] not in by_task]
     if not by_task and not structured_done:
         return
-    nodes = {d["id"]: d for d in run.tg("ls", "--type", "decision", "--status", "open", "in_progress", "done") or []}
+    nodes = {d["id"]: d for d in run.listing(("decision",), ("open", "in_progress", "done"))}
     for did in sorted(by_task):
         node = nodes.get(did)
         if node is None:
