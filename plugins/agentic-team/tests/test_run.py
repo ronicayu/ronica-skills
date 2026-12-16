@@ -17388,8 +17388,11 @@ class NotifyTest(Base):
 class ProcessBudgetTest(Base):
     """How many tg.py processes one run.py command starts on a fixed path. A change that adds per-call reads back fails here."""
 
+    # close: the verdict row goes alone, then the verdict meta before git merge, then the merged batch, so 4 and not 3. record: the
+    # phase write goes at the task lock's release and `settle` after it. status: `tg report` is not part of a snapshot.
     BUDGET = {"launch": 3, "close": 4, "record": 4, "status": 2}
     BEFORE_THE_BOARD = {"launch": 8, "close": 14, "record": 13, "status": 5}  # counted before run.py read through the Board
+    BEFORE_THE_BATCHES = {"launch": 3, "close": 8, "record": 6, "status": 2}  # counted when only reads went through the Board
 
     def counted_tg(self):
         """A `--tg` wrapper that runs the real tg.py and appends one line to $FAKE_TG_COUNT for each process: the command
@@ -17424,7 +17427,7 @@ class ProcessBudgetTest(Base):
             self.tg("done", str(task))
 
     def report(self, name, count):
-        print(f"process budget {name}: {self.BEFORE_THE_BOARD[name]} -> {count} tg processes", file=sys.stderr)
+        print(f"process budget {name}: {self.BEFORE_THE_BOARD[name]} -> {self.BEFORE_THE_BATCHES[name]} -> {count} tg processes", file=sys.stderr)
         self.assertEqual(count, self.BUDGET[name])
 
     def test_first_attempt_launch(self):
