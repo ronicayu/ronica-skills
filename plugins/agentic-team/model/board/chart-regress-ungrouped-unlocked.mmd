@@ -13,7 +13,7 @@ stateDiagram-v2
       state " " as tc0 {
         direction LR
         tm0: the command = One run.py process (such as launch) that reads and writes Taskgraph through its Board.
-        tm1: record = run.py record#59; after it releases a task lock it writes session usage with no lock.
+        tm1: record = run.py record#59; it writes session usage under the task lock, or skips it when the lock is busy.
         tm2: another run.py = A second run.py process (the operator's terminal) that changes the same task under the task lock.
         tm3: the worker = The worker session#59; its mailbox.py ask and ack add rows with no lock.
       }
@@ -80,7 +80,7 @@ stateDiagram-v2
       s15: Record usage value read
       s16: Record usage value written
       [*] --> s14
-      s14 --> s15: record reads the session list [when Command refused or crashed, final flush pending]
+      s14 --> s15: record reads the session list without the lock [when Command refused or crashed, final flush pending]
       s15 --> s16: record writes the usage with a guard [the list is unchanged]
     }
   }

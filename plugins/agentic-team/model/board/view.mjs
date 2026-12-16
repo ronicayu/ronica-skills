@@ -43,6 +43,8 @@ const RECORD = {
   off: "Record usage write not running",
   idle: "Record usage write not started",
   read: "Record usage value read",
+  held: "Record holds the task lock",
+  skipped: "Record usage write skipped",
   done: "Record usage value written",
   conflict: "Record usage write refused",
 };
@@ -75,7 +77,10 @@ const STEP = {
   CFailNoFlush: "the command exits and drops the queue",
   CExitOK: "the command exits normally",
   CRerun: "the Manager runs the command again",
-  BRead: "record reads the session list",
+  BRead: "record reads the session list without the lock",
+  BLock: "record takes the task lock for the usage write",
+  BSkip: "record skips the usage write [the task lock is busy]",
+  BWrite: "record writes the usage and releases the lock",
   WTakeLock: "another run.py takes the task lock",
   WAppend: "another run.py appends to the list and releases the lock",
   AAsk: "the worker files an ask row",
@@ -94,7 +99,7 @@ export const step = (action, from, to) => {
 
 export const glossary = {
   "the command": "One run.py process (such as launch) that reads and writes Taskgraph through its Board.",
-  record: "run.py record; after it releases a task lock it writes session usage with no lock.",
+  record: "run.py record; it writes session usage under the task lock, or skips it when the lock is busy.",
   "another run.py": "A second run.py process (the operator's terminal) that changes the same task under the task lock.",
   "the worker": "The worker session; its mailbox.py ask and ack add rows with no lock.",
   "the Manager": "The session that runs run.py commands and runs a failed one again.",

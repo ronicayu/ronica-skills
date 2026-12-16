@@ -21,7 +21,8 @@ numbers are of aa31014 unless marked; 7cae635 moves run.py by 2 lines after 578 
 | `CFail`, `CFailFlush`, `CFailNoFlush` | `flush_at_release(failing=True)` swallows a failed flush (372-380); run.py `main` 13841-13857 flushes again (queue empty by then) |
 | `CDirectWrite` | run.py `Run.tg` 573-586 at 7cae635: a direct write that succeeds adds to `board.effects`, drops the copy and forgets the basis |
 | `WTakeLock`, `WAppend` | another LOCKED run.py command (run.py 13799) |
-| `BRead`, `BApply` | run.py `cmd_record` 6458-6460 calls `fill_usage` 9351-9384 after the task lock is released; it writes `sessions` guarded |
+| `BRead`, `BApply` | before add071b: `fill_usage` (run.py 9351-9384 at aa31014) writes `sessions` guarded after record released the task lock (`REGRESS_FILL_USAGE_NO_LOCK`) |
+| `BLock`, `BSkip`, `BWrite` | add071b: `fill_usage` and `fill_session_ids` take `task_lock` (skip on Refused), re-read under it and write by entry id |
 | `AAsk` | mailbox.py `cmd_ask` 347, `cmd_ack` 427: `tg result add`, no lock, no meta |
 
 Merged: `sessions`, `mailbox`, `mailbox_ids` and `ci_refs` are one guarded key; the real conflict needs the same
@@ -70,3 +71,21 @@ writes `sessions`; the next flush (release, end, or the final flush after a refu
 names the dropped edit, but the task stays started without the attempt meta. Before 7cae635 the whole batch dropped,
 the task stayed open, and the rerun's repair (3803-3815) recorded both. Not checked: whether a later `record` repairs
 the attempt meta (it may add a `sessions` entry through `record_row`).
+
+## Update to add071b
+
+`Board.together()` groups: at the first failing guard the operation and the rest of its group are dropped (`FI`,
+`Gone`, `Iter`). fill_usage takes the task lock. Predicted: every rule holds in check.cfg; StartHasAttempt breaks only
+with both regressions. Found: as predicted; either regression alone keeps it (groups keep `start` with its attempt;
+the lock leaves no writer to fail a guard).
+
+Audit of guarded writes (`sessions`, `mailbox`, `mailbox_ids`, `ci_refs`, `rounds`) at add071b: every write runs under
+the task lock of its task. LOCKED commands (run.py 13799, lock at execute 13812): launch, adopt, verify (incl.
+push_ci_ref, verify_resume/record_resumed), close (stop_live, drop_ci_refs, mark_merged, publish/pr_status), revise,
+answer, steer (file_message, deliver, resume_with, record_resumed, mark_revision), round (start_round, cancel_round),
+merged, stop, abandon; refuse_legacy/restore_sessions only from these and from stage escalate. record: record_task and
+the second record_closed loop under record_lock (6390); the first record_closed loop (done, nothing to merge) has no
+lock but reaches only finish_merged and cleanup, which write no guarded key. stage escalate/downgrade/recheck/replace/
+cancel lock every stage task (cmd_stage, TASK_LOCKED). fill_usage, fill_session_ids lock themselves. mailbox.py writes
+no meta (ask, ack, report add rows only). Assumed, not traced: each LOCKED command writes guarded keys only on its own
+task id.
