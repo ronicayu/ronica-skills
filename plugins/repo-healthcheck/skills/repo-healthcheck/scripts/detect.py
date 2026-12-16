@@ -148,8 +148,8 @@ ci.files[]
     events lists the GitHub triggers. jobs[] is {name, pull_request, rows[]}.
     installs[] is {line, command, manager, packages}: install commands are evidence of
     setup and never count as a run.
-    speed is {cache[], cancel_in_progress[], affected_only[], test_parallel[], merge_group[]}, each
-    a list of {line, evidence} (at most 10): what makes this CI file fast, read from the
+    speed is {cache[], cancel_in_progress[], affected_only[], test_parallel[], shard[], merge_group[]},
+    each a list of {line, evidence, job?} (at most 10; job is the CI job it was found in): what makes this CI file fast, read from the
     file only. cache: actions/cache, Swatinem/rust-cache, a setup-node|python|go|java step
     with `cache:`, cache-dependency-path, GitLab `cache:`, CircleCI save_cache and
     restore_cache; also setup-go v4+ (caches unless `cache: false`), setup-uv with `enable-cache`,
@@ -158,9 +158,9 @@ ci.files[]
     affected_only: `paths` or
     `paths-ignore` under a pull_request trigger, dorny/paths-filter, tj-actions/changed-files,
     `nx affected`, `turbo --filter` with `[` or `...`, GitLab `rules: changes:`. test_parallel:
-    `pytest -n` or --numprocesses, pytest-xdist, `--shard`, `cargo nextest`, and a
-    strategy.matrix (GitHub), parallel (GitLab) or parallelism (CircleCI) in a job that
-    runs tests. merge_group: the workflow triggers on merge_group.
+    `pytest -n` or --numprocesses, pytest-xdist, `cargo nextest` (parallel inside one machine).
+    shard: `--shard`, and a strategy.matrix (GitHub), parallel (GitLab) or parallelism
+    (CircleCI) in a job that runs tests (the tests spread over several machines). merge_group: the workflow triggers on merge_group.
     tools[] rows (merged over jobs by tool, via and writes):
         {tool, category, language, file, line, how: "ci", lines[], commands[],
          non_blocking, pull_request, jobs[], via?, via_file?, via_line?, writes?, dir?}
@@ -3225,7 +3225,7 @@ def ci_structure(provider, text):
 # CI speed facts: caches, cancelled runs, affected-only runs, parallel tests
 # --------------------------------------------------------------------------
 
-SPEED_KINDS = ("cache", "cancel_in_progress", "affected_only", "test_parallel", "merge_group")
+SPEED_KINDS = ("cache", "cancel_in_progress", "affected_only", "test_parallel", "shard", "merge_group")
 SPEED_CAP = 10                  # entries per kind and CI file
 SETUP_ACTION_RE = re.compile(r"^actions/setup-(?:node|python|go|java)$")
 AFFECTED_ACTIONS = ("dorny/paths-filter", "tj-actions/changed-files")
@@ -3234,7 +3234,7 @@ SPEED_RUN_PATTERNS = (
     ("affected_only", re.compile(r"(?<![\w./-])turbo\b[^\n]*--filter[= ]\s*\S*(?:\[|\.\.\.)"), "turbo --filter with [ or ..."),
     ("test_parallel", re.compile(r"\bpytest\b[^\n]*\s(?:-n\s*\w+|--numprocesses[=\s]+\S+)"), "pytest -n"),
     ("test_parallel", re.compile(r"\bpytest-xdist\b|(?<!no:)\bxdist\b"), "pytest-xdist"),
-    ("test_parallel", re.compile(r"--shard\b"), "--shard"),
+    ("shard", re.compile(r"--shard\b"), "--shard"),
     ("test_parallel", re.compile(r"\bcargo\s+(?:\+\S+\s+)?nextest\b"), "cargo nextest"),
 )
 CIRCLE_CACHE_RE = re.compile(r"^\s*-?\s*(save_cache|restore_cache)\b", re.M)
@@ -3262,8 +3262,10 @@ def ci_speed(provider, structure, text, test_jobs):
     """
     found = {kind: [] for kind in SPEED_KINDS}
 
-    def add(kind, line, evidence):
+    def add(kind, line, evidence, job=None):
         item = {"line": line if isinstance(line, int) else 1, "evidence": evidence}
+        if job is not None:
+            item["job"] = str(job)
         if len(found[kind]) < SPEED_CAP and item not in found[kind]:
             found[kind].append(item)
 
@@ -3330,23 +3332,23 @@ def ci_speed(provider, structure, text, test_jobs):
             for name, job in (jobs.items() if isinstance(jobs, dict) else []):
                 strategy = job.get("strategy") if isinstance(job, dict) else None
                 if isinstance(strategy, dict) and "matrix" in strategy and str(name) in test_jobs:
-                    add("test_parallel", strategy.lines.get("matrix"), "strategy.matrix in job %s" % name)
+                    add("shard", strategy.lines.get("matrix"), "strategy.matrix in job %s" % name, name)
         elif provider in ("gitlab", "circleci"):
             parallel = "parallel" if provider == "gitlab" else "parallelism"
             for name, job in tree.items():
                 if isinstance(job, dict) and parallel in job and str(name) in test_jobs:
-                    add("test_parallel", job.lines.get(parallel), "%s in job %s" % (parallel, name))
+                    add("shard", job.lines.get(parallel), "%s in job %s" % (parallel, name), name)
             if provider == "circleci" and isinstance(tree.get("jobs"), dict):
                 for name, job in tree["jobs"].items():
                     if isinstance(job, dict) and "parallelism" in job and str(name) in test_jobs:
-                        add("test_parallel", job.lines.get("parallelism"), "parallelism in job %s" % name)
+                        add("shard", job.lines.get("parallelism"), "parallelism in job %s" % name, name)
     for _name, _pr, steps in structure.get("jobs", []):
         for step in steps:
             if step.kind != "run":
                 continue
             for kind, pattern, label in SPEED_RUN_PATTERNS:
                 for m in pattern.finditer(step.text):
-                    add(kind, step.line + step.text.count("\n", 0, m.start()), label)
+                    add(kind, step.line + step.text.count("\n", 0, m.start()), label, step.job)
     return found
 
 

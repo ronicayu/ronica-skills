@@ -1368,10 +1368,47 @@ class Scorer(object):
             self.gap("ci_speed", ".", "no-affected", None,
                      "Run CI only for the projects a pull request changes; the repository has %d projects%s" % (len(members), job),
                      [self.pointer("detect", "ci", "files", "speed", "affected_only") + " = none"], "enforce")
-        if not has(self.ci_files, "test_parallel") and self.slowest_is_tests(slowest):
+        self.test_parallel_gap(slowest, job)
+
+    def slowest_job_entry(self, slowest):
+        """(CI file entry, job entry) of the slowest job: the workflow's file from ghfacts and the job name, or None."""
+        if not slowest or not slowest.get("job"):
+            return None
+        path = ((self.gh_get("runs", "workflows") or {}).get(slowest.get("workflow")) or {}).get("path")
+        name = str(slowest["job"]).lower()
+        found = []
+        for f in self.ci_files:
+            if path and f.get("file") != path:
+                continue
+            for job in f.get("jobs") or []:
+                ident = str(job.get("name") or "").lower()
+                if ident and (name == ident or name.startswith(ident + " (")):
+                    found.append((f, job))
+        return found[0] if len(found) == 1 else None
+
+    def test_parallel_gap(self, slowest, job):
+        matched = self.slowest_job_entry(slowest)
+        if matched:
+            f, ci_job = matched
+            is_test = any(r.get("category") == "tests" for r in ci_job.get("rows") or []) or \
+                bool(re.search(r"test|pytest|spec\b|unit|e2e|integration", str(slowest["job"]).lower()))
+            sharded = any(e.get("job") == ci_job.get("name") for e in (f.get("speed") or {}).get("shard") or [])
+            if is_test and not sharded:
+                self.gap("ci_speed", ".", "no-test-parallel", None,
+                         "Split the slowest job (%s) over several jobs (a job matrix, --shard or parallel): it runs "
+                         "its tests on one machine" % slowest["job"],
+                         [self.pointer("detect", "ci", "files", "speed", "shard") + " = none for job %s of %s" % (
+                             ci_job.get("name"), f.get("file"))], "enforce")
+            return
+        parallel = any((f.get("speed") or {}).get(k) for f in self.ci_files for k in ("test_parallel", "shard"))
+        if not parallel and self.slowest_is_tests(slowest):
+            facts = [self.pointer("detect", "ci", "files", "speed", "test_parallel") + " = none"]
+            if slowest and slowest.get("job"):
+                facts.append("the slowest job %s could not be matched to a CI job: any test row was used" %
+                             slowest["job"])
             self.gap("ci_speed", ".", "no-test-parallel", None,
-                     "Run the tests in parallel (pytest -n, --shard, cargo nextest or a job matrix)%s" % job,
-                     [self.pointer("detect", "ci", "files", "speed", "test_parallel") + " = none"], "enforce")
+                     "Run the tests in parallel (pytest -n, --shard, cargo nextest or a job matrix)%s" % job, facts,
+                     "enforce")
 
     def slowest_is_tests(self, slowest):
         """The slowest job runs a test tool by its name or its steps; unknown slowest job: any blocking test row."""

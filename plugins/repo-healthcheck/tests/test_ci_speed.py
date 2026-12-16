@@ -345,7 +345,7 @@ class SpeedFacts(unittest.TestCase):
     def test_an_empty_workflow_has_all_five_lists_empty(self):
         self.write(".github/workflows/ci.yml", "on: pull_request\njobs:\n  a:\n    steps:\n      - run: echo hi\n")
         self.assertEqual(self.speed(), {"cache": [], "cancel_in_progress": [], "affected_only": [],
-                                        "test_parallel": [], "merge_group": []})
+                                        "test_parallel": [], "shard": [], "merge_group": []})
 
     def test_actions_cache_and_rust_cache(self):
         found = self.kinds("""
@@ -569,7 +569,8 @@ class SpeedFacts(unittest.TestCase):
                   - run: pip install pytest-xdist
         """)
         self.assertEqual(found["test_parallel"], [
-            (5, "pytest -n"), (6, "pytest -n"), (7, "--shard"), (8, "cargo nextest"), (9, "pytest-xdist")])
+            (5, "pytest -n"), (6, "pytest -n"), (8, "cargo nextest"), (9, "pytest-xdist")])
+        self.assertEqual(found["shard"], [(7, "--shard")])
 
     def test_a_plain_pytest_and_a_dash_n_elsewhere_do_not_count(self):
         found = self.kinds("""
@@ -599,7 +600,10 @@ class SpeedFacts(unittest.TestCase):
                 steps:
                   - run: mkdocs build
         """)
-        self.assertEqual(found, {"test_parallel": [(5, "strategy.matrix in job tests")]})
+        self.assertEqual(found, {"shard": [(5, "strategy.matrix in job tests")]})
+        self.write(".github/workflows/ci.yml", "on: pull_request\njobs:\n  tests:\n    strategy:\n      matrix:\n"
+                   "        os: [a]\n    steps:\n      - run: pytest\n")
+        self.assertEqual(self.speed()["shard"][0]["job"], "tests")
 
     def test_gitlab_parallel_in_a_test_job(self):
         found = self.kinds("""
@@ -610,7 +614,7 @@ class SpeedFacts(unittest.TestCase):
               script: make docs
               parallel: 2
         """, ".gitlab-ci.yml")
-        self.assertEqual(found, {"test_parallel": [(3, "parallel in job test")]})
+        self.assertEqual(found, {"shard": [(3, "parallel in job test")]})
 
     def test_merge_group_trigger(self):
         found = self.kinds("""
@@ -643,7 +647,8 @@ class SpeedFacts(unittest.TestCase):
 # --------------------------------------------------------------------------
 
 CATEGORIES = [c for c in detect.CATEGORIES if c != "hooks"]
-NO_SPEED = {"cache": [], "cancel_in_progress": [], "affected_only": [], "test_parallel": [], "merge_group": []}
+NO_SPEED = {"cache": [], "cancel_in_progress": [], "affected_only": [], "test_parallel": [], "shard": [],
+            "merge_group": []}
 
 
 def entry(**found):
@@ -847,6 +852,42 @@ class LeverGaps(unittest.TestCase):
     def test_no_test_parallel_when_the_slowest_job_is_a_test_job(self):
         slowest = {"workflow": "CI", "job": "unit tests", "duration_s": 2000}
         self.assertIn("ci_speed:.:no-test-parallel", speed_gaps(build(detect_json(), gh_json(2000, 3000, slowest))))
+
+    def sharded_setup(self, slowest_job, sharded_job, slowest_workflow="CI"):
+        def job(name):
+            return {"name": name, "pull_request": True, "rows": [test_row(name)]}
+        det = detect_json(jobs=[job("slow"), job("other")],
+                          speed={"shard": [{"line": 3, "evidence": "strategy.matrix", "job": sharded_job}]})
+        slowest = {"workflow": slowest_workflow, "job": slowest_job, "duration_s": 2000}
+        gh = gh_json(2000, 3000, slowest, workflows={"CI": {"path": ".github/workflows/ci.yml", "completed": 1,
+                                                            "pass_rate": 1.0}})
+        return build(det, gh)
+
+    def test_an_unsharded_slowest_job_fires_although_another_job_has_a_matrix(self):
+        result = self.sharded_setup("slow", "other")
+        self.assertIn("ci_speed:.:no-test-parallel", speed_gaps(result))
+        gap = [g for g in result["gaps"] if g["id"] == "ci_speed:.:no-test-parallel"][0]
+        self.assertIn("Split the slowest job (slow) over several jobs", gap["what"])
+
+    def test_a_sharded_slowest_job_gives_no_gap(self):
+        self.assertNotIn("ci_speed:.:no-test-parallel", speed_gaps(self.sharded_setup("slow", "slow")))
+        self.assertNotIn("ci_speed:.:no-test-parallel", speed_gaps(self.sharded_setup("slow (3.12)", "slow")))
+
+    def test_an_in_machine_parallel_runner_does_not_count_as_sharding(self):
+        det = detect_json(jobs=[{"name": "slow", "pull_request": True, "rows": [test_row("slow")]}],
+                          speed={"test_parallel": [{"line": 3, "evidence": "pytest -n", "job": "slow"}]})
+        slowest = {"workflow": "CI", "job": "slow", "duration_s": 2000}
+        gh = gh_json(2000, 3000, slowest, workflows={"CI": {"path": ".github/workflows/ci.yml"}})
+        self.assertIn("ci_speed:.:no-test-parallel", speed_gaps(build(det, gh)))
+
+    def test_an_unmatched_slowest_job_falls_back_to_the_any_row_rule_and_says_so(self):
+        result = self.sharded_setup("unit tests", "other", slowest_workflow="Unknown")
+        gap = [g for g in result["gaps"] if g["id"] == "ci_speed:.:no-test-parallel"]
+        self.assertEqual(gap, [])           # a shard entry exists somewhere: the fallback rule is satisfied
+        det = detect_json()
+        slowest = {"workflow": "Unknown", "job": "unit tests", "duration_s": 2000}
+        gap = [g for g in build(det, gh_json(2000, 3000, slowest))["gaps"] if g["id"] == "ci_speed:.:no-test-parallel"][0]
+        self.assertTrue(any("could not be matched" in f for f in gap["facts"]))
 
     def test_no_test_parallel_stops_with_a_parallel_entry(self):
         slowest = {"workflow": "CI", "job": "unit tests", "duration_s": 2000}
