@@ -1,6 +1,6 @@
 # Spec: one snapshot read and batched, guarded writes between run.py and Taskgraph
 
-Status: proposed, 2026-12-16; revised the same day after a review against the code. The owner chose per-write guards (A), access through the `tg` command line (C) and a two-tier snapshot (B) on 2026-12-16; the rest waits for review. Base: agentic-team 0.46.0, taskgraph 1.26.1. One branch, one PR.
+Status: implemented on branch board-snapshot-apply, 2026-12-17 (agentic-team 0.47.0, taskgraph 1.27.0). The owner chose per-write guards (A), access through the `tg` command line (C) and a two-tier snapshot (B) on 2026-12-16. Where the code settled a point this spec left open or got wrong (exit code 6 for a conflict; guards keep the value the command last read; groups of writes that stand or fall together; every writer of a guarded key holds the task lock; `rounds`, not `ROUND_FIELDS`, is guarded; the budgets reached), the CHANGELOG entry for 0.47.0 and `model/board/NOTES.md` record it. Base: agentic-team 0.46.0, taskgraph 1.26.1.
 
 Inputs: `docs/design/agentic-platform/architecture-inputs.md` (PR #212). This spec is the orchestration module of that platform, done first because it pays off today.
 
