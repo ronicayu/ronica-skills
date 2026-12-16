@@ -16,7 +16,10 @@
     "multi-agent"
   ],
   "dependencies": [
-    "taskgraph",
+    {
+      "name": "taskgraph",
+      "version": "^1.27"
+    },
     {
       "name": "principles",
       "version": "^1.2"
