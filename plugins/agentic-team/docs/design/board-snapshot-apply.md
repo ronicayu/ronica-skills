@@ -31,6 +31,7 @@ Out of scope: worker sessions, `mailbox.py` and the `tg` commands embedded in br
 | SQLite: a write runs in `BEGIN IMMEDIATE`; `result add` runs in its own transaction | `tgstore/sqlite.py` |
 | GitHub (cached store): a write connect refreshes unless the edit touches only local or deferred keys; `commit` diffs the transaction into one plan and pushes it, and a push that stops halfway raises, so the local transaction rolls back while GitHub holds part of the plan; `result add` posts a comment outside any transaction; `start`, `done`, `dep add` refresh the named edges first | `tgstore/cached.py`, `tg.py` `main` |
 | `graph-data` and `version` give a change token; there is no batch write and no compare-and-set | `tg.py` `contract_fields` |
+| One `tg show` on the owner's largest project (1,012 tasks) takes about 98 ms: about 17 ms interpreter start, 35 ms imports, 16 ms compiling `tg.py` (a script run directly gets no bytecode cache), 25 ms loading every task, and 1–3 ms in SQLite queries. A write commits in about 1 ms (WAL). SQLite is not the bottleneck | measured 2026-12-16 with cProfile on a copy of `~/.taskgraph/tasks.db` |
 | On the owner's database, 97% of tasks are done and almost all of the 16 MB of result bodies belong to done tasks; open and in-progress tasks hold about 41 KB | `~/.taskgraph/tasks.db`, read 2026-12-16 (file last written 2026-12-01; an order of magnitude only) |
 
 ```mermaid
@@ -163,7 +164,10 @@ Writes stay on the side of each effect where they are today.
 
 All on one branch, one PR.
 
-1. taskgraph: `snapshot` and `apply`, with tests and `references/cli.md`. Minor version bump.
+1. taskgraph: `snapshot` and `apply`, with tests and `references/cli.md`. Two cheaper process starts, which also help workers, `mailbox.py` and people at the command line (owner, 2026-12-16):
+   - `tg.py` becomes a few-line entry that imports the body from a module, so Python caches its bytecode (today the 2,600-line script is compiled on every start, about 16 ms).
+   - `show` and other single-task reads stop loading the whole graph (today about 25 ms on 1,012 tasks, growing with done tasks); output stays identical.
+   Minor version bump.
 2. agentic-team: the process budget test with today's counts; `board.py`; `effect()` and the flush on refusal; route `show`, `results_for`, the meta wrappers, `add_result` and `sessions()` through the Board.
 3. Convert `record`, `status`, `wait` (through `Snapshot`), then `launch`, `verify`, `close`, `decide`, then the remaining direct `.tg(` sites; set the budget numbers.
 4. The guard tests, the TLA+ model, the measurement. Minor version bump.
