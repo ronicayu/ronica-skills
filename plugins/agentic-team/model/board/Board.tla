@@ -1,0 +1,365 @@
+---------------------------- MODULE Board ----------------------------
+\* The Board protocol of agentic-team: run.py's snapshot read and batched, guarded writes (`tg apply`).
+\* Modelled at commit aa31014a8227ba7e13506002f5a1fc955ce0a04b (branch board-snapshot-apply).
+\* Spec: plugins/agentic-team/docs/design/board-snapshot-apply.md sections 6, 7 and 9.
+\* NOTES.md maps each action to the lines of board.py, run.py and mailbox.py that it models.
+\*
+\* One task. Its store state: a guarded list key (`sessions` / `mailbox`, as a set of the elements each writer
+\* appended), its status (open or started), the plain writes of the command, the result rows.
+\* Actors:
+\*   C  a run.py command with a Board (launch-like: lock, read, queue, add a row, outside effect, start), run up to
+\*      twice: the Manager runs it again after a refusal, a crash or a Conflict exit.
+\*   W  another run.py process that appends to the key under the task lock (one atomic read-modify-write).
+\*   B  a run.py Board writer without the task lock (record's fill_usage after it released the lock): a guarded
+\*      read-modify-write that reads, then applies later.
+\*   A  the worker's mailbox.py ask/ack: a result row with no lock and no meta.
+EXTENDS Naturals, Sequences, FiniteSets
+
+CONSTANTS
+  ALLOW_LOCKED_WRITER,         \* W exists
+  ALLOW_ASKS,                  \* A exists
+  ALLOW_UNLOCKED_GUARDED,      \* B exists (run.py 6458-6460 fill_usage writes `sessions` after record released the lock)
+  ALLOW_LOSS_ON_FAILED_FLUSH,  \* round 1 break: a refusal/crash whose final flush conflicts drops the whole queue
+  ALLOW_DIRECT_WRITE,          \* C writes once through Run.tg (a direct `tg` write; not counted in board.effects)
+  ALLOW_STALE_DICT,            \* C builds the new value from the pre-lock task dict, while get() refreshed the guard basis
+  REGRESS_NO_GUARD,            \* a guarded edit carries no `expect` (the read-modify-write before the Board)
+  REGRESS_FLUSH_NOT_COUNTED,   \* a flush that wrote does not count as an effect (before 9ffe970)
+  REGRESS_NO_EFFECT_FLUSH,     \* effect() does not flush first
+  REGRESS_NO_FINAL_FLUSH       \* a refusal or crash exits without flushing
+
+Elems == {"c1", "c2", "c3", "w", "b"}
+NoOp == [t |-> "none", k |-> "none", v |-> {}, e |-> {}]
+KeyOp(t, v, e) == [t |-> t, k |-> "key", v |-> v, e |-> e]
+PlainOp(t) == [t |-> t, k |-> "plain", v |-> {}, e |-> {}]
+RowOp == [t |-> "row", k |-> "row", v |-> {}, e |-> {}]
+StartOp == [t |-> "start", k |-> "start", v |-> {}, e |-> {}]
+
+VARIABLES
+  sKey, sStarted, sRows, sAsks, sDirect,       \* the store (Taskgraph)
+  lockHolder,                                  \* the task lock: "none", "C" or "W"
+  live, spawns,                                \* the worker session C started; how many C started in all
+  landed,                                      \* key elements whose write reached the store
+  pc, run, restarted, effected, loaded, stale, \* C: program counter, run (1, 2), restart taken, board.effects > 0
+  snapKey, cKey, cStarted, basis,              \* C: the snapshot's key, the Board's copy, the guard basis
+  queue, queued, reachedAt, exitKind, rowsProc, didDirect,
+  badEffect, badRestart,                       \* an effect ran with writes queued; a restart after a write landed
+  wpc, bpc, bBasis, apc
+
+vars == <<sKey, sStarted, sRows, sAsks, sDirect, lockHolder, live, spawns, landed, pc, run, restarted, effected,
+          loaded, stale, snapKey, cKey, cStarted, basis, queue, queued, reachedAt, exitKind, rowsProc, didDirect,
+          badEffect, badRestart, wpc, bpc, bBasis, apc>>
+
+\* --- tg apply on SQLite: guards checked per operation, in order, against the state at that moment; all or nothing.
+RECURSIVE OK(_, _, _)
+OK(q, key, st) ==
+  IF q = <<>> THEN TRUE
+  ELSE LET o == Head(q) IN
+    IF o.k = "key" THEN (REGRESS_NO_GUARD \/ key = o.e) /\ OK(Tail(q), o.v, st)
+    ELSE IF o.k = "start" THEN ~st /\ OK(Tail(q), key, TRUE)
+    ELSE OK(Tail(q), key, st)
+
+RECURSIVE FinalKey(_, _)
+FinalKey(q, key) == IF q = <<>> THEN key ELSE FinalKey(Tail(q), IF Head(q).k = "key" THEN Head(q).v ELSE key)
+
+OpsOf(q) == {q[i] : i \in 1..Len(q)}
+TagsOf(q) == {o.t : o \in OpsOf(q)}
+KeyTags(q) == {o.t : o \in {x \in OpsOf(q) : x.k = "key"}}
+HasStart(q) == \E o \in OpsOf(q) : o.k = "start"
+NRows(q) == Cardinality({i \in 1..Len(q) : q[i].k = "row"})
+
+CanApply == OK(queue, sKey, sStarted)
+
+\* The store and C after a successful flush of the whole queue.
+Applied ==
+  /\ sKey' = FinalKey(queue, sKey)
+  /\ sStarted' = (sStarted \/ HasStart(queue))
+  /\ sRows' = sRows + NRows(queue)
+  /\ landed' = landed \cup KeyTags(queue)
+  /\ reachedAt' = reachedAt \cup TagsOf(queue)
+  /\ rowsProc' = rowsProc + NRows(queue)
+  /\ effected' = (effected \/ (queue # <<>> /\ ~REGRESS_FLUSH_NOT_COUNTED))
+  /\ cKey' = IF queue = <<>> THEN cKey ELSE FinalKey(queue, sKey)
+  /\ cStarted' = IF queue = <<>> THEN cStarted ELSE (sStarted \/ HasStart(queue))
+  /\ queue' = <<>>
+
+Init ==
+  /\ sKey = {} /\ sStarted = FALSE /\ sRows = 0 /\ sAsks = 0 /\ sDirect = 0
+  /\ lockHolder = "none" /\ live = FALSE /\ spawns = 0 /\ landed = {}
+  /\ pc = "snap" /\ run = 1 /\ restarted = FALSE /\ effected = FALSE /\ loaded = FALSE /\ stale = FALSE
+  /\ snapKey = {} /\ cKey = {} /\ cStarted = FALSE /\ basis = {}
+  /\ queue = <<>> /\ queued = {} /\ reachedAt = {} /\ exitKind = "none" /\ rowsProc = 0 /\ didDirect = FALSE
+  /\ badEffect = FALSE /\ badRestart = FALSE
+  /\ wpc = (IF ALLOW_LOCKED_WRITER THEN "idle" ELSE "off") /\ bpc = (IF ALLOW_UNLOCKED_GUARDED THEN "idle" ELSE "off") /\ bBasis = {} /\ apc = (IF ALLOW_ASKS THEN "idle" ELSE "off")
+
+Others == <<wpc, bpc, bBasis, apc, sAsks>>
+CUnchanged(keep) == UNCHANGED keep
+
+\* ------------------------------------------------------------------ C: the run.py command
+
+\* Board.load: one `tg snapshot`.
+CSnapshot ==
+  /\ pc = "snap"
+  /\ loaded' = TRUE /\ stale' = FALSE /\ snapKey' = sKey /\ cKey' = sKey /\ cStarted' = sStarted
+  /\ pc' = "lock"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, basis,
+                 queue, queued, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>> /\ UNCHANGED Others
+
+\* task_lock: flock, then board.expire (flush, mark stale).
+CLock ==
+  /\ pc = "lock" /\ lockHolder = "none"
+  /\ lockHolder' = "C" /\ stale' = TRUE /\ pc' = "get"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, live, spawns, landed, run, restarted, effected, loaded, snapKey, cKey,
+                 cStarted, basis, queue, queued, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED Others
+
+\* run.show -> board.get: a stale task is read again (reload); the guard basis is what get() returns.
+\* launch: a started task refuses; an open task with a live session is repaired (run.py 3803-3815).
+CGet ==
+  /\ pc = "get"
+  /\ loaded' = TRUE /\ stale' = FALSE /\ cKey' = sKey /\ cStarted' = sStarted /\ basis' = sKey
+  /\ pc' = IF sStarted THEN "refuse" ELSE IF live THEN "repair" ELSE "q1"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, snapKey,
+                 queue, queued, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>> /\ UNCHANGED Others
+
+Built == IF ALLOW_STALE_DICT THEN snapKey ELSE basis
+
+\* edit_meta of a guarded key (expect the basis) and a plain edit, queued and applied to the copy.
+CQueue1 ==
+  /\ pc = "q1"
+  /\ queue' = queue \o <<KeyOp("c1", Built \cup {"c1"}, basis), PlainOp("p1")>>
+  /\ queued' = queued \cup {"c1", "p1"}
+  /\ basis' = Built \cup {"c1"} /\ cKey' = Built \cup {"c1"}
+  /\ pc' = "ar1"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, loaded,
+                 stale, snapKey, cStarted, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED Others
+
+\* Run.tg write (tg rm / dep / add): flushes the Board, writes, drops the copy and forgets the basis. Not an effect.
+CDirectWrite ==
+  /\ ALLOW_DIRECT_WRITE /\ pc = "q1" /\ ~didDirect /\ queue = <<>>
+  /\ sDirect' = sDirect + 1 /\ reachedAt' = reachedAt \cup {"direct"} /\ didDirect' = TRUE
+  /\ loaded' = FALSE /\ stale' = TRUE /\ pc' = "get"
+  /\ UNCHANGED <<sKey, sStarted, sRows, lockHolder, live, spawns, landed, run, restarted, effected, snapKey, cKey,
+                 cStarted, basis, queue, queued, exitKind, rowsProc, badEffect, badRestart>> /\ UNCHANGED Others
+
+\* add_result: the row is queued between two flushes (run.py 661-671).
+CQueueRow ==
+  /\ pc = "ar2"
+  /\ queue' = queue \o <<RowOp>> /\ queued' = queued \cup {"row"} /\ pc' = "ar3"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, loaded,
+                 stale, snapKey, cKey, cStarted, basis, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED Others
+
+\* file_message: after the row, the mailbox listing (a guarded key).
+CQueue2 ==
+  /\ pc = "q2"
+  /\ queue' = queue \o <<KeyOp("c2", basis \cup {"c2"}, basis)>> /\ queued' = queued \cup {"c2"}
+  /\ basis' = basis \cup {"c2"} /\ cKey' = basis \cup {"c2"} /\ pc' = "eff"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, loaded,
+                 stale, snapKey, cStarted, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED Others
+
+\* The outside effect (claude --bg): effect() flushed before it (state "eff" -> "spawn"), then effects += 1.
+CSpawn ==
+  /\ pc = "spawn"
+  /\ badEffect' = (badEffect \/ queue # <<>>)
+  /\ effected' = TRUE /\ spawns' = spawns + 1 /\ live' = TRUE /\ pc' = "after"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, landed, run, restarted, loaded, stale, snapKey, cKey,
+                 cStarted, basis, queue, queued, reachedAt, exitKind, rowsProc, didDirect, badRestart>>
+  /\ UNCHANGED Others
+
+\* After the spawn: board.start (expect open), attempt_edit (sessions appended, guarded) and a plain key.
+CQueueAfter ==
+  /\ pc = "after"
+  /\ queue' = queue \o <<StartOp, KeyOp("c3", basis \cup {"c3"}, basis), PlainOp("p2")>>
+  /\ queued' = queued \cup {"start", "c3", "p2"}
+  /\ basis' = basis \cup {"c3"} /\ cKey' = basis \cup {"c3"} /\ cStarted' = TRUE /\ pc' = "rel"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, loaded,
+                 stale, snapKey, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED Others
+
+\* launch's crash repair: a live session for an open task: start and the sessions entry.
+CQueueRepair ==
+  /\ pc = "repair"
+  /\ queue' = queue \o <<StartOp, KeyOp("c3", basis \cup {"c3"}, basis)>>
+  /\ queued' = queued \cup {"start", "c3"}
+  /\ basis' = basis \cup {"c3"} /\ cKey' = basis \cup {"c3"} /\ cStarted' = TRUE /\ pc' = "rel"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, loaded,
+                 stale, snapKey, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED Others
+
+\* The flush points of a command that runs on: add_result (twice), effect(), the lock release, the end of execute.
+FlushNext == [ar1 |-> "ar2", ar3 |-> "q2", eff |-> "spawn", rel |-> "unlock", end |-> "exitok"]
+FlushPcs == DOMAIN FlushNext
+
+CFlushOK ==
+  /\ pc \in FlushPcs
+  /\ ~(pc = "eff" /\ REGRESS_NO_EFFECT_FLUSH)
+  /\ CanApply
+  /\ Applied
+  /\ pc' = FlushNext[pc]
+  /\ UNCHANGED <<sDirect, lockHolder, live, spawns, run, restarted, loaded, stale, snapKey, basis, queued, exitKind,
+                 didDirect, badEffect, badRestart>> /\ UNCHANGED Others
+
+CSkipEffectFlush ==
+  /\ pc = "eff" /\ REGRESS_NO_EFFECT_FLUSH /\ pc' = "spawn"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, loaded,
+                 stale, snapKey, cKey, cStarted, basis, queue, queued, reachedAt, exitKind, rowsProc, didDirect,
+                 badEffect, badRestart>> /\ UNCHANGED Others
+
+\* tg apply exits 3: nothing written; the Board drops its copy and the queue; Conflict is raised.
+CFlushConflict ==
+  /\ pc \in FlushPcs
+  /\ ~(pc = "eff" /\ REGRESS_NO_EFFECT_FLUSH)
+  /\ ~CanApply
+  /\ queue' = <<>> /\ loaded' = FALSE /\ pc' = "conflicted"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, stale,
+                 snapKey, cKey, cStarted, basis, queued, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED Others
+
+CUnlock ==
+  /\ pc = "unlock" /\ lockHolder' = "none" /\ pc' = "end"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, live, spawns, landed, run, restarted, effected, loaded, stale, snapKey,
+                 cKey, cStarted, basis, queue, queued, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED Others
+
+\* execute: the lock goes (its release flush finds an empty queue); restart once while board.effects is 0,
+\* else the Conflict ends the command (main flushes an empty queue, exit 6).
+CRestart ==
+  /\ pc = "conflicted"
+  /\ ~restarted /\ ~effected
+  /\ badRestart' = (badRestart \/ reachedAt # {})
+  /\ lockHolder' = IF lockHolder = "C" THEN "none" ELSE lockHolder
+  /\ restarted' = TRUE /\ effected' = FALSE /\ queue' = <<>> /\ queued' = {} /\ reachedAt' = {} /\ loaded' = FALSE
+  /\ stale' = FALSE /\ basis' = {} /\ didDirect' = FALSE /\ pc' = "snap"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, live, spawns, landed, run, snapKey, cKey, cStarted, exitKind, rowsProc,
+                 badEffect>> /\ UNCHANGED Others
+
+CConflictExit ==
+  /\ pc = "conflicted"
+  /\ (restarted \/ effected)
+  /\ lockHolder' = IF lockHolder = "C" THEN "none" ELSE lockHolder
+  /\ exitKind' = "conflict" /\ pc' = "exit"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, live, spawns, landed, run, restarted, effected, loaded, stale, snapKey,
+                 cKey, cStarted, basis, queue, queued, reachedAt, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED Others
+
+\* A Refused (or an interrupt / bug) between two steps of the command.
+\* Also at a flush point, before its flush: a refusal raised while writes are queued (publish sets `pushed`, then refuses).
+RefusablePcs == {"q1", "ar1", "ar2", "ar3", "q2", "eff", "spawn", "after", "repair", "rel", "unlock", "end"}
+
+CFail(kind) ==
+  /\ pc \in RefusablePcs
+  /\ (ALLOW_LOSS_ON_FAILED_FLUSH \/ CanApply)
+  /\ exitKind' = kind /\ pc' = "failing"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, loaded,
+                 stale, snapKey, cKey, cStarted, basis, queue, queued, reachedAt, rowsProc, didDirect, badEffect,
+                 badRestart>> /\ UNCHANGED Others
+
+\* launch refuses a task that is already started.
+CRefuseStarted ==
+  /\ pc = "refuse"
+  /\ exitKind' = "refused" /\ pc' = "failing"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, loaded,
+                 stale, snapKey, cKey, cStarted, basis, queue, queued, reachedAt, rowsProc, didDirect, badEffect,
+                 badRestart>> /\ UNCHANGED Others
+
+\* flush_at_release(failing=True) at the lock, then main's flush: a Conflict here is printed and swallowed.
+CFailFlushOK ==
+  /\ pc = "failing" /\ ~REGRESS_NO_FINAL_FLUSH /\ CanApply
+  /\ Applied
+  /\ lockHolder' = IF lockHolder = "C" THEN "none" ELSE lockHolder
+  /\ pc' = "exit"
+  /\ UNCHANGED <<sDirect, live, spawns, run, restarted, loaded, stale, snapKey, basis, queued, exitKind, didDirect,
+                 badEffect, badRestart>> /\ UNCHANGED Others
+
+CFailFlushLost ==
+  /\ pc = "failing" /\ (REGRESS_NO_FINAL_FLUSH \/ ~CanApply)
+  /\ queue' = <<>> /\ loaded' = FALSE
+  /\ lockHolder' = IF lockHolder = "C" THEN "none" ELSE lockHolder
+  /\ pc' = "exit"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, live, spawns, landed, run, restarted, effected, stale, snapKey, cKey,
+                 cStarted, basis, queued, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED Others
+
+CExitOK ==
+  /\ pc = "exitok" /\ exitKind' = "ok" /\ pc' = "exit"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, run, restarted, effected, loaded,
+                 stale, snapKey, cKey, cStarted, basis, queue, queued, reachedAt, rowsProc, didDirect, badEffect,
+                 badRestart>> /\ UNCHANGED Others
+
+\* The Manager runs the command again after a refusal, a crash or a Conflict exit (a new process).
+CRerun ==
+  /\ pc = "exit" /\ exitKind # "ok" /\ run = 1
+  /\ run' = 2 /\ restarted' = FALSE /\ effected' = FALSE /\ loaded' = FALSE /\ stale' = FALSE /\ basis' = {}
+  /\ queue' = <<>> /\ queued' = {} /\ reachedAt' = {} /\ exitKind' = "none" /\ rowsProc' = 0 /\ didDirect' = FALSE
+  /\ pc' = "snap"
+  /\ UNCHANGED <<sKey, sStarted, sRows, sDirect, lockHolder, live, spawns, landed, snapKey, cKey, cStarted, badEffect,
+                 badRestart>> /\ UNCHANGED Others
+
+\* ------------------------------------------------------------------ the other actors
+
+Store == <<sKey, sStarted, sRows, sDirect, live, spawns, pc, run, restarted, effected, loaded, stale, snapKey, cKey,
+           cStarted, basis, queue, queued, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+
+WTakeLock ==
+  /\ wpc = "idle" /\ lockHolder = "none"
+  /\ lockHolder' = "W" /\ wpc' = "held"
+  /\ UNCHANGED Store /\ UNCHANGED <<landed, bpc, bBasis, apc, sAsks>>
+
+WAppend ==
+  /\ wpc = "held"
+  /\ sKey' = sKey \cup {"w"} /\ landed' = landed \cup {"w"} /\ lockHolder' = "none" /\ wpc' = "done"
+  /\ UNCHANGED <<sStarted, sRows, sDirect, live, spawns, pc, run, restarted, effected, loaded, stale, snapKey, cKey,
+                 cStarted, basis, queue, queued, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED <<bpc, bBasis, apc, sAsks>>
+
+BRead ==
+  /\ bpc = "idle" /\ bBasis' = sKey /\ bpc' = "read"
+  /\ UNCHANGED Store /\ UNCHANGED <<lockHolder, landed, wpc, apc, sAsks>>
+
+BApply ==
+  /\ bpc = "read"
+  /\ (ALLOW_LOSS_ON_FAILED_FLUSH \/ pc \notin {"failing"})
+  /\ IF REGRESS_NO_GUARD \/ sKey = bBasis
+       THEN /\ sKey' = bBasis \cup {"b"} /\ landed' = landed \cup {"b"} /\ bpc' = "done"
+       ELSE /\ bpc' = "conflict" /\ UNCHANGED <<sKey, landed>>
+  /\ UNCHANGED <<sStarted, sRows, sDirect, live, spawns, pc, run, restarted, effected, loaded, stale, snapKey, cKey,
+                 cStarted, basis, queue, queued, reachedAt, exitKind, rowsProc, didDirect, badEffect, badRestart>>
+  /\ UNCHANGED <<lockHolder, wpc, bBasis, apc, sAsks>>
+
+AAsk ==
+  /\ apc = "idle" /\ sAsks' = 1 /\ apc' = "done"
+  /\ UNCHANGED Store /\ UNCHANGED <<sKey, lockHolder, landed, wpc, bpc, bBasis>>
+
+CFinal == pc = "exit" /\ (exitKind = "ok" \/ run = 2)
+
+Done ==
+  /\ CFinal /\ wpc \in {"done", "off"} /\ bpc \in {"done", "conflict", "off"} /\ apc \in {"done", "off"}
+  /\ UNCHANGED vars
+
+Next ==
+  \/ CSnapshot \/ CLock \/ CGet \/ CQueue1 \/ CDirectWrite \/ CQueueRow \/ CQueue2 \/ CSpawn \/ CQueueAfter
+  \/ CQueueRepair \/ CFlushOK \/ CSkipEffectFlush \/ CFlushConflict \/ CUnlock \/ CRestart \/ CConflictExit
+  \/ CFail("refused") \/ CFail("crash") \/ CRefuseStarted \/ CFailFlushOK \/ CFailFlushLost \/ CExitOK \/ CRerun
+  \/ WTakeLock \/ WAppend \/ BRead \/ BApply \/ AAsk \/ Done
+
+Spec == Init /\ [][Next]_vars
+
+\* ------------------------------------------------------------------ rules
+
+\* No lost update: every element whose write reached the store is still there.
+NoLostUpdate == landed \subseteq sKey
+\* No task starts twice: one worker session for the task.
+NoDoubleStart == spawns <= 1
+\* No outside effect runs while writes before it are still queued.
+NoEffectWithQueuedWrites == ~badEffect
+\* A refusal or a crash loses no write the command queued before it.
+FailedExitKeepsWrites == (pc = "exit" /\ exitKind \in {"refused", "crash"}) => queued \subseteq reachedAt
+\* A Conflict exit loses no write the command queued before it (exit 6 is a refusal too).
+ConflictExitKeepsWrites == (pc = "exit" /\ exitKind = "conflict") => queued \subseteq reachedAt
+\* One command (one process, restarts included) files its result row at most once.
+NoRowTwice == rowsProc <= 1
+\* No command restarts after one of its writes reached the store.
+NoRestartAfterWrite == ~badRestart
+=============================================================================
