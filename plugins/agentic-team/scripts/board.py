@@ -108,6 +108,9 @@ class SlimTask(dict):
         return SlimTask({k: copy.deepcopy(v, memo) for k, v in self.items()})
 
 
+UNSET = object()  # "leave this field out" where None means a value
+
+
 class Pending:
     """The answer of one queued operation; `value` is set by the flush that sends it."""
 
@@ -326,6 +329,34 @@ class Board:
         held = self._held(tid)
         held["status"] = "done"
         return self._queue({"op": "done", "id": int(tid)})
+
+    def gate(self, tid, key, label=None, ref=UNSET, clear=False):
+        """Queue a gate set (`ref` None: no ref; left out: keep the old one) or its clear. The copy takes the gate as `tg gate`
+        stores it, apart from `since` when the gate is new; the flush replaces it with the stored one."""
+        held = self._held(tid)
+        op = {"op": "gate", "id": int(tid), "key": key}
+        meta = held["meta"]
+        gates = dict(meta.get("gates") or {})
+        if clear:
+            op["clear"] = True
+            gates.pop(key, None)
+        else:
+            old = gates.get(key) if isinstance(gates.get(key), dict) else {}
+            if label is not None:
+                op["label"] = label
+            if ref is not UNSET:
+                op["ref"] = ref
+            gates[key] = {"label": label if label is not None else old.get("label") or key,
+                          "ref": old.get("ref") if ref is UNSET else ref, "since": old.get("since") or _now()}
+        if gates:
+            meta["gates"] = gates
+        else:
+            meta.pop("gates", None)
+        return self._queue(op)
+
+    def settle(self):
+        """Queue `tg settle`. Its items come with the flush, in the returned Pending's `value["items"]`."""
+        return self._queue({"op": "settle"})
 
     def result_add(self, tid, kind, attempt, by, status, body, summary=""):
         """Queue a result row. The row id comes with the flush, in the returned Pending's `value` (the row)."""

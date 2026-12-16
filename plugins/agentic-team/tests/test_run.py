@@ -17407,7 +17407,7 @@ class NotifyTest(Base):
 class ProcessBudgetTest(Base):
     """How many tg.py processes one run.py command starts on a fixed path. A change that adds per-call reads back fails here."""
 
-    BUDGET = {"launch": 3, "close": 8, "record": 6, "status": 2}
+    BUDGET = {"launch": 3, "close": 8, "record": 4, "status": 2}
     BEFORE_THE_BOARD = {"launch": 8, "close": 14, "record": 13, "status": 5}  # counted before run.py read through the Board
 
     def counted_tg(self):

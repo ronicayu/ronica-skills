@@ -344,6 +344,37 @@ class BoardTest(unittest.TestCase):
         self.assertEqual([r["body"] for r in self.tg("result", "ls", str(tid))], ["first", "second", "third"])
         self.assertEqual(self.meta(tid)["phase"], "two")
 
+    def test_a_gate_is_read_back_before_the_flush_and_stored_at_the_flush(self):
+        tid = self.add(start=True)
+        board = self.board(slim_meta=["gates"])
+        board.load(full=[tid])
+        board.gate(tid, "merge", label="merge of b", ref="http://x/1")
+        self.assertEqual(board.get(tid)["meta"]["gates"]["merge"]["label"], "merge of b")
+        self.assertNotIn("gates", self.meta(tid))
+        board.flush()
+        stored = self.meta(tid)["gates"]["merge"]
+        self.assertEqual((stored["label"], stored["ref"]), ("merge of b", "http://x/1"))
+        self.assertEqual(board.get(tid)["meta"]["gates"], self.meta(tid)["gates"])
+        board.gate(tid, "merge", label="merge of b", ref=None)
+        board.flush()
+        self.assertIsNone(self.meta(tid)["gates"]["merge"]["ref"])
+        board.gate(tid, "merge", clear=True)
+        self.assertNotIn("gates", board.get(tid)["meta"])
+        board.flush()
+        self.assertNotIn("gates", self.meta(tid))
+
+    def test_settle_gives_its_items_with_the_flush_and_the_changed_task_replaces_the_copy(self):
+        milestone = self.tg("add", "Goal", "--type", "milestone")["id"]
+        work = self.add(start=True)
+        self.tg("dep", "add", str(milestone), str(work))
+        self.tg("done", str(work))
+        board = self.board()
+        board.load(full=[milestone])
+        settled = board.settle()
+        board.flush()
+        self.assertEqual([(i["id"], i["action"]) for i in settled.value["items"]], [(milestone, "done")])
+        self.assertEqual(board.get(milestone)["status"], "done")
+
     def test_an_empty_queue_starts_no_process(self):
         calls = []
         board = boards.Board(lambda args, input=None: calls.append(args) or (0, "", ""), "demo")

@@ -294,14 +294,15 @@ AFTER_REBASE_CACHE = 100  # results that .agentic-team/after-rebase-cache.json k
 CHECK_PASS, CHECK_FAIL, CHECK_SKIPPED = "pass", "fail", "could not check"
 
 
-def poll_pause(seconds):
-    """Sleep between two polls. AGENTIC_TEAM_TEST_POLL_SCALE (a number, set by tests only) scales the pause; default 1."""
+def poll_pause(seconds, ids=()):
+    """Sleep between two polls. AGENTIC_TEAM_TEST_POLL_SCALE (a number, set by tests only) scales the pause; default 1. The
+    Board sends its writes first, and the tasks in `ids` (the ones the poll waits on) are read again when next needed."""
     try:
         scale = float(os.environ["AGENTIC_TEAM_TEST_POLL_SCALE"])
     except (KeyError, ValueError):
         scale = 1.0
     if ACTIVE_BOARD is not None:
-        ACTIVE_BOARD.invalidate()
+        ACTIVE_BOARD.expire(ids)
     time.sleep(seconds * max(scale, 0.0))
 
 
@@ -681,6 +682,35 @@ class Run:
             except Refused as exc:
                 raise Refused(str(exc).replace("tg snapshot failed", f"tg show {tid} failed", 1), exc.code)
         return self.board.get(tid)
+
+    def listing(self, types=(), statuses=(), parent=None):
+        """The tasks of this project as `tg ls` lists them (the fields of `show` without results, baseline and claimant; edges
+        as ids), from the Board and so with its own queued writes. `statuses` match the derived status, or the stored one of a
+        task whose status is not derived; with none, a task that is not done. A listing of done tasks reads their slim meta."""
+        if not self.board.loaded:
+            self.board.load()
+        found = []
+        for task in self.board.everything():
+            if task.get("project") != self.project or types and task["type"] not in types:
+                continue
+            if parent is not None and task.get("parent") != parent:
+                continue
+            derived = task["derived_status"]
+            if statuses:
+                computed = task["type"] in ("milestone", "objective") or bool(task.get("parts"))
+                if derived not in statuses and not (task["status"] in statuses and not computed):
+                    continue
+            elif derived == "done":
+                continue
+            found.append(ls_shape(task))
+        return found
+
+    def ready_ids(self):
+        """The ids `tg ready` lists now: the answer of the last flush, so a task this command marked done is counted."""
+        self.board.flush()
+        if not self.board.loaded:
+            self.board.load()
+        return self.board.ready()
 
     def results_for(self, tid):
         try:
@@ -4916,7 +4946,7 @@ def wait_for_exit(run, s):
     """True once `claude agents` shows the session with no process. Bounded: RESUME_POLLS reads."""
     for number in range(RESUME_POLLS):
         if number:
-            poll_pause(RESUME_WAIT)
+            poll_pause(RESUME_WAIT, [s.task_id])
         row = next((r for r in run.agents(s.profile) if isinstance(r, dict) and r.get("id") == s.sid), None)
         if row is None or not row.get("pid"):
             return True
@@ -6333,7 +6363,10 @@ def settle_milestones(run):
     change in another project that the settle made is not this project's line). A failure is one `warn` line; it never
     stops record."""
     try:
-        items = run.tg("settle") or []
+        run.board.flush()
+        settled = run.board.settle()
+        run.board.flush()
+        items = settled.value["items"]
     except Refused as exc:
         run.emit("warn", None, None, None, f"{exc}; milestones are not settled (Taskgraph 1.23.0 or later has tg settle)")
         return
@@ -6393,7 +6426,7 @@ def cmd_record(run, args):
         if note := orphan_note(run, task):
             run.emit("stage-orphaned", task["id"], None, None, *note)
     if run.marked_done:  # a merge recorded here makes its dependents ready
-        snap.ready = run.tg("ready") or []
+        snap.ready = [snap.by_id[i] for i in run.ready_ids() if i in snap.by_id]
     for d in sorted(shown_decisions(snap.decisions), key=lambda t: t["id"]):
         if (d.get("meta") or {}).get("needs_replan"):  # pickup_decisions lists it, with its own line
             continue
@@ -6659,7 +6692,6 @@ def cmd_wait(run, args):
         return
     host_read = agents_read = start
     while True:
-        run.board.invalidate()
         time.sleep(max(0.0, min(tick, start + args.timeout - time.monotonic())))
         now = time.monotonic()
         if run.pr_mode and now - host_read >= args.host_interval:
@@ -8165,7 +8197,7 @@ def host_catch_up(run, task, branch, head, p):
         return
     for number in range(CATCH_UP_POLLS):
         if number:
-            poll_pause(CATCH_UP_WAIT)
+            poll_pause(CATCH_UP_WAIT, [tid])
         busy, error, new = host.rebase_status(p.number)
         if busy:
             continue
@@ -10626,13 +10658,13 @@ def approve_due(run, snap):
         return
     decisions = snap.decisions
     if any((d.get("meta") or {}).get("approval_state") for d in decisions):
-        decisions = snap.decisions = run.tg("ls", "--type", "decision", "--status", "open", "in_progress") or []
+        decisions = snap.decisions = run.listing(("decision",), ("open", "in_progress"))
     for d in list(decisions):
         meta = d.get("meta") or {}
         stage = snap.by_id.get(meta.get("approval_for"))
         if meta.get("approval_state") == "pending" and stage and stage["status"] == "done":
             open_approval(run, stage, run.show(d["id"]))
-    decisions = snap.decisions = run.tg("ls", "--type", "decision", "--status", "open", "in_progress") or []
+    decisions = snap.decisions = run.listing(("decision",), ("open", "in_progress"))
     now = datetime.datetime.now(datetime.timezone.utc)
     for d in list(decisions):
         meta = d.get("meta") or {}
