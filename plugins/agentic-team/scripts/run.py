@@ -6823,6 +6823,7 @@ def queue_notice(run, event, task, attempt, line, do, default=None, due=None, on
     with notify_lock(run):  # the check and the append are one step: two commands never queue the same notice, and a clear never drops one
         if key in {i["key"] for i in read_queue(run)} or (once and key in sent_keys(run)):
             return False
+        effect()  # the queue file is an outside effect: the Board's writes go first, and a restart after it is not allowed
         with open(os.path.join(run.run_dir, NOTIFY_QUEUE), "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"key": key, "event": event, "task": task, "attempt": attempt, "line": line, "do": do,
                                  "default": default, "due": due, "at": run.now()}, ensure_ascii=False) + "\n")
@@ -13211,7 +13212,7 @@ def run_decide(run, did, req):
             try:
                 if finish_winner(run, node, winner, replanned):
                     run.emit("decision-repaired", did, None, None, f'"{node["title"]}": finished the state of answer #{winner["id"]}')
-            except Refused:
+            except (Refused, brd.Conflict):
                 pass
         if winner is not None and not req.override:
             raise Outcome(5 if winner["status"] == DEFAULTED else 3, lost_payload(run, node, winner))
@@ -13232,12 +13233,12 @@ def run_decide(run, did, req):
                 if not rings:  # no doorbell, so nothing outside runs between this write and step 6: they go out together
                     run.edit_meta(did, decided_delivery="none")
                 run.board.flush()
-            except Refused:
+            except (Refused, brd.Conflict):
                 pass  # the row stands; the next record or decide finishes it (repair)
     waits = needs_replan(node, winner, replanned) if req.override else fields["choice"] == CUSTOM
     word = ring_manager(run, did, row["id"]) if rings else "none"  # step 8
     if rings and not req.override:
-        with contextlib.suppress(Refused):
+        with contextlib.suppress(Refused, brd.Conflict):
             run.edit_meta(did, decided_delivery=word)  # the page's History shows it; the row stands without it
             run.board.flush()
     return 0, answer_payload("recorded", delivery_message(word, waits), needs_replan=waits, delivery=word, row=row["id"])
@@ -13265,7 +13266,7 @@ def file_replan(run, node, winner, replanned, req):
         if finish_winner(run, node, winner, replanned):
             run.emit("decision-repaired", did, None, None, f'"{node["title"]}": finished the state of the newest answer')
             node = decision_node(run, did, fresh=True)
-    except Refused:
+    except (Refused, brd.Conflict):
         pass
     if replanned is not None:
         raise Refused(f"#{did} waits for no re-plan: it was re-planned already (row #{replanned['id']})")
@@ -13281,7 +13282,7 @@ def file_replan(run, node, winner, replanned, req):
         run.edit_meta(did, decided_seen=row["id"])  # the Manager that filed it needs no later line
         run.board.flush()
         run.emit("decision-replanned", did, None, None, f'"{node["title"]}": the plan after the custom answer is filed; its tasks are released')
-    except Refused:
+    except (Refused, brd.Conflict):
         pass  # the row stands; record repairs the state and prints the line
     return 0, answer_payload("recorded", "Recorded · Re-planned", delivery="none", row=row["id"])
 
@@ -13366,7 +13367,7 @@ def apply_decision_defaults(run, snap):
                 run.emit("warn", d["id"], None, None,
                          f'decision #{d["id"]} "{d["title"]}" has a free-text default ({one_line_text(meta.get("default"))[:80]!r}) from before the card fields '
                          "and its deadline has passed. run.py does not apply it: answer it in this session (tg edit --notes, then tg done, as before)")
-                with contextlib.suppress(Refused):
+                with contextlib.suppress(Refused, brd.Conflict):
                     run.edit_meta(d["id"], legacy_default_warned=True)
             continue
         if isinstance(answer, str):
@@ -13443,7 +13444,7 @@ def pickup_decisions(run, snap, answered):
         if winner is None:
             continue
         if not answered_state(node, winner, replanned):
-            with contextlib.suppress(Refused):
+            with contextlib.suppress(Refused, brd.Conflict):
                 if repair_decision(run, did):
                     node = decision_node(run, did)
                     run.emit("decision-repaired", did, None, None, f'"{node["title"]}": finished the state of answer #{winner["id"]}')
