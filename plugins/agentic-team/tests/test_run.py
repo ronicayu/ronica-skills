@@ -17598,6 +17598,21 @@ class EffectTest(Base):
         self.assertEqual([e["id"] for e in self.meta(task)["sessions"]], ["first", "other", "mine"])
         self.assertEqual(self.driven_out.getvalue().count("warn: read"), 1)  # the events of the first run were dropped
 
+    def test_a_conflict_after_a_row_was_written_ends_the_command_and_leaves_one_row(self):
+        task = self.add_task(start=True, sessions="[]")
+        runs = []
+
+        def command(run, args):
+            runs.append(1)
+            node = run.show(task)
+            if len(runs) == 1:
+                self.tg("edit", str(task), "--meta", 'mailbox={"9": {"kind": "steer"}}')
+            row = run.add_result(task, "steer", 1, "operator", "OPEN", "Steer body\n")
+            run.set_meta(node, mailbox={str(row["id"]): {"kind": "steer"}})
+        code, err = self.drive(command)
+        self.assertEqual((code, len(runs)), (6, 1))
+        self.assertEqual(len([r for r in self.tg("result", "ls", str(task)) if r["kind"] == "steer"]), 1)
+
     def test_a_conflict_after_an_outside_effect_ends_the_command_with_exit_6(self):
         task = self.add_task(start=True)
         self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}]')

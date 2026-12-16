@@ -141,7 +141,7 @@ class Board:
         self.slim_meta = tuple(dict.fromkeys([*GUARDED_META, *slim_meta]))
         self.queue = []  # [(operation, Pending)]
         self.basis = {}  # id -> the guarded meta values as the caller last saw them; it outlives the copy
-        self.effects = 0  # outside effects the command has run (counted by run.py's effect()); a restart is allowed while it is 0
+        self.effects = 0  # outside effects and flushes that wrote, since the command started; a restart is allowed while it is 0
         self.drop()
 
     def drop(self):
@@ -411,6 +411,7 @@ class Board:
         ops = [op for op, _ in queue]
         code, out, err = self.call(["apply"], json.dumps({"ops": ops}))
         if code == 0:
+            self.effects += 1  # a write reached Taskgraph: a command that restarts would write it again
             self._applied(queue, json.loads(out))
             return
         self.drop()
