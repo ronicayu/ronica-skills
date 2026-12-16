@@ -2636,6 +2636,7 @@ class Batch:
     def __init__(self, store, conn, args, ops):
         self.store, self.conn, self.args, self.ops = store, conn, args, ops
         self.tasks, self.rows, self.applied, self.touched, self.posted = {}, {}, [], {}, []
+        self.edges = {}  # operation index -> the (task, depends_on) pairs it adds or removes
         self.sent = set()  # indexes of result_add operations whose comment is on GitHub
         self.claims = {}  # operation index -> (task, ClaimOutcome) of a claim comment this batch posted
         self.current = None
@@ -2747,12 +2748,19 @@ class Batch:
             return self.store.quiet(op_namespace(self.args, "edit", spec))  # an edit with a part for GitHub keeps that part; see restore_local
         return False
 
-    def restore_local(self, indexes):
-        """After a rollback, write the local and deferred keys of the edits whose part for GitHub arrived, in a transaction of their own, so that
-        each of these operations is reached as a whole. Returns the indexes that could not be written."""
+    def restore_local(self, indexes, created):
+        """After a rollback, write the local and deferred keys of the edits and adds whose part for GitHub arrived, in a transaction of their own, so
+        that each of these operations is reached as a whole. `created` maps the index of an add to its number. Returns the indexes that could not be written."""
         failed = set()
         for i in indexes:
             spec = self.ops[i]
+            if spec["op"] == "add" and self.store.name == "github" and i in created:
+                try:
+                    local = {k: v for k, v in self.resolve(spec, i).get("meta", {}).items() if self.store.kind_of(k) == "local"}
+                    self.store.keep_local_keys(self.conn, created[i], local)
+                except (Fail, StoreError, sqlite3.Error):
+                    failed.add(i)
+                continue
             if spec["op"] != "edit" or self.store.name != "github":
                 continue
             keys = {k for k in (*spec.get("meta", {}), *spec.get("unset_meta", [])) if self.store.kind_of(k) != "through"}
@@ -2799,6 +2807,7 @@ class Batch:
         if kind == "add":
             entry["id"] = self.tasks[index] = add_task(store, self.conn, ns)
             touched = {entry["id"]}
+            self.edges[index] = {(entry["id"], d) for d in ns.depends} | {(b, entry["id"]) for b in ns.blocks}
         elif kind == "edit":
             edit_task(store, self.conn, ns)
             entry["id"] = ns.id
@@ -2819,9 +2828,11 @@ class Batch:
                 self.claims[index] = (ns.id, won)
         elif kind == "dep_add":
             dep_add(store, self.conn, ns)
+            self.edges[index] = {(ns.task, ns.depends_on)}
             entry.update(task=ns.task, depends_on=ns.depends_on)
         elif kind == "dep_rm":
             dep_rm(store, self.conn, ns)
+            self.edges[index] = {(ns.task, ns.depends_on)}
             entry.update(task=ns.task, depends_on=ns.depends_on)
         elif kind == "rm":
             data, _ = remove_task(store, self.conn, ns)
@@ -2845,8 +2856,6 @@ class Batch:
 def batch_failure(batch, error):
     """A push that stopped halfway. An operation did not reach GitHub when a step of the push that did not run is about its task, or creates it,
     or when its effect was in the cache only, which the failed write rolled back."""
-    steps = [step for step in error.not_applied if not step.startswith("put the new task")]
-    subjects = {int(m.group(1)) for step in steps for m in [re.search(r"#(-?\d+)", step)] if m}
     done = len(batch.applied)
     message = str(error).splitlines()[0]
     if not error.applied and not error.not_applied:  # it failed before or outside the push: only the posted results are on GitHub
@@ -2854,15 +2863,35 @@ def batch_failure(batch, error):
         batch.release()
         return {"ok": False, "error": message, "reached": reached, "not_reached": [i for i in range(len(batch.ops)) if i not in reached],
                 "created": {}, "applied": [], "not_applied": [], "posted": batch.posted, "claims": []}
-    missed = {i for i in range(done) if batch.touched.get(i, set()) & subjects or batch.lost_in_rollback(batch.ops[i])
-              or batch.ops[i]["op"] == "add" and any(step == f"create {batch.ops[i]['title']!r}" for step in steps)}
+    steps = error.not_applied
+    nodes = {int(m.group(1)) for step in steps for m in [re.match(r"(?:update|remove|detach|put) #(-?\d+)", step)] if m}
+    pairs = {(int(m.group(1)), int(m.group(2))) for step in steps for m in [re.search(r"dependency #(-?\d+) -> #(-?\d+)", step)] if m}
+    under = {int(m.group(1)) for step in steps for m in [re.fullmatch(r"put the new task under #(-?\d+)", step)] if m}
+    missed = set()
+    for i in range(done):
+        op, spec = batch.ops[i]["op"], batch.ops[i]
+        if op == "add":
+            if any(step == f"create {spec['title']!r}" for step in steps):
+                missed.add(i)
+            elif isinstance(spec.get("parent"), int) and spec["parent"] in under:
+                missed.add(i)
+        if op in ("dep_add", "dep_rm", "add") and batch.edges.get(i, set()) & pairs:
+            missed.add(i)
+        if op == "rm" and any(a in batch.touched[i] or b in batch.touched[i] for a, b in pairs):
+            missed.add(i)
+        if op not in ("dep_add", "dep_rm", "add") and batch.touched.get(i, set()) & nodes or batch.lost_in_rollback(spec):
+            missed.add(i)
+    for i in range(done):  # an operation on a task of this batch is as far as the add that creates it
+        if batch.ops[i]["op"] != "add" and any(batch.tasks.get(j) in batch.touched.get(i, set()) for j in missed if j in batch.tasks):
+            missed.add(i)
     made = [int(m.group(1)) for step in error.applied for m in [re.fullmatch(r"created #(\d+)", step)] if m]
     adds = sorted((batch.tasks[i], i) for i in batch.tasks)  # the plan creates tasks by provisional id
-    missed |= batch.restore_local([i for i in range(done) if i not in missed])
+    created = {i: number for (_, i), number in zip(adds, made)}
+    missed |= batch.restore_local([i for i in range(done) if i not in missed], created)
     reached = [i for i in range(done) if i not in missed]
     batch.release(keep=reached)
     return {"ok": False, "error": message, "reached": reached, "not_reached": sorted(missed) + list(range(done, len(batch.ops))),
-            "created": {str(i): number for (_, i), number in zip(adds, made)}, "applied": list(error.applied), "not_applied": list(error.not_applied),
+            "created": {str(i): number for i, number in created.items()}, "applied": list(error.applied), "not_applied": list(error.not_applied),
             "posted": batch.posted, "claims": batch.left_on_github().get("claims", [])}
 
 

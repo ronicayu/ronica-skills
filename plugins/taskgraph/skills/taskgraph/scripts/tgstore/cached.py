@@ -619,6 +619,14 @@ class CachedRemoteStore:
             if row:
                 self.write_meta(conn, number, *self.labelled(row[0]))
 
+    def keep_local_keys(self, conn, number, meta):
+        """The local-only keys of a task that GitHub has and the cache does not know yet: the next refresh merges them into it. (A new task's
+        deferred keys went out with its creation.)"""
+        with conn:
+            for key, value in meta.items():
+                if self.kind_of(key) == "local":
+                    conn.execute("INSERT OR REPLACE INTO local_meta (task_id, key, value) VALUES (?, ?, ?)", (number, key, json.dumps(value, ensure_ascii=False)))
+
     # -- deferred rows and sync -------------------------------------------------------------------------------------
 
     def flush(self, conn, older=None):

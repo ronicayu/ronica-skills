@@ -283,3 +283,21 @@ def test_a_result_only_batch_keeps_a_posted_comment_when_a_local_result_rolls_ba
                                 {"op": "result_add", "id": 9999, "status": "PASS"})
     assert code == 1 and len(data["posted"]) == 1 and data["index"] == 2
     assert [r["kind"] for r in env.ok("--fresh", "result", "ls", str(a))] == ["decision"]
+
+
+def test_an_add_that_reached_github_keeps_its_local_keys_after_exit_4(env, fake):
+    a, b = (env.ok("add", t)["id"] for t in ("a", "b"))
+    fake.fault(fail_after=3)
+    code, data, err = env.apply({"op": "add", "title": "C", "meta": {"sessions": ["s1"], "tokens": "1/2", "x": 1}}, {"op": "edit", "id": a, "meta": {"x": 1}},
+                                {"op": "dep_add", "task": a, "depends_on": b})
+    assert code == 4 and data["reached"] == [0, 1] and data["not_reached"] == [2] and data["created"] == {"0": 3}
+    fake.fault(fail_after=None)
+    assert env.ok("--fresh", "show", "3")["meta"] == {"sessions": ["s1"], "tokens": "1/2", "x": 1}
+
+
+def test_a_dependency_step_does_not_mark_an_earlier_edit_of_its_task_as_not_reached(env, fake):
+    a, b = (env.ok("add", t)["id"] for t in ("a", "b"))
+    fake.fault(fail_after=3)
+    code, data, err = env.apply({"op": "add", "title": "C"}, {"op": "edit", "id": a, "meta": {"x": 1}}, {"op": "dep_add", "task": a, "depends_on": b})
+    assert code == 4 and "updated #1" in data["applied"] and data["not_applied"] == [f"dependency #1 -> #2"]
+    assert data["reached"] == [0, 1] and data["not_reached"] == [2]
