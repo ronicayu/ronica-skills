@@ -1,28 +1,24 @@
 # Architecture inputs: agentic orchestration platform for teams
 
-- **Status:** Draft, 3 blocking gaps
+- **Status:** Draft, 1 blocking gap
 - **Covers:** the whole product across taskgraph (`plugins/taskgraph`), agentic-team (`plugins/agentic-team`) and the Taskgraph app (`apps/taskgraph-app`)
 - **Last updated:** 2026-12-16
 - **Sources read:** the owner's answers in the conversation of 2026-12-16; `docs/plans/2026-11-08-taskgraph-github-backend-adr.md`; `docs/design/taskgraph-app-standalone.md`; `plugins/agentic-team/docs/design/session-view-and-decisions.md`; `plugins/agentic-team/docs/architecture.md`; `plugins/taskgraph/skills/taskgraph/references/cli.md`; `docs/plans/2026-09-04-codex-copilot-installation-design.md`
-- **Not found:** a product definition of the platform; any measure of success; team size or the number of projects; a statement of who the system must defend against; a downtime limit
+- **Not found:** a product definition of the platform; any measure of success; team size or the number of projects; a downtime limit
 
 Each line carries its source, in square brackets. `said`: the owner said it, on that date. `found`: read in that file. `found, proposed`: a document proposes it and nobody has accepted it. `default`: an assumption nobody has confirmed, followed by what it costs the design. `gap`: nobody knows yet. Under Decided, `fixed` means the design must keep the decision, `open` means the design may change it, `not asked` means it waits for the owner's answer, and a dash means the question does not apply. In section 4, `core` names the areas that are the product itself, `supporting` the areas that only this product needs, and `generic` the areas any product has and that can be bought or reused, such as login.
 
 ## Blocking questions
 
-1. **(first)** Who could misuse the platform, and what can they reach? This covers team members, the agent sessions themselves (which read repository text that may carry instructions), and anyone on the network.
-   Default: team members are trusted, technical colleagues who must not do admin actions; agent sessions are not trusted to follow only their brief; the web page and API are reachable only on the team's private network. If outsiders or the internet can reach it, it also needs hardened login, rate limits and tamper-evident records.
-2. **(first)** Which earlier decisions stay fixed for this design, and which may it reopen (the list under Decided)? Is anything live that must keep working?
-   Default: the owner's own projects are live and their data must carry over; the structure may be replaced; each decision as marked "default" below. If the structure must stay, the platform is built around today's per-project Manager and CLI boundaries.
-3. **(first)** Which changes do you expect in the next year or two (section 7)?
+1. **(first)** Which changes do you expect in the next year or two (section 7)?
    Default: as the rows marked `default` in section 7. A change confirmed as likely gets a boundary in the design; one marked unlikely gets nothing.
 
 ## Conflicts between sources
 
 | About | Source A says | Source B says | Blocks the design? |
 | --- | --- | --- | --- |
-| Where shared task data lives | Shared plans are GitHub issues; the local database is a cache [found docs/plans/2026-11-08-taskgraph-github-backend-adr.md, 2026-11-08] | The platform database is the one source of truth; issues are an optional copy [said 2026-12-16] | Yes, until question 2 marks the ADR fixed or open |
-| Where the app runs and for whom | One owner, on her Mac, `127.0.0.1:7777` behind page-gate [found docs/design/taskgraph-app-standalone.md, 2026-12-01] | Each team runs its own install for its members [said 2026-12-16] | Yes, until question 2 |
+| Where shared task data lives | Shared plans are GitHub issues; the local database is a cache [found docs/plans/2026-11-08-taskgraph-github-backend-adr.md, 2026-11-08] | The platform database is the one source of truth; issues are an optional copy [said 2026-12-16] | No: the owner marked the ADR open, the platform database is the record [said 2026-12-16, accepting the proposed default] |
+| Where the app runs and for whom | One owner, on her Mac, `127.0.0.1:7777` behind page-gate [found docs/design/taskgraph-app-standalone.md, 2026-12-01] | Each team runs its own install for its members [said 2026-12-16] | No: the owner marked the single-Mac app open [said 2026-12-16, accepting the proposed default] |
 
 ## 1 Goal and outcomes
 
@@ -57,7 +53,7 @@ Each line carries its source, in square brackets. `said`: the owner said it, on 
 - **Not chosen as cross-project controls:** per-project token or cost budgets; dependencies between projects. Whether later is unknown [said 2026-12-16]. Taskgraph already lets dependencies cross projects; whether that stays is under Decided [found plugins/taskgraph/skills/taskgraph/references/cli.md]
 - **Not doing:** one hosted service for many teams [said 2026-12-16]
 - **Next parts, and when:** gap [gap: the owner]
-- **Design freedom:** not settled; see blocking question 2 [gap: the owner]
+- **Design freedom:** the design may replace the existing structure; the decisions marked `fixed` under Decided stay [said 2026-12-16, accepting the proposed default]
 
 ## 4 Data and terms
 
@@ -85,14 +81,14 @@ Each line carries its source, in square brackets. `said`: the owner said it, on 
 5. **Portability** [said 2026-12-16]
 
 - **When they conflict:** the higher goal wins [said 2026-12-16]
-- **Defends against:** gap; see blocking question 1 [gap: the owner]
-- **Does not defend against:** gap [gap: the owner]
-- **Exposed:** gap [gap: the owner]
+- **Defends against:** members doing admin actions; agent sessions acting beyond their own task, including when repository text misleads them. Needs role permissions, an operation log and per-task agent credentials [said 2026-12-16, accepting the proposed default]
+- **Does not defend against:** outsiders on the internet; team members are trusted colleagues [said 2026-12-16, accepting the proposed default]
+- **Exposed:** the web page and the API, on the team's private network only [said 2026-12-16, accepting the proposed default]
 
 ## 6 Constraints and stage
 
 - **Stage:** not live as a team platform; taskgraph, agentic-team and the app are in daily use by the owner on her own projects [found plugins/agentic-team/docs/architecture.md; found docs/design/taskgraph-app-standalone.md]
-- **Must be kept:** gap; see blocking question 2 [gap: the owner]
+- **Must be kept:** the data of the owner's existing Taskgraph projects carries over to the platform; the decisions marked `fixed` under Decided [said 2026-12-16, accepting the proposed default]
 - **Language:** Taskgraph stays Python; a rewrite in Go was considered and rejected [said 2026-12-16]
 - **External systems and their limits** (each item has its own source) [found, see each item]:
   - GitHub API: 5,000 points an hour per user, shared with every `gh` session of the account; no compare-and-set on issues [found docs/plans/2026-11-08-taskgraph-github-backend-adr.md]
@@ -119,13 +115,13 @@ Each line carries its source, in square brackets. `said`: the owner said it, on 
 
 | Decision | By | When | Written in | For this design | Superseded by |
 | --- | --- | --- | --- | --- | --- |
-| Taskgraph storage behind a `Store` interface; cached GitHub backend | owner | 2026-11-08 | docs/plans/2026-11-08-taskgraph-github-backend-adr.md | not asked (default: open, the platform database replaces GitHub as the record) | |
-| The app is standalone in `apps/taskgraph-app`, one install on the owner's Mac behind page-gate | owner | 2026-12-01 | docs/design/taskgraph-app-standalone.md | not asked (default: open, a team server replaces the single Mac) | |
-| The app reads Taskgraph only through `tg --json`, never imports `tgstore` | owner | 2026-12-01 | docs/design/taskgraph-app-standalone.md | not asked (default: open) | |
-| Decisions are recorded in Taskgraph first and answered through `run.py decide` | owner | 2026-11-30 | plugins/agentic-team/docs/design/session-view-and-decisions.md | not asked (default: fixed) | |
-| One Manager session per project drives `run.py`; workers are local `claude --bg --worktree` sessions | owner | before 2026-12-12 | plugins/agentic-team/docs/architecture.md | not asked (default: open, runners change where sessions start) | |
-| Access through page-gate: Tailscale login plus passkey | owner | 2026-11-30 | plugins/agentic-team/docs/design/session-view-and-decisions.md | not asked (default: open) | |
-| Dependencies may cross projects; `settle` covers every project of the store | owner | before 2026-12-16 | plugins/taskgraph/skills/taskgraph/references/cli.md | not asked (default: fixed) | |
+| Taskgraph storage behind a `Store` interface; cached GitHub backend | owner | 2026-11-08 | docs/plans/2026-11-08-taskgraph-github-backend-adr.md | open [said 2026-12-16, accepting the proposed default] | |
+| The app is standalone in `apps/taskgraph-app`, one install on the owner's Mac behind page-gate | owner | 2026-12-01 | docs/design/taskgraph-app-standalone.md | open [said 2026-12-16, accepting the proposed default] | |
+| The app reads Taskgraph only through `tg --json`, never imports `tgstore` | owner | 2026-12-01 | docs/design/taskgraph-app-standalone.md | open [said 2026-12-16, accepting the proposed default] | |
+| Decisions are recorded in Taskgraph first and answered through `run.py decide` | owner | 2026-11-30 | plugins/agentic-team/docs/design/session-view-and-decisions.md | fixed [said 2026-12-16, accepting the proposed default] | |
+| One Manager session per project drives `run.py`; workers are local `claude --bg --worktree` sessions | owner | before 2026-12-12 | plugins/agentic-team/docs/architecture.md | open [said 2026-12-16, accepting the proposed default] | |
+| Access through page-gate: Tailscale login plus passkey | owner | 2026-11-30 | plugins/agentic-team/docs/design/session-view-and-decisions.md | open [said 2026-12-16, accepting the proposed default] | |
+| Dependencies may cross projects; `settle` covers every project of the store | owner | before 2026-12-16 | plugins/taskgraph/skills/taskgraph/references/cli.md | fixed [said 2026-12-16, accepting the proposed default] | |
 | Taskgraph stays Python | owner | 2026-12-16 | this conversation | fixed [said 2026-12-16] | |
 | Self-hosted per team; platform database is the source of truth; registered runners; admin and member roles | owner | 2026-12-16 | this conversation | fixed [said 2026-12-16] | |
 
