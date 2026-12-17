@@ -1088,8 +1088,8 @@ def installed_tg():
 
 
 def taskgraph_app_problems():
-    """A problem when the installed Taskgraph is older than 1.25.0: it has no `tg start --if-open`, which `run.py decide`
-    needs to keep a decision that was closed meanwhile closed."""
+    """A problem when the installed Taskgraph is older than 1.25.0 (no `tg start --if-open`) or than 1.27.0 (no `tg snapshot`
+    and `tg apply`, which run.py reads and writes Taskgraph with)."""
     tg = installed_tg()
     if not tg:
         return []
@@ -1100,6 +1100,13 @@ def taskgraph_app_problems():
     if start.returncode == 0 and "--if-open" not in start.stdout:
         return [f"taskgraph: {tg} is older than 1.25.0: `tg start` has no --if-open, which `run.py decide` needs for a custom "
                 f"answer. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`"]
+    try:
+        apply = subprocess.run([sys.executable, tg, "apply", "--help"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if apply.returncode != 0:
+        return [f"taskgraph: {tg} is older than 1.27.0: it has no `tg snapshot` and `tg apply`, which run.py reads and writes "
+                f"Taskgraph with. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`"]
     return []
 
 

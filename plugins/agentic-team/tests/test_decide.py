@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 
+os.environ.setdefault("AGENTIC_TEAM_TEST_EFFECT_CHECK", "1")  # run.py: a plain `sh` that changes state while writes are queued raises
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
 RUN = os.path.join(PLUGIN, "scripts", "run.py")
@@ -174,30 +175,33 @@ class Base(unittest.TestCase):
         return bell
 
     def tg_that_fails(self, command):
-        """A tg.py that runs the real one, except that `command` (`done`) fails while the file `<shim>.fail` exists."""
+        """A tg.py that runs the real one, except that a `tg apply` batch holding a `command` operation (`done`) fails while the
+        file `<shim>.fail` exists: nothing of that batch is written."""
         path = os.path.join(self.dir, "tg-fail.py")
         with open(path, "w") as fh:
-            fh.write("import os, subprocess, sys\n"
+            fh.write("import json, os, subprocess, sys\n"
                      "cmd = sys.argv[sys.argv.index('--json') + 1:]\n"
-                     f"if cmd[:1] == [{command!r}] and os.path.exists({path + '.fail'!r}):\n"
+                     "data = sys.stdin.read() if cmd[:1] == ['apply'] else None\n"
+                     f"if data and {command!r} in [op['op'] for op in json.loads(data)['ops']] and os.path.exists({path + '.fail'!r}):\n"
                      "    sys.stderr.write('boom\\n')\n"
                      "    sys.exit(1)\n"
-                     f"sys.exit(subprocess.run([sys.executable, {TG!r}, *sys.argv[1:]]).returncode)\n")
+                     f"sys.exit(subprocess.run([sys.executable, {TG!r}, *sys.argv[1:]], input=data, text=True).returncode)\n")
         return path, path + ".fail"
 
-
     def tg_that_closes_before(self, command):
-        """A tg.py that runs a bare `tg done` on the task just before `command` runs on it, once: another command that closes
-        the decision between step 4 and step 6 of `decide` (it takes no decision lock)."""
+        """A tg.py that runs a bare `tg done` on the task just before a `tg apply` batch holds a `command` operation on it, once:
+        another command that closes the decision between step 4 and step 6 of `decide` (it takes no decision lock)."""
         path = os.path.join(self.dir, "tg-closes.py")
         with open(path, "w") as fh:
-            fh.write("import os, subprocess, sys\n"
+            fh.write("import json, os, subprocess, sys\n"
                      "argv = sys.argv[1:]\n"
                      "cmd = argv[argv.index('--json') + 1:]\n"
-                     f"if cmd[:1] == [{command!r}] and not os.path.exists({path + '.done'!r}):\n"
+                     "data = sys.stdin.read() if cmd[:1] == ['apply'] else None\n"
+                     f"hit = [op for op in json.loads(data)['ops'] if op['op'] == {command!r}] if data else []\n"
+                     f"if hit and not os.path.exists({path + '.done'!r}):\n"
                      f"    open({path + '.done'!r}, 'w').close()\n"
-                     f"    subprocess.run([sys.executable, {TG!r}, *argv[:argv.index('--json') + 1], 'done', cmd[-1]], check=True, capture_output=True)\n"
-                     f"sys.exit(subprocess.run([sys.executable, {TG!r}, *argv]).returncode)\n")
+                     f"    subprocess.run([sys.executable, {TG!r}, *argv[:argv.index('--json') + 1], 'done', str(hit[0]['id'])], check=True, capture_output=True)\n"
+                     f"sys.exit(subprocess.run([sys.executable, {TG!r}, *argv], input=data, text=True).returncode)\n")
         return path
 
     def worker_with_ask(self):
@@ -234,6 +238,20 @@ class DecideTest(Base):
         self.assertTrue(node["notes"].endswith("\n\n---\nContext for the owner."), node["notes"])
         self.assertEqual(node["status"], "done")
         self.assertIn(task, self.ready())
+
+    def test_the_process_budget_of_one_answer(self):
+        """The number of tg processes one `decide` starts; a change that adds per-call reads back fails here."""
+        did, _ = self.decision()
+        counted, count = os.path.join(self.dir, "tg-counted.py"), os.path.join(self.dir, "tg-count.txt")
+        with open(counted, "w") as fh:
+            fh.write(f"import os, runpy, sys\nwith open({count!r}, 'a') as fh:\n    fh.write('x\\n')\n"
+                     f"sys.path.insert(0, {os.path.dirname(TG)!r})\nsys.argv[0] = {TG!r}\nrunpy.run_path({TG!r}, run_name='__main__')\n")
+        out = self.run_cmd("decide", str(did), "--choice", "A", "--via", "manager", tg=counted)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        with open(count) as fh:
+            started = len(fh.read().splitlines())
+        print(f"process budget decide: 9 -> 8 -> {started} tg processes", file=sys.stderr)  # 9 before the Board, 8 with reads through it only
+        self.assertEqual(started, 4)
 
     def test_the_answer_text_output_without_json_is_one_decide_line(self):
         did, _ = self.decision()

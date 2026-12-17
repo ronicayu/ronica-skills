@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-import tg
+import tgcli as tg
 from tgstore.base import ClaimLost
 from tgstore.github import comments as cm
 from tgstore.github.remote import GitHubRemote
 from test_cached_store import Env, tg_text
 
-SCRIPT = Path(tg.__file__).resolve()
+SCRIPT = Path(tg.__file__).resolve().with_name("tg.py")
 
 
 @pytest.fixture(autouse=True)

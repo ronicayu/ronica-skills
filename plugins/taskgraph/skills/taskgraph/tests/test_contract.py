@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-import tg
+import tgcli as tg
 from conftest import CONFIG
 from fake_gh import Fake
 

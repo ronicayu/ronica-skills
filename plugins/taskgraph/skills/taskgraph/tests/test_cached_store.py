@@ -7,7 +7,7 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 
 import pytest
 
-import tg
+import tgcli as tg
 from tgstore.cached import CachedRemoteStore
 from tgstore.config import Entry
 from tgstore.github.remote import GitHubRemote

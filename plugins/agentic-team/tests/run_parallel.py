@@ -240,6 +240,7 @@ def write_durations(path, old, new, keep):
 
 
 def main(argv=None):
+    os.environ["AGENTIC_TEAM_TEST_EFFECT_CHECK"] = "1"  # run.py: a plain `sh` that changes state while writes are queued raises
     parser = argparse.ArgumentParser(description="Run the agentic-team tests in parallel.")
     parser.add_argument("tests", nargs="*", help="module, class, test or test file to run (default: all)")
     parser.add_argument("-j", "--jobs", type=int, default=0, help="worker processes (default: the number of CPUs)")

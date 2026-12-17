@@ -43,10 +43,12 @@ When parsing output, pass `--json` or `--brief`. See [planning and task semantic
 | `sync [--full]` | GitHub projects only: send deferred meta, then refresh the cache. `--full` also re-reads every task's dependencies and every comment, and drops tasks that left GitHub. The local store answers `error: tg sync: this project uses the local store; nothing to sync`. |
 | `projects` | Show each project's RAG status, totals, done, ready, blocked, late, conflicts, at-risk milestones, and next milestone. **New in 1.26.0:** each row has `backend` (`sqlite` or `github`). |
 | `version` / `graph-data [--all-projects]` / `decisions [--since DATE]` | **New in 1.26.0.** The read commands of [the JSON contract](#the-json-contract), for the Taskgraph app. |
+| `snapshot [--results open\|all] [--slim-meta K,K,...] [--full ID ...]` | **New in 1.27.0.** One read of the whole project for a caller that plans work: the live tasks, the done ones in a slim form, result rows, the ready ids, and chosen tasks in full. See [snapshot and apply](#snapshot-and-apply). |
+| `apply` | **New in 1.27.0.** Reads a list of operations as JSON on stdin and runs them in order, with guards, in one write. See [snapshot and apply](#snapshot-and-apply). |
 
 The result log is append-only. `result add` is one insert, so several writers can add to the same task at once. It does not change the task: not its status, notes, metadata, or `updated_at`, and it writes no history. Taskgraph has no command to edit or delete a single entry. On a GitHub project, an entry with a summary is posted as a comment in this order: the hidden meta line, the summary as Markdown (with `&`, `<` and `>` escaped, so that `<!--` in it cannot hide the rest of the comment), then the full body in a `<details><summary>Full result</summary>` block, inside a fenced code block (the fence is longer than any run of backticks in the body). The summary and the fence length are also in the meta line, so `result ls` returns the exact body and summary, not the rendered comment. An entry with no summary is posted as before. A body that splits into several comments shows the summary on the first only; each later comment holds `Full result (part N of M)`. A SQLite database gets the `summary` column when tg first opens it. Removing the task removes its entries. `show --json` lists the entries without bodies, `show --brief` leaves them out, and `result ls` reads them. Use this command as the one write that a background agent may make. A permission rule that allows it still lets the agent read any file it can open into the log through `--body-file PATH`, and create a database anywhere through `--db`. To narrow it, pin `--db` and allow only `--body` or `--body-file -`.
 
-Stored statuses are `open`, `in_progress`, and `done`. Taskgraph derives `blocked` and `ready`. Exit code 1 and an `error:` message on stderr indicate an error. Exit code 3 (new in 1.26.0) means that `TASKGRAPH_CONFIG` is set and does not list the project; see [the JSON contract](#the-json-contract).
+Stored statuses are `open`, `in_progress`, and `done`. Taskgraph derives `blocked` and `ready`. Exit code 1 and an `error:` message on stderr indicate an error. Exit code 3 (new in 1.26.0) means that `TASKGRAPH_CONFIG` is set and does not list the project; see [the JSON contract](#the-json-contract). `apply` also exits 3 for a failed guard and 4 for a remote write that stopped, see [snapshot and apply](#snapshot-and-apply).
 
 ## The JSON contract
 
@@ -105,6 +107,58 @@ The payload of the graph page (`nodes`, `edges`, `projects`, `generated_at`, `to
 - `blocks`: the unfinished tasks that wait on the decision through effective dependencies (a child waits for what its parent waits for), directly or through other tasks, in breadth-first order.
 - `rows`: the decision's result rows of kind `decision`, oldest first, in the order `result ls` gives (on a GitHub cache a local row sorts after the remote row it followed).
 - `decided_seen_at`: the newest time of the history rows for `meta.decided_seen` on the task, or `null`. On a GitHub cache each cache records the change when it pulls it, so the time is when this cache saw it, and it is `null` when the cache was built after the change.
+
+### Snapshot and apply
+
+**New in 1.27.0.** A tool that starts one `tg` process for every read and every write (the Agentic Team Manager did) can read a project with one call and write a group of changes with one call. Both are `--json` commands and answer with one JSON document. The tool starts `tg` itself, never through a shell, as for the rest of this contract.
+
+#### `snapshot [--results open|all] [--slim-meta K,K,...] [--full ID ...] [--fresh]`
+
+```json
+{"contract": 1, "token": "s:41c09e2b77", "store": {"backend": "sqlite", "stale": false, "error": null, "refreshed_at": null},
+ "tasks": [ ... ], "slim": [ ... ], "results": {"57": [ ... ]}, "ready": [412, 413], "full": {"57": { ... }}}
+```
+
+The whole reply comes from one read transaction. `token` is read first, before the data it stands for, so a write in between makes it older than the data, never newer. `contract`, `token` and `store` are as in `graph-data`.
+
+- `tasks`: a list, by id, of every task of the project that is not done (derived status `open`, `ready`, `blocked` or `in_progress`, as `ls` lists them). Each item has every field of `show --json`: the task, `depends_on` and `blocks` as `{id, title, status, derived_status}`, `baseline`, `claimant` on GitHub, and `results` without bodies.
+- `slim`: a list, by id, of every done task of the project and of every task of another project that a task in `tasks` depends on or waits for. Each item has the fields of `show --json` except `results` and `claimant`, with `meta` cut to the keys named by `--slim-meta` (without the flag, `{}`). The derived fields (`derived_status`, `waits_for`, `depends_on` with the derived status of each dependency) are those of a full read.
+- `results`: result rows by task id, with bodies. Each row has the columns of `result ls ID` (`id`, `task_id`, `at`, `status`, `kind`, `attempt`, `author`, `body`, `summary`), oldest first. With `--results open` (the default) the tasks are those of `tasks`, every task of type `decision` of the project whatever its status, and the `--full` ids. With `--results all` they are every task of the project, and the `--full` ids.
+- `ready`: the ids that `ready` lists for the project, in its order.
+- `full`: for each `--full` id, by id, the task as `show --json` gives it, whatever its status or project. An id that does not exist is `error: no such task: ID` (exit 1).
+- `--fresh` refreshes a GitHub project first, and reads the dependencies of the `--full` tasks from GitHub, as `--fresh` does for the single commands.
+
+#### `apply`
+
+`apply --json` reads `{"ops": [ ... ]}` on stdin and runs the operations in order.
+
+```json
+{"ops": [
+  {"op": "result_add", "id": 12, "kind": "decision", "status": "DECIDED", "body": "..."},
+  {"op": "edit", "id": 12, "meta": {"decided_row": "@r0", "sessions": ["w-12-a2"]}, "expect": {"meta": {"sessions": ["w-12-a1"]}}},
+  {"op": "start", "id": 12, "expect": {"status": ["open"]}}
+]}
+```
+
+| Operation | Fields | Same as |
+|---|---|---|
+| `add` | `title`; `notes`, `meta` (object), `type`, `parent`, `depends` (list), `blocks` (list), `start`, `due`, `promised`, `priority` | `add` |
+| `edit` | `id`; `title`, `notes`, `meta` (object, merged), `unset_meta` (list), `type`, `parent` (`null` detaches), `priority` (`null` clears) | `edit` |
+| `result_add` | `id`, `status`; `kind`, `attempt`, `by`, `body`, `summary` | `result add` |
+| `start`, `done` | `id`; `done` also `require_gates` | `start`, `done` |
+| `dep_add`, `dep_rm` | `task`, `depends_on` | `dep add`, `dep rm` |
+| `rm` | `id`; `recursive` | `rm` |
+| `gate` | `id`, `key`; `label`, `ref` (`null` clears it), `clear` | `gate` |
+| `settle` | none | `settle` |
+
+Each operation runs the code of the command of the same name, with that command's checks and refusals, and its store handling: the refresh of the named dependencies before `start`, `done` and `dep_add`, the no-refresh path for a batch whose edits set only local or deferred keys, and the queue of deferred keys. A refusal has the exit code and message of the single command, with `operation N` where the message is about the request itself, and nothing is written (see GitHub below for the one exception). A request that is not valid JSON, has an unknown operation or field, or lacks a required field is refused before anything runs (exit 1).
+
+- **References.** A later operation may write `"@<i>"` for the task id that operation `i` (an `add`) created, and `"@r<i>"` for the row id that operation `i` (a `result_add`) created. A reference works as an id field (`id`, `task`, `depends_on`, `parent`, an item of `depends` or `blocks`), as a meta value that is exactly the reference (at any depth of a list or object; it becomes the number), and inside `notes` text (replaced where it names an earlier operation of the right kind, and left as it is otherwise). A reference that is not a valid id field is refused. On a GitHub project an added task has no number until the batch is pushed, so `"@<i>"` of an added task is refused inside a meta value or notes there; as an id it works. A `start` or `result_add` on a task added in the same batch is refused on GitHub too.
+- **Guards.** An operation on one task may carry `"expect": {"status": [...], "meta": {...}}`, checked before the operation runs, against the state at that moment, including the effect of earlier operations. `status` is the stored status (`open`, `in_progress`, `done`), not the derived one (`ready`, `blocked`): a task that waits for an open dependency is `open` here; a string is a list of one. `meta` names keys that must hold this value now; `null` means the key is absent. When a guard fails, nothing is written and `apply` exits 3 with `{"ok": false, "index": I, "expect": {...}, "actual": {...}}` on stdout, `actual` holding the status and the named meta keys as they are. On GitHub the guards read the cache, which the batch refreshed first (a batch of only `result_add` is refreshed only when it carries an `expect`). Exit 3 is the guard code here; for the other commands it keeps its meaning above.
+- **SQLite.** The batch is one transaction: all of it or none. The history has one record for each operation, as the single commands would write them (two edits of one key give two records, a `start` and a `done` give both status steps).
+- **GitHub.** The edits and status changes are one write and one push plan, as one command would make. A result is a comment that is posted when its operation runs, before that write, as `result add` does, and stays on GitHub if a later operation is refused; any failure after a comment was posted (a refused guard, a refusal of a later operation, a failed push) answers on stdout with `{"ok": false, "error": ..., "index": I, "posted": [comment ids]}` (guard failures keep their own answer plus `posted`), with the exit code and the stderr message of the single command; a result of a local kind (`local_results`) is in the cache only and is never listed, and the cache shows a posted row after its next refresh. A `start` posts its claim comment while the batch runs: when the batch fails, every claim it won is given back (so other claimants are not blocked), except the claims of operations that reached GitHub in a halfway push, which are listed as `"claims": [{"task": N, "comment": ID}]`. A `settle` operation posts its "Settled done" comment before the push; it stays and is listed in `posted`. A push that stops halfway exits 4 with `{"ok": false, "error": ..., "reached": [...], "not_reached": [...], "created": {"I": NUMBER}, "applied": [...], "not_applied": [...], "posted": [...]}`: `applied` and `not_applied` are the steps of the push as the single command lists them, `not_reached` the operations (by index) that have a step in `not_applied`, `reached` the others (an operation whose effect lives in the cache only, an edit of only local or deferred keys or a result of a local kind, is never reached: the failed write rolled it back; an edit that also has a part for GitHub is reached as a whole when that part arrived, and its local and deferred keys are written again after the rollback; the same holds for an `add` that created its task, whose local keys are kept for the task number and join it at the next refresh (its deferred keys went out with its creation); an edit of a task the batch created stays not reached), and `created` the numbers of tasks that GitHub holds for `add` operations. The cache keeps nothing of the failed write, except those local and deferred keys, and the history (`changes`) has no record of the batch, as for a failed single command. After exit 4 a caller must read again with `--fresh` before it retries; `tg sync` shows what GitHub holds. A failure of a remote call that is not a push step (no `applied`, no `not_applied`) also exits 4 and counts only the posted results (not those of a local kind) as reached.
+- **Answer.** On success `{"ok": true, "token": ..., "applied": [...], "changed": {"ID": task}, "ready": [...]}`. `applied` has one item per operation: `{"op": "add", "id": N}`, `{"op": "result_add", "id": N, "row": R}`, `{"op": "gate", "id": N, "cleared": true}` (`cleared` for `clear` only), `{"op": "rm", "id": N, "deleted": [...]}`, `{"op": "settle", "items": [...]}`, `{"op": "dep_add", "task": T, "depends_on": D}`, and `{"op": "edit"|"start"|"done", "id": N}`. A `start` or `done` that the single command would warn about (unfinished dependencies, open gates on `done`) also has `"warnings": [text, ...]`, the list the single command prints in its JSON. `changed` holds every task that exists after the batch and whose title, notes, meta, stored status, parent, dependencies or `done_at` differ from before it (a new task counts), as `show --json` gives it; `ready` is `ready`'s list; `token` is the token of the state after the batch, as `version` gives it.
+- **Settle.** After the batch, `apply` runs the automatic `settle` once, as a single `add`, `start`, `done`, `edit`, `rm`, `dep add` or `dep rm` would (not after a batch of only `result_add`, `gate` and `settle`, nor, on GitHub, of only `result_add` and edits of local or deferred keys, which the single `edit` does not settle either), unless `TASKGRAPH_SETTLE=manual` is set. Its lines go to stderr, and the tasks it changed are in `changed`.
 
 ### `graph --live --out -`
 

@@ -15,7 +15,7 @@ from tgstore.base import Capabilities, StoreError, now
 from tgstore.changes import PRIORITIES, ChangeSet, changeset, event_rows
 from tgstore.github import body as bodies
 from tgstore.remote import KEEP, Create, Edit, Plan, Probe, SyncState, canon
-from tgstore.sqlite import DB_TIMEOUT, SCHEMA, change_digest, migrate
+from tgstore.sqlite import DB_TIMEOUT, SCHEMA, change_digest, joined, migrate
 
 EXTRA = """
 CREATE TABLE IF NOT EXISTS remote_tasks (
@@ -567,6 +567,7 @@ class CachedRemoteStore:
                 conn.execute("UPDATE tasks SET parent_id=? WHERE parent_id=?", (number, prov))
                 conn.execute("UPDATE deps SET task_id=? WHERE task_id=?", (number, prov))
                 conn.execute("UPDATE deps SET depends_on=? WHERE depends_on=?", (number, prov))
+                conn.execute("UPDATE events SET task_id=? WHERE task_id=?", (number, prov))  # a batch journals before its tasks have numbers
             self.idmap.update(ids)
         num = lambda i: ids.get(i, i)
         touched = set()
@@ -617,6 +618,14 @@ class CachedRemoteStore:
             row = conn.execute("SELECT meta FROM tasks WHERE id=?", (number,)).fetchone()
             if row:
                 self.write_meta(conn, number, *self.labelled(row[0]))
+
+    def keep_local_keys(self, conn, number, meta):
+        """The local-only keys of a task that GitHub has and the cache does not know yet: the next refresh merges them into it. (A new task's
+        deferred keys went out with its creation.)"""
+        with conn:
+            for key, value in meta.items():
+                if self.kind_of(key) == "local":
+                    conn.execute("INSERT OR REPLACE INTO local_meta (task_id, key, value) VALUES (?, ?, ?)", (number, key, json.dumps(value, ensure_ascii=False)))
 
     # -- deferred rows and sync -------------------------------------------------------------------------------------
 
@@ -678,12 +687,13 @@ class CachedRemoteStore:
         if not exists:
             raise StoreError(f"no such task: {task_id}")
         if conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
-            self.refresh(conn, wait=True)
+            if not conn.in_transaction:  # inside a write the cache was refreshed when it began
+                self.refresh(conn, wait=True)
             if conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
                 raise StoreError(f"no such task: {task_id}")
         out = self.remote.post_result(task_id, row)
         self.check_remote_ids([out["id"]])
-        with conn:
+        with joined(conn):
             conn.execute(
                 "INSERT INTO results (id, task_id, at, status, kind, attempt, author, body, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (out["id"], task_id, out["at"], row.status, row.kind, row.attempt, row.author, row.body, row.summary),
@@ -693,11 +703,11 @@ class CachedRemoteStore:
     def add_local_result(self, conn, task_id, row):
         # No call to GitHub: the row lives in this cache only. It sorts after every result the cache holds now.
         if conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
-            self.refresh(conn, wait=True)
+            if not conn.in_transaction:
+                self.refresh(conn, wait=True)
             if conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
                 raise StoreError(f"no such task: {task_id}")
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with joined(conn, immediate=True):
             last = get_state(conn, "local_result_id", LOCAL_RESULT_BASE)
             high = conn.execute("SELECT MAX(id) FROM local_results").fetchone()[0]
             new = max(last, high or LOCAL_RESULT_BASE) + 1

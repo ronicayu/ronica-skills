@@ -2,6 +2,16 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.47.0
+
+Upgrading from 0.46.0: install taskgraph 1.27.0 or later first; `config.py check` refuses an older one. No data to migrate.
+
+- **One read and grouped writes per command** ([spec](docs/design/board-snapshot-apply.md)): `run.py` reaches Taskgraph through the Board (`scripts/board.py`). A command reads the project once with `tg snapshot` (open and in-progress tasks in full, done tasks as slim rows), reads its own writes from memory, and sends its writes with `tg apply` before each outside effect (spawn, stop, git push or merge, host calls, sockets, files another process reads), when a lock is released, and when the command ends or fails. tg processes per command, before and after: launch 8 → 3, local close 14 → 4, decide 9 → 4, record with one task 13 → 4, status 5 → 2. The agentic-team suite uses about 38% less CPU.
+- **Guards on read-modify-write values**: `sessions`, `mailbox`, `mailbox_ids`, `ci_refs` and `rounds` are written only if they still hold what the command read. A guard that fails drops that write and every write grouped with it (`start` with its attempt record; a merge's phase, gate clear and done), sends the rest, and exits 6 with a `conflict:` message that names what was dropped. A command whose first write conflicts restarts once from a new read; after any write it does not.
+- Every writer of those keys holds the task lock; `record` now takes it to fill session usage and ids, and skips when the lock is busy.
+- A done task read as a slim row raises when code reads a meta key it does not carry or its results, so a gap fails a test instead of reading as absent.
+- Model: `model/board/` checks the protocol with TLC (no lost update, no double start, no effect with writes queued, no row filed twice, no restart after a write, a started task has its attempt); regress configs keep each earlier behaviour that broke a rule.
+
 ## 0.46.0
 
 Upgrading from 0.45.0: nothing to migrate; the default keeps `task-<id>`.

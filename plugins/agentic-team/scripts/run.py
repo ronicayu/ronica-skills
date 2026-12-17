@@ -108,7 +108,8 @@ on stdout (`status --json` prints one object).
 
 Exit codes: 0 the command ran (an event may still say `died` or `kept`);
 1 a tool failed (tg, git, claude); 2 refused, the message names the fix;
-3 the standing orders say STOP (launch, revise and a new round refuse).
+3 the standing orders say STOP (launch, revise and a new round refuse);
+6 another writer changed what a write was built from (a conflict): nothing of that write was made, run the command again.
 
 A session row belongs to a task by its session id. run.py records the id in the
 task's `sessions` meta when it starts the session (the `<id>` that `claude --bg`
@@ -157,6 +158,7 @@ import workflow_stats as wst  # noqa: E402
 import lessons as lsn  # noqa: E402
 import orders as ords  # noqa: E402
 import mailbox as mbx  # noqa: E402  (the plugin's own scripts/mailbox.py, found first on the path)
+import board as brd  # noqa: E402
 import transcript_tail  # noqa: E402
 from events import EVENTS  # noqa: E402
 from config import (ADJACENT_KINDS, DEFAULT_PROFILE, DISPOSABLE_DEFAULT, SCHEMA, ConfigError, load, problems as config_problems,  # noqa: E402
@@ -292,12 +294,29 @@ AFTER_REBASE_CACHE = 100  # results that .agentic-team/after-rebase-cache.json k
 CHECK_PASS, CHECK_FAIL, CHECK_SKIPPED = "pass", "fail", "could not check"
 
 
-def poll_pause(seconds):
-    """Sleep between two polls. AGENTIC_TEAM_TEST_POLL_SCALE (a number, set by tests only) scales the pause; default 1."""
+def written_ids(cmd):
+    """The task ids that a tg write names: the first plain argument of edit, start, done, gate and rm, both ids of dep add and
+    dep rm. Another number on the line (`--attempt 2`, a result row) is not a task."""
+    if cmd[0] == "dep":
+        words = [w for w in cmd[2:] if not str(w).startswith("-")]
+        ids = words[:2]
+    elif cmd[0] in ("edit", "start", "done", "gate", "rm"):
+        words = [w for w in cmd[1:] if not str(w).startswith("-")]
+        ids = words[:1]
+    else:
+        ids = []
+    return [int(w) for w in ids if re.fullmatch(r"[0-9]+", str(w))]
+
+
+def poll_pause(seconds, ids=()):
+    """Sleep between two polls. AGENTIC_TEAM_TEST_POLL_SCALE (a number, set by tests only) scales the pause; default 1. The
+    Board sends its writes first, and the tasks in `ids` (the ones the poll waits on) are read again when next needed."""
     try:
         scale = float(os.environ["AGENTIC_TEAM_TEST_POLL_SCALE"])
     except (KeyError, ValueError):
         scale = 1.0
+    if ACTIVE_BOARD is not None:
+        ACTIVE_BOARD.expire(ids)
     time.sleep(seconds * max(scale, 0.0))
 
 
@@ -308,7 +327,70 @@ class Refused(codehost.HostError):
         super().__init__(message, code)
 
 
+GIT_READS = frozenset({"rev-parse", "merge-base", "status", "ls-remote", "rev-list", "cat-file", "diff", "cherry", "log", "for-each-ref",
+                       "check-ref-format", "merge-tree", "show", "ls-files", "ls-tree", "show-ref", "check-ignore", "fetch"})
+GIT_OPTION_ARGS = ("-C", "-c")  # git options that take a value
+CLAUDE_READS = frozenset({"agents", "logs", "plugin", "--version", "-v"})
+TG_READS = frozenset({"show", "ls", "ready", "report", "version", "graph-data", "changes", "agenda", "export", ("result", "ls")})
+SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `status`, `wait`, `sessions` and their callees read of one
+    "abandoned", "abandoned_why", "approval_for", "approval_id", "approval_level", "approval_state", "area", "asks", "attempt", "base",
+    "caught_up_from", "cleanup_kept", "decide_by", "decided_by", "decided_choice", "decided_delivery", "decided_row", "decided_seen",
+    "decider", "default", "due_at", "gates", "host_rebase", "independent", "legacy_default_warned", "long_term", "maintenance",
+    "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "options", "phase", "pr", "pr_branch", "premise", "pushed",
+    "recommended", "replanned_at", "replanned_row", "repointed_at", "repointed_branch", "repointed_from", "repointed_pushed", "revision",
+    "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
+    "stage_part", "stage_state", "premise_for", "ask", "lesson_class", "approval_stage", "approved_by", "approval_outcome", "answered_at",
+    "opened_at", "skipped_why", "split_declined", "replaced_by", "decided_at", "estimate", "started_at", "target", "tier", "tokens", "verdict", "verdict_ref", "verify", "verify_kind",
+    "verify_mode", "workflow", "workflow_notes", "workflow_record")
+ACTIVE_BOARD = None  # the Board of this command; `sh` checks it under tests (AGENTIC_TEAM_TEST_EFFECT_CHECK)
+
+
+def changes_state(cmd):
+    """True when the argv is a git or claude command that changes something outside Taskgraph: a push, a merge, a worktree or
+    branch change, `claude --bg`, `claude stop`. A command that is neither git nor claude is not one."""
+    program, args = os.path.basename(str(cmd[0])), list(cmd[1:])
+    if program == "claude":
+        return bool(args) and args[0] not in CLAUDE_READS
+    if program != "git":
+        return False
+    while args and args[0].startswith("-"):
+        args = args[2:] if args[0] in GIT_OPTION_ARGS else args[1:]
+    if not args:
+        return False
+    sub, rest = args[0], args[1:]
+    if sub in GIT_READS:
+        return False
+    if sub == "branch":
+        return not any(a in ("--show-current", "--list", "--contains", "--merged", "--no-merged") for a in rest)
+    if sub == "worktree":
+        return not rest or rest[0] != "list"
+    if sub == "remote":
+        return not rest or rest[0] not in ("get-url", "-v", "show")
+    return True
+
+
+def flush_at_release(run, failing):
+    """Send the queued writes before a lock is released, so a process that takes the lock next reads them. When the block
+    already failed, a failed flush is reported and the first failure goes on."""
+    try:
+        run.board.flush()
+    except codehost.HostError as exc:
+        if not failing:
+            raise
+        print(f"run.py: {exc}", file=sys.stderr)
+
+
+def release_flush(run):
+    """An ExitStack callback that flushes the Board before the locks entered earlier are released."""
+    def leave(exc_type, exc, tb):
+        flush_at_release(run, exc_type is not None)
+        return False
+    return leave
+
+
 def sh(cmd, cwd=None, input=None, env=None):
+    if ACTIVE_BOARD is not None and ACTIVE_BOARD.dirty and os.environ.get("AGENTIC_TEAM_TEST_EFFECT_CHECK") and changes_state(cmd):
+        raise AssertionError(f"{' '.join(map(str, cmd[:3]))} changes state while the Board holds unsent writes; use effect()")
     try:  # no git call may wait on a credential prompt
         return subprocess.run(cmd, cwd=cwd, input=input, capture_output=True, text=True,
                               env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})})
@@ -316,8 +398,22 @@ def sh(cmd, cwd=None, input=None, env=None):
         raise Refused(f"cannot run {cmd[0]}: {exc.strerror}", 1)
 
 
+def outside(cmd, **kw):
+    """`sh` for a git or claude command: one that changes state sends the Board's writes first."""
+    return effect(sh, cmd, **kw) if changes_state(cmd) else sh(cmd, **kw)
+
+
+def effect(fn=None, *args, **kw):
+    """Send the Board's queued writes, then run an outside effect (a call, or nothing: the caller does it next)."""
+    if ACTIVE_BOARD is not None:
+        ACTIVE_BOARD.flush()
+        ACTIVE_BOARD.effects += 1
+    return fn(*args, **kw) if fn else None
+
+
 def host_sh(cmd, cwd=None, input=None, env=None):
     """The process callback for host.py: it adds the host's environment and lets a missing program raise."""
+    effect()
     return subprocess.run(cmd, cwd=cwd, input=input, capture_output=True, text=True, stdin=subprocess.DEVNULL if input is None else None,
                           env={**os.environ, **(env or {})})
 
@@ -422,8 +518,6 @@ class Run:
         self.json = args.json
         self.events = []
         self.dry_run = bool(getattr(args, "dry_run", False))
-        self.payload = None  # `status` prints this instead of the events
-        self.text = None
         top = sh(["git", "-C", self.root, "rev-parse", "--show-toplevel"])
         if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(self.root):
             raise Refused(f"{self.root} is not a repository root; run from the repository root")
@@ -435,24 +529,33 @@ class Run:
         if found:
             raise Refused("fix the config before you continue (or run /agentic-team:setup):\n  " + "\n  ".join(found))
         self.project = self.config["taskgraph"]["project"]
+        global ACTIVE_BOARD
+        self.board = ACTIVE_BOARD = brd.Board(self.tg_call, self.project, refused=Refused, slim_meta=SLIM_META)
         store = taskgraph_store(self.root, self.project)
         self.local_meta = set(store["local"]) if store else set()  # the meta keys that tg keeps in this machine's cache only
         self.db = os.path.abspath(os.path.expanduser(os.environ.get("TASKGRAPH_DB") or "~/.taskgraph/tasks.db"))
         self.run_dir = os.path.abspath(args.run_dir or os.path.join(self.root, ".agentic-team"))
         self.wt_dir = os.path.realpath(os.path.join(self.root, ".claude", "worktrees"))
+        self._host = self._default = None
+        self._fetched = set()
+        self._docker = None  # (what docker_read() returned,) once containers() has asked
+        self.reset_command()
+
+    def reset_command(self):
+        """The state that one run of the command builds up: it starts empty, and a restart after a Conflict empties it again."""
         self._sessions = self._users = self._worktrees = self._sweep_cache = None
         self.sweep_dirty = False
         self.extra_profiles = set()  # profiles to list although no `sessions` entry names them yet (a launch in flight)
-        self._host = self._default = None
         self.host_failed = False
-        self._fetched = set()
-        self._docker = None  # (what docker_read() returned,) once containers() has asked
         self.warned = set()  # role problems already printed as a warn event by this command
         self.resumed = set()  # (task, attempt) that this command resumed: the CLI's rows may lag, so it holds for the rest of the command
         self.marked_done = []  # the tasks this command marked done after their merge: `tg ready` changed
         self.locks = {}  # task id -> how deep this command holds the task's lock (task_lock)
         self.socket_failures, self.socket_off = 0, False  # failed socket posts of this command; two turn them off
         self.exit_code = 0  # a command that ends with a code of its own (`decide`) sets it; main exits with it after the output
+        self.payload = None  # `status` prints this instead of the events
+        self.text = None
+        self.workflow_held = False
 
     def find_tg(self, given):
         if given:
@@ -470,11 +573,22 @@ class Run:
     def tg(self, *cmd, input=None):
         # TASKGRAPH_SETTLE=manual: this tg does not settle after its write; record settles once per drain (settle_milestones) and
         # reports what it closed. The Manager's own direct tg writes still settle automatically.
+        self.board.flush()
+        code, out, err = self.tg_call(cmd, input)
+        if tuple(cmd[:2]) not in TG_READS and cmd[0] not in TG_READS:
+            if code == 0:
+                self.board.effects += 1  # written outside the Board: a restart would write it again
+            self.board.drop()
+            self.board.forget(written_ids(cmd))
+        if code != 0:
+            raise Refused(f"tg {' '.join(cmd[:2])} failed: {err.strip()}", 1)
+        return json.loads(out or "null")
+
+    def tg_call(self, cmd, input=None):
+        """(exit code, stdout, stderr) of one tg process, whatever its exit code."""
         out = sh([sys.executable, self.tg_path, "--db", self.db, "--project", self.project, "--json", *cmd],
                  cwd=self.root, input=input, env={"TASKGRAPH_SETTLE": "manual"})
-        if out.returncode != 0:
-            raise Refused(f"tg {' '.join(cmd[:2])} failed: {out.stderr.strip()}", 1)
-        return json.loads(out.stdout or "null")
+        return out.returncode, out.stdout, out.stderr
 
     def profile_dir(self, name):
         """The CLAUDE_CONFIG_DIR of a profile, or None for `default` (the environment run.py inherited)."""
@@ -485,13 +599,13 @@ class Run:
 
     def claude(self, *cmd, check=True, profile=None, cwd=None):
         directory = self.profile_dir(profile)
-        out = sh(["claude", *cmd], cwd=cwd or self.root, env={"CLAUDE_CONFIG_DIR": directory} if directory else None)
+        out = outside(["claude", *cmd], cwd=cwd or self.root, env={"CLAUDE_CONFIG_DIR": directory} if directory else None)
         if check and out.returncode != 0:
             raise Refused(f"claude {cmd[0]} failed: {out.stderr.strip() or out.stdout.strip()}", 1)
         return out
 
     def git(self, *cmd, cwd=None, check=True):
-        out = sh(["git", "-C", cwd or self.root, *cmd])
+        out = outside(["git", "-C", cwd or self.root, *cmd])
         if check and out.returncode != 0:
             raise Refused(f"git {' '.join(cmd[:2])} failed: {out.stderr.strip()}", 1)
         return out
@@ -546,20 +660,39 @@ class Run:
         self.edit_meta(task["id"], **meta)
         task.setdefault("meta", {}).update(meta)
 
-    def add_result(self, tid, kind, attempt, by, status, body):
+    def add_result(self, tid, kind, attempt, by, status, body, summary=None):
         """File a result row. A report, a revision mark or a long ask or answer also gets the short summary that
-        Taskgraph shows on the issue comment (report_summary.summarize)."""
-        summary = summarize(kind, status, body)
-        return self.tg("result", "add", str(tid), "--kind", kind, "--attempt", str(attempt), "--by", by,
-                       "--status", status, *([f"--summary={summary}"] if summary else []), "--body-file", "-", input=body)
+        Taskgraph shows on the issue comment (report_summary.summarize), unless the caller gives one."""
+        if summary is None:
+            summary = summarize(kind, status, body) or ""
+        self.board.flush()  # the edits queued before it go first; a conflict in them stops here, before the row
+        pending = self.board.result_add(tid, kind, attempt, by, status, body, summary)
+        self.board.flush()
+        return {"id": pending.value["row"], "task_id": int(tid), "at": utc_stamp(), "status": status, "kind": kind,
+                "attempt": attempt, "author": by, "body": body, "summary": summary}
+
+    def hold(self, tid, keys):
+        """Have the Board hold the task when an edit of `keys` is guarded: the guard expects what the Board read."""
+        if any(k in brd.GUARDED_META for k in keys) and not self.board.has_full(tid):
+            self.board.reload([tid])
 
     def edit_meta(self, tid, **meta):
-        self.tg("edit", str(tid), "--meta", *[meta_arg(k, v) for k, v in meta.items()])
+        self.hold(tid, meta)
+        self.board.edit(tid, meta=meta)
+
+    def edit_args(self, tid, args=(), unset=()):
+        """One edit of meta given as `key=<json>` strings (meta_arg) and keys to remove."""
+        meta = {}
+        for text in args:
+            key, _, value = text.partition("=")
+            meta[key] = json.loads(value)
+        self.hold(tid, [*meta, *unset])
+        self.board.edit(tid, meta=meta, unset=unset)
 
     def write_meta(self, task, unset=(), **meta):
         """Write `meta` and remove the `unset` keys in one tg edit, in Taskgraph and in the task dict this command holds."""
-        self.tg("edit", str(task["id"]), "--meta", *[meta_arg(k, v) for k, v in meta.items()],
-                *(["--unset-meta", *unset] if unset else []))
+        self.hold(task["id"], [*meta, *unset])
+        self.board.edit(task["id"], meta=meta, unset=unset)
         held = task.setdefault("meta", {})
         held.update(meta)
         for key in unset:
@@ -567,7 +700,8 @@ class Run:
 
     def unset_meta(self, task, *keys):
         """Remove meta keys in Taskgraph and in the task dict this command is holding. A missing key is fine."""
-        self.tg("edit", str(task["id"]), "--unset-meta", *keys)
+        self.hold(task["id"], keys)
+        self.board.edit(task["id"], unset=keys)
         for key in keys:
             task.setdefault("meta", {}).pop(key, None)
 
@@ -575,10 +709,54 @@ class Run:
 
     def show(self, tid, fresh=False):
         # fresh: the store re-reads what a cache may miss (on GitHub, the task's dependencies)
-        return self.tg("show", *(["--fresh"] if fresh else []), str(tid))
+        if fresh or not self.board.has_full(tid):
+            try:
+                self.board.reload([tid], fresh=fresh)
+            except Refused as exc:
+                raise Refused(str(exc).replace("tg snapshot failed", f"tg show {tid} failed", 1), exc.code)
+        return self.board.get(tid)
+
+    def all_rows(self):
+        """Every result row of the project as `tg result ls` lists them, by id, from one fresh snapshot of all rows."""
+        self.board.load(results="all")
+        return sorted((r for t in self.board.everything() if t.get("project") == self.project for r in self.board.rows(t["id"])),
+                      key=lambda r: r["id"])
+
+    def listing(self, types=(), statuses=(), parent=None):
+        """The tasks of this project as `tg ls` lists them (the fields of `show` without results, baseline and claimant; edges
+        as ids), from the Board and so with its own queued writes. `statuses` match the derived status, or the stored one of a
+        task whose status is not derived; with none, a task that is not done. A listing of done tasks reads their slim meta."""
+        if not self.board.loaded:
+            self.board.load()
+        found = []
+        for task in self.board.everything():
+            if task.get("project") != self.project or types and task["type"] not in types:
+                continue
+            if parent is not None and task.get("parent") != parent:
+                continue
+            derived = task["derived_status"]
+            if statuses:
+                computed = task["type"] in ("milestone", "objective") or bool(task.get("parts"))
+                if derived not in statuses and not (task["status"] in statuses and not computed):
+                    continue
+            elif derived == "done":
+                continue
+            found.append(ls_shape(task))
+        return found
+
+    def ready_ids(self):
+        """The ids `tg ready` lists now: the answer of the last flush, so a task this command marked done is counted."""
+        self.board.flush()
+        if not self.board.loaded:
+            self.board.load()
+        return self.board.ready()
 
     def results_for(self, tid):
-        return self.tg("result", "ls", str(tid)) or []
+        try:
+            return self.board.rows(tid)
+        except (brd.NotLoaded, brd.SlimRead):
+            self.board.reload([tid])
+            return self.board.rows(tid)
 
     def agents(self, profile):
         """The rows of `claude agents --json --all` under one profile."""
@@ -601,7 +779,9 @@ class Run:
             index = {}  # session id -> (task id, kind, attempt, worktree name, name, revision), from the `sessions` meta
             recorded = {}  # session id -> the profile its entry names
             lost, running_lost = set(), False  # tasks whose `sessions` meta went with this machine's Taskgraph cache
-            for task in self.tg("ls", "--status", "open", "in_progress", "done") or []:
+            if not self.board.loaded:
+                self.board.load()
+            for task in (t for t in self.board.everything() if t.get("project") == self.project):
                 entries = (task.get("meta") or {}).get("sessions")
                 if self.cache_lost(task):
                     lost.add(task["id"])
@@ -825,6 +1005,7 @@ def stop_session(run, sid, check=True, profile=None):
     process died; Run.sessions reads this file to tell them apart."""
     out = run.claude("stop", sid, check=check, profile=profile)
     if out.returncode == 0:
+        effect()
         try:
             with stopped_file_lock(run):  # another task's command may rewrite the file at the same moment
                 with open(os.path.join(run.run_dir, STOPPED_FILE), "a", encoding="utf-8") as fh:
@@ -1586,22 +1767,37 @@ def revision_possible(run, task, rows=None):
     return True, ""
 
 
+def ls_shape(task):
+    """A task as `tg ls` lists it: the fields of `show` without its results, baseline and claimant, and ids for the edges."""
+    out = {k: v for k, v in task.items() if k not in ("baseline", "results", "claimant")}
+    for key in ("depends_on", "blocks"):
+        out[key] = [d["id"] if isinstance(d, dict) else d for d in out.get(key) or []]
+    return out
+
+
 class Snapshot:
     """Taskgraph state that `record` and `status` both read."""
 
-    def __init__(self, run, ready=True):
-        everything = run.tg("ls", "--status", "open", "in_progress", "done") or []
+    def __init__(self, run, ready=True, reread=True):
+        """`reread` False takes the tasks and the ready list as the Board holds them (the flush answer keeps them current) and
+        holds no result rows; the Board reads the project only when it holds nothing."""
+        board = run.board
+        if reread:
+            board.load(results="all")  # a new read: the Board's copy is as old as the last one
+        else:
+            board.flush()
+            if not board.loaded:
+                board.load()
+        everything = [ls_shape(t) for t in board.everything() if t.get("project") == run.project]
         self.by_id = {t["id"]: t for t in everything}
         started = [t for t in everything if t["status"] == "in_progress" and t["type"] == "task"]
         self.in_progress = [t for t in started if not awaiting(t)]  # a closed task that waits for its merge is not in flight
         self.awaiting = [t for t in started if awaiting(t)]
         self.done = [t for t in everything if t["status"] == "done" and t["type"] == "task"]
         self.closed = sorted(self.awaiting + self.done, key=lambda t: t["id"])
-        self.results = {}
-        for row in run.tg("result", "ls") or []:
-            self.results.setdefault(row["task_id"], []).append(row)
-        self.decisions = run.tg("ls", "--type", "decision", "--status", "open", "in_progress") or []
-        self.ready = (run.tg("ready") or []) if ready else []
+        self.results = {t["id"]: rows for t in everything if reread and (rows := board.rows(t["id"]))}
+        self.decisions = [t for t in everything if t["type"] == "decision" and t["status"] in ("open", "in_progress")]
+        self.ready = [self.by_id[i] for i in board.ready() if i in self.by_id] if ready else []
 
     def rows(self, tid):
         return self.results.get(tid, [])
@@ -2055,14 +2251,15 @@ def stage_dict(task, rows, decisions):
 
 def collect_stats(run, since):
     """The instance dicts of `workflow_stats` for the instances created since `since` (None: all)."""
-    tasks = run.tg("ls", "--status", *STAGE_STATUSES) or []
-    decisions = {t["id"]: t for t in run.tg("ls", "--type", "decision", "--status", *STAGE_STATUSES) or []}
+    rows = run.all_rows()
+    tasks = run.listing(statuses=STAGE_STATUSES)
+    decisions = {t["id"]: t for t in run.listing(("decision",), STAGE_STATUSES)}
     children: dict = {}
     for t in tasks:
         if (t.get("meta") or {}).get("stage") and t.get("parent") is not None and t["type"] == "task":
             children.setdefault(t["parent"], []).append(t)
     results: dict = {}
-    for r in run.tg("result", "ls") or []:  # one call for every row: the number of tg calls does not grow with the tasks
+    for r in rows:
         results.setdefault(r["task_id"], []).append(r)
     found = []
     for t in sorted(tasks, key=lambda x: x["id"]):
@@ -2092,12 +2289,10 @@ def workflow_stats_command(run, args):
 
 
 def collect_lessons(run):
-    """The data of `lessons.compute`: every result row of the project, and every task and decision. Two `tg ls` calls and one
-    `tg result ls`, whatever the number of tasks."""
-    tasks = []
-    for kind in ("task", "decision"):
-        tasks += run.tg("ls", "--type", kind, "--status", *STAGE_STATUSES) or []
-    return {"rows": run.tg("result", "ls") or [], "tasks": tasks}
+    """The data of `lessons.compute`: every result row of the project, and every task and decision. One snapshot, whatever the
+    number of tasks."""
+    rows = run.all_rows()
+    return {"rows": rows, "tasks": run.listing(("task", "decision"), STAGE_STATUSES)}
 
 
 def cmd_lessons(run, args):
@@ -2550,10 +2745,14 @@ def task_lock(run, tid):
         raise Refused(str(exc), exc.code)
     run.locks[tid] = 1
     try:
+        run.board.expire([tid])  # what other processes wrote before the lock is read again
         yield
     finally:
         run.locks.pop(tid, None)
-        guard.__exit__(None, None, None)
+        try:
+            flush_at_release(run, sys.exc_info()[0] is not None)
+        finally:
+            guard.__exit__(None, None, None)
 
 
 def mailbox_script():
@@ -2588,9 +2787,11 @@ def write_ctx(run, task, attempt, session, cap):
            "scope": str((task.get("meta") or {}).get("scope", "")).strip(),
            "inbox_dir": os.path.join(run.run_dir, INBOX_DIR)}
     path = attempt_file(run, tid, attempt, "ctx.json")
+    effect()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(ctx, fh)
+    effect()
     if os.path.lexists(attempt_file(run, tid, attempt, "addr")):
         os.remove(attempt_file(run, tid, attempt, "addr"))
     write_hooks_config(run, tid, attempt)
@@ -2611,6 +2812,7 @@ def write_hooks_config(run, tid, attempt):
     if not cfg["enabled"]:
         return
     path = hooks_config_file(run, tid, attempt)
+    effect()
     os.makedirs(hooks_dir(run), exist_ok=True)
     data = {"layered": cfg["layered"], "compact_pins": cfg["compact_pins"], "summarize_fallback": cfg["summarize_fallback"],
             "passthrough_chars": cfg["passthrough_chars"], "large_chars": cfg["large_chars"], "summarize_seconds": cfg["summarize_seconds"], "commands": cfg["commands"],
@@ -3112,6 +3314,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
 
 
 def write_brief(run, name, text):
+    effect()
     path = os.path.join(run.run_dir, "briefs", name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as fh:
@@ -3605,13 +3808,13 @@ def cmd_launch(run, args):
         # An earlier launch started the session but died before it recorded the start.
         s = live[0]
         if not args.dry_run:
-            run.tg("start", str(tid))
             sessions = recorded_sessions(task)
             if not any(e.get("id") == s.sid for e in sessions):
                 sessions.append({"id": s.sid, "kind": "task", "attempt": 1, "name": s.name or s.wtname,
                                  "worktree": f"task-{tid}", **profile_field(s.profile), **plugin_field()})
-            run.tg("edit", str(tid), "--meta", meta_arg("session", s.name or s.wtname), meta_arg("attempt", s.attempt or 1),
-                   meta_arg("started_at", run.now()), meta_arg("sessions", sessions), meta_arg("phase", phase))
+            with run.board.together():
+                run.board.start(tid)
+                run.edit_meta(tid, session=s.name or s.wtname, attempt=s.attempt or 1, started_at=run.now(), sessions=sessions, phase=phase)
         run.emit("repaired", tid, s.attempt or 1, s.sid, f"live session {s.sid} found for an open task; "
                  f"recorded the start", "run.py record")
         return
@@ -3759,22 +3962,23 @@ def cmd_launch(run, args):
         stop_kept(run, task, current, f"attempt {nxt} starts")
         drop_verifier_folders(run, task)
     path, said, drift, entry, id_note = start_worker(run, task, nxt, session, text, model, effort, profile, base, cap, created)
-    if task["status"] == "open":
-        run.tg("start", str(tid))
-    # Never unset pr, pr_branch, pushed or target: one request per task across attempts. A repointed task (run.py
-    # repoint) gets its own request back: its pr meta is another task's request. `base` is the commit the task branch
-    # forked from: the first launch writes it, a retry keeps it. A round that an abandon ended is over: its meta goes
-    # (#119), and `rounds` stays.
-    keep, drop = own_request_meta(task)
-    keep += [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
-    keep += [meta_arg(k, v) for k, v in premise_meta.items()]
-    if not meta.get("base") and mode in ("first", "base", "head"):
-        keep.append(meta_arg("base", base))
-    cause = args.cause or launch_cause(task, rows, current)
-    if cause is None:
-        notes.append("no cause recorded for this attempt (the state of the attempt before it does not say); run.py launch --cause sets one")
-    attempt_edit(run, task, nxt, session, model, {**entry, **picked.stored, **({"cause": cause} if cause else {})}, "launch", keep,
-                 ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS, *drop])
+    with run.board.together():  # the start and the attempt's meta stand or fall together
+        if task["status"] == "open":
+            run.board.start(tid)
+        # Never unset pr, pr_branch, pushed or target: one request per task across attempts. A repointed task (run.py
+        # repoint) gets its own request back: its pr meta is another task's request. `base` is the commit the task branch
+        # forked from: the first launch writes it, a retry keeps it. A round that an abandon ended is over: its meta goes
+        # (#119), and `rounds` stays.
+        keep, drop = own_request_meta(task)
+        keep += [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
+        keep += [meta_arg(k, v) for k, v in premise_meta.items()]
+        if not meta.get("base") and mode in ("first", "base", "head"):
+            keep.append(meta_arg("base", base))
+        cause = args.cause or launch_cause(task, rows, current)
+        if cause is None:
+            notes.append("no cause recorded for this attempt (the state of the attempt before it does not say); run.py launch --cause sets one")
+        attempt_edit(run, task, nxt, session, model, {**entry, **picked.stored, **({"cause": cause} if cause else {})}, "launch", keep,
+                     ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS, *drop])
     where = f"base {base[:7]}" if mode in ("first", "base") else f"continues at {base[:7]}"
     notify = notify_target(run)
     detail = (f"{model}{'/' + effort if effort else ''}{' ' + profile_label(profile) if profile_label(profile) else ''} "
@@ -3875,10 +4079,9 @@ def attempt_edit(run, task, attempt, session, model, entry, event, keep, unset):
     if left != table and left:
         keep = keep + [meta_arg("mailbox", left)]
     lower_flag(run, tid)
-    run.tg("edit", str(tid), "--meta", meta_arg("session", session), meta_arg("model", model),
-           meta_arg("attempt", attempt), meta_arg("started_at", run.now()),
-           meta_arg("sessions", recorded_sessions(task) + [entry]), meta_arg("phase", phase),
-           *keep, "--unset-meta", *unset, *(["mailbox"] if table and not left else []))
+    run.edit_args(tid, [meta_arg("session", session), meta_arg("model", model), meta_arg("attempt", attempt),
+                        meta_arg("started_at", run.now()), meta_arg("sessions", recorded_sessions(task) + [entry]),
+                        meta_arg("phase", phase), *keep], [*unset, *(["mailbox"] if table and not left else [])])
 
 
 def refuse_past_cap(tid, nxt, latest, override):
@@ -3947,13 +4150,13 @@ def cmd_adopt(run, args):
     if not base:
         raise Refused(f"cannot find a base for {head[:7]}; pass --base <sha>")
     nxt, now, phase = current + 1, run.now(), next_phase(task, "adopt")
-    if task["status"] == "open":
-        run.tg("start", str(tid))
     # No session ran, so the entry has no id; it holds the attempt's role, tier and verify kind for later commands.
     sessions = recorded_sessions(task) + [{"kind": "task", "attempt": nxt, "name": "adopted", **plugin_field(), **chosen.stored}]
-    run.tg("edit", str(tid), "--meta", *[meta_arg(k, v) for k, v in {"attempt": nxt, "session": "adopted", "started_at": now,
-           "base": base, "sessions": sessions, "phase": phase, **extra}.items()],
-           "--unset-meta", "verdict", "verdict_ref", "abandoned", "abandoned_why")
+    with run.board.together():
+        if task["status"] == "open":
+            run.board.start(tid)
+        run.write_meta(task, unset=("verdict", "verdict_ref", "abandoned", "abandoned_why"), attempt=nxt, session="adopted",
+                       started_at=now, base=base, sessions=sessions, phase=phase, **extra)
     run.add_result(tid, "task", nxt, "manager", "PASS",
                    f"Task: {tid}\nStatus: PASS\nBranch: {branch}\nHead: {head}\nWorktree: None\nRan: not stated (adopted)\n"
                    f"Files: None\nIssues: None\nDeviations: adopted by the Manager at {now}; the work was done outside run.py\n"
@@ -4768,6 +4971,7 @@ def forget_stopped(run, sid):
 
 def touch_flag(run, tid, attempt, text):
     """Raise the attempt's pointer flag: the worker's PostToolUse hook shows its text after each tool call."""
+    effect()
     os.makedirs(os.path.dirname(flag_file(run, tid, attempt)), exist_ok=True)
     with open(flag_file(run, tid, attempt), "w", encoding="utf-8") as fh:
         fh.write(text + "\n")
@@ -4775,6 +4979,7 @@ def touch_flag(run, tid, attempt, text):
 
 def lower_flag(run, tid, attempt=None):
     """Remove the pointer flag of one attempt, or of every attempt of the task."""
+    effect()
     folder = inbox_path(run, "")
     for name in (os.listdir(folder) if os.path.isdir(folder) else []):
         m = re.fullmatch(rf"task-{tid}-(\d+)\.flag", name)
@@ -4786,7 +4991,7 @@ def wait_for_exit(run, s):
     """True once `claude agents` shows the session with no process. Bounded: RESUME_POLLS reads."""
     for number in range(RESUME_POLLS):
         if number:
-            poll_pause(RESUME_WAIT)
+            poll_pause(RESUME_WAIT, [s.task_id])
         row = next((r for r in run.agents(s.profile) if isinstance(r, dict) and r.get("id") == s.sid), None)
         if row is None or not row.get("pid"):
             return True
@@ -4847,6 +5052,7 @@ def deliver(run, task, row, interrupt=False, name=None):
         path, token, why = socket_address(run, tid, attempt, s)
         if path:
             entry["tries"] = entry.get("tries", 0) + 1  # a socket post is a try; a flag touch is not
+            effect()
             ok, why = mbx.post_line(path, text, token)
             if ok:
                 return settle("socket", "socket")
@@ -4916,6 +5122,7 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
     entry["tries"] = entry.get("tries", 0) + 1  # a resume is a try
     # No flag after --resume: on CLI 2.1.319 a flag (--settings, --name ...) starts a copy under a new id, and without
     # flags the same command wakes the same session with its saved options, hooks included.
+    effect()
     if os.path.lexists(attempt_file(run, tid, attempt, "addr")):
         os.remove(attempt_file(run, tid, attempt, "addr"))  # its socket is the old process's: the wake's SessionStart writes a new one
     flags = rowless_flags(run, task, s) if getattr(s, "rowless", False) else []
@@ -4989,14 +5196,20 @@ def new_row(run, profile, folder, since, exclude=()):
 def fill_session_ids(run, task):
     """Write the full session id of each `sessions` entry that has none, once `claude agents` lists it (a resume's new
     row can appear after the command that recorded it)."""
-    entries, changed = recorded_sessions(task), False
     rows = {s.sid: s for s in run.sessions()}
-    for e in entries:
-        row = rows.get(str(e.get("id") or ""))
-        if e.get("id") and not e.get("sessionId") and row is not None and row.row.get("sessionId"):
-            e["sessionId"], changed = row.row["sessionId"], True
-    if changed:
-        run.set_meta(task, sessions=entries)
+    found = {e["id"]: rows[e["id"]].row["sessionId"] for e in recorded_sessions(task)
+             if e.get("id") and not e.get("sessionId") and e["id"] in rows and rows[e["id"]].row.get("sessionId")}
+    if not found:
+        return
+    try:
+        with task_lock(run, task["id"]):  # every writer of `sessions` holds the task lock; the entries are read again under it
+            entries = recorded_sessions(run.show(task["id"]))
+            for e in entries:
+                if e.get("id") in found and not e.get("sessionId"):
+                    e["sessionId"] = found[e["id"]]
+            run.set_meta(task, sessions=entries)
+    except Refused:
+        pass  # the lock is busy: the next call tries again
 
 
 def record_resumed(run, task, kind, attempt, s, new):
@@ -5233,6 +5446,7 @@ def cmd_revise(run, args):
     verifier = newest_entry(task, "verify", attempt) or {}
     stash_leftovers(run, task, attempt)
     old_report = report_path(run, f"task-{tid}", str((task.get("meta") or {}).get("session") or worker.get("name")))
+    effect()
     if os.path.lexists(old_report):  # the revision's report must be new: record never salvages the old one as it
         os.replace(old_report, old_report[:-len(".md")] + f".r{number - 1}.md")
     head = tail_or_none(HEAD_ANY.search((latest_worker(rows, attempt) or {}).get("body") or "")) or "None"
@@ -6200,7 +6414,10 @@ def settle_milestones(run):
     change in another project that the settle made is not this project's line). A failure is one `warn` line; it never
     stops record."""
     try:
-        items = run.tg("settle") or []
+        run.board.flush()
+        settled = run.board.settle()
+        run.board.flush()
+        items = settled.value["items"]
     except Refused as exc:
         run.emit("warn", None, None, None, f"{exc}; milestones are not settled (Taskgraph 1.23.0 or later has tg settle)")
         return
@@ -6260,7 +6477,7 @@ def cmd_record(run, args):
         if note := orphan_note(run, task):
             run.emit("stage-orphaned", task["id"], None, None, *note)
     if run.marked_done:  # a merge recorded here makes its dependents ready
-        snap.ready = run.tg("ready") or []
+        snap.ready = [snap.by_id[i] for i in run.ready_ids() if i in snap.by_id]
     for d in sorted(shown_decisions(snap.decisions), key=lambda t: t["id"]):
         if (d.get("meta") or {}).get("needs_replan"):  # pickup_decisions lists it, with its own line
             continue
@@ -6291,6 +6508,7 @@ def read_lines(path):
 
 def append_lines(path, lines):
     if lines:
+        effect()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write("".join(f"{line}\n" for line in lines))
@@ -6616,6 +6834,7 @@ def queue_notice(run, event, task, attempt, line, do, default=None, due=None, on
     with notify_lock(run):  # the check and the append are one step: two commands never queue the same notice, and a clear never drops one
         if key in {i["key"] for i in read_queue(run)} or (once and key in sent_keys(run)):
             return False
+        effect()  # the queue file is an outside effect: the Board's writes go first, and a restart after it is not allowed
         with open(os.path.join(run.run_dir, NOTIFY_QUEUE), "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"key": key, "event": event, "task": task, "attempt": attempt, "line": line, "do": do,
                                  "default": default, "due": due, "at": run.now()}, ensure_ascii=False) + "\n")
@@ -8030,7 +8249,7 @@ def host_catch_up(run, task, branch, head, p):
         return
     for number in range(CATCH_UP_POLLS):
         if number:
-            poll_pause(CATCH_UP_WAIT)
+            poll_pause(CATCH_UP_WAIT, [tid])
         busy, error, new = host.rebase_status(p.number)
         if busy:
             continue
@@ -8053,6 +8272,7 @@ def after_rebase_check(run, cwd):
     command = run.config["merge"]["after_rebase"]
     if not command:
         return CHECK_PASS, ""
+    effect()
     proc = subprocess.Popen(command, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace", stdin=subprocess.DEVNULL, start_new_session=True)
     try:
@@ -8116,6 +8336,7 @@ def check_head(run, task, sha, merge=None):
     if hit:
         return hit[0], hit[1]
     path = os.path.join(run.root, ".claude", "worktrees", f"after-rebase-{task['id']}")
+    effect()
     if os.path.isfile(path):
         os.remove(path)
     shutil.rmtree(path, ignore_errors=True)
@@ -8505,10 +8726,7 @@ def cmd_repoint(run, args):
     if not repointed(task):  # the first repoint keeps the task's own request; a later one only changes what it follows
         kept = {"repointed_from": own, "repointed_branch": meta.get("pr_branch"), "repointed_pushed": meta.get("pushed")}
         fields.update({k: v for k, v in kept.items() if v})
-    run.tg("edit", str(tid), "--meta", *[meta_arg(k, v) for k, v in fields.items()], "--unset-meta", "pushed", "host_rebase")
-    meta.update(fields)
-    for key in ("pushed", "host_rebase"):
-        meta.pop(key, None)
+    run.write_meta(task, unset=("pushed", "host_rebase"), **fields)
     request_gate(run, task, p.number, p.url)
     was = f"its own request {old_label}" if own else "no request of its own"
     run.emit("repointed", tid, wanted_attempt(task), None,
@@ -9152,7 +9370,7 @@ def fill_usage(run, task):
         return
     listed = {s.sid: s for s in run.sessions()}
     entries = recorded_sessions(run.show(task["id"]))
-    changed = False
+    found_for = {}  # entry id -> the fields to write into it
     for e in entries:
         if not e.get("id") or e.get("usage") or (e["id"] in listed and listed[e["id"]].live):
             continue
@@ -9162,18 +9380,29 @@ def fill_usage(run, task):
         skip = earlier_message_ids(run, task, e, listed=listed)
         partial = skip is None
         if partial:
-            e["usage_tries"], changed = e.get("usage_tries", 0) + 1, True
-            if e["usage_tries"] < USAGE_TRIES:
+            tries = e.get("usage_tries", 0) + 1
+            found_for[e["id"]] = {"usage_tries": tries}
+            if tries < USAGE_TRIES:
                 continue
             skip = earlier_message_ids(run, task, e, listed=listed, partial=True)
         try:
             out, uncached, read, write = transcript_usage(found, skip)
         except OSError:
             continue
-        e["usage"] = {"out": out, "in": uncached, "cache_read": read, "cache_write": write, **({"partial": True} if partial else {})}
-        changed = True
-    if changed:
-        run.set_meta(task, sessions=entries)
+        found_for[e["id"]] = {**found_for.get(e["id"], {}),
+                              "usage": {"out": out, "in": uncached, "cache_read": read, "cache_write": write,
+                                        **({"partial": True} if partial else {})}}
+    if not found_for:
+        return
+    try:
+        with task_lock(run, task["id"]):  # every writer of `sessions` holds the task lock; the entries are read again under it
+            now = recorded_sessions(run.show(task["id"]))
+            for e in now:
+                if e.get("id") in found_for and not e.get("usage"):
+                    e.update(found_for[e["id"]])
+            run.set_meta(task, sessions=now)
+    except Refused:
+        pass  # the lock is busy: the next record tries again
 
 
 def find_transcript(run, worktree, sid, row, profile=None):
@@ -9276,7 +9505,7 @@ def resume_close(run, task):
     else:
         run.emit("resumed", tid, attempt, None, f"closed earlier; continuing at the merge of {branch}")
         merge_branch(run, task, branch)
-    ready_events(run, Snapshot(run))
+    ready_events(run, Snapshot(run, reread=False))
 
 
 def choose_verdict(run, args, task, rows, attempt):
@@ -9346,20 +9575,11 @@ def merge_gate(task):
     return gate if isinstance(gate, dict) else None
 
 
-def tg_gate(run, task, *args):
-    """`tg gate <id> merge <args>`; the task dict takes the gates Taskgraph holds afterwards. A Taskgraph without the
-    gate command gets one warn event per command, and the lifecycle goes on without the gate."""
-    try:
-        node = run.tg("gate", str(task["id"]), MERGE_GATE, *args)
-    except Refused as exc:
-        if not re.search(r"invalid choice: '?gate\b", str(exc)):
-            raise
-        if "tg gate" not in run.warned:
-            run.warned.add("tg gate")
-            run.emit("warn", task["id"], None, None, "this Taskgraph has no tg gate; the merge gate is not shown",
-                     "update the taskgraph plugin to 1.19.0 or later")
-        return
-    meta, gates = task.setdefault("meta", {}), ((node or {}).get("meta") or {}).get("gates")
+def tg_gate(run, task, **fields):
+    """Queue `tg gate <id> merge` with these fields (label, ref, clear); the task dict takes the gates the Board holds after it."""
+    run.board.gate(task["id"], MERGE_GATE, **fields)
+    meta = task.setdefault("meta", {})
+    gates = brd.gates_after(meta.get("gates"), MERGE_GATE, **fields)
     if gates:
         meta["gates"] = gates
     else:
@@ -9374,7 +9594,7 @@ def set_merge_gate(run, task, label, ref=None):
     gate = merge_gate(task)
     if gate and gate.get("label") == label and (gate.get("ref") or None) == (ref or None):
         return
-    tg_gate(run, task, "--label", label, *(["--ref", ref] if ref else ["--no-ref"]))
+    tg_gate(run, task, label=label, ref=ref or None)
 
 
 def branch_gate(run, task, branch):
@@ -9399,7 +9619,7 @@ def request_gate(run, task, number, url=None):
 
 def clear_merge_gate(run, task):
     """Clear the merge gate. `tg gate --clear` exits 0 when it is not set, so a repeat after a crash is fine."""
-    tg_gate(run, task, "--clear")
+    tg_gate(run, task, clear=True)
 
 
 def mark_merged(run, task, by, unset=(), **extra):
@@ -9423,11 +9643,12 @@ def finish_merged(run, task):
     """phase merged, clear the merge gate, then `tg done`. A command that stops between them leaves phase merged on a task
     in progress or with its gate, and record calls this again. The task may be done already: a code host can close its
     issue, and `tg done` then keeps done_at and removes the tg:in-progress label the close left on the GitHub backend."""
-    if not (task.get("meta") or {}).get("abandoned"):
-        transition(run, task, "merged")
-    if merge_gate(task):
-        clear_merge_gate(run, task)
-    run.tg("done", str(task["id"]))
+    with run.board.together():
+        if not (task.get("meta") or {}).get("abandoned"):
+            transition(run, task, "merged")
+        if merge_gate(task):
+            clear_merge_gate(run, task)
+        run.board.done(task["id"])
     if task["status"] != "done":
         task["status"] = "done"
         run.marked_done.append(task["id"])
@@ -9545,7 +9766,7 @@ def cmd_close(run, args):
             post_verdict(run, task, attempt, level, str(task["meta"].get("verdict_ref") or ref), kind)
     else:
         merge_branch(run, task, branch)
-    ready_events(run, Snapshot(run))
+    ready_events(run, Snapshot(run, reread=False))
 
 
 def merge_branch(run, task, branch):
@@ -9593,7 +9814,7 @@ def cmd_merged(run, args):
     else:
         run.emit("merged", tid, None, None, f"recorded merged_by={args.by}")
     cleanup(run, task)
-    ready_events(run, Snapshot(run))
+    ready_events(run, Snapshot(run, reread=False))
 
 
 def cmd_stop(run, args):
@@ -9975,7 +10196,7 @@ def link_gate(run, args, is_decision, quiet=False):
         raise Refused('--independent takes the reason: --independent "<why no task is related>"')
     if independent is not None and linked:
         raise Refused("give --depends/--blocks or --independent, not both")
-    everything = run.tg("ls") or []  # not --status: a milestone or a parent has a computed status that the filter skips
+    everything = run.listing()  # no status filter: a milestone or a parent has a computed status that the filter skips
     found = [] if is_decision or quiet else add_candidates(everything, args.title, args.notes, meta_pairs(args.meta).get("scope"))
     reached = link_paths(everything, args.depends, args.blocks)
 
@@ -10077,12 +10298,16 @@ def workflow_lock(run):
         held.__enter__()
     except mbx.Fail as exc:
         raise Refused(str(exc), exc.code)
+    run.board.invalidate()  # the stage commands read the children and decisions of a whole workflow again
     run.workflow_held = True
     try:
         yield
     finally:
         run.workflow_held = False
-        held.__exit__(None, None, None)
+        try:
+            flush_at_release(run, sys.exc_info()[0] is not None)
+        finally:
+            held.__exit__(None, None, None)
 
 
 def stage_approval(run, stage, rules, path_set, area):
@@ -10411,7 +10636,7 @@ def stage_parts_of(run, stage):
     sid, parent = (stage.get("meta") or {}).get("stage"), stage.get("parent")
     if not sid or parent is None:
         return [stage]
-    return [t for t in run.tg("ls", "--parent", str(parent), "--status", *STAGE_STATUSES) or []
+    return [t for t in run.listing(statuses=STAGE_STATUSES, parent=parent)
             if (t.get("meta") or {}).get("stage") == sid and t["type"] == "task"]
 
 
@@ -10473,8 +10698,8 @@ def close_approval(run, node, text, state="done", outcome=None, by=None):
     if outcome:
         fields.update(approval_outcome=outcome, approved_by=by, answered_at=run.now())
     run.write_meta(node, **fields)
-    run.tg("edit", str(node["id"]), "--notes", text)
-    run.tg("done", str(node["id"]))
+    run.board.edit(node["id"], notes=text)
+    run.board.done(node["id"])
     node["status"] = "done"
     run.marked_done.append(node["id"])
 
@@ -10485,13 +10710,13 @@ def approve_due(run, snap):
         return
     decisions = snap.decisions
     if any((d.get("meta") or {}).get("approval_state") for d in decisions):
-        decisions = snap.decisions = run.tg("ls", "--type", "decision", "--status", "open", "in_progress") or []
+        decisions = snap.decisions = run.listing(("decision",), ("open", "in_progress"))
     for d in list(decisions):
         meta = d.get("meta") or {}
         stage = snap.by_id.get(meta.get("approval_for"))
         if meta.get("approval_state") == "pending" and stage and stage["status"] == "done":
             open_approval(run, stage, run.show(d["id"]))
-    decisions = snap.decisions = run.tg("ls", "--type", "decision", "--status", "open", "in_progress") or []
+    decisions = snap.decisions = run.listing(("decision",), ("open", "in_progress"))
     now = datetime.datetime.now(datetime.timezone.utc)
     for d in list(decisions):
         meta = d.get("meta") or {}
@@ -10523,7 +10748,7 @@ def instance_stages(run, args):
     if not isinstance(record, dict):
         raise Refused(f"#{args.id} is not a workflow instance; run.py add --workflow creates one")
     found = {}
-    for task in run.tg("ls", "--parent", str(args.id), "--status", "open", "in_progress", "done", "ready", "blocked") or []:
+    for task in run.listing(statuses=STAGE_STATUSES, parent=args.id):
         sid = (task.get("meta") or {}).get("stage")
         if sid:
             found.setdefault(sid, []).append(task)
@@ -10554,12 +10779,12 @@ def cmd_stage(run, args):
         raise Refused(f"stage {args.action} needs {what}")
     with contextlib.ExitStack() as stack:
         if args.action in TASK_LOCKED:
-            locked = sorted(c["id"] for c in run.tg("ls", "--parent", str(args.id)) or [])
+            locked = sorted(c["id"] for c in run.listing(parent=args.id))
             for child in locked:
                 stack.enter_context(task_lock(run, child))
         stack.enter_context(workflow_lock(run))
         if args.action in TASK_LOCKED:
-            now = sorted(c["id"] for c in run.tg("ls", "--parent", str(args.id)) or [])
+            now = sorted(c["id"] for c in run.listing(parent=args.id))
             if now != locked:  # a task came or went while the locks were taken: the checks below would read a set that is not locked
                 raise Refused(f"the tasks of #{args.id} changed while the locks were taken ({', '.join('#%d' % i for i in sorted(set(now) ^ set(locked)))}); run it again")
         action = {"approve": stage_approve, "split": stage_split, "recheck": stage_recheck, "rechoose": stage_rechoose,
@@ -10701,7 +10926,7 @@ def raise_for_rule(run, rule, record, found, started=None):
                 fields["decider"] = "operator"
         else:
             fields.update(on_timeout="hold" if hold else nmeta.get("on_timeout") or "approve", default="hold" if hold else nmeta.get("default") or "approve")
-            run.tg("edit", str(node["id"]), "--notes", approval_notes(entry["id"], asked, hold))
+            run.board.edit(node["id"], notes=approval_notes(entry["id"], asked, hold))
         run.write_meta(node, **fields)
         if state == "open" and asked == "human":
             queue_notice(run, "decision", node["id"], None, decision_line(run, node["id"], node["title"]),
@@ -10812,7 +11037,7 @@ def stage_rechoose(run, args):
         for task in tasks:
             if wanted_attempt(task) is not None or task["status"] != "open":
                 raise Refused(f"stage {sid} (#{task['id']}) has started; rechoose replaces stages only before the first attempt")
-    children = run.tg("ls", "--parent", str(args.id), "--status", "open", "in_progress", "done", "ready", "blocked") or []
+    children = run.listing(statuses=STAGE_STATUSES, parent=args.id)
     child_ids = {c["id"] for c in children}
     stage_tasks = [t for ts in found.values() for t in ts]
     external, independent = [], None
@@ -10893,8 +11118,7 @@ def stage_rechoose(run, args):
     record.update(workflow=wf.name, version=wfl.file_version(wf.path), optional=plan.optional, rule=rules[0]["name"] if rules else None,
                   rules=[*(record.get("rules") or []), *rows], stages=entries, scope=scope)
     record.setdefault("overrides", []).append({"from": old, "to": wf.name, "by": args.by, "why": (args.note or "").strip(), "at": now})
-    run.tg("edit", str(args.id), "--meta", meta_arg("workflow", wf.name))
-    run.edit_meta(args.id, workflow_record=record)
+    run.edit_meta(args.id, workflow=wf.name, workflow_record=record)
     run.emit("workflow-rechosen", args.id, None, None,
              f"{old} -> {wf.name} by {args.by}; stages " + ", ".join(f"{e['id']} #{e['task']}" for e in entries) + choice_text({"answers": None}, applied),
              f"run.py launch {created[plan.stages[0].id]}" if plan.stages else None)
@@ -10927,7 +11151,7 @@ def stage_split(run, args):
     others = [p for p in parts if (p.get("meta") or {}).get("stage_part")]
     number = len(others) + 1
     if number == 1:
-        run.tg("edit", str(first["id"]), "--title", title, "--meta", meta_arg("scope", scope), "stage_part=1")
+        run.board.edit(first["id"], title=title, meta={"scope": scope, "stage_part": 1})
         run.emit("split", first["id"], None, None, f"{args.stage} of #{args.id}: part 1 is #{first['id']}: {args.part.strip()}",
                  f'run.py stage {args.id} split {args.stage} --part "<title>" --meta scope=...')
         parts_ids = [first["id"]]
@@ -11260,7 +11484,7 @@ def skip_task(run, tid, why):
     """End a task that never started: stage_state=skipped, then `tg done`. run.py treats a done task with no attempt and
     stage_state=skipped as terminal and never derives a merge for it."""
     run.edit_meta(tid, stage_state="skipped", skipped_why=why)
-    run.tg("done", str(tid))
+    run.board.done(tid)
     run.marked_done.append(tid)
 
 
@@ -11365,7 +11589,7 @@ def stage_replace(run, args):
         if new is not None:
             rm_new(run, [new])
         raise
-    run.tg("edit", str(old["id"]), "--no-parent", "--meta", meta_arg("replaced_by", new))
+    run.board.edit(old["id"], meta={"replaced_by": new}, parent=None)
     if entry.get("task") == old["id"]:
         entry["task"] = new
     if entry.get("parts"):
@@ -11533,8 +11757,7 @@ def stage_expand(run, args):
     record["expanded"] = {"workflow": wf.name if named is not None else "adhoc", "from": base.name, "row": plan_row, "why": plan_why, "at": now,
                           "stages": [s.id for s in plan.stages]}
     record["workflow"] = wf.name if named is not None else "adhoc"
-    run.edit_meta(args.id, workflow_record=record)
-    run.tg("edit", str(args.id), "--meta", meta_arg("workflow", record["workflow"]))
+    run.edit_meta(args.id, workflow_record=record, workflow=record["workflow"])
     approval = decider.get("approval_id")
     state = (run.show(approval).get("meta") or {}).get("approval_state") if approval else None
     roots = [created[s.id] for s in plan.stages if not plan.after[s.id]]
@@ -11664,7 +11887,7 @@ def cmd_cleanup(run, args):
         raise Refused("--older-than takes a number of days, 0 or more")
     run._sessions = None
     names = scratch_folders(run)
-    known = {t["id"] for t in run.tg("ls", "--status", "open", "in_progress", "done", "ready", "blocked") or []} if names else set()  # every status
+    known = {t["id"] for t in run.listing(statuses=STAGE_STATUSES)} if names else set()  # every status
     found = removed = 0
     for name in names:
         tid = int(VERIFY_WT.match(name).group(1))
@@ -11879,6 +12102,7 @@ def run_check(command, cwd, timeout):
     """Run one check through the shell in `cwd`. (exit code or None for a timeout, the last lines of its output). The output
     goes to a temp file, not a pipe, so a grandchild that keeps it open cannot hold this call: after a timeout, SIGTERM or
     SIGINT the whole tree is killed and the file is read as it is."""
+    effect()
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(command, shell=True, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -12536,10 +12760,10 @@ def cmd_session(run, args):
     nothing. The Manager's own session is left out (its transcript is the owner's chat)."""
     run.json = True
     request = session_request()
-    tasks = request["tasks"] or [t["id"] for t in run.tg("ls", "--type", "task", "--status", "in_progress") or []]
+    tasks = request["tasks"] or [t["id"] for t in run.listing(("task",), ("in_progress",))]
     redactor = transcript_tail.Redactor.for_project(run.root, run.config["view"]["redact"])
     by_ask = {}
-    for d in run.tg("ls", "--type", "decision", "--status", "open", "in_progress", "done") or []:
+    for d in run.listing(("decision",), ("open", "in_progress", "done")):
         if (d.get("meta") or {}).get("ask") is not None:
             by_ask[str((d["meta"])["ask"])] = d["id"]
     found = {}
@@ -12804,6 +13028,8 @@ def decision_lock(run, node):
                                            mbx.lock_seconds(DECISION_LOCK_SECONDS)))
         except mbx.Fail as exc:
             raise Refused(str(exc), 1)
+        stack.push(release_flush(run))
+        run.board.expire([node["id"]])
         yield
 
 
@@ -12879,8 +13105,7 @@ def answer_fields(run, node, req, replan_row=None):
 
 def add_row(run, did, status, by, summary, fields):
     """Step 5: the row that records the answer. Its id is the record: the lowest decision row wins."""
-    return run.tg("result", "add", str(did), "--kind", DECISION_KIND, "--status", status, "--by", by,
-                  f"--summary={summary}", "--body-file", "-", input=answer_body(fields))
+    return run.add_result(did, DECISION_KIND, None, by, status, answer_body(fields), summary)
 
 
 def row_summary(fields):
@@ -12909,7 +13134,7 @@ def finish_answer(run, node, row_id, fields, by):
     meta = {"decided_choice": fields["choice"], "decided_by": by, "decided_at": fields["at"], "decided_row": row_id}
     if custom:
         meta["needs_replan"] = True
-    run.tg("edit", str(did), "--meta", *[meta_arg(k, v) for k, v in meta.items()])
+    run.edit_meta(did, **meta)
     notes = answer_notes(node, row_id, fields)
     if is_approval(node) and not custom:
         text = (f"Approved by default at {run.now()}: nobody answered by {(node.get('meta') or {}).get('due_at')}."
@@ -12917,25 +13142,30 @@ def finish_answer(run, node, row_id, fields, by):
         close_approval(run, node, text, outcome="defaulted" if fields["via"] == "default" else "operator", by=by)
         return
     if notes is not None:
-        run.tg("edit", str(did), "--notes", notes)
+        run.board.edit(did, notes=notes)
     if custom:
         if node["status"] == "open":
-            run.tg("start", "--if-open", str(did))  # a bare `tg done` takes no decision lock: a node closed meanwhile stays done
+            run.board.flush()  # the meta and the notes stand even when the node was closed meanwhile
+            run.board.start(did)
+            try:
+                run.board.flush()
+            except brd.Conflict:
+                pass  # a bare `tg done` took it: it stays done, as `tg start --if-open` left it
         return
     if node["status"] != "done":
-        run.tg("done", str(did))
+        run.board.done(did)
         run.marked_done.append(did)
 
 
 def finish_replan(run, node, row_id, plan):
     """The write of `--replanned`: the plan in the notes, `needs_replan` removed, then `tg done`."""
     did, mark = node["id"], f"Re-planned #{row_id}:"
-    run.tg("edit", str(did), "--meta", meta_arg("replanned_row", row_id), meta_arg("replanned_at", run.now()), "--unset-meta", "needs_replan")
+    run.board.edit(did, meta={"replanned_row": row_id, "replanned_at": run.now()}, unset=["needs_replan"])
     old = node.get("notes") or ""
     if mark not in old:
-        run.tg("edit", str(did), "--notes", old.rstrip() + f"\n\n---\n{mark}\n{plan}")
+        run.board.edit(did, notes=old.rstrip() + f"\n\n---\n{mark}\n{plan}")
     if node["status"] != "done":
-        run.tg("done", str(did))
+        run.board.done(did)
         run.marked_done.append(did)
 
 
@@ -12945,6 +13175,7 @@ def ring_manager(run, did, row_id):
     path = recorded_socket(run)
     if not path:
         return "queued"
+    effect()
     ok, _ = mbx.post_line(path, mbx.DECISION_DOORBELL.format(id=did, row=row_id, record=quote(os.path.join(PLUGIN_ROOT, "scripts", "run")) + " record"))
     return "socket" if ok else "failed"
 
@@ -12986,6 +13217,7 @@ def run_decide(run, did, req):
     """The steps of section 7.2, in order, for one call: the lock, the fresh read, the guards, the rows, the new row, the
     state, the release, the doorbell. Each step is one function or one block, so the order is easy to change."""
     pre = decision_node(run, did)
+    rings = req.override or req.via not in ("manager", "default")  # a doorbell follows the answer
     with decision_lock(run, pre):                                          # step 1
         node = decision_node(run, did, fresh=True)                         # step 2
         check_allowed(run, node, req)                                      # step 3
@@ -13003,7 +13235,7 @@ def run_decide(run, did, req):
             try:
                 if finish_winner(run, node, winner, replanned):
                     run.emit("decision-repaired", did, None, None, f'"{node["title"]}": finished the state of answer #{winner["id"]}')
-            except Refused:
+            except (Refused, brd.Conflict):
                 pass
         if winner is not None and not req.override:
             raise Outcome(5 if winner["status"] == DEFAULTED else 3, lost_payload(run, node, winner))
@@ -13021,13 +13253,17 @@ def run_decide(run, did, req):
                 finish_answer(run, node, row["id"], fields, "run.py" if req.default else "operator")
                 if req.via == "manager":
                     run.edit_meta(did, decided_seen=row["id"])  # the Manager that files it needs no later `decided` line
-            except Refused:
+                if not rings:  # no doorbell, so nothing outside runs between this write and step 6: they go out together
+                    run.edit_meta(did, decided_delivery="none")
+                run.board.flush()
+            except (Refused, brd.Conflict):
                 pass  # the row stands; the next record or decide finishes it (repair)
     waits = needs_replan(node, winner, replanned) if req.override else fields["choice"] == CUSTOM
-    word = "none" if req.via in ("manager", "default") and not req.override else ring_manager(run, did, row["id"])  # step 8
-    if not req.override:
-        with contextlib.suppress(Refused):
+    word = ring_manager(run, did, row["id"]) if rings else "none"  # step 8
+    if rings and not req.override:
+        with contextlib.suppress(Refused, brd.Conflict):
             run.edit_meta(did, decided_delivery=word)  # the page's History shows it; the row stands without it
+            run.board.flush()
     return 0, answer_payload("recorded", delivery_message(word, waits), needs_replan=waits, delivery=word, row=row["id"])
 
 
@@ -13053,7 +13289,7 @@ def file_replan(run, node, winner, replanned, req):
         if finish_winner(run, node, winner, replanned):
             run.emit("decision-repaired", did, None, None, f'"{node["title"]}": finished the state of the newest answer')
             node = decision_node(run, did, fresh=True)
-    except Refused:
+    except (Refused, brd.Conflict):
         pass
     if replanned is not None:
         raise Refused(f"#{did} waits for no re-plan: it was re-planned already (row #{replanned['id']})")
@@ -13067,8 +13303,9 @@ def file_replan(run, node, winner, replanned, req):
     try:
         finish_replan(run, node, row["id"], req.note)
         run.edit_meta(did, decided_seen=row["id"])  # the Manager that filed it needs no later line
+        run.board.flush()
         run.emit("decision-replanned", did, None, None, f'"{node["title"]}": the plan after the custom answer is filed; its tasks are released')
-    except Refused:
+    except (Refused, brd.Conflict):
         pass  # the row stands; record repairs the state and prints the line
     return 0, answer_payload("recorded", "Recorded · Re-planned", delivery="none", row=row["id"])
 
@@ -13153,7 +13390,7 @@ def apply_decision_defaults(run, snap):
                 run.emit("warn", d["id"], None, None,
                          f'decision #{d["id"]} "{d["title"]}" has a free-text default ({one_line_text(meta.get("default"))[:80]!r}) from before the card fields '
                          "and its deadline has passed. run.py does not apply it: answer it in this session (tg edit --notes, then tg done, as before)")
-                with contextlib.suppress(Refused):
+                with contextlib.suppress(Refused, brd.Conflict):
                     run.edit_meta(d["id"], legacy_default_warned=True)
             continue
         if isinstance(answer, str):
@@ -13203,6 +13440,7 @@ def finish_winner(run, node, winner, replanned):
         finish_replan(run, node, replanned["id"], parse_answer(replanned.get("body"))["plan"] or "")
     else:
         finish_answer(run, node, winner["id"], parse_answer(winner.get("body")), "run.py" if winner["status"] == DEFAULTED else "operator")
+    run.board.flush()  # inside the caller's try: a failed write is a repair for the next call, not a crash
     return True
 
 
@@ -13211,7 +13449,7 @@ def pickup_decisions(run, snap, answered):
     written, the standing `needs re-plan` line, and the decisions closed with no answer."""
     rows = [r for rs in snap.results.values() for r in rs if r["kind"] == DECISION_KIND]
     if answered:  # a default written by this drain
-        rows = run.tg("result", "ls", "--kind", DECISION_KIND) or []
+        rows = [r for d in run.listing(("decision",), STAGE_STATUSES) for r in run.results_for(d["id"]) if r["kind"] == DECISION_KIND]
     by_task = {}
     for r in rows:
         by_task.setdefault(r["task_id"], []).append(r)
@@ -13220,7 +13458,7 @@ def pickup_decisions(run, snap, answered):
                        and not (t.get("meta") or {}).get("approval_state") and t["id"] not in by_task]
     if not by_task and not structured_done:
         return
-    nodes = {d["id"]: d for d in run.tg("ls", "--type", "decision", "--status", "open", "in_progress", "done") or []}
+    nodes = {d["id"]: d for d in run.listing(("decision",), ("open", "in_progress", "done"))}
     for did in sorted(by_task):
         node = nodes.get(did)
         if node is None:
@@ -13229,7 +13467,7 @@ def pickup_decisions(run, snap, answered):
         if winner is None:
             continue
         if not answered_state(node, winner, replanned):
-            with contextlib.suppress(Refused):
+            with contextlib.suppress(Refused, brd.Conflict):
                 if repair_decision(run, did):
                     node = decision_node(run, did)
                     run.emit("decision-repaired", did, None, None, f'"{node["title"]}": finished the state of answer #{winner["id"]}')
@@ -13584,6 +13822,30 @@ ADDR_COMMANDS = ("record", "launch", "round", "revise", "notify-to")  # the only
 LOCKED = ("launch", "adopt", "verify", "close", "revise", "round", "merged", "repoint", "stop", "abandon", "answer", "steer")  # the commands that take a task id and change it
 
 
+def execute(run, args):
+    """Run the command and send its writes. A Conflict (another writer changed what a write was built from) before any outside
+    effect ran starts the command over once, from a new snapshot; the events it made are dropped, and the files it wrote are
+    written again, as a repeat of a command does. After an outside effect the Conflict ends the command (exit 6): what the
+    effect did cannot be taken back, and the Manager runs the command again."""
+    mark = len(run.events)
+    for restarted in (False, True):
+        run.board.effects = 0
+        try:
+            if args.command in LOCKED:  # one lock per task, so two run.py commands cannot interleave a stop with a resume
+                with task_lock(run, args.id):
+                    COMMANDS[args.command](run, args)
+            else:
+                COMMANDS[args.command](run, args)
+            run.board.flush()
+            return
+        except brd.Conflict:
+            if restarted or run.board.effects:
+                raise
+            del run.events[mark:]
+            run.reset_command()
+            run.board.restart()
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.command == "check-report":  # before Run: a session runs it in its worktree, with no config or Taskgraph
@@ -13598,18 +13860,25 @@ def main(argv=None):
         if args.command in ("record", "notify-to") and not getattr(args, "dry_run", False):
             # notify-to with a name or --clear is the Manager's Start step 4; printing the name replaces nothing
             refresh_manager_session(run, replace=args.command == "notify-to" and (args.name is not None or args.clear))
-        if args.command in LOCKED:  # one lock per task, so two run.py commands cannot interleave a stop with a resume
-            with task_lock(run, args.id):
-                COMMANDS[args.command](run, args)
-        else:
-            COMMANDS[args.command](run, args)
+        execute(run, args)
     except codehost.HostError as exc:  # Refused is one
         if run is not None:
+            try:  # a write made before the refusal lands, as it did when each write was its own call
+                run.board.flush()
+            except codehost.HostError as late:
+                print(f"run.py: {late}", file=sys.stderr)
             run.flush()
         elif args.json:
             print("[]")
         print(f"run.py: {exc}", file=sys.stderr)
         sys.exit(exc.code)
+    except BaseException:  # an interrupt or a bug: a write the command made lands, as it did when each write was its own call
+        if run is not None:
+            try:
+                run.board.flush()
+            except codehost.HostError as late:
+                print(f"run.py: {late}", file=sys.stderr)
+        raise
     run.flush()
     if run.exit_code:
         sys.exit(run.exit_code)

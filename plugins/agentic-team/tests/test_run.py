@@ -31,6 +31,7 @@ import unittest
 import unittest.mock
 from urllib.parse import quote as urlquote
 
+os.environ.setdefault("AGENTIC_TEAM_TEST_EFFECT_CHECK", "1")  # run.py: a plain `sh` that changes state while writes are queued raises
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGINS = os.path.dirname(os.path.dirname(HERE))
 RUN = os.path.join(os.path.dirname(HERE), "scripts", "run.py")
@@ -5814,22 +5815,21 @@ class RunTest(Base):
         self.assertFalse(os.path.exists(scratch))
         self.assertEqual(stat.S_IMODE(os.stat(outside).st_mode), 0o640)
 
-    def test_cleanup_scratch_keeps_a_folder_when_tg_show_fails_and_one_of_an_unknown_task_goes_when_old(self):
+    def test_cleanup_scratch_removes_nothing_when_tg_cannot_be_read(self):
         folders = self.scratch_tasks()
         orphan = self.scratch_folder("verify-9-1", big=1024)
         for path in list(folders.values()) + [orphan]:
             self.age(path, 10)
         self.agents()
-        wrapper = os.path.join(self.dir, "tg-show-fails.py")
+        wrapper = os.path.join(self.dir, "tg-snapshot-fails.py")
         with open(wrapper, "w") as fh:
             fh.write("import subprocess, sys\n"
-                     "if 'show' in sys.argv:\n    sys.stderr.write('database is locked\\n')\n    sys.exit(1)\n"
+                     "if 'snapshot' in sys.argv:\n    sys.stderr.write('database is locked\\n')\n    sys.exit(1)\n"
                      f"sys.exit(subprocess.call([sys.executable, {TG!r}] + sys.argv[1:]))\n")
-        events = json.loads(self.ok("cleanup", "--scratch", "--older-than", "7", "--apply", pre=["--json"], tg=wrapper).stdout)
-        self.assertTrue(all(os.path.isdir(p) for p in folders.values()))
-        self.assertIn("kept, tg failed: tg show 1 failed: database is locked",
-                      [e for e in self.named(events, "scratch") if e["task"] == 1][0]["detail"])
-        self.assertFalse(os.path.exists(orphan))  # Taskgraph has no task 9: old, so it goes
+        out = self.run_cmd("cleanup", "--scratch", "--older-than", "7", "--apply", tg=wrapper)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("database is locked", out.stderr)
+        self.assertTrue(all(os.path.isdir(p) for p in [*folders.values(), orphan]))
 
     def test_cleanup_needs_scratch(self):
         self.assertEqual(self.run_cmd("cleanup").returncode, 2)
@@ -11221,6 +11221,7 @@ class DeliveryTest(Base):
         with unittest.mock.patch.dict(os.environ, self.env):
             run = runmod.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
             self.assertEqual(runmod.deliver(run, run.show(task), old), "carried")
+            run.board.flush()
         time.sleep(0.2)
         self.assertEqual((bell.lines, self.resumes(), self.calls("stop")), ([], [], []))
         self.assertTrue(self.mailbox_meta(task)[str(old["id"])]["carried"])
@@ -12722,10 +12723,15 @@ class PhaseTest(Base):
         log = os.path.join(self.dir, "tg-calls.jsonl")
         wrapper = os.path.join(self.dir, "logging-tg.py")
         with open(wrapper, "w") as fh:
-            fh.write("import json, os, runpy, sys\n"
+            fh.write("import io, json, os, runpy, sys\n"
                      f"sys.path.insert(0, {os.path.dirname(TG)!r})\n"
                      f"with open({log!r}, 'a') as fh:\n"
                      "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                     "    if 'apply' in sys.argv:\n"
+                     "        text = sys.stdin.read()\n"
+                     "        sys.stdin = io.StringIO(text)\n"
+                     "        for op in json.loads(text)['ops']:\n"
+                     "            fh.write(json.dumps([op['op'], str(op['id'])]) + '\\n')\n"
                      f"sys.argv[0] = {TG!r}\n"
                      f"runpy.run_path({TG!r}, run_name='__main__')\n")
         finished = []
@@ -12979,19 +12985,18 @@ class PhaseTest(Base):
                 self.assertIsNone(self.gate(task))
                 self.assertEqual([e["event"] for e in self.events("record") if e["task"] == task], [])
 
-    def tg_shim(self, gate_error=None):
-        """A tg.py that logs each command and runs the real one; with gate_error, `tg gate` fails with that stderr and
-        exit 2, as an older Taskgraph does. Returns its path and a function that lists the logged [command, id]."""
+    def tg_shim(self):
+        """A tg.py that logs each write and runs the real one. Returns its path and a function that lists the logged
+        [command, id] of every write: a `tg apply` batch logs one entry for each operation, in order."""
         path, log = os.path.join(self.dir, "tg-shim.py"), os.path.join(self.dir, "tg-calls.jsonl")
         with open(path, "w") as fh:
             fh.write("import json, subprocess, sys\n"
                      "cmd = sys.argv[sys.argv.index('--json') + 1:]\n"
+                     "data = sys.stdin.read() if cmd[:1] == ['apply'] else None\n"
                      f"with open({log!r}, 'a') as fh:\n"
-                     "    fh.write(json.dumps(cmd) + '\\n')\n"
-                     f"if cmd[:1] == ['gate'] and {gate_error!r} is not None:\n"
-                     f"    sys.stderr.write({gate_error!r})\n"
-                     "    sys.exit(2)\n"
-                     f"sys.exit(subprocess.run([sys.executable, {TG!r}, *sys.argv[1:]]).returncode)\n")
+                     "    for op in (json.loads(data)['ops'] if data else [{'op': cmd[0], 'id': (cmd[1:2] or [None])[0]}]):\n"
+                     "        fh.write(json.dumps([op['op'], str(op.get('id'))]) + '\\n')\n"
+                     f"sys.exit(subprocess.run([sys.executable, {TG!r}, *sys.argv[1:]], input=data, text=True).returncode)\n")
         if os.path.exists(log):
             os.remove(log)
 
@@ -13022,23 +13027,6 @@ class PhaseTest(Base):
         self.one(self.events("merged", str(task), tg=tg), "merged")
         self.assertEqual([c for c in calls() if c[0] in ("gate", "done")], [["done", str(task)]])
         self.assert_merged(task, "operator")
-
-    def test_gate_an_older_taskgraph_without_tg_gate_gets_one_warn(self):
-        task, wt, head = self.closed_local()
-        self.tg("gate", str(task), "merge", "--clear")
-        old = ("usage: tg.py [-h] ...\ntg.py: error: argument command: invalid choice: 'gate' "
-               "(choose from 'add', 'ls', 'show')\n")
-        tg, calls = self.tg_shim(gate_error=old)
-        events = [e for e in self.events("record", tg=tg) if e["task"] == task]
-        self.assertEqual([e["event"] for e in events], ["warn", "unmerged"])
-        self.assertIn("this Taskgraph has no tg gate", events[0]["detail"])
-        self.assertEqual([c for c in calls() if c[0] == "gate"], [["gate", str(task)]])
-        self.assertIsNone(self.gate(task))
-        tg, calls = self.tg_shim(gate_error="error: database is locked\n")  # any other failure is not swallowed
-        out = self.run_cmd("record", tg=tg)
-        self.assertNotEqual(out.returncode, 0)
-        self.assertIn("database is locked", out.stderr + out.stdout)
-        self.assertNotIn("this Taskgraph has no tg gate", out.stdout)
 
     def test_gate_backfill_of_a_gateless_waiting_task_happens_once(self):
         task, wt, head = self.closed_local()
@@ -17395,6 +17383,451 @@ class NotifyTest(Base):
             "Decisions waiting: 2 (#9 Pick one by 2026-12-01; #10 Pick two no deadline)"]))
         empty = {"done": [], "in_flight": [], "decisions": []}
         self.assertEqual(runner.digest_text("d", empty), "Daily digest d\nMerged or done in the last day: 0\nIn flight: 0\nDecisions waiting: 0")
+
+
+class ProcessBudgetTest(Base):
+    """How many tg.py processes one run.py command starts on a fixed path. A change that adds per-call reads back fails here."""
+
+    # close: the verdict row goes alone, then the verdict meta before git merge, then the merged batch, so 4 and not 3. record: the
+    # phase write goes at the task lock's release and `settle` after it. status: `tg report` is not part of a snapshot.
+    BUDGET = {"launch": 3, "close": 4, "record": 4, "status": 2}
+    BEFORE_THE_BOARD = {"launch": 8, "close": 14, "record": 13, "status": 5}  # counted before run.py read through the Board
+    BEFORE_THE_BATCHES = {"launch": 3, "close": 8, "record": 6, "status": 2}  # counted when only reads went through the Board
+
+    def counted_tg(self):
+        """A `--tg` wrapper that runs the real tg.py and appends one line to $FAKE_TG_COUNT for each process: the command
+        word and the size of its answer."""
+        wrapper = os.path.join(self.dir, "tg-counted.py")
+        with open(wrapper, "w") as fh:
+            fh.write("import os, subprocess, sys\n"
+                     f"done = subprocess.run([sys.executable, {TG!r}] + sys.argv[1:], capture_output=True, text=True)\n"
+                     "word = [a for a in sys.argv[1:] if not a.startswith('-')]\n"
+                     "with open(os.environ['FAKE_TG_COUNT'], 'a') as fh:\n"
+                     "    fh.write(' '.join(a for a in sys.argv[1:] if a in ('snapshot', 'apply', 'report')) + f' {len(done.stdout)}\\n')\n"
+                     "sys.stdout.write(done.stdout)\nsys.stderr.write(done.stderr)\nsys.exit(done.returncode)\n")
+        return wrapper
+
+    def count_of(self, *args):
+        """(run.py output, number of tg processes it started). `self.answers` holds (command, bytes) of each."""
+        count = os.path.join(self.dir, "tg-count.txt")
+        with contextlib.suppress(OSError):
+            os.remove(count)
+        out = self.ok(*args, tg=self.counted_tg(), env=dict(self.env, FAKE_TG_COUNT=count))
+        self.answers = []
+        if os.path.isfile(count):
+            with open(count) as fh:
+                self.answers = [(line.rsplit(" ", 1)[0], int(line.rsplit(" ", 1)[1])) for line in fh.read().splitlines()]
+        return out, len(self.answers)
+
+    def done_tasks(self, count, size=20000):
+        """`count` finished tasks, each with a result row of `size` bytes."""
+        for i in range(count):
+            task = self.add_task(title=f"finished {i}", start=True, attempt=1, sessions="[]")
+            self.add_result(task, "PASS", "B" * size + "\n")
+            self.tg("done", str(task))
+
+    def report(self, name, count):
+        print(f"process budget {name}: {self.BEFORE_THE_BOARD[name]} -> {self.BEFORE_THE_BATCHES[name]} -> {count} tg processes", file=sys.stderr)
+        self.assertEqual(count, self.BUDGET[name])
+
+    def test_first_attempt_launch(self):
+        task = self.add_task()
+        out, count = self.count_of("launch", str(task))
+        self.assertIn("launched", out.stdout)
+        self.report("launch", count)
+
+    def test_local_close_after_a_passing_verify(self):
+        base = self.git("rev-parse", "HEAD")
+        task = self.running_task(base=json.dumps(base))
+        self.pass_report(task)
+        self.agents(self.finished("task-1"))
+        self.orders("MERGE: verified branches into main\n")
+        out, count = self.count_of("close", str(task), "--verdict", "test-verified", "--ran", "make test")
+        self.assertEqual(self.merges(), "Merge worktree-task-1 (task #1)")
+        self.report("close", count)
+
+    def test_record_with_one_task_in_progress(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        out, count = self.count_of("record")
+        self.assertEqual(self.status_of(task), "in_progress")
+        self.report("record", count)
+
+    def test_status(self):
+        self.running_task()
+        self.agents(self.row("task-1"))
+        out, count = self.count_of("status")
+        self.report("status", count)
+
+    def test_status_reads_finished_tasks_in_the_one_snapshot(self):
+        self.running_task()
+        self.agents(self.row("task-1"))
+        self.done_tasks(5)
+        out, count = self.count_of("status")
+        snapshots = [size for word, size in self.answers if word == "snapshot"]
+        print(f"process budget status with 5 finished tasks of 20 KB: {count} tg processes, snapshot bytes {snapshots}", file=sys.stderr)
+        self.assertEqual((count, len(snapshots)), (self.BUDGET["status"], 1))
+        self.assertLess(snapshots[0], 130000)
+
+    def test_record_reads_finished_tasks_in_the_one_snapshot(self):
+        self.running_task()
+        self.agents(self.row("task-1"))
+        self.done_tasks(5)
+        out, count = self.count_of("record")
+        snapshots = [size for word, size in self.answers if word == "snapshot"]
+        print(f"process budget record with 5 finished tasks of 20 KB: {count} tg processes, snapshot bytes {snapshots}", file=sys.stderr)
+        self.assertLess(max(snapshots), 130000)
+        self.assertLessEqual(count, self.BUDGET["record"])
+
+
+class EffectTest(Base):
+    """The Board sends its queued writes before an outside effect and before a refusal ends the command."""
+
+    def setUp(self):
+        super().setUp()
+        import run as runner
+        import board as boards
+        self.runner, self.boards = runner, boards
+        self.calls_seen = []
+        self.board_ = boards.Board(self.fake_call, "demo")
+        self.board_.loaded, self.board_.full = True, {1: {"id": 1, "status": "open", "meta": {}}}
+        self.board_.queue.append(({"op": "edit", "id": 1, "meta": {"a": 1}}, boards.Pending()))
+        self.addCleanup(setattr, runner, "ACTIVE_BOARD", runner.ACTIVE_BOARD)
+        runner.ACTIVE_BOARD = self.board_
+        patch = unittest.mock.patch.dict(os.environ, {"AGENTIC_TEAM_TEST_EFFECT_CHECK": "1"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def fake_call(self, args, input=None):
+        self.calls_seen.append(args[0])
+        return 0, json.dumps({"ok": True, "token": "t", "applied": [{"op": "edit", "id": 1}], "changed": {}, "ready": []}), ""
+
+    def test_state_changing_commands_are_told_apart_from_reads(self):
+        changes = self.runner.changes_state
+        for cmd in (["git", "push", "origin", "x"], ["git", "-C", "/r", "merge", "b"], ["git", "worktree", "add", "p"],
+                    ["git", "-c", "a=b", "branch", "-D", "x"], ["git", "branch", "-f", "x", "y"], ["git", "reset", "--hard"],
+                    ["git", "worktree", "prune"], ["git", "update-ref", "r", "h"], ["claude", "--bg", "x"], ["claude", "stop", "s"],
+                    ["claude", "rm", "s"]):
+            self.assertTrue(changes(cmd), cmd)
+        for cmd in (["git", "rev-parse", "HEAD"], ["git", "-C", "/r", "status", "--porcelain"], ["git", "branch", "--show-current"],
+                    ["git", "branch", "--list", "x"], ["git", "worktree", "list", "--porcelain"], ["git", "merge-base", "a", "b"],
+                    ["git", "remote", "get-url", "origin"], ["git", "-c", "core.quotePath=false", "status"], ["claude", "agents", "--json"],
+                    ["claude", "logs", "s"], ["python3", "x.py"], ["bash", "t.sh"]):
+            self.assertFalse(changes(cmd), cmd)
+
+    def test_a_direct_write_forgets_only_the_task_it_names(self):
+        ids = self.runner.written_ids
+        self.assertEqual(ids(["edit", "5", "--meta", "attempt=2", "--unset-meta", "7"]), [5])
+        self.assertEqual(ids(["start", "--if-open", "7"]), [7])
+        self.assertEqual(ids(["gate", "3", "merge", "--label", "9"]), [3])
+        self.assertEqual(ids(["done", "4"]), [4])
+        self.assertEqual(ids(["dep", "add", "3", "4"]), [3, 4])
+        self.assertEqual(ids(["dep", "rm", "8", "6"]), [8, 6])
+        self.assertEqual(ids(["result", "add", "9", "--attempt", "2"]), [])
+        self.assertEqual(ids(["add", "Title", "--depends", "2"]), [])
+
+    def test_a_plain_sh_that_changes_state_raises_while_writes_are_queued(self):
+        with self.assertRaises(AssertionError):
+            self.runner.sh(["git", "-C", self.root, "worktree", "prune"])
+        with self.assertRaises(AssertionError):
+            self.runner.sh(["claude", "stop", "x"])
+        self.assertEqual(self.calls_seen, [])
+        self.assertEqual(self.runner.sh(["git", "-C", self.root, "rev-parse", "HEAD"]).returncode, 0)
+
+    def test_a_plain_sh_is_checked_only_under_the_test_variable(self):
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("AGENTIC_TEAM_TEST_EFFECT_CHECK")
+            self.assertEqual(self.runner.sh(["git", "-C", self.root, "worktree", "prune"]).returncode, 0)
+
+    def test_effect_sends_the_writes_before_the_effect_runs(self):
+        order = []
+        self.board_.call = lambda args, input=None: order.append("flush") or self.fake_call(args, input)
+        self.runner.effect(order.append, "effect")
+        self.assertEqual(order, ["flush", "effect"])
+        self.assertFalse(self.board_.dirty)
+
+    def test_a_state_changing_sh_through_outside_sends_the_writes_first(self):
+        out = self.runner.outside(["git", "-C", self.root, "worktree", "prune"])
+        self.assertEqual((out.returncode, self.calls_seen), (0, ["apply"]))
+
+    def test_a_host_call_sends_the_writes_first(self):
+        self.runner.host_sh(["true"])
+        self.assertEqual(self.calls_seen, ["apply"])
+
+    def test_a_brief_write_sends_the_writes_first(self):
+        self.runner.write_brief(types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd")), "b.md", "text")
+        self.assertEqual(self.calls_seen, ["apply"])
+
+    def test_a_socket_post_sends_the_writes_first(self):
+        with unittest.mock.patch.object(self.runner, "recorded_socket", return_value="/x.sock"), \
+                unittest.mock.patch.object(self.runner.mbx, "post_line", return_value=(True, "")):
+            self.assertEqual(self.runner.ring_manager(None, 1, 2), "socket")
+        self.assertEqual(self.calls_seen, ["apply"])
+
+    def drive(self, command, name="status", *argv):
+        """Run `main` in this process with `command` as the command `name`; (exit code, stderr). A KeyboardInterrupt is
+        the code "interrupted"."""
+        import io
+        err, self.driven_out = io.StringIO(), io.StringIO()
+        code = 0
+        with unittest.mock.patch.dict(os.environ, self.env), unittest.mock.patch.dict(self.runner.COMMANDS, {name: command}), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(self.driven_out):
+            try:
+                self.runner.main(["--root", self.root, "--tg", TG, name, *argv])
+            except SystemExit as exc:
+                code = exc.code or 0
+            except KeyboardInterrupt:
+                code = "interrupted"
+        return code, err.getvalue()
+
+    def test_a_conflict_before_any_outside_effect_restarts_the_command_once_from_a_new_snapshot(self):
+        task = self.add_task(start=True)
+        self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}]')
+        seen = []
+
+        def command(run, args):
+            node = run.show(task)
+            seen.append([e["id"] for e in node["meta"]["sessions"]])
+            run.emit("warn", None, None, None, f"read {len(seen)}")
+            if len(seen) == 1:
+                self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}, {"id": "other"}]')  # another writer
+            run.edit_meta(task, sessions=[*node["meta"]["sessions"], {"id": "mine"}])
+        code, err = self.drive(command)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(seen, [["first"], ["first", "other"]])
+        self.assertEqual([e["id"] for e in self.meta(task)["sessions"]], ["first", "other", "mine"])
+        self.assertEqual(self.driven_out.getvalue().count("warn: read"), 1)  # the events of the first run were dropped
+
+    def test_a_conflict_after_a_row_was_written_ends_the_command_and_leaves_one_row(self):
+        task = self.add_task(start=True, sessions="[]")
+        runs = []
+
+        def command(run, args):
+            runs.append(1)
+            node = run.show(task)
+            if len(runs) == 1:
+                self.tg("edit", str(task), "--meta", 'mailbox={"9": {"kind": "steer"}}')
+            row = run.add_result(task, "steer", 1, "operator", "OPEN", "Steer body\n")
+            run.set_meta(node, mailbox={str(row["id"]): {"kind": "steer"}})
+        code, err = self.drive(command)
+        self.assertEqual((code, len(runs)), (6, 1))
+        self.assertEqual(len([r for r in self.tg("result", "ls", str(task)) if r["kind"] == "steer"]), 1)
+
+    def test_a_conflict_after_a_direct_write_ends_the_command_and_leaves_one_new_task(self):
+        task = self.add_task(start=True, sessions="[]")
+        runs = []
+
+        def command(run, args):
+            runs.append(1)
+            node = run.show(task)
+            if len(runs) == 1:
+                self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
+            run.tg("add", "Created once", "--meta", "x=1")
+            run.edit_meta(task, sessions=[*node["meta"]["sessions"], {"id": "mine"}])
+        code, err = self.drive(command)
+        self.assertEqual((code, len(runs)), (6, 1))
+        self.assertEqual(len([t for t in self.tg("ls") if t["title"] == "Created once"]), 1)
+
+    def test_filling_session_ids_holds_the_task_lock_while_it_writes_sessions(self):
+        task = self.add_task(start=True)
+        self.tg("edit", str(task), "--meta", 'sessions=[{"id": "s1"}]')
+        held = []
+
+        def command(run, args):
+            node = run.show(task)
+            listed = [types.SimpleNamespace(sid="s1", row={"sessionId": "s1-full"})]
+            real = run.set_meta
+
+            def spy(*a, **kw):
+                held.append(run.locks.get(task, 0))
+                return real(*a, **kw)
+            with unittest.mock.patch.object(run, "sessions", return_value=listed), unittest.mock.patch.object(run, "set_meta", spy):
+                self.runner.fill_session_ids(run, node)
+        code, err = self.drive(command)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(held, [1])
+        self.assertEqual(self.meta(task)["sessions"], [{"id": "s1", "sessionId": "s1-full"}])
+
+    def test_a_conflict_after_an_outside_effect_ends_the_command_with_exit_6(self):
+        task = self.add_task(start=True)
+        self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}]')
+        seen, touched = [], os.path.join(self.dir, "effect.txt")
+
+        def command(run, args):
+            node = run.show(task)
+            seen.append(1)
+            self.runner.effect(open(touched, "a").close)
+            self.tg("edit", str(task), "--meta", 'sessions=[{"id": "first"}, {"id": "other"}]')
+            run.edit_meta(task, sessions=[*node["meta"]["sessions"], {"id": "mine"}])
+        code, err = self.drive(command)
+        self.assertEqual((code, len(seen)), (6, 1))
+        self.assertIn("conflict", err)
+        self.assertEqual([e["id"] for e in self.meta(task)["sessions"]], ["first", "other"])
+
+    def test_a_write_made_before_a_refusal_lands(self):
+        task = self.add_task(start=True)
+
+        def command(run, args):
+            run.board.load(full=[task])
+            run.board.edit(task, meta={"phase": "before"})
+            raise self.runner.Refused("stop here")
+        code, err = self.drive(command)
+        self.assertEqual(code, 2)
+        self.assertIn("stop here", err)
+        self.assertEqual(self.meta(task)["phase"], "before")
+
+    def test_a_command_that_ends_normally_sends_its_writes(self):
+        task = self.add_task(start=True)
+
+        def command(run, args):
+            run.board.load(full=[task])
+            run.board.edit(task, meta={"phase": "end"})
+        self.assertEqual(self.drive(command)[0], 0)
+        self.assertEqual(self.meta(task)["phase"], "end")
+
+    def test_a_write_made_under_a_task_lock_is_in_taskgraph_when_the_lock_is_released(self):
+        task = self.add_task(start=True)
+        for fail in (False, True):
+            seen = []
+            real = self.runner.mbx.locked
+
+            @contextlib.contextmanager
+            def watching(path, *a, **k):
+                with real(path, *a, **k):
+                    try:
+                        yield
+                    finally:
+                        seen.append(self.meta(task).get("phase"))
+
+            def command(run, args):
+                run.board.load(full=[task])
+                run.board.edit(task, meta={"phase": "under-lock"})
+                if fail:
+                    raise self.runner.Refused("stop here")
+            with unittest.mock.patch.object(self.runner.mbx, "locked", watching):
+                self.drive(command, "launch", str(task))
+            self.assertEqual(seen, ["under-lock"], f"failing={fail}")
+            self.tg("edit", str(task), "--unset-meta", "phase")
+
+    def test_a_write_made_under_a_decision_or_workflow_lock_lands_before_the_release(self):
+        task = self.add_task(start=True)
+        run = self.in_process_run()
+        for lock, args in ((self.runner.workflow_lock, ()), (self.runner.decision_lock, ({"id": task, "meta": {}},))):
+            seen = []
+            real = self.runner.mbx.locked
+
+            @contextlib.contextmanager
+            def watching(path, *a, **k):
+                with real(path, *a, **k):
+                    try:
+                        yield
+                    finally:
+                        seen.append(self.meta(task).get("phase"))
+            with unittest.mock.patch.object(self.runner.mbx, "locked", watching):
+                with self.assertRaises(RuntimeError):
+                    with lock(run, *args):
+                        run.board.reload([task])
+                        run.board.edit(task, meta={"phase": "locked"})
+                        raise RuntimeError("inside")
+            self.assertEqual(seen, ["locked"])
+            self.tg("edit", str(task), "--unset-meta", "phase")
+
+    def in_process_run(self):
+        with unittest.mock.patch.dict(os.environ, self.env):
+            run = self.runner.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
+        self.addCleanup(setattr, self.runner, "ACTIVE_BOARD", self.runner.ACTIVE_BOARD)
+        return run
+
+    def test_a_write_is_sent_when_the_command_is_interrupted(self):
+        task = self.add_task(start=True)
+
+        def command(run, args):
+            run.board.load(full=[task])
+            run.board.edit(task, meta={"phase": "before"})
+            raise KeyboardInterrupt
+        self.assertEqual(self.drive(command)[0], "interrupted")
+        self.assertEqual(self.meta(task)["phase"], "before")
+
+    def test_a_direct_tg_write_of_the_command_is_not_a_conflict_for_its_next_board_edit(self):
+        task = self.add_task(start=True, sessions='["a"]')
+        run = self.in_process_run()
+        held = run.show(task)
+        run.tg("edit", str(task), "--meta", 'sessions=["a", "own"]')
+        run.set_meta(held, sessions=["a", "own", "c"])
+        run.board.flush()
+        self.assertEqual(self.meta(task)["sessions"], ["a", "own", "c"])
+
+    def test_a_conflict_has_its_own_exit_code_and_message(self):
+        task = self.add_task(start=True, sessions="[]")
+
+        runs = []
+
+        def command(run, args):  # another writer changes the value each time the command reads it: the restart conflicts too
+            run.show(task)
+            run.set_meta(run.show(task), sessions=[{"id": "a"}])
+            runs.append(1)
+            self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other%d"}]' % len(runs))
+        code, err = self.drive(command)
+        self.assertEqual((code, len(runs)), (6, 2))
+        self.assertIn("conflict", err)
+
+    def test_the_row_of_add_result_is_sent_alone_after_the_edits_queued_before_it(self):
+        task = self.add_task(start=True, sessions="[]")
+        run = self.in_process_run()
+        sent = []
+        real = run.board.call
+        run.board.call = lambda args, input=None: sent.append(
+            [o["op"] for o in json.loads(input)["ops"]] if args[0] == "apply" else args[0]) or real(args, input)
+        held = run.show(task)
+        run.set_meta(held, phase="queued")
+        run.add_result(task, "task", 1, "manager", "STOPPED", "b")
+        self.assertEqual([x for x in sent if isinstance(x, list)], [["edit"], ["result_add"]])
+
+    def test_a_conflict_in_an_edit_queued_before_add_result_files_no_row(self):
+        task = self.add_task(start=True, sessions="[]")
+        run = self.in_process_run()
+        held = run.show(task)
+        run.set_meta(held, sessions=[{"id": "a"}])
+        self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
+        with self.assertRaises(self.boards.Conflict):
+            run.add_result(task, "task", 1, "manager", "STOPPED", "b")
+        self.assertEqual(self.results(task), [])
+        self.assertEqual(self.meta(task)["sessions"], [{"id": "other"}])
+
+    def test_a_guarded_edit_after_a_result_made_the_task_stale_still_conflicts_with_another_writer(self):
+        task = self.add_task(start=True, sessions='["a"]')
+        run = self.in_process_run()
+        held = run.show(task)
+        self.tg("edit", str(task), "--meta", 'sessions=["a", "b"]')
+        run.add_result(task, "task", 1, "manager", "STOPPED", "b")
+        run.set_meta(held, sessions=held["meta"]["sessions"] + ["c"])
+        with self.assertRaises(self.boards.Conflict):
+            run.board.flush()
+        self.assertEqual(self.meta(task)["sessions"], ["a", "b"])
+
+    def test_files_that_another_process_reads_are_written_after_the_queued_writes_are_sent(self):
+        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"))
+        os.makedirs(os.path.join(run.run_dir, "inbox"))
+        self.runner.lower_flag(run, 1)
+        self.runner.append_lines(os.path.join(self.dir, "lines.txt"), ["x"])
+        self.assertEqual(self.calls_seen, ["apply"])
+        self.board_.queue.append(({"op": "edit", "id": 1, "meta": {"a": 3}}, self.boards.Pending()))
+        self.runner.append_lines(os.path.join(self.dir, "lines.txt"), ["y"])
+        self.assertEqual(self.calls_seen, ["apply", "apply"])
+
+    def test_a_refusal_whose_flush_conflicts_still_prints_the_refusal(self):
+        task = self.add_task(start=True, sessions="[]")
+
+        def command(run, args):
+            run.board.load(full=[task])
+            run.board.edit(task, meta={"sessions": [{"id": "a"}]})
+            self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
+            raise self.runner.Refused("stop here")
+        code, err = self.drive(command)
+        self.assertEqual(code, 2)
+        self.assertIn("stop here", err)
+        self.assertIn("another writer changed", err)
+        self.assertEqual(self.meta(task)["sessions"], [{"id": "other"}])
 
 
 class PushCwdTest(unittest.TestCase):

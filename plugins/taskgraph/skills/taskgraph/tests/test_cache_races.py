@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-import tg
+import tgcli as tg
 
-SCRIPT = Path(tg.__file__).resolve()
+SCRIPT = Path(tg.__file__).resolve().with_name("tg.py")
 
 pytestmark = pytest.mark.skipif(sys.version_info < (3, 11), reason="a config file needs Python 3.11")
 

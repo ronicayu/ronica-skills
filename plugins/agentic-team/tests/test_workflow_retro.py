@@ -285,9 +285,13 @@ class CollectTest(unittest.TestCase):
                                 "meta": {"stage": "test"}}]
             self.rows = [{"id": t["id"], "task_id": t["id"], "kind": "task", "attempt": 1, "status": "PASS", "body": ""} for t in self.tasks if t["parent"]]
 
-        def tg(self, *args):
-            self.calls.append(args)
-            return self.rows if args[0] == "result" else [] if "decision" in args else self.tasks
+        def all_rows(self):
+            self.calls.append(("rows",))
+            return self.rows
+
+        def listing(self, types=(), statuses=(), parent=None):
+            self.calls.append(("listing", types))
+            return [] if "decision" in types else self.tasks
 
     def test_the_number_of_tg_calls_does_not_grow_with_the_tasks(self):
         import run as runner

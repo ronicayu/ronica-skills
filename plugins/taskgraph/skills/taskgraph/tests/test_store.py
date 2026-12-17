@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-import tg  # noqa: E402
+import tgcli as tg  # noqa: E402
 from tgstore.base import ClaimLost, RateLimited, RemoteError, ResultInput, StoreError  # noqa: E402
 from tgstore.changes import ChangeSet, Created, FieldChange, Removed, changeset  # noqa: E402
 from tgstore.sqlite import SqliteStore  # noqa: E402

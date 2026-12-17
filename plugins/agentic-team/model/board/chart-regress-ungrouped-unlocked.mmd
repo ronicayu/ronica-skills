@@ -1,0 +1,121 @@
+---
+title: "run.py command with a Board: snapshot, guarded batch writes, outside effect"
+---
+stateDiagram-v2
+  direction LR
+  state "Legend" as legend {
+    lg0: ended
+    lg1: running
+    lg2: Breaks StartHasAttempt in some cases
+    lg3: Path to the StartHasAttempt bug
+    state "Terms" as terms {
+      direction TB
+      state " " as tc0 {
+        direction LR
+        tm0: the command = One run.py process (such as launch) that reads and writes Taskgraph through its Board.
+        tm1: record = run.py record#59; it writes session usage under the task lock, or skips it when the lock is busy.
+        tm2: another run.py = A second run.py process (the operator's terminal) that changes the same task under the task lock.
+        tm3: the worker = The worker session#59; its mailbox.py ask and ack add rows with no lock.
+      }
+      state " " as tc1 {
+        direction LR
+        tm4: the Manager = The session that runs run.py commands and runs a failed one again.
+        tm5: Taskgraph = The task store#59; #96;tg apply#96; checks each guard in order and writes all or nothing.
+        tm6: snapshot = One #96;tg snapshot#96; read of the project.
+        tm7: guard = An expected value of a list key (sessions, mailbox)#59; a different stored value fails the batch.
+      }
+      state " " as tc2 {
+        direction LR
+        tm8: batch = The writes queued since the last flush, sent as one #96;tg apply#96;.
+        tm9: flush = Sending the queued batch.
+        tm10: result row = A Taskgraph result row (a report, an answer, a steer).
+        tm11: task lock = The flock of the task that run.py commands that change it hold.
+      }
+      state " " as tc3 {
+        direction LR
+        tm12: worker session = The claude --bg session that the command starts#58; the outside effect.
+      }
+    }
+  }
+  class lg0 teal
+  class lg1 blue
+  class lg2 mayBreak
+  class lg3 bugPath
+  state "At the same time" as all {
+    state "Command" as r0 {
+      s0: Command started, nothing read
+      s1: Snapshot read, task lock not held
+      s2: Task lock held, task not read again
+      s3: Task read again under the lock
+      s4: Writes queued before the result row
+      s5: Result row being filed
+      s6: Result row filed in Taskgraph
+      s7: Mailbox write queued before the effect
+      s8: Writes sent, worker not started
+      s9: Worker session started
+      s10: Start writes queued after the effect
+      s11: Command refused or crashed, final flush pending
+      s12: Command refused or crashed
+      s13: Task found already started
+      [*] --> s0
+      s0 --> s1: the command reads one Taskgraph snapshot
+      s1 --> s2: the command takes the task lock and marks the task stale
+      s2 --> s3: the command reads the task again under the lock [task open, no live worker]
+      s3 --> s4: the command queues a guarded list write, with or without a plain write
+      s4 --> s5: Taskgraph applies the whole batch
+      s5 --> s6: Taskgraph applies the whole batch
+      s6 --> s7: the command queues the guarded mailbox listing
+      s7 --> s8: Taskgraph applies the whole batch
+      s8 --> s9: the command starts the worker session
+      s9 --> s10: the command queues start and the session entry
+      s10 --> s11: the command refuses or crashes with writes queued
+      s11 --> s12: Taskgraph applies the final flush, less any write with a failed guard [when Record usage value written]
+      s12 --> s0: the Manager runs the command again
+      s2 --> s13: the command reads the task again under the lock [task already started]
+      s13 --> s11: the command refuses the started task
+    }
+    --
+    state "Record" as r1 {
+      s14: Record usage write not started
+      s15: Record usage value read
+      s16: Record usage value written
+      [*] --> s14
+      s14 --> s15: record reads the session list without the lock [when Command refused or crashed, final flush pending]
+      s15 --> s16: record writes the usage with a guard [the list is unchanged]
+    }
+  }
+  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
+  class s0 blue
+  class s0 bugPath
+  class s1 blue
+  class s1 bugPath
+  class s2 blue
+  class s2 bugPath
+  class s3 blue
+  class s3 bugPath
+  class s4 blue
+  class s4 bugPath
+  class s5 blue
+  class s5 bugPath
+  class s6 blue
+  class s6 bugPath
+  class s7 blue
+  class s7 bugPath
+  class s8 blue
+  class s8 bugPath
+  class s9 blue
+  class s9 bugPath
+  class s10 blue
+  class s10 bugPath
+  class s11 blue
+  class s11 bugPath
+  class s12 teal
+  class s12 mayBreak
+  class s12 bugPath
+  class s13 blue
+  class s13 bugPath
+  class s14 blue
+  class s14 bugPath
+  class s15 blue
+  class s15 bugPath
+  class s16 bugPath

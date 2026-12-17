@@ -57,7 +57,7 @@ def fake(tmp_path, monkeypatch):
 def backend(request, tmp_path, monkeypatch):
     # No test is routed by a stray .taskgraph.toml. On --backend=github-fake, tests/test_tg.py and tests/test_contract.py run against a fake repository: project demo is mapped to it.
     monkeypatch.setenv("TASKGRAPH_CONFIG", "")
-    if request.config.getoption("--backend") != "github-fake" or request.module.__name__ not in ("test_tg", "test_contract"):
+    if request.config.getoption("--backend") != "github-fake" or request.module.__name__ not in ("test_tg", "test_contract", "test_snapshot_apply"):
         return
     state = Fake.create(tmp_path / "github-fake.json", repo="o/demo")
     config = tmp_path / "github-fake.toml"
