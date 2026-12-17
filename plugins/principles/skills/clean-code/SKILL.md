@@ -1,101 +1,61 @@
 ---
 name: clean-code
-description: "Use when you write, change or review code: names, functions, comments, error handling, boundaries with outside code, classes and tests. Write for the next reader, who must not have to guess or jump around."
+description: "Use when you write or review code that adds comments, handles errors or fallbacks, or adds tests. Avoid what makes code harder to read later: comments that point into the work process (spec sections, decision ids, review rounds) or narrate history and steps, errors hidden behind broad catches or defaults, and tests tied to internals or to the repository."
 ---
 
 # Clean code
 
-Code is read far more often than it is written. Optimize for the reader.
-
-These rules hold inside the lines you are changing. When a task or a project
-asks for a minimal diff, the minimal diff wins: leave the code around your
-change as it is, and name what you would clean as a follow-up. A new type,
-table or file format gets its shape first (`principles:foundational-thinking`).
-
-## Names
-
-- A name says what the thing is for: `elapsed_days`, not `d`. A good name
-  removes the need for a comment.
-- One word per concept across the code base: not `fetch` here and `get`
-  there for the same act.
-- Length follows scope: a loop index may be short; a module-level name is
-  long enough to read without its definition.
-
-## Functions
-
-- A function does one thing, and its statements sit at one level of
-  abstraction. If you can name a part of it as a separate step, it may be one.
-- Few arguments. A boolean flag argument means two functions: split them.
-- No hidden side effects. A function either changes state (a command) or
-  returns a value (a query), not both.
-- Do not split for the sake of size. A deep function (a small interface over
-  a lot of work) reads better than a chain of two-line helpers the reader must
-  jump between.
+Code is read far more often than it is written, by people who never saw
+your brief. These rules target what most often makes it harder to read.
 
 ## Comments
 
-- Comment only what the code cannot show: why it is this way, a workaround,
-  a limit set outside the code, a warning. Never restate the code; rename
-  instead.
-- Delete stale comments and commented-out code. Git keeps the history.
+A comment must stand on its own for a reader who has only the code. Keep it
+only if deleting it would let that reader misread or break the code. Then say
+why, in full words: a reason the code cannot show, a workaround, a limit set
+outside the code.
+
+Do not write:
+
+- **Pointers into the work process**: spec sections (`§4.1`), decision ids
+  (`D-514-3`), acceptance criteria (`AC-5`), plan rows, review rounds or
+  findings, task numbers, names of people or agent roles, "per the spec",
+  in comments and in test names (`test_ac1_window`).
+  Your brief is not in the reader's hands, and those documents move or go.
+  If the reason matters, write the reason itself. A regression test may add
+  an issue number after a reason that stands without it.
+- **History**: "fixed", "was X, now Y", "changed to", "no longer", "new".
+  The code says what is; git says what was.
+- **Narration**: a line per step that says what the next lines do
+  (`# Load the file`, `# Return the result`), or a docstring that repeats
+  the signature.
+- **Banners and dividers**: `# ---------`, `# ==== Helpers ====`.
+- **Commented-out code**: git keeps it.
 
 ## Errors
 
-- Raise exceptions with their cause, not error codes. Never swallow one.
-- Do not return null (`None`) where the caller expects a value, and do not
-  pass one in: return an empty collection, raise, or use an explicit optional
-  type the caller must check.
-- Keep error handling apart from the main flow, so the main flow reads
-  straight through.
-
-## Boundaries
-
-- Wrap a third-party library behind an interface of your own where its terms
-  would otherwise spread through the code, or where it is likely to change.
-- Pin its behaviour you rely on with small learning tests; an upgrade that
-  breaks them tells you first.
-- Humble object: at a boundary that is hard to test (UI, database, network,
-  processes), move the logic into code you can test alone, and leave the
-  boundary layer too thin to need tests.
-
-## Objects and data
-
-- An object hides its data and exposes behaviour; a data structure exposes
-  data and has no behaviour. Do not build half of each.
-- Talk to your neighbours, not theirs: avoid `a.b().c().do()` chains that tie
-  the caller to the shape of objects it does not own.
-
-## Classes and modules
-
-- One reason to change (single responsibility). If you describe it with
-  "and", it is probably two.
-- High cohesion: most methods use most of the fields. A group of methods
-  sharing a subset of fields is a class trying to get out.
+- Let an error surface, with its cause. Catch only an error you can handle
+  here, and only that type: no bare or broad `except`, no `catch (e) {}`.
+- Do not hide a failure behind a default: returning `None`, `[]`, `0`, `""`
+  or `False` on error makes the caller unable to tell failure from a real
+  empty result. Raise, or return an explicit result type the caller must
+  check.
+- No fallback path for a case nobody asked for. A fallback is a second code
+  path to keep correct.
 
 ## Tests
 
-- Test code is held to the same standard as production code.
-- One concept per test, through the public interface; a refactor of
-  internals must not break it.
+- Test behaviour through the public interface. Do not mock your own private
+  functions or assert on call order or internal state: a refactor of
+  internals must not break the test.
 - Self-contained: a test does not read repository documents or the text of
   source files, does not depend on git history, does not import from another
-  test module, does not depend on the order of other tests or the state they
-  leave, and its failure message makes sense without an outside document.
-- Fast, repeatable in any environment, and it decides pass or fail by itself.
-
-## Simple design
-
-In order of priority:
-
-1. All tests pass.
-2. No duplication of knowledge. Wait for the third copy before you extract:
-   the wrong abstraction costs more than duplication.
-3. The code states its intent.
-4. As few classes and functions as the first three allow.
+  test module, and does not depend on the order or leftovers of other tests.
+  Its failure message makes sense without an outside document.
 
 ## Credit
 
-Adapted, in our own words, from Robert C. Martin's *Clean Code* (2008) and,
-for the humble object, *Clean Architecture* (2017). Two of the book's rules
-are replaced: very small functions (see deep functions above) and passing
-state through fields to cut arguments, which hides where data comes from.
+Draws on Robert C. Martin's *Clean Code*, restated in our own words and
+narrowed to what models still get wrong. The comment rules come from comments
+removed in clean-ups of real projects; the rest of the book is what models
+already do by default.

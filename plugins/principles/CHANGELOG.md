@@ -2,7 +2,7 @@
 
 ## 1.3.0
 
-- `clean-code`: rules for writing and reviewing code (names, functions, comments, errors, boundaries including the humble object, objects and data, classes, tests, simple design), restated from Robert C. Martin's *Clean Code* and *Clean Architecture*. It drops two of the book's rules: very small functions and passing state through fields to cut arguments. Its cleanups apply only inside the lines being changed; a minimal-diff rule wins.
+- `clean-code`: what models still get wrong when they write code: comments that point into the work process (spec sections, decision ids, acceptance criteria, review rounds, also in test names), narrate history or steps, or divide the file with banners; errors hidden behind broad catches or default values; tests tied to internals or to the repository. Drawn from Robert C. Martin's *Clean Code*, narrowed after two small trials showed the rest is already default behaviour.
 
 ## 1.2.0
 

@@ -11,7 +11,7 @@ Thirteen short skills for engineering judgment. Each says when to apply it in it
 | `redesign-from-first-principles` | When a requirement lands on an existing design, design as if it had been known from the start, then deliver in steps. |
 | `foundational-thinking` | Settle the data shape and isolate shared state before you write logic. |
 | `make-operations-idempotent` | Make a retried or interrupted operation reach the same end state. |
-| `clean-code` | Write and review code for the next reader: names, functions, comments, errors, boundaries, tests. |
+| `clean-code` | Keep the work process out of comments, never hide errors, and keep tests off internals. |
 | `exhaust-the-design-space` | Prototype 2 or 3 designs that differ in kind before you commit when no precedent exists. |
 | `decision-forks` | Classify a question as observe, investigate or ask before you ask the user. |
 | `blast-radius` | Find what a change breaks outside its diff and prove the one fact it is safe because of. |
@@ -28,4 +28,4 @@ Installing agentic-team installs this plugin too.
 
 ## Credit
 
-`prove-it-works`, `explain-the-number`, `foundational-thinking`, `make-operations-idempotent`, `exhaust-the-design-space`, `redesign-from-first-principles` and `blast-radius` adapt rules from poteto's pstack plugin (Lauren Tan, MIT). `clean-code` restates, in its own words, rules from Robert C. Martin's *Clean Code* and *Clean Architecture*.
+`prove-it-works`, `explain-the-number`, `foundational-thinking`, `make-operations-idempotent`, `exhaust-the-design-space`, `redesign-from-first-principles` and `blast-radius` adapt rules from poteto's pstack plugin (Lauren Tan, MIT). `clean-code` restates, in its own words, rules from Robert C. Martin's *Clean Code*.
