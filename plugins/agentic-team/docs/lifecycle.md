@@ -115,6 +115,18 @@ every `next:` hint that would retry the task names `run.py abandon <id> <mode>` 
 `--attempt 4` override instead of a plain `launch`. Its
 worktree stays, and the report lists it for the operator to remove.
 
+`abandon` ends an attempt that failed; the task stays in progress and may be retried. A task that will not be done at
+all is dropped: `run.py drop <id> --why "<one line>"` ends the attempt the same way when the task is in progress
+(live sessions stop, the mailbox, verifier folders, scratch, proof, `ci_refs` and the merge gate are cleaned up, the
+`dropped` line names the worktrees kept and the request left open), then Taskgraph keeps the task as `dropped` with the
+reason. An open task has nothing to stop. A dropped task counts as neither done nor pending: every listing, `status`
+and `record` leave it out, and it never makes a dependent ready. `drop` is refused, with nothing changed and the sessions
+still running, while another task that is not done or dropped waits for the task (remove the dependency or drop that
+task first), for a stage of a workflow instance (re-plan the instance with `stage replace` or `stage cancel`), for a
+summary or milestone, and for a task that is done, dropped already, or merged and not yet done (`record` finishes it).
+`tg reopen <id>` brings a dropped task back to open; a task that was in progress keeps its `abandoned` marker, so
+`launch` asks for the next attempt number.
+
 A verifier with no result gets the same search, once its turn is over. That
 means state `stopped`, `done` or `failed`, or state `blocked` with no
 `waitingFor`, and a status other than `busy`. A row in another state with no
