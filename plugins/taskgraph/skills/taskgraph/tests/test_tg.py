@@ -1035,7 +1035,7 @@ def test_agenda_buckets(tg):
     assert ids(data["chase_due"]) == [ext]
     assert ids(data["missing_date"]) == [nodate]
     assert [(c["from"]["id"], c["to"]["id"], c["gap"]) for c in data["conflicts"]] == [(far, conflicted, -49)]
-    assert set(data["late"][0]) == {"id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority", "conflict_count"}
+    assert set(data["late"][0]) == {"id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority", "blocked_by_dropped", "conflict_count"}
     assert data["late"][0]["late_days"] == 42
 
 
@@ -1082,7 +1082,7 @@ def test_ls_search(tg):
 def test_brief_output(tg, raw):
     p = add(tg, "P", "--meta", "lane=ops", "--due", "2026-10-01")
     c = add(tg, "C", "--parent", str(p), "--depends", str(add(tg, "G")))
-    keys = {"id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority", "conflict_count"}
+    keys = {"id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority", "blocked_by_dropped", "conflict_count"}
     for command in (("ls",), ("ready",)):
         rows = tg("--brief", *command)
         assert rows and all(set(r) == keys for r in rows)
@@ -2653,6 +2653,29 @@ def test_a_summary_of_dropped_parts_is_dropped_and_blocks_its_dependents(tg):
     assert shown["derived_status"] == "dropped" and shown["rollup"] == {"done": 0, "total": 0}
     assert tg("show", str(after))["derived_status"] == "blocked" and after not in ids(tg("ready"))
     assert s not in ids(tg("ls")) and s in ids(tg("ls", "--status", "dropped"))
+
+
+def test_a_task_behind_a_dropped_one_says_so_and_the_report_lists_it(tg, raw):
+    s = add(tg, "S")
+    a = add(tg, "A", "--parent", str(s))
+    after = add(tg, "After", "--depends", str(s))
+    other = add(tg, "Other", "--depends", str(add(tg, "Plain")))
+    assert tg("show", str(after))["blocked_by_dropped"] == []
+    tg("drop", str(a), "--why", "x")
+    assert tg("show", str(after))["blocked_by_dropped"] == [s]
+    assert tg("show", str(other))["blocked_by_dropped"] == []
+    assert {t["id"]: t["blocked_by_dropped"] for t in tg("ls", "--brief")}[after] == [s]
+    listing = raw("--project", "demo", "ls").stdout.splitlines()
+    assert any(f"{after:>4}" in l and f"blocked by dropped #{s}" in l for l in listing)
+    assert not any(f"{other:>4}" in l and "dropped" in l for l in listing)
+    assert f"blocked: by dropped #{s}" in raw("--project", "demo", "show", str(after)).stdout
+    report = tg("report")
+    assert [t["id"] for t in report["blocked_by_dropped"]] == [after] and report["blocked_by_dropped"][0]["blocked_by_dropped"] == [s]
+    text = raw("--project", "demo", "report").stdout
+    assert f"Blocked by a dropped task\n  #{after} After — blocked by dropped #{s}" in text
+    assert "## Blocked by a dropped task" in raw("--project", "demo", "report", "--md").stdout
+    tg("dep", "rm", str(after), str(s))
+    assert tg("report")["blocked_by_dropped"] == []
 
 
 def test_dropped_work_is_not_late_and_threatens_nothing(tg):

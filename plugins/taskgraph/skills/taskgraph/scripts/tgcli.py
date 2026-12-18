@@ -235,6 +235,7 @@ def load(conn, only=None, root=None):
         task["waits_for"] = effective[task["id"]]
         deps = blocking(tasks, task["depends_on"]) if computed(task) and task["type"] != "milestone" else effective[task["id"]]
         task["blocked_by"] = sum(current[d] != "done" for d in deps)
+        task["blocked_by_dropped"] = sorted(d for d in deps if current[d] == "dropped") if current[task["id"]] not in CLOSED else []
         if is_summary(task):
             leaves = [d for d in descendants(tasks, task["id"]) if not is_summary(tasks[d]) and tasks[d]["type"] != "risk" and current[d] != "dropped"]
             task["rollup"] = {"done": sum(current[d] == "done" for d in leaves), "total": len(leaves)}
@@ -480,7 +481,7 @@ def check_span(meta):
 
 
 def brief_task(task):
-    keys = ("id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority")
+    keys = ("id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority", "blocked_by_dropped")
     return {**{k: task[k] for k in keys}, "conflict_count": len(task["conflicts"])}
 
 
@@ -495,9 +496,15 @@ def marker(task):
     return f"[{task['type']}] " if task["type"] != "task" else ""
 
 
+def dropped_blockers(task):
+    return "blocked by dropped " + ", ".join(f"#{d}" for d in task["blocked_by_dropped"])
+
+
 def line(task, with_project=False, with_priority=False):
     prefix = f"{task['project']:<12} " if with_project else ""
     suffix = f"  (blocked by {task['blocked_by']})" if task["derived_status"] == "blocked" and task["blocked_by"] else ""
+    if task["blocked_by_dropped"]:
+        suffix += f"  ({dropped_blockers(task)})"
     if task["late_days"]:
         suffix += f"  (late {task['late_days']}d)"
     if task["chase_due"]:
@@ -806,6 +813,7 @@ def cmd_show(store, conn, args):
         f"type:    {task['type']}",
         *([f"priority: {task['priority']}"] if task["priority"] else []),
         f"status:  {task['derived_status']}" + (f" (claimed by {holder})" if holder else ""),
+        *([f"blocked: {dropped_blockers(task).removeprefix('blocked ')}"] if task["blocked_by_dropped"] else []),
         f"project: {task['project']}",
         f"created: {task['created_at']}",
         f"done:    {task['done_at'] or '-'}",
@@ -1844,12 +1852,13 @@ def cmd_report(store, conn, args):
              for t in sorted((t for t in open_ if t["type"] == "risk"), key=lambda t: (-risk_score(t), t["due"] or "9999-12-31", t["id"]))][:args.risks]
     issues = [dict(brief_task(t), owner=t["meta"].get("owner"), severity=t["meta"].get("severity"))
               for t in sorted((t for t in open_ if t["type"] == "issue"), key=lambda t: (-level(t["meta"].get("severity")), *by_due(t)))]
+    stuck = [brief_task(t) for t in sorted((t for t in open_ if t["blocked_by_dropped"]), key=by_due)]
     asks = asks_for(sorted(open_, key=by_due), day, limit)
     overall = worst([m["rag"] for m in milestones] + [r["rag"] for r in rows])
     title = "all projects" if args.all_projects else args.project
     data = {"scope": title, "date": day, "overall": overall, "since": since, "changes": counts, "max_slip": max(slips, default=None),
             "milestones": milestones, "by": args.by, "groups": rows, "decisions": decisions, "externals": externals,
-            "risks": risks, "issues": issues, "asks": asks}
+            "risks": risks, "issues": issues, "blocked_by_dropped": stuck, "asks": asks}
     emit(args, data, report_md(data) if args.md else report_text(data))
 
 
@@ -1885,6 +1894,7 @@ def report_text(d):
         ("Top risks", d["risks"], lambda t: f"#{t['id']} {t['title']} — {t['likelihood'] or '?'}/{t['impact'] or '?'} — {t['owner'] or 'no owner'} — "
             + (f"review {t['due']}" if t["due"] else "no review date") + (f" — {t['mitigation']}" if t["mitigation"] else "")),
         ("Open issues", d["issues"], lambda t: f"#{t['id']} {t['title']} — {t['severity'] or '?'} — {t['owner'] or 'no owner'}" + (f" — due {t['due']}" if t["due"] else "")),
+        ("Blocked by a dropped task", d["blocked_by_dropped"], lambda t: f"#{t['id']} {t['title']} — {dropped_blockers(t)}; remove the dependency or drop the task"),
     ]
     for heading, items, fmt in sections:
         if items:
@@ -1921,6 +1931,8 @@ def report_md(d):
                 [(t["id"], t["title"], t["likelihood"], t["impact"], t["owner"], t["due"], t["mitigation"]) for t in d["risks"]])]
     if d["issues"]:
         out += ["", "## Open issues", "", *table(["#", "Issue", "Severity", "Owner", "Due"], [(t["id"], t["title"], t["severity"], t["owner"], t["due"]) for t in d["issues"]])]
+    if d["blocked_by_dropped"]:
+        out += ["", "## Blocked by a dropped task", "", *table(["#", "Task", "Dropped blockers"], [(t["id"], t["title"], ", ".join(f"#{b}" for b in t["blocked_by_dropped"])) for t in d["blocked_by_dropped"]])]
     out += ["", "## Asks", "", *(f"- {a['text']}" for a in d["asks"])] if d["asks"] else ["", "## Asks", "", "None."]
     return "\n".join(out)
 
