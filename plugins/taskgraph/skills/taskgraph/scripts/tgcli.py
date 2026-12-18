@@ -955,7 +955,8 @@ def drop_task(store, conn, args):
         if waiting:
             direct = next((t for t in waiting if task["id"] in t["depends_on"]), None)
             fix = f"remove the dependency (tg dep rm {direct['id']} {task['id']})" if direct else "remove the dependency"
-            raise Fail(f"#{task['id']} is needed by {', '.join(f'#{t['id']}' for t in waiting)}: {fix} or drop them first")
+            needed = ", ".join(f"#{t['id']}" for t in waiting)
+            raise Fail(f"#{task['id']} is needed by {needed}: {fix} or drop them first")
         meta = dict(task["meta"], dropped_why=why, dropped_at=ts)
         conn.execute("UPDATE tasks SET status='dropped', done_at=NULL, meta=?, updated_at=? WHERE id=?", (json.dumps(meta), ts, args.id))
     try:

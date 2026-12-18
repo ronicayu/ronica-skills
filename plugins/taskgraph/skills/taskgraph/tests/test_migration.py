@@ -286,10 +286,23 @@ def read_only_folder(old_db, monkeypatch, tmp_path):
     return home, keep
 
 
+def skip_unless_usable_in_a_read_only_folder(db):
+    """Some systems cannot use a WAL database in a folder they cannot write at all; there the backup question never comes up."""
+    try:
+        with closing(sqlite3.connect(db)) as probe:
+            probe.execute("PRAGMA journal_mode=WAL")
+            probe.execute("BEGIN IMMEDIATE")
+            probe.rollback()
+    except sqlite3.OperationalError as e:
+        os.chmod(db.parent, 0o755)
+        pytest.skip(f"this system cannot write a WAL database in a read-only folder: {e}")
+
+
 def test_a_folder_that_cannot_be_written_gets_its_copy_in_the_home_folder(old_db, tmp_path, monkeypatch):
     before = rows(old_db)
     home, keep = read_only_folder(old_db, monkeypatch, tmp_path)
     try:
+        skip_unless_usable_in_a_read_only_folder(old_db)
         with closing(connect(old_db)):
             pass
     finally:
@@ -309,6 +322,7 @@ def test_without_any_place_for_a_copy_the_upgrade_stops_and_says_how_to_go_on(ol
     keep.execute("SELECT 1").fetchall()
     os.chmod(old_db.parent, 0o555)
     try:
+        skip_unless_usable_in_a_read_only_folder(old_db)
         with pytest.raises(StoreError) as e:
             connect(old_db)
         assert str(old_db) + BACKUP_SUFFIX in str(e.value) and str(blocked / ".taskgraph" / "backups") in str(e.value)
