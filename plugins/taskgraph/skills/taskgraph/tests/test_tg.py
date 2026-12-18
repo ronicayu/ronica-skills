@@ -1035,7 +1035,7 @@ def test_agenda_buckets(tg):
     assert ids(data["chase_due"]) == [ext]
     assert ids(data["missing_date"]) == [nodate]
     assert [(c["from"]["id"], c["to"]["id"], c["gap"]) for c in data["conflicts"]] == [(far, conflicted, -49)]
-    assert set(data["late"][0]) == {"id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority", "conflict_count"}
+    assert set(data["late"][0]) == {"id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority", "blocked_by_dropped", "conflict_count"}
     assert data["late"][0]["late_days"] == 42
 
 
@@ -1082,7 +1082,7 @@ def test_ls_search(tg):
 def test_brief_output(tg, raw):
     p = add(tg, "P", "--meta", "lane=ops", "--due", "2026-10-01")
     c = add(tg, "C", "--parent", str(p), "--depends", str(add(tg, "G")))
-    keys = {"id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority", "conflict_count"}
+    keys = {"id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority", "blocked_by_dropped", "conflict_count"}
     for command in (("ls",), ("ready",)):
         rows = tg("--brief", *command)
         assert rows and all(set(r) == keys for r in rows)
@@ -2510,3 +2510,279 @@ def test_serve_says_where_the_app_is_when_the_app_holds_the_port(raw):
         server.shutdown()
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == f"already served by the Taskgraph app at http://127.0.0.1:{port}/?project=demo"
+
+
+# -- drop ---------------------------------------------------------------------------------------------------------------
+
+def stored(tg, task_id):
+    return tg("show", str(task_id))["status"]
+
+
+def test_drop_keeps_the_task_with_its_reason(tg, db):
+    a = add(tg, "A")
+    out = tg("drop", str(a), "--why", "no longer needed")
+    assert out["status"] == "dropped" and out["derived_status"] == "dropped" and out["done_at"] is None
+    assert out["meta"]["dropped_why"] == "no longer needed" and out["meta"]["dropped_at"]
+    assert a not in ids(tg("ls")) and a not in ids(tg("ready"))
+    assert ids(tg("ls", "--status", "dropped")) == [a]
+    assert [r["kind"] for r in tg("result", "ls", str(a))] == ["drop"]
+    assert tg("result", "ls", str(a))[0]["body"] == "no longer needed"
+
+
+def test_drop_text_output(raw, tg):
+    a = add(tg, "A")
+    p = raw("--project", "demo", "drop", str(a), "--why", "cut")
+    assert p.returncode == 0 and p.stdout.strip() == f"#{a} dropped"
+    assert any(f"{a:>4}  dropped" in line for line in raw("--project", "demo", "ls", "--status", "dropped").stdout.splitlines())
+
+
+def test_drop_of_a_started_task(tg):
+    a = add(tg, "A")
+    tg("start", str(a))
+    assert tg("drop", str(a), "--why", "stopped")["status"] == "dropped"
+
+
+@pytest.mark.parametrize("why", ["", "   "])
+def test_drop_needs_a_reason(tg, fail, why):
+    a = add(tg, "A")
+    assert "reason" in fail("drop", str(a), "--why", why).stderr
+    assert stored(tg, a) == "open"
+
+
+def test_drop_without_why_is_refused(raw, tg):
+    a = add(tg, "A")
+    p = raw("--project", "demo", "drop", str(a))
+    assert p.returncode == 2 and stored(tg, a) == "open"
+
+
+def test_drop_refuses_what_is_not_open_or_started(tg, fail):
+    a = add(tg, "A")
+    tg("done", str(a))
+    assert f"#{a} is done" in fail("drop", str(a), "--why", "x").stderr
+    assert stored(tg, a) == "done"
+    b = add(tg, "B")
+    tg("drop", str(b), "--why", "x")
+    assert f"#{b} is dropped" in fail("drop", str(b), "--why", "again").stderr
+    assert tg("show", str(b))["meta"]["dropped_why"] == "x"
+
+
+def test_drop_refuses_summaries_and_milestones(tg, fail):
+    parent = add(tg, "P")
+    add(tg, "C", "--parent", str(parent))
+    m = milestone(tg, "M")
+    for target in (parent, m):
+        assert "derived" in fail("drop", str(target), "--why", "x").stderr
+    assert stored(tg, parent) == "open" and stored(tg, m) == "open"
+
+
+def test_a_dropped_task_cannot_start_or_finish_until_reopened(tg, fail):
+    a = add(tg, "A")
+    tg("drop", str(a), "--why", "x")
+    for command in ("start", "done"):
+        assert "reopen" in fail(command, str(a)).stderr
+        assert stored(tg, a) == "dropped"
+    reopened = tg("reopen", str(a))
+    assert reopened["status"] == "open" and "dropped_why" not in reopened["meta"] and "dropped_at" not in reopened["meta"]
+    assert tg("start", str(a))["status"] == "in_progress"
+
+
+def test_reopen_keeps_other_meta(tg):
+    a = add(tg, "A", "--meta", "owner=ann")
+    tg("drop", str(a), "--why", "x")
+    assert tg("reopen", str(a))["meta"] == {"owner": "ann"}
+    assert tg("reopen", str(a))["status"] == "open"
+
+
+def test_reopen_of_a_done_task_still_works(tg):
+    a = add(tg, "A")
+    tg("done", str(a))
+    assert tg("reopen", str(a))["status"] == "open"
+
+
+def test_a_dropped_task_cannot_become_a_blocker(tg, fail):
+    a, b = add(tg, "A"), add(tg, "B")
+    tg("drop", str(a), "--why", "x")
+    assert f"#{a} is dropped" in fail("dep", "add", str(b), str(a)).stderr
+    assert fail("add", "C", "--depends", str(a)).returncode == 1
+    assert tg("show", str(b))["depends_on"] == []
+
+
+def test_drop_names_the_tasks_that_wait_for_it(tg, fail):
+    a, b, c = add(tg, "A"), add(tg, "B", "--depends", "1"), add(tg, "C", "--depends", "1")
+    message = fail("drop", str(a), "--why", "x").stderr
+    assert f"#{a} is needed by #{b}, #{c}" in message and f"tg dep rm {b} {a}" in message
+    assert stored(tg, a) == "open" and tg("show", str(a))["meta"] == {}
+    tg("done", str(b))
+    assert f"#{a} is needed by #{c}" in fail("drop", str(a), "--why", "x").stderr
+    tg("drop", str(c), "--why", "x")
+    assert tg("drop", str(a), "--why", "x")["status"] == "dropped"
+
+
+def test_drop_counts_the_dependents_through_a_milestone_and_a_parent(tg, fail):
+    a = add(tg, "A")
+    m = milestone(tg, "M", a)
+    after = add(tg, "After", "--depends", str(m))
+    message = fail("drop", str(a), "--why", "x").stderr
+    assert f"#{m}" in message and f"#{after}" in message
+    parent = add(tg, "Parent", "--depends", str(add(tg, "Base")))
+    kid = add(tg, "Kid", "--parent", str(parent))
+    base = tg("show", str(parent))["depends_on"][0]
+    assert f"#{kid}" in fail("drop", str(base["id"]), "--why", "x").stderr
+
+
+def test_dropped_parts_leave_the_rollup_of_their_summary(tg):
+    s = add(tg, "S")
+    a, b, c = (add(tg, name, "--parent", str(s)) for name in "ABC")
+    tg("drop", str(a), "--why", "x")
+    assert tg("show", str(s))["rollup"] == {"done": 0, "total": 2}
+    tg("done", str(b))
+    assert tg("show", str(s))["derived_status"] == "in_progress"
+    tg("done", str(c))
+    shown = tg("show", str(s))
+    assert shown["derived_status"] == "done" and shown["rollup"] == {"done": 2, "total": 2}
+
+
+def test_a_summary_of_dropped_parts_is_dropped_and_blocks_its_dependents(tg):
+    s = add(tg, "S")
+    a, b = add(tg, "A", "--parent", str(s)), add(tg, "B", "--parent", str(s))
+    after = add(tg, "After", "--depends", str(s))
+    tg("drop", str(a), "--why", "x")
+    assert tg("show", str(s))["derived_status"] != "dropped"
+    tg("drop", str(b), "--why", "x")
+    shown = tg("show", str(s))
+    assert shown["derived_status"] == "dropped" and shown["rollup"] == {"done": 0, "total": 0}
+    assert tg("show", str(after))["derived_status"] == "blocked" and after not in ids(tg("ready"))
+    assert s not in ids(tg("ls")) and s in ids(tg("ls", "--status", "dropped"))
+
+
+def test_a_task_behind_a_dropped_one_says_so_and_the_report_lists_it(tg, raw):
+    s = add(tg, "S")
+    a = add(tg, "A", "--parent", str(s))
+    after = add(tg, "After", "--depends", str(s))
+    other = add(tg, "Other", "--depends", str(add(tg, "Plain")))
+    assert tg("show", str(after))["blocked_by_dropped"] == []
+    tg("drop", str(a), "--why", "x")
+    assert tg("show", str(after))["blocked_by_dropped"] == [s]
+    assert tg("show", str(other))["blocked_by_dropped"] == []
+    assert {t["id"]: t["blocked_by_dropped"] for t in tg("ls", "--brief")}[after] == [s]
+    listing = raw("--project", "demo", "ls").stdout.splitlines()
+    assert any(f"{after:>4}" in l and f"blocked by dropped #{s}" in l for l in listing)
+    assert not any(f"{other:>4}" in l and "dropped" in l for l in listing)
+    assert f"blocked: by dropped #{s}" in raw("--project", "demo", "show", str(after)).stdout
+    report = tg("report")
+    assert [t["id"] for t in report["blocked_by_dropped"]] == [after] and report["blocked_by_dropped"][0]["blocked_by_dropped"] == [s]
+    text = raw("--project", "demo", "report").stdout
+    assert f"Blocked by a dropped task\n  #{after} After — blocked by dropped #{s}" in text
+    assert "## Blocked by a dropped task" in raw("--project", "demo", "report", "--md").stdout
+    tg("dep", "rm", str(after), str(s))
+    assert tg("report")["blocked_by_dropped"] == []
+
+
+def test_dropped_work_is_not_late_and_threatens_nothing(tg):
+    a = add(tg, "A", "--due", "2026-10-01")
+    assert tg("show", str(a))["late_days"] == 12
+    tg("drop", str(a), "--why", "x")
+    assert tg("show", str(a))["late_days"] is None
+    assert not any(a == t["id"] for t in tg("agenda")["late"])
+
+
+def test_projects_and_report_count_dropped_tasks_on_their_own(tg, raw, db):
+    a, b = add(tg, "A"), add(tg, "B")
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE events SET at='2026-09-01T00:00:00Z'")
+    tg("drop", str(a), "--why", "x")
+    row = next(r for r in tg("projects") if r["project"] == "demo")
+    assert (row["total"], row["done"], row["dropped"]) == (2, 0, 1)
+    assert re.search(r"dropped\s+1\b", raw("--project", "demo", "projects").stdout)
+    report = tg("report")
+    assert report["changes"]["dropped"] == 1
+    assert sum(g["dropped"] for g in report["groups"]) == 1 and sum(g["rollup"]["total"] for g in report["groups"]) == 1
+    assert "1 dropped" in raw("--project", "demo", "report").stdout
+
+
+def test_history_records_drop_and_reopen(tg, db):
+    a = add(tg, "A")
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE events SET at='2026-09-01T00:00:00Z'")
+    tg("drop", str(a), "--why", "cut")
+    mine = [e for e in events(db) if e[0] == a]
+    assert (a, "status", "open", "dropped") in mine and (a, "meta.dropped_why", None, "cut") in mine
+    assert any(f == "meta.dropped_at" and o is None and n for _, f, o, n in mine)
+    assert [t["id"] for t in tg("changes", "--since", "1d")["dropped"]] == [a]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE events SET at='2026-09-02T00:00:00Z'")
+    tg("reopen", str(a))
+    mine = [e for e in events(db) if e[0] == a]
+    assert (a, "status", "dropped", "open") in mine and (a, "meta.dropped_why", "cut", None) in mine
+    assert [t["id"] for t in tg("changes", "--since", "1d")["reopened"]] == [a]
+
+
+def drop_batch(raw, *ops):
+    p = raw("--project", "demo", "--json", "apply", input=json.dumps({"ops": list(ops)}))
+    return p.returncode, (json.loads(p.stdout) if p.stdout.strip() else None), p.stderr
+
+
+def test_apply_drops_and_reopens_with_guards(tg, raw):
+    a, b = add(tg, "A"), add(tg, "B")
+    code, out, err = drop_batch(raw, {"op": "drop", "id": a, "why": "cut", "expect": {"status": ["open"]}})
+    assert code == 0, err
+    assert out["applied"] == [{"op": "drop", "id": a}] and out["changed"][str(a)]["status"] == "dropped"
+    assert a not in out["ready"] and b in out["ready"]
+    code, out, _ = drop_batch(raw, {"op": "drop", "id": b, "why": "no", "expect": {"status": "dropped"}})
+    assert code == 3 and out["actual"] == {"status": "open"} and stored(tg, b) == "open"
+    code, out, err = drop_batch(raw, {"op": "reopen", "id": a, "expect": {"status": "dropped"}})
+    assert code == 0, err
+    assert out["changed"][str(a)]["status"] == "open" and "dropped_why" not in out["changed"][str(a)]["meta"]
+
+
+def test_apply_refuses_a_drop_that_waits_tasks_need_and_writes_nothing(tg, raw):
+    a = add(tg, "A")
+    b = add(tg, "B", "--depends", str(a))
+    c = add(tg, "C")
+    code, out, err = drop_batch(raw, {"op": "drop", "id": c, "why": "x"}, {"op": "drop", "id": a, "why": "x"})
+    assert code == 1 and f"#{a} is needed by #{b}" in err
+    assert stored(tg, a) == "open" and stored(tg, c) == "open"
+    code, out, err = drop_batch(raw, {"op": "drop", "id": a, "why": ""})
+    assert code == 1 and "reason" in err
+    code, out, err = drop_batch(raw, {"op": "drop", "id": a})
+    assert code == 1 and "why" in err
+
+
+def test_apply_drop_in_one_batch_after_its_dependent(tg, raw):
+    a = add(tg, "A")
+    b = add(tg, "B", "--depends", str(a))
+    code, out, err = drop_batch(raw, {"op": "drop", "id": b, "why": "x"}, {"op": "drop", "id": a, "why": "y"})
+    assert code == 0, err
+    assert (stored(tg, a), stored(tg, b)) == ("dropped", "dropped")
+
+
+def test_dropping_closes_the_github_issue_as_not_planned(tg):
+    a = add(tg, "A")
+    tg("start", str(a))
+    tg("drop", str(a), "--why", "cut")
+    issue = github_issue(a)
+    if issue is None:
+        pytest.skip("GitHub backend only")
+    assert (issue["state"], issue["state_reason"]) == ("closed", "not_planned")
+    assert "tg:in-progress" not in issue["labels"] and "tg:removed" not in issue["labels"]
+    assert [c["body"] for c in Fake(os.environ["FAKE_GH_STATE"]).comments(a) if "cut" in c["body"]]
+    tg("reopen", str(a))
+    assert github_issue(a)["state"] == "open"
+    assert tg("--fresh", "show", str(a))["status"] == "open"
+
+
+def test_an_issue_closed_as_not_planned_reads_as_dropped(tg, fake_state):
+    a, b = add(tg, "A"), add(tg, "B")
+    fake_state.edit_issue(a, state="closed", state_reason="not_planned")
+    fake_state.edit_issue(b, state="closed", state_reason="completed")
+    assert tg("--fresh", "show", str(a))["status"] == "dropped"
+    assert tg("--fresh", "show", str(b))["status"] == "done"
+    assert ids(tg("ls", "--status", "dropped")) == [a]
+
+
+def test_rm_still_removes_the_task_on_github(tg, fake_state):
+    a = add(tg, "A")
+    tg("rm", str(a))
+    issue = fake_state.issue(a)
+    assert (issue["state_reason"], "tg:removed" in issue["labels"]) == ("not_planned", True)
+    assert tg("ls", "--all-projects") == []

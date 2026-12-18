@@ -587,9 +587,9 @@ CONTRAST = [  # foreground token, background token, is text
     ("muted", "band-1", True), ("link", "surface", True), ("amber-text", "surface", True), ("red-text", "surface", True),
     ("on-text", "on", True), ("goal", "bg", True), ("amber", "bg", True), ("red", "bg", True),
     ("edge", "surface", False), ("edge", "control", False), ("axis", "bg", False), ("axis", "band-1", False),
-    *[(f"st-{s}-fg", f"st-{s}-bg", True) for s in ("ready", "in_progress", "blocked", "done")],
+    *[(f"st-{s}-fg", f"st-{s}-bg", True) for s in ("ready", "in_progress", "blocked", "done", "dropped")],
     ("st-blocked-bd", "bg", False), ("st-done-bg", "bg", False), ("st-ready-bd", "bg", False),
-    *[(f"mark-{s}", "surface", True) for s in ("ready", "in_progress", "blocked", "done")],
+    *[(f"mark-{s}", "surface", True) for s in ("ready", "in_progress", "blocked", "done", "dropped")],
     *[(f"load-{i}-ink", f"load-{i}", True) for i in (1, 2, 3, 4)], ("over-ink", "over", True),
 ]
 TOKENS = "Object.fromEntries([...new Set(%s.flat())].map(k => [k, getComputedStyle(document.documentElement).getPropertyValue('--' + k).trim()]))"

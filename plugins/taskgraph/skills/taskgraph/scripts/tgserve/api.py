@@ -259,7 +259,7 @@ def blocked_by(tasks, dependents, root) -> list[dict]:
             if i not in seen:
                 seen.add(i)
                 queue_.append(i)
-                if tasks[i]["status"] != "done":
+                if tasks[i]["status"] not in ("done", "dropped"):
                     order.append(i)
     return [{"id": i, "title": tasks[i]["title"]} for i in order]
 
@@ -325,7 +325,7 @@ class Api:
                 extra = [r for r in rows[t["id"]] if r["status"] in ("OVERRIDE", "REPLANNED")]
                 replanned = next((r for r in extra if r["status"] == "REPLANNED"), None)
                 override = next((row_info(r, options) for r in extra if r["status"] == "OVERRIDE"), None)
-                waiting = bool(t["meta"].get("needs_replan")) and t["status"] != "done" and not replanned
+                waiting = bool(t["meta"].get("needs_replan")) and t["status"] not in ("done", "dropped") and not replanned
                 at = parse_time(info["at"])
                 if waiting:
                     replan.append({"id": t["id"], "title": t["title"], "custom": info["custom"], "answered_at": info["at"], "blocks_open": len(blocks)})
@@ -342,7 +342,7 @@ class Api:
                     "override": {k: override[k] for k in ("choice", "label", "custom", "at")} if override else None,
                     "blocks": blocks if waiting else [],
                 })
-            elif t["status"] != "done" and t["meta"].get("approval_state") != "pending":
+            elif t["status"] not in ("done", "dropped") and t["meta"].get("approval_state") != "pending":
                 due = due_of(t)
                 reason = self.access(login, handler, t["meta"].get("decider"), is_legacy(t["meta"], options))
                 asked = as_value(t["meta"].get("asked_by"))

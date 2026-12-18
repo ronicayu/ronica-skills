@@ -59,9 +59,9 @@ The type is stored as `meta.type`; no type means `task`, and `--type task` clear
 
 A parent means “part of.” A dependency means “must finish before.” Parents must be tasks or objectives. An objective's parent must also be an objective. Taskgraph rejects cycles. A task cannot depend on its own ancestor or descendant. Changes that create a deadlock fail and show the chain.
 
-Children inherit their ancestors' dependencies. They remain blocked while any inherited dependency is unfinished. A node with children is a summary; every objective is also a summary. A summary is `done` only if it has children, all its children are done, and its own dependencies are done. Otherwise it is `in_progress` if a child has started or finished, or `blocked`. A dependency on a summary waits for all its children. The `start`, `done`, and `reopen` commands reject summaries and milestones. `ready` lists leaf tasks, decisions, externals, and issues. It does not list risks.
+Children inherit their ancestors' dependencies. They remain blocked while any inherited dependency is unfinished. A node with children is a summary; every objective is also a summary. A summary is `done` only if it has children, every child that is not dropped is done, and its own dependencies are done. A summary whose children are all dropped is `dropped`. Otherwise it is `in_progress` if a child has started or finished, or `blocked`. A dependency on a summary waits for all its children. The `start`, `done`, and `reopen` commands reject summaries and milestones. `ready` lists leaf tasks, decisions, externals, and issues. It does not list risks.
 
-`rollup` gives `{done, total}` across leaf descendants. An external's `chase_due` is true when its chase date arrives. `rm ID` will not delete a node with children unless you use `--recursive`.
+`rollup` gives `{done, total}` across leaf descendants; dropped leaves are not counted. An external's `chase_due` is true when its chase date arrives. `rm ID` will not delete a node with children unless you use `--recursive`.
 
 ## Data and command safety
 
@@ -70,4 +70,5 @@ Children inherit their ancestors' dependencies. They remain blocked while any in
 - Use type-specific metadata consistently. Also use `tags` (array), `link`, `lane`, and `team`. Set `lane` and `team` on workstream parents; children inherit them. Set one person as `owner`.
 - `--depends X` means the new task waits for X; `--blocks Y` means Y waits for the new task.
 - Never mark blocked work done without telling the user which dependencies are unfinished.
+- Use `drop ID --why TEXT` (new in 1.28.0) for a task that will not be done. It keeps the task and the reason, never unblocks anything, and refuses while another open task waits for it. Do not use `done` for work that did not happen, and do not use `rm` when the record should stay.
 - After bulk changes, offer to run `graph` or `serve`. `serve` blocks. Start it in the background and give the user the URL. One server per database serves all projects. Use `?project=NAME` to select a project; running `serve` again reuses the server.

@@ -161,4 +161,6 @@ EVENTS: dict[str, str] = {
     "round-not-needed": "A round that runs is no longer needed, and the line says why.",
     # abandon
     "abandoned": "A task was abandoned: the reason code and the words.",
+    # drop
+    "dropped": "A task was dropped: it will not be done. The reason, and for a task that ran, the worktrees kept and the request left open.",
 }

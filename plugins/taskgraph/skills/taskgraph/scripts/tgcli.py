@@ -23,7 +23,9 @@ from tgstore import open_store as open_tgstore
 from tgstore.base import RemoteError, ResultInput, StoreError, now
 from tgstore.changes import DUE_KEYS, PRIORITIES, changeset, event_rows, normal, parse_date, priority_of
 
-FILTERS = ("open", "in_progress", "done", "ready", "blocked")
+FILTERS = ("open", "in_progress", "done", "dropped", "ready", "blocked")
+CLOSED = ("done", "dropped")
+DROPPED_KEYS = ("dropped_why", "dropped_at")
 NODE_FIELDS = (
     "id", "title", "status", "derived_status", "project", "notes", "meta", "depends_on", "blocks", "created_at", "done_at",
     "type", "parent", "children", "rollup", "late_days", "chase_due", "start", "due", "span", "conflicts", "outlook", "threats", "priority",
@@ -43,7 +45,7 @@ MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "O
 LEVELS = {"low": 1, "medium": 2, "high": 3}
 CHANGE_BUCKETS = {
     "new": "New", "started": "Started", "completed": "Completed", "reopened": "Reopened",
-    "slipped": "Slipped", "pulled_in": "Pulled in", "rescoped": "Re-scoped", "gated": "Gated", "removed": "Removed",
+    "slipped": "Slipped", "pulled_in": "Pulled in", "rescoped": "Re-scoped", "gated": "Gated", "dropped": "Dropped", "removed": "Removed",
 }
 VENDOR = Path(__file__).parent / "vendor"
 DEFAULT_GRAPH = Path.home() / ".taskgraph" / "graph.html"
@@ -139,9 +141,12 @@ def node_status(task, deps, current):
         return "done" if deps_done and all(deps_done) else "blocked"
     if is_summary(task):
         kids = [current[c] for c in task["parts"]]
-        if kids and all(k == "done" for k in kids) and all(deps_done):
+        live = [k for k in kids if k != "dropped"]
+        if kids and not live:
+            return "dropped"
+        if live and all(k == "done" for k in live) and all(deps_done):
             return "done"
-        return "in_progress" if any(k in ("in_progress", "done") for k in kids) else "blocked"
+        return "in_progress" if any(k in ("in_progress", "done") for k in live) else "blocked"
     if task["status"] != "open":
         return task["status"]
     return "ready" if all(deps_done) else "blocked"
@@ -230,18 +235,19 @@ def load(conn, only=None, root=None):
         task["waits_for"] = effective[task["id"]]
         deps = blocking(tasks, task["depends_on"]) if computed(task) and task["type"] != "milestone" else effective[task["id"]]
         task["blocked_by"] = sum(current[d] != "done" for d in deps)
+        task["blocked_by_dropped"] = sorted(d for d in deps if current[d] == "dropped") if current[task["id"]] not in CLOSED else []
         if is_summary(task):
-            leaves = [d for d in descendants(tasks, task["id"]) if not is_summary(tasks[d]) and tasks[d]["type"] != "risk"]
+            leaves = [d for d in descendants(tasks, task["id"]) if not is_summary(tasks[d]) and tasks[d]["type"] != "risk" and current[d] != "dropped"]
             task["rollup"] = {"done": sum(current[d] == "done" for d in leaves), "total": len(leaves)}
         else:
             task["rollup"] = None
-        unfinished = current[task["id"]] != "done"
+        unfinished = current[task["id"]] not in CLOSED
         due = parse_date(task["due"])
         task["late_days"] = (day - due).days if due and due < day and unfinished and task["type"] not in ("objective", "risk") else None
         chase = parse_date(task["meta"].get("chase")) if task["type"] == "external" else None
         task["chase_due"] = bool(chase and chase <= day and unfinished)
         task["span"] = span(tasks, task) if is_summary(task) else None
-        task["threats"] = [r for r in effective_deps(tasks, task, "risk") if current[r] != "done"]
+        task["threats"] = [r for r in effective_deps(tasks, task, "risk") if current[r] not in CLOSED]
     finish_derived(tasks, effective, current)
     find_conflicts(tasks, effective, current)
     remote_conflicts(conn, tasks)
@@ -261,7 +267,7 @@ def hops_into(tasks, task):
         found.append((d, need, "dependency"))
     if is_summary(task):
         found += [(c, task["due"], "child") for c in task["parts"]]
-    return [(d, n, k) for d, n, k in found if tasks[d]["derived_status"] != "done"]
+    return [(d, n, k) for d, n, k in found if tasks[d]["derived_status"] not in CLOSED]
 
 
 def upstream(tasks, root):
@@ -374,7 +380,7 @@ def find_conflicts(tasks, effective, current):
         need = n["start"] or n["due"]
         for d in effective[n["id"]] if need else []:
             dep = tasks[d]
-            if dep["due"] and dep["due"] > need and current[d] != "done":
+            if dep["due"] and dep["due"] > need and current[d] not in CLOSED:
                 flag("dependency", d, n["id"], dep["due"], need, f"#{d} due {dep['due']} after #{n['id']} needs it {need}")
         parent = tasks[n["parent"]] if n["parent"] is not None else None
         if parent and parent["due"] and n["due"] and n["due"] > parent["due"] and n["type"] != "risk":
@@ -475,7 +481,7 @@ def check_span(meta):
 
 
 def brief_task(task):
-    keys = ("id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority")
+    keys = ("id", "title", "type", "derived_status", "project", "parent", "lane", "start", "due", "late_days", "priority", "blocked_by_dropped")
     return {**{k: task[k] for k in keys}, "conflict_count": len(task["conflicts"])}
 
 
@@ -490,9 +496,15 @@ def marker(task):
     return f"[{task['type']}] " if task["type"] != "task" else ""
 
 
+def dropped_blockers(task):
+    return "blocked by dropped " + ", ".join(f"#{d}" for d in task["blocked_by_dropped"])
+
+
 def line(task, with_project=False, with_priority=False):
     prefix = f"{task['project']:<12} " if with_project else ""
     suffix = f"  (blocked by {task['blocked_by']})" if task["derived_status"] == "blocked" and task["blocked_by"] else ""
+    if task["blocked_by_dropped"]:
+        suffix += f"  ({dropped_blockers(task)})"
     if task["late_days"]:
         suffix += f"  (late {task['late_days']}d)"
     if task["chase_due"]:
@@ -603,6 +615,8 @@ def add_dep(conn, task_id, dep_id, before=None):
     tasks = load(conn)
     get(tasks, task_id)
     get(tasks, dep_id)
+    if tasks[dep_id]["derived_status"] == "dropped":
+        raise Fail(f"#{dep_id} is dropped, so #{task_id} cannot depend on it")
     if tasks[task_id]["project"] != tasks[dep_id]["project"] and tasks[dep_id]["type"] != "milestone":
         raise Fail(f"#{task_id} is in project {tasks[task_id]['project']} and #{dep_id} in {tasks[dep_id]['project']}; dependencies cannot cross projects except on another project's milestone")
     if task_id in ancestors(tasks, dep_id) or dep_id in ancestors(tasks, task_id):
@@ -740,7 +754,7 @@ def select_tasks(everything, args):
     if wanted:
         tasks = [t for t in tasks if t["derived_status"] in wanted or (t["status"] in wanted and not computed(t))]
     else:
-        tasks = [t for t in tasks if t["derived_status"] != "done"]
+        tasks = [t for t in tasks if t["derived_status"] not in CLOSED]
     if args.sort == "due":
         tasks.sort(key=lambda t: (t["due"] or "9999-12-31", t["id"]))
     elif args.sort == "late":
@@ -799,6 +813,7 @@ def cmd_show(store, conn, args):
         f"type:    {task['type']}",
         *([f"priority: {task['priority']}"] if task["priority"] else []),
         f"status:  {task['derived_status']}" + (f" (claimed by {holder})" if holder else ""),
+        *([f"blocked: {dropped_blockers(task).removeprefix('blocked ')}"] if task["blocked_by_dropped"] else []),
         f"project: {task['project']}",
         f"created: {task['created_at']}",
         f"done:    {task['done_at'] or '-'}",
@@ -820,7 +835,7 @@ def cmd_show(store, conn, args):
         out.append(f"baseline: due {base['due'] or '-'} ({base['label']})" + (f", now {delta:+d}d" if delta is not None else ""))
     if task["late_days"]:
         out.append(f"late:    {task['late_days']}d")
-    if task["outlook"] and task["derived_status"] != "done":
+    if task["outlook"] and task["derived_status"] not in CLOSED:
         out.append(f"outlook: {outlook_text(task['outlook'])} (path {task['id']} for detail)")
     if task["chase_due"]:
         out.append("chase:   due")
@@ -872,6 +887,8 @@ def change_status(store, conn, args, status):
         raise Fail(f"status of #{task['id']} is derived from its children")
     if task["type"] == "milestone":
         raise Fail(f"status of #{task['id']} is derived from its dependencies")
+    if task["status"] == "dropped" and status != "open":
+        raise Fail(f"#{task['id']} is dropped; reopen it first (tg reopen {task['id']})")
     unfinished = [d for d in effective_deps(tasks, task) if tasks[d]["derived_status"] != "done"]
     added = [d for d in getattr(store, "new_blockers", {}).get(task["id"], []) if d in tasks and tasks[d]["derived_status"] != "done"]
     if status == "in_progress" and added:
@@ -903,7 +920,54 @@ def change_status(store, conn, args, status):
             " status=?, updated_at=CASE WHEN status=? THEN updated_at ELSE ? END WHERE id=?",
             (status, ts, status, status, ts, args.id),
         )
+        if status == "open" and task["status"] == "dropped":
+            meta = {k: v for k, v in get(load_task(conn, args.id), args.id)["meta"].items() if k not in DROPPED_KEYS}
+            conn.execute("UPDATE tasks SET meta=? WHERE id=?", (json.dumps(meta), args.id))
     return None, warnings
+
+
+def dependents_of(tasks, task_id):
+    """The tasks that wait for `task_id` and are not closed: those that depend on it, and those that depend on a milestone that does."""
+    found, queue = {}, [task_id]
+    while queue:
+        node = queue.pop()
+        for t in tasks.values():
+            if node in t["waits_for"] and t["id"] not in found and t["derived_status"] not in CLOSED:
+                found[t["id"]] = t
+                if t["type"] == "milestone":
+                    queue.append(t["id"])
+    return [found[i] for i in sorted(found)]
+
+
+def drop_task(store, conn, args):
+    why = (args.why or "").strip()
+    if not why:
+        raise Fail("tg drop needs a reason: --why TEXT")
+    ts = now()
+    with store.write(conn):
+        tasks = load(conn)
+        task = get(tasks, args.id)
+        if is_summary(task) or task["type"] == "milestone":
+            raise Fail(f"status of #{task['id']} is derived from its {'children' if is_summary(task) else 'dependencies'}, so it cannot be dropped")
+        if task["status"] not in ("open", "in_progress"):
+            raise Fail(f"#{task['id']} is {task['status']}; only an open or started task can be dropped" + (f" (tg reopen {task['id']} first)" if task["status"] == "done" else ""))
+        waiting = dependents_of(tasks, task["id"])
+        if waiting:
+            direct = next((t for t in waiting if task["id"] in t["depends_on"]), None)
+            fix = f"remove the dependency (tg dep rm {direct['id']} {task['id']})" if direct else "remove the dependency"
+            needed = ", ".join(f"#{t['id']}" for t in waiting)
+            raise Fail(f"#{task['id']} is needed by {needed}: {fix} or drop them first")
+        meta = dict(task["meta"], dropped_why=why, dropped_at=ts)
+        conn.execute("UPDATE tasks SET status='dropped', done_at=NULL, meta=?, updated_at=? WHERE id=?", (json.dumps(meta), ts, args.id))
+    try:
+        store.add_result(conn, args.id, ResultInput("dropped", "drop", None, None, why))
+    except (StoreError, sqlite3.Error) as e:
+        print(f"warning: could not comment on #{args.id}: {e}", file=sys.stderr)
+
+
+def cmd_drop(store, conn, args):
+    drop_task(store, conn, args)
+    emit(args, load_task(conn, args.id)[args.id], f"#{args.id} dropped")
 
 
 def left_as_is(args, task):
@@ -916,7 +980,7 @@ def feeds_nothing(tasks, scope):
     them to feed. A summary counts: a whole epic that feeds nothing."""
     if not any(t["type"] in ("milestone", "objective") for t in scope):
         return []
-    return [t for t in scope if t["type"] == "task" and t["derived_status"] != "done" and t["parent"] is None and not t["blocks"]]
+    return [t for t in scope if t["type"] == "task" and t["derived_status"] not in CLOSED and t["parent"] is None and not t["blocks"]]
 
 
 def feeds_nothing_by_project(tasks, scope):
@@ -1251,7 +1315,7 @@ def cmd_deps(store, conn, args):
         need = t["start"] or t["due"]
         for d in blocking(tasks, t["depends_on"]):
             dep = tasks[d]
-            if args.open and dep["derived_status"] == "done":
+            if args.open and dep["derived_status"] in CLOSED:
                 continue
             if args.cross:
                 side = (lambda x: (person(x) if args.cross == "owner" else x[args.cross]) or "Unassigned")
@@ -1333,7 +1397,7 @@ def cmd_agenda(store, conn, args):
     day = today()
     limit = (day + timedelta(days=args.within)).isoformat()
     tasks = load(conn)
-    items = [t for t in scoped(tasks, args) if t["derived_status"] != "done" and (not args.type or t["type"] in args.type)]
+    items = [t for t in scoped(tasks, args) if t["derived_status"] not in CLOSED and (not args.type or t["type"] in args.type)]
     by_due = lambda t: (t["due"] or "9999-12-31", t["id"])
     buckets = {
         "late": sorted((t for t in items if t["late_days"]), key=lambda t: (-t["late_days"], t["id"])),
@@ -1434,7 +1498,10 @@ def collect_changes(conn, tasks, args, since):
         if new_status == "in_progress" and old_status == "open":
             found["started"].append(brief_task(task))
             text["started"].append(agenda_line(task, None))
-        if old_status == "done" and new_status != "done":
+        if new_status == "dropped" and old_status != "dropped":
+            found["dropped"].append(brief_task(task))
+            text["dropped"].append(agenda_line(task, None))
+        if old_status in CLOSED and new_status not in CLOSED:
             found["reopened"].append(brief_task(task))
             text["reopened"].append(agenda_line(task, None))
         scope = []
@@ -1683,7 +1750,7 @@ def group_name(task, by):
 def group_status(tasks, items, day, limit):
     red, amber = [], []
     for t in items:
-        if t["derived_status"] == "done":
+        if t["derived_status"] in CLOSED:
             continue
         ref = f"#{t['id']} {t['title']}"
         if t["late_days"]:
@@ -1717,7 +1784,7 @@ def node_rag(tasks, task, day, limit):
 def asks_for(tasks, day, limit):
     asks = []
     for t in tasks:
-        if t["derived_status"] == "done":
+        if t["derived_status"] in CLOSED:
             continue
         who_ = person(t)
         tag = f" ({who_})" if who_ else ""
@@ -1748,7 +1815,7 @@ def cmd_report(store, conn, args):
     slips = [c["days"] for c in found["slipped"] if c["field"] == "due"]
 
     milestones = []
-    for t in sorted((t for t in scope if t["type"] == "milestone" and t["derived_status"] != "done"), key=lambda t: (t["due"] or "9999-12-31", t["id"])):
+    for t in sorted((t for t in scope if t["type"] == "milestone" and t["derived_status"] not in CLOSED), key=lambda t: (t["due"] or "9999-12-31", t["id"])):
         o = t["outlook"]
         rag = "red" if o["verdict"] == "at_risk" else "amber" if o["verdict"] == "unknown" or not t["due"] else "green"
         b = base.get(t["id"])
@@ -1763,19 +1830,20 @@ def cmd_report(store, conn, args):
     for name, items in groups.items():
         rag, reasons = group_status(tasks, items, day, limit)
         leaves = [t for t in items if t["type"] not in ("milestone", "risk")]
-        upcoming = sorted((t for t in items if t["derived_status"] != "done" and t["due"] and t["type"] != "risk"),
+        upcoming = sorted((t for t in items if t["derived_status"] not in CLOSED and t["due"] and t["type"] != "risk"),
                           key=lambda t: (t["type"] != "milestone", t["due"], t["id"]))
         nxt = upcoming[0] if upcoming else None
         rows.append({
             "name": name, "rag": rag, "reasons": reasons,
-            "rollup": {"done": sum(t["derived_status"] == "done" for t in leaves), "total": len(leaves)},
-            "late": sum(bool(t["late_days"]) for t in items if t["derived_status"] != "done"),
-            "conflicts": sum(bool(t["conflicts"]) for t in items if t["derived_status"] != "done"),
+            "rollup": {"done": sum(t["derived_status"] == "done" for t in leaves), "total": sum(t["derived_status"] != "dropped" for t in leaves)},
+            "dropped": sum(t["derived_status"] == "dropped" for t in leaves),
+            "late": sum(bool(t["late_days"]) for t in items if t["derived_status"] not in CLOSED),
+            "conflicts": sum(bool(t["conflicts"]) for t in items if t["derived_status"] not in CLOSED),
             "next": {"id": nxt["id"], "title": nxt["title"], "type": nxt["type"], "due": nxt["due"]} if nxt else None,
         })
     rows.sort(key=lambda r: (-RAG.index(r["rag"]), r["name"] == "Unassigned", r["name"].lower()))
 
-    open_ = [t for t in scope if t["derived_status"] != "done"]
+    open_ = [t for t in scope if t["derived_status"] not in CLOSED]
     by_due = lambda t: (t["due"] or "9999-12-31", t["id"])
     decisions = [dict(brief_task(t), decider=t["meta"].get("decider")) for t in sorted((t for t in open_ if t["type"] == "decision"), key=by_due)]
     externals = [dict(brief_task(t), party=t["meta"].get("party"), promised=normal(t["meta"].get("promised")), chase=t["meta"].get("chase"), chase_due=t["chase_due"])
@@ -1785,12 +1853,13 @@ def cmd_report(store, conn, args):
              for t in sorted((t for t in open_ if t["type"] == "risk"), key=lambda t: (-risk_score(t), t["due"] or "9999-12-31", t["id"]))][:args.risks]
     issues = [dict(brief_task(t), owner=t["meta"].get("owner"), severity=t["meta"].get("severity"))
               for t in sorted((t for t in open_ if t["type"] == "issue"), key=lambda t: (-level(t["meta"].get("severity")), *by_due(t)))]
+    stuck = [brief_task(t) for t in sorted((t for t in open_ if t["blocked_by_dropped"]), key=by_due)]
     asks = asks_for(sorted(open_, key=by_due), day, limit)
     overall = worst([m["rag"] for m in milestones] + [r["rag"] for r in rows])
     title = "all projects" if args.all_projects else args.project
     data = {"scope": title, "date": day, "overall": overall, "since": since, "changes": counts, "max_slip": max(slips, default=None),
             "milestones": milestones, "by": args.by, "groups": rows, "decisions": decisions, "externals": externals,
-            "risks": risks, "issues": issues, "asks": asks}
+            "risks": risks, "issues": issues, "blocked_by_dropped": stuck, "asks": asks}
     emit(args, data, report_md(data) if args.md else report_text(data))
 
 
@@ -1798,7 +1867,7 @@ def change_line(data):
     c = data["changes"]
     slip = f" (max +{data['max_slip']}d)" if data["max_slip"] else ""
     return (f"Since {data['since']}: {c['new']} new · {c['completed']} completed · {c['slipped']} slipped{slip} · "
-            f"{c['pulled_in']} pulled in · {c['rescoped']} re-scoped · {c['removed']} removed")
+            f"{c['pulled_in']} pulled in · {c['rescoped']} re-scoped · {c['dropped']} dropped · {c['removed']} removed")
 
 
 def milestone_note(m):
@@ -1826,6 +1895,7 @@ def report_text(d):
         ("Top risks", d["risks"], lambda t: f"#{t['id']} {t['title']} — {t['likelihood'] or '?'}/{t['impact'] or '?'} — {t['owner'] or 'no owner'} — "
             + (f"review {t['due']}" if t["due"] else "no review date") + (f" — {t['mitigation']}" if t["mitigation"] else "")),
         ("Open issues", d["issues"], lambda t: f"#{t['id']} {t['title']} — {t['severity'] or '?'} — {t['owner'] or 'no owner'}" + (f" — due {t['due']}" if t["due"] else "")),
+        ("Blocked by a dropped task", d["blocked_by_dropped"], lambda t: f"#{t['id']} {t['title']} — {dropped_blockers(t)}; remove the dependency or drop the task"),
     ]
     for heading, items, fmt in sections:
         if items:
@@ -1862,6 +1932,8 @@ def report_md(d):
                 [(t["id"], t["title"], t["likelihood"], t["impact"], t["owner"], t["due"], t["mitigation"]) for t in d["risks"]])]
     if d["issues"]:
         out += ["", "## Open issues", "", *table(["#", "Issue", "Severity", "Owner", "Due"], [(t["id"], t["title"], t["severity"], t["owner"], t["due"]) for t in d["issues"]])]
+    if d["blocked_by_dropped"]:
+        out += ["", "## Blocked by a dropped task", "", *table(["#", "Task", "Dropped blockers"], [(t["id"], t["title"], ", ".join(f"#{b}" for b in t["blocked_by_dropped"])) for t in d["blocked_by_dropped"]])]
     out += ["", "## Asks", "", *(f"- {a['text']}" for a in d["asks"])] if d["asks"] else ["", "## Asks", "", "None."]
     return "\n".join(out)
 
@@ -1908,7 +1980,7 @@ def load_spread(task, day):
 
 
 def load_items(tasks):
-    return [t for t in tasks if t["derived_status"] != "done" and not is_summary(t) and t["type"] not in LOAD_SKIP]
+    return [t for t in tasks if t["derived_status"] not in CLOSED and not is_summary(t) and t["type"] not in LOAD_SKIP]
 
 
 def cmd_load(store, conn, args):
@@ -2331,13 +2403,13 @@ def cmd_projects(store, conn, args):
     limit = (today() + timedelta(days=14)).isoformat()
     stats = {}
     for t in tasks.values():
-        s = stats.setdefault(t["project"], {"project": t["project"], "total": 0, "done": 0, "in_progress": 0, "ready": 0, "blocked": 0})
+        s = stats.setdefault(t["project"], {"project": t["project"], "total": 0, "done": 0, "dropped": 0, "in_progress": 0, "ready": 0, "blocked": 0})
         s["total"] += 1
         if t["derived_status"] in s:
             s[t["derived_status"]] += 1
     for name, s in stats.items():
         mine = [t for t in tasks.values() if t["project"] == name]
-        open_ = [t for t in mine if t["derived_status"] != "done"]
+        open_ = [t for t in mine if t["derived_status"] not in CLOSED]
         ahead = sorted((t for t in open_ if t["type"] == "milestone"), key=lambda t: (t["due"] or "9999-12-31", t["id"]))
         s["late"] = sum(bool(t["late_days"]) for t in open_)
         s["conflicts"] = sum(bool(t["conflicts"]) for t in open_)
@@ -2348,8 +2420,9 @@ def cmd_projects(store, conn, args):
 
     def text(s):
         n = s["next_milestone"]
+        dropped = f"  dropped {s['dropped']:>3}" if s["dropped"] else ""
         nxt = f" · next #{n['id']} {n['title']} {n['due'] or 'no date'}" if n else ""
-        return (f"{s['project']:<20} {s['rag'].upper():<6} total {s['total']:>3}  done {s['done']:>3}  ready {s['ready']:>3}  blocked {s['blocked']:>3}"
+        return (f"{s['project']:<20} {s['rag'].upper():<6} total {s['total']:>3}  done {s['done']:>3}{dropped}  ready {s['ready']:>3}  blocked {s['blocked']:>3}"
                 f" · {s['late']} late · {plural(s['conflicts'], 'conflict')} · {s['at_risk']} at risk{nxt}")
 
     for s in rows:
@@ -2394,7 +2467,7 @@ def decision_blocks(tasks, root):
             if i not in seen:
                 seen.add(i)
                 queue.append(i)
-                if tasks[i]["status"] != "done":
+                if tasks[i]["status"] not in CLOSED:
                     found.append({"id": i, "title": tasks[i]["title"], "status": tasks[i]["status"]})
     return found
 
@@ -2440,8 +2513,8 @@ def snapshot_data(store, conn, args):
         for i in args.full_ids:
             get(everything, i)
         mine = [t for t in everything.values() if t["project"] == args.project]
-        live = [t for t in mine if t["derived_status"] != "done"]
-        done = [t for t in mine if t["derived_status"] == "done"]
+        live = [t for t in mine if t["derived_status"] not in CLOSED]
+        done = [t for t in mine if t["derived_status"] in CLOSED]
         outside = {d for t in live for d in (*t["depends_on"], *t["waits_for"]) if everything[d]["project"] != args.project}
         full_ids = list(dict.fromkeys(args.full_ids))
         wanted = [t["id"] for t in live] + [t["id"] for t in mine if t["type"] == "decision"] + full_ids
@@ -2518,17 +2591,20 @@ OP_FIELDS = {
     "result_add": {"id", "status", "kind", "attempt", "by", "body", "summary"},
     "start": {"id"},
     "done": {"id", "require_gates"},
+    "drop": {"id", "why"},
+    "reopen": {"id"},
     "dep_add": {"task", "depends_on"},
     "dep_rm": {"task", "depends_on"},
     "rm": {"id", "recursive"},
     "gate": {"id", "key", "label", "ref", "clear"},
     "settle": set(),
 }
-REQUIRED = {"add": {"title"}, "edit": {"id"}, "result_add": {"id", "status"}, "start": {"id"}, "done": {"id"}, "dep_add": {"task", "depends_on"},
+REQUIRED = {"add": {"title"}, "edit": {"id"}, "result_add": {"id", "status"}, "start": {"id"}, "done": {"id"}, "drop": {"id", "why"}, "reopen": {"id"}, "dep_add": {"task", "depends_on"},
             "dep_rm": {"task", "depends_on"}, "rm": {"id"}, "gate": {"id", "key"}}
 OP_COMMANDS = {"add": ["add", "x"], "edit": ["edit", "0"], "result_add": ["result", "add", "0", "--status", "x"], "start": ["start", "0"], "done": ["done", "0"],
+               "drop": ["drop", "0", "--why", "x"], "reopen": ["reopen", "0"],
                "dep_add": ["dep", "add", "0", "0"], "dep_rm": ["dep", "rm", "0", "0"], "rm": ["rm", "0"], "gate": ["gate", "0", "x"], "settle": ["settle"]}
-BATCH_SETTLES = ("add", "dep_add", "dep_rm", "start", "done", "edit", "rm")
+BATCH_SETTLES = ("add", "dep_add", "dep_rm", "start", "done", "drop", "reopen", "edit", "rm")
 EXPECT_KEYS = {"status", "meta"}
 
 
@@ -2565,7 +2641,7 @@ def op_namespace(args, kind, spec):
     ns = build_parser().parse_args(OP_COMMANDS[kind], base)
     ns.json = True
     for key in ("id", "task", "depends_on", "parent", "title", "notes", "type", "priority", "start", "due", "promised", "status", "kind", "attempt", "body", "summary",
-                "key", "label", "ref"):
+                "key", "label", "ref", "why"):
         if key in spec:
             setattr(ns, key, spec[key])
     if "by" in spec:
@@ -2818,8 +2894,11 @@ class Batch:
             if len(self.posted) > posted:
                 self.sent.add(index)
             entry.update(id=ns.id, row=row["id"])
-        elif kind in ("start", "done"):
-            _, warnings = change_status(store, self.conn, ns, "in_progress" if kind == "start" else "done")
+        elif kind == "drop":
+            drop_task(store, self.conn, ns)
+            entry["id"] = ns.id
+        elif kind in ("start", "done", "reopen"):
+            _, warnings = change_status(store, self.conn, ns, {"start": "in_progress", "done": "done", "reopen": "open"}[kind])
             entry["id"] = ns.id
             if warnings:
                 entry["warnings"] = warnings
@@ -2939,8 +3018,8 @@ def cmd_apply(store, conn, args):
     emit(args, {"ok": True, "token": token, "applied": batch.applied, "changed": changed, "ready": ready}, f"applied {len(batch.applied)} operations, token {token}")
 
 
-WRITES = ("add", "dep add", "dep rm", "start", "done", "reopen", "edit", "rm", "date", "gate", "settle", "apply")
-AUTO_SETTLE = ("add", "dep add", "dep rm", "start", "done", "reopen", "edit", "rm")
+WRITES = ("add", "dep add", "dep rm", "start", "done", "drop", "reopen", "edit", "rm", "date", "gate", "settle", "apply")
+AUTO_SETTLE = ("add", "dep add", "dep rm", "start", "done", "drop", "reopen", "edit", "rm")
 COMMANDS = {
     "add": cmd_add,
     "settle": cmd_settle,
@@ -2958,6 +3037,7 @@ COMMANDS = {
     "start": cmd_start,
     "done": cmd_done,
     "reopen": cmd_reopen,
+    "drop": cmd_drop,
     "edit": cmd_edit,
     "gate": cmd_gate,
     "rm": cmd_rm,
@@ -3076,6 +3156,10 @@ def build_parser():
             p.add_argument("--if-open", action="store_true", help="start the task only when its status is open (checked inside the write); a done or started task is left as it is")
         if name == "done":
             p.add_argument("--require-gates", action="store_true", help="refuse while the task has open gates (or set TASKGRAPH_GATES=refuse)")
+
+    p = command("drop")
+    p.add_argument("id", type=int)
+    p.add_argument("--why", required=True, help="why the task will not be done; kept as meta dropped_why")
 
     p = command("gate")
     p.add_argument("id", type=int)

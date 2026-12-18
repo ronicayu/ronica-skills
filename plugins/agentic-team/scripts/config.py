@@ -1088,8 +1088,8 @@ def installed_tg():
 
 
 def taskgraph_app_problems():
-    """A problem when the installed Taskgraph is older than 1.25.0 (no `tg start --if-open`) or than 1.27.0 (no `tg snapshot`
-    and `tg apply`, which run.py reads and writes Taskgraph with)."""
+    """A problem when the installed Taskgraph is older than 1.25.0 (no `tg start --if-open`), than 1.27.0 (no `tg snapshot`
+    and `tg apply`, which run.py reads and writes Taskgraph with) or than 1.28.0 (no `tg drop` and no `dropped` status)."""
     tg = installed_tg()
     if not tg:
         return []
@@ -1107,6 +1107,14 @@ def taskgraph_app_problems():
     if apply.returncode != 0:
         return [f"taskgraph: {tg} is older than 1.27.0: it has no `tg snapshot` and `tg apply`, which run.py reads and writes "
                 f"Taskgraph with. Upgrade Taskgraph: `claude plugin update taskgraph@ronica-skills`"]
+    try:
+        drop = subprocess.run([sys.executable, tg, "drop", "--help"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if drop.returncode != 0:
+        return [f"taskgraph: {tg} is older than 1.28.0: it has no `tg drop` and no `dropped` status, which `run.py drop` and "
+                f"every listing need. Upgrade Taskgraph first: `claude plugin update taskgraph@ronica-skills` (it rebuilds the "
+                f"database once, with a backup)"]
     return []
 
 

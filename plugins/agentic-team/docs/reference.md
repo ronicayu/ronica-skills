@@ -46,6 +46,7 @@ and the Manager runs `record` when a session's message or the end of `wait` wake
 | [`decide`](#runpy-decide) | record the answer to an operator decision; the one path of the page, the Manager and the default |
 | [`stop`](#runpy-stop) | stop a worker for a pause |
 | [`abandon`](#runpy-abandon) | abandon a task after attempt 3 failed |
+| [`drop`](#runpy-drop) | retire a task that will not be done: stop its sessions, clean up, mark it dropped in Taskgraph |
 | [`cleanup`](#runpy-cleanup) | list, or with --apply remove, the scratch folders of finished verifiers |
 | [`depcheck`](#runpy-depcheck) | record the verdict of the dependency check before a launch as a `check` row |
 | [`advisor-brief`](#runpy-advisor-brief) | print the index brief for the advisor subagent (advisor.mode = agent) |
@@ -315,6 +316,19 @@ Marks a task abandoned after attempt 3 failed, and stops the task's live worker 
 | `ID` |  |  | the task id |
 | `reason` |  |  | the reason code: died, tool-error, stuck, failed, scope-wrong, superseded, operator. One of `died`, `tool-error`, `stuck`, `failed`, `scope-wrong`, `superseded`, `operator`. |
 | `--why` | `WHY` |  | one line of free text: what happened and why the task is dropped (required) |
+
+#### `run.py drop`
+
+```text
+run.py drop ID [--why WHY]
+```
+
+Retires a task that will not be done: the task stays in Taskgraph as `dropped`, with the reason (`tg drop`). `--why` is required, one line. The drop is written first, so that Taskgraph's own check of the dependents refuses before anything stops. A task in progress then ends as `abandon` does (`operator` as the reason code): its live worker and verifier sessions stop, and its mailbox, verifier folders, scratch, proof, `ci_refs` and merge gate are cleaned up; the line names the worktrees kept and the request left open, for the operator to remove or close. An open task has nothing to stop. It refuses, with nothing changed and sessions left running, a task that another task that is not done or dropped waits for, in any project (Taskgraph's message names them, exit 2), a stage of a workflow instance (re-plan the instance with `stage replace` or `stage cancel`), a summary or milestone, and a task that is done, dropped already, or merged and not yet done (`record` finishes it). `abandon` keeps its meaning: an attempt failed and may be retried; `drop` ends the task.
+
+| Option | Argument | Default | Meaning |
+|---|---|---|---|
+| `ID` |  |  | the task id |
+| `--why` | `WHY` |  | one line of free text: why the task will not be done (required) |
 
 #### `run.py cleanup`
 
@@ -594,7 +608,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 145 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 146 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -743,6 +757,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `round-cancelled` | A round ended; the task waits again at its verified head. |
 | `round-not-needed` | A round that runs is no longer needed, and the line says why. |
 | `abandoned` | A task was abandoned: the reason code and the words. |
+| `dropped` | A task was dropped: it will not be done. The reason, and for a task that ran, the worktrees kept and the request left open. |
 
 ### Fixed values
 
@@ -999,8 +1014,8 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `merged_at`, `merged_by`, `merged_via` | `close`, `merged`, `record` | Set when the task's branch is confirmed merged, in the same write as `phase=merged`, before `tg done`. `merged_by` is `manager`, `operator`, `no-change` or `repoint` (a repointed task whose followed request merged; `merged_via` then holds that request's number). In `pr` mode `record` sets them from the request state. |
 | `phase` | `launch`, `adopt`, `verify`, `record`, `close`, `stop`, `merged`, `abandon` | Where the task is: `running` (a worker runs), `stopped` (the attempt ended with no report: `STOPPED`, `DIED`, or the Manager's `BLOCKED`), `reported` (the worker filed its result), `verifying` (a verifier or a CI run checks it), `verdict_failed` (a verdict that did not close it), `awaiting_merge` (closed, in progress until its change is merged), `merged` (merged, or closed with nothing to merge; done), `abandoned`. `record` writes it for a task that has none, from `abandoned`, `merged_at`, the status, `verdict`, `verdict_ref` and the result rows, and keeps the first four in step with the result rows. A done task that is merged (or closed with nothing to merge) and has no phase gets none written: `run.py` derives `merged` when it reads it. A done task whose stored phase is one of the first four (an older `run.py` closed it after a newer `record` wrote the phase) is derived again from those fields, as if it had none. When the stored phase and those fields disagree on anything else, `record` prints `phase-mismatch` and leaves the task alone until you fix the meta. Every change goes through the table `TRANSITIONS` in `run.py`; an event with no row for the task's phase stops the command with an internal error, except in `record`, which prints `transition-error` for that task, goes on with the others, and exits 1. |
 | `gates`, `merge` | `close`, `record`, `merged`, `abandon` | Taskgraph's completion gates (`tg gate`, Taskgraph 1.19.0). `run.py` owns the gate `merge` and sets it while the task waits for its merge: label `merge of <branch>` with no ref (local mode, or pr mode before the request opens), else `PR #<n>` or `MR !<n>` with the request URL as ref. `run.py` clears it, with `tg gate <id> merge --clear`, in the merge record before `tg done`, and in `abandon`. A task that is done in Taskgraph (closed by 0.18.0) gets no gate. Other gates on the task are not `run.py`'s. |
-| `abandoned` | `abandon` | The reason code: `died`, `tool-error`, `stuck`, `failed`, `scope-wrong`, `superseded`, `operator` or `cancelled` (0.27.2 and older also wrote `unknown`). Only this marker lists a task as abandoned. |
-| `abandoned_why` | `abandon` | The `--why` text of the abandon. `launch` removes it with `abandoned`. |
+| `abandoned` | `abandon`, `drop` of a task in progress | The reason code: `died`, `tool-error`, `stuck`, `failed`, `scope-wrong`, `superseded`, `operator` or `cancelled` (0.27.2 and older also wrote `unknown`). Only this marker lists a task as abandoned. |
+| `abandoned_why` | `abandon`, `drop` of a task in progress | The `--why` text of the abandon. `launch` removes it with `abandoned`. |
 | `round`, `round_from`, `round_verdict`, `round_onto` | `round` | A round in flight: its kind (`rebase`), the verified head it started from, that head's verdict, and the target commit of the kind. A passing `close`, `round --cancel`, and the merge of the request during the round remove them; `launch` after an `abandon` removes them too. |
 | `rounds` | `round` | How many rounds the task has had; `[rounds] cap` limits them without `--attempt`. Never removed. |
 | `revision` | `revise` | How many revisions the current attempt has had (see [Revisions](lifecycle.md#revisions-fix-in-place)). `launch` and `round` remove it. |
@@ -1076,7 +1091,7 @@ a `status`, an `attempt`, and an author (`--by`).
 | `task` | `PASS`, `ISSUES`, `BLOCKED` | The worker, at the end of its work | The report: Task, Status, Branch, Head, Worktree, Ran, Proof, Evidence, Files, Issues, Asked, Deviations, Follow-ups, Checkpoint. `Asked:` lists the ask ids an `ISSUES` or `BLOCKED` report relied on, or says `none: <one-line reason>` (see [Messaging](messaging.md#messaging), Ask first). Each `Follow-ups:` line is `<label>: <path or question>: <why>`, with a label from `caller`, `doc`, `test`, `other`, `found`, `split` (`split: timebox: <what remains>`), `design` (`design: <question>: <why>`: a design question that an earlier stage should answer; on a workflow stage `record` prints an `escalation-hint`), `lesson-warn` (`lesson-warn: <class>: <command>: <first failing line>`: a check of `.claude/agentic-team/lessons.md` that is in its warn period failed; `check-report` prints the line to add; it blocks nothing and the Manager does not triage it) and `flake` (`flake: <check>: <the failing run and the passing rerun>`: a check that failed once, not plainly because of the change (a timeout, a network error, a test order problem), and passed on one rerun with no change; the status stays `PASS`. A failing check that runs code the task changed is not a flake unless it also fails on the base. A verifier writes a flake as a `flake:` follow-up, not a `blocking:` finding); a `leftover ...` line keeps its own form. A verifier also uses `decision:`, `nonblocking:` and `lesson-warn:`. The Manager triages a `flake:` line like any follow-up: a task to fix the flaky check, or won't-fix with a reason. |
 | `task` | `DIED`, `BLOCKED` | The Manager (`--by manager`) | `DIED`: a session that ended with no result. `BLOCKED`: a session stopped while waiting on a permission prompt; the body has the session, worktree, the item waited for, the model, and the last output. A worker report that `record` recovered keeps the worker's own status. |
 | `task` | `STOPPED` | The Manager | A worker that `stop` stopped (a second row carries the WIP commit `Head:`), or a worker session `close` stopped. A `Reason:` line says why: `pause` (a `STOP` line was set), `recover` (no `STOP` line), `close`, or `escalated` (`stage escalate` stopped an attempt that had reported, after it committed the WIP: one row, with the `Head:`). Only `Reason: pause` and `Reason: escalated` keep the attempt from counting toward the cap; a row with no `Reason:` line counts. |
-| `task` | `ABANDONED` | The Manager | A session `abandon` stopped: `Abandoned: <reason>` and `Why: <text>`. |
+| `task` | `ABANDONED` | The Manager | A session `abandon` or `drop` stopped: `Abandoned: <reason>` and `Why: <text>`. |
 | `task` | `PASS` | The Manager | The evidence for an adopted task (`Worktree: None`, `Ran: not stated (adopted)`). |
 | `verify` | `PASS`, `ISSUES`, `BLOCKED` | The verifier or the Manager | The verifier files the same report plus a `Verdict:` line. A report that `record` recovers is filed under the verifier's name. The Manager files its own verdict for a `risk=low` task, and `BLOCKED` for a verifier stopped while waiting on a permission prompt before it filed a verdict. A `BLOCKED` row has no `Verdict:` line, so it does not hide a verdict filed before it. |
 | `ask` | `OPEN` | The worker (`--by` its session name) | A question for the Manager: `Question:`, `Options:`, `Default:`, `Blocking: yes\|no`, `Why:`. |

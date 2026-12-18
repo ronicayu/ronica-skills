@@ -17390,9 +17390,9 @@ class ProcessBudgetTest(Base):
 
     # close: the verdict row goes alone, then the verdict meta before git merge, then the merged batch, so 4 and not 3. record: the
     # phase write goes at the task lock's release and `settle` after it. status: `tg report` is not part of a snapshot.
-    BUDGET = {"launch": 3, "close": 4, "record": 4, "status": 2}
-    BEFORE_THE_BOARD = {"launch": 8, "close": 14, "record": 13, "status": 5}  # counted before run.py read through the Board
-    BEFORE_THE_BATCHES = {"launch": 3, "close": 8, "record": 6, "status": 2}  # counted when only reads went through the Board
+    BUDGET = {"launch": 3, "close": 4, "record": 4, "status": 2, "drop": 2}
+    BEFORE_THE_BOARD = {"launch": 8, "close": 14, "record": 13, "status": 5, "drop": 2}  # counted before run.py read through the Board
+    BEFORE_THE_BATCHES = {"launch": 3, "close": 8, "record": 6, "status": 2, "drop": 2}  # counted when only reads went through the Board
 
     def counted_tg(self):
         """A `--tg` wrapper that runs the real tg.py and appends one line to $FAKE_TG_COUNT for each process: the command
@@ -17458,6 +17458,12 @@ class ProcessBudgetTest(Base):
         self.agents(self.row("task-1"))
         out, count = self.count_of("status")
         self.report("status", count)
+
+    def test_drop_of_an_open_task(self):
+        task = self.add_task()
+        out, count = self.count_of("drop", str(task), "--why", "cut")
+        self.assertEqual(self.status_of(task), "dropped")
+        self.report("drop", count)
 
     def test_status_reads_finished_tasks_in_the_one_snapshot(self):
         self.running_task()
@@ -17828,6 +17834,185 @@ class EffectTest(Base):
         self.assertIn("stop here", err)
         self.assertIn("another writer changed", err)
         self.assertEqual(self.meta(task)["sessions"], [{"id": "other"}])
+
+
+class DropTest(Base):
+    """`run.py drop`: a task that will not be done stays in Taskgraph as `dropped`."""
+
+    def test_an_open_task_is_dropped_with_its_reason(self):
+        task = self.add_task()
+        events = self.events("drop", str(task), "--why", "the feature was cut")
+        self.assertEqual(self.one(events, "dropped")["detail"], "(the feature was cut)")
+        shown = self.tg("show", str(task))
+        self.assertEqual(shown["status"], "dropped")
+        self.assertEqual(shown["meta"]["dropped_why"], "the feature was cut")
+        self.assertNotIn("abandoned", shown["meta"])
+        self.assertEqual(self.calls("stop"), [])
+
+    def test_a_task_in_progress_stops_its_sessions_and_cleans_up(self):
+        task = self.running_task(mailbox="[]")
+        self.worktree("task-1")
+        self.agents(self.row("task-1"))
+        events = self.events("drop", str(task), "--why", "replaced by the new design")
+        self.assertIn(["stop", "sess-task-1-1"], self.calls("stop"))
+        detail = self.one(events, "dropped")["detail"]
+        self.assertIn("(replaced by the new design)", detail)
+        self.assertIn("worktrees kept: task-1;", detail)
+        shown = self.tg("show", str(task))
+        self.assertEqual(shown["status"], "dropped")
+        self.assertEqual(shown["meta"]["dropped_why"], "replaced by the new design")
+        self.assertEqual((shown["meta"]["abandoned"], shown["meta"]["phase"]), ("operator", "abandoned"))
+        filed = [r for r in self.results(task) if r["status"] == "ABANDONED"]
+        self.assertEqual(len(filed), 1)
+        self.assertIn("Session: sess-task-1-1", filed[0]["body"])
+        self.assertIn("Abandoned: operator\nWhy: replaced by the new design", filed[0]["body"])
+
+    def test_a_drop_that_stopped_before_its_sessions_finishes_when_run_again(self):
+        task = self.running_task(mailbox="[]")
+        self.worktree("task-1")
+        self.agents(self.row("task-1"))
+        self.tg("drop", str(task), "--why", "cut")  # the state a drop leaves when it dies after its write
+        events = self.events("drop", str(task), "--why", "cut")
+        self.assertIn(["stop", "sess-task-1-1"], self.calls("stop"))
+        self.assertIn("worktrees kept: task-1;", self.one(events, "dropped")["detail"])
+        shown = self.tg("show", str(task))
+        self.assertEqual((shown["status"], shown["meta"]["abandoned"]), ("dropped", "operator"))
+        self.agents()
+        out = self.run_cmd("drop", str(task), "--why", "cut")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("is dropped already", out.stderr)
+
+    def test_a_reopened_task_that_ran_asks_for_the_next_attempt(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        self.ok("drop", str(task), "--why", "cut")
+        self.tg("reopen", str(task))
+        self.agents()
+        out = self.run_cmd("launch", str(task))
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("pass --attempt 2", out.stderr)
+
+    def test_a_task_that_others_wait_for_is_refused_and_nothing_changes(self):
+        task = self.running_task()
+        waiting = self.add_task(title="Needs the first", depends=[task])
+        self.agents(self.row("task-1"))
+        before = [self.tg("show", str(i)) for i in (task, waiting)]
+        out = self.run_cmd("drop", str(task), "--why", "cut")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn(f"#{task} is needed by #{waiting}", out.stderr)
+        self.assertIn(f"tg dep rm {waiting} {task}", out.stderr)
+        self.assertEqual(self.calls("stop"), [])
+        self.assertEqual([self.tg("show", str(i)) for i in (task, waiting)], before)
+
+    def test_a_dependent_the_snapshot_does_not_hold_refuses_the_drop_before_a_session_stops(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        wrapper = os.path.join(self.dir, "tg-late-dependent.py")
+        with open(wrapper, "w") as fh:  # another writer adds a dependent after run.py read its snapshot
+            fh.write("import subprocess, sys\n"
+                     f"if 'apply' in sys.argv[1:]:\n    subprocess.run([sys.executable, {TG!r}, '--project', 'demo', 'add', 'Late', '--depends', '{task}'], check=True, capture_output=True)\n"
+                     f"done = subprocess.run([sys.executable, {TG!r}] + sys.argv[1:], capture_output=True, text=True, input=sys.stdin.read() if 'apply' in sys.argv[1:] else None)\n"
+                     "sys.stdout.write(done.stdout)\nsys.stderr.write(done.stderr)\nsys.exit(done.returncode)\n")
+        shown = lambda: (lambda t: (t["status"], t["meta"]))(self.tg("show", str(task)))
+        before = (shown(), self.results(task))
+        out = self.run_cmd("drop", str(task), "--why", "cut", tg=wrapper)
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn(f"#{task} is needed by #", out.stderr)
+        self.assertNotIn("tg apply failed", out.stderr)
+        self.assertEqual(self.calls("stop"), [])
+        self.assertEqual((shown(), self.results(task)), before)
+
+    def test_a_task_that_waits_through_a_milestone_is_refused(self):
+        task = self.add_task()
+        milestone = self.tg("add", "Release", "--type", "milestone", "--depends", str(task))["id"]
+        self.tg("add", "After", "--depends", str(milestone))
+        out = self.run_cmd("drop", str(task), "--why", "cut")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn(f"#{task} is needed by #{milestone}", out.stderr)
+        self.assertEqual(self.status_of(task), "open")
+
+    def test_dropping_the_waiting_tasks_first_lets_the_dependency_go(self):
+        first = self.add_task()
+        second = self.add_task(title="Needs the first", depends=[first])
+        self.assertEqual(self.run_cmd("drop", str(first), "--why", "cut").returncode, 2)
+        self.ok("drop", str(second), "--why", "cut")
+        self.ok("drop", str(first), "--why", "cut")
+        self.assertEqual([self.status_of(i) for i in (first, second)], ["dropped", "dropped"])
+
+    def test_refusals_leave_the_task_as_it_was(self):
+        out = self.run_cmd("drop", "1", "--why", "")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("drop needs --why", out.stderr)
+        open_task = self.add_task()
+        out = self.run_cmd("drop", str(open_task))
+        self.assertEqual((out.returncode, self.status_of(open_task)), (2, "open"))
+        self.assertIn("drop needs --why", out.stderr)
+        done = self.add_task(title="Finished")
+        self.tg("done", str(done))
+        out = self.run_cmd("drop", str(done), "--why", "cut")
+        self.assertEqual((out.returncode, self.status_of(done)), (2, "done"))
+        self.assertIn(f"#{done} is done", out.stderr)
+        merged = self.running_task(phase="merged")
+        out = self.run_cmd("drop", str(merged), "--why", "cut")
+        self.assertEqual((out.returncode, self.status_of(merged)), (2, "in_progress"))
+        self.assertIn("run.py record finishes it", out.stderr)
+        dropped = self.add_task(title="Gone")
+        self.ok("drop", str(dropped), "--why", "cut")
+        out = self.run_cmd("drop", str(dropped), "--why", "again")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("is dropped already", out.stderr)
+        self.assertEqual(self.tg("show", str(dropped))["meta"]["dropped_why"], "cut")
+
+    def test_a_stage_of_a_workflow_instance_is_refused(self):
+        instance = self.tg("add", "Instance", "--meta", "workflow=feature")["id"]
+        stage = self.tg("add", "Build", "--parent", str(instance), "--meta", "stage=build", "scope=src/")["id"]
+        out = self.run_cmd("drop", str(stage), "--why", "cut")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn(f"#{stage} is stage build of workflow instance #{instance}", out.stderr)
+        self.assertIn("re-plan the instance", out.stderr)
+        self.assertEqual(self.status_of(stage), "open")
+        out = self.run_cmd("drop", str(instance), "--why", "cut")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("derived", out.stderr)
+
+    def test_dropped_tasks_are_left_out_of_every_listing(self):
+        gone = self.add_task(title="Gone task")
+        kept = self.add_task(title="Kept task")
+        self.ok("drop", str(gone), "--why", "cut")
+        status = self.ok("status").stdout
+        self.assertIn("Kept task", status)
+        self.assertNotIn("Gone task", status)
+        self.assertEqual([t["id"] for t in self.tg("ls")], [kept])
+        self.assertEqual([t["id"] for t in self.tg("ls", "--status", "dropped")], [gone])
+        record = self.ok("record").stdout
+        self.assertNotIn("Gone task", record)
+        self.assertNotIn(f"#{gone} ", record)
+
+    def test_launch_and_adopt_refuse_a_dropped_task(self):
+        task = self.add_task()
+        self.ok("drop", str(task), "--why", "cut")
+        for args in (("launch", str(task)), ("adopt", str(task), "--branch", "main", "--head", "HEAD")):
+            out = self.run_cmd(*args)
+            self.assertEqual(out.returncode, 2)
+            self.assertIn(f"#{task} is dropped; tg reopen {task} first", out.stderr)
+
+    def test_cleanup_scratch_removes_the_folder_of_a_dropped_task(self):
+        task = self.add_task()
+        self.ok("drop", str(task), "--why", "cut")
+        folder = os.path.join(self.root, ".agentic-team", "scratch", f"verify-{task}-1")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "log.txt"), "w") as fh:
+            fh.write("x\n")
+        out = self.ok("cleanup", "--scratch", "--apply").stdout
+        self.assertIn("removed", out)
+        self.assertFalse(os.path.exists(folder))
+
+    def test_abandon_of_an_open_task_points_to_drop(self):
+        task = self.add_task()
+        out = self.run_cmd("abandon", str(task), "died", "--why", "tested")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn(f"#{task} is not in progress", out.stderr)
+        self.assertIn(f"run.py drop {task}", out.stderr)
 
 
 class PushCwdTest(unittest.TestCase):
