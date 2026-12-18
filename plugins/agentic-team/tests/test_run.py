@@ -17111,12 +17111,12 @@ class LessonsTest(Base):
 
     def test_a_code_brief_has_the_compat_line_for_false_and_true_and_a_design_doc_brief_has_none(self):
         text = self.brief(self.add_task())
-        self.assertIn("- COMPAT: no external users: apply principle-no-compat-layers everywhere (`", text)
-        self.assertIn("skills/principle-no-compat-layers/SKILL.md`)", text)
+        self.assertIn("- COMPAT: no external users: apply principles:no-compat-layers everywhere (load", text)
+        self.assertIn("`principles:no-compat-layers` with the Skill tool)", text)
         self.write_config("[compat]\nexternal_users = true\n")
         text = self.brief(self.add_task())
         self.assertIn("- COMPAT: the documented public interface keeps the old form for one release; everything else follows "
-                      "principle-no-compat-layers (`", text)
+                      "principles:no-compat-layers (load", text)
         self.assertNotIn("no external users", text)
         self.assertNotIn("COMPAT", self.brief(self.add_task(verify_kind="design-doc")))
         self.assertIn("- COMPAT: the documented public interface keeps the old form", self.verify_text(self.running_task()))
