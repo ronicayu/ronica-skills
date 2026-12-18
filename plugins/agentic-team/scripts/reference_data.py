@@ -159,10 +159,10 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "opens), else `PR #<n>` or `MR !<n>` with the request URL as ref. `run.py` clears it, with `tg gate <id> merge "
       "--clear`, in the merge record before `tg done`, and in `abandon`. A task that is done in Taskgraph (closed by "
       "0.18.0) gets no gate. Other gates on the task are not `run.py`'s.")),
-    (("abandoned",), "`abandon`",
+    (("abandoned",), "`abandon`, `drop` of a task in progress",
      ("The reason code: `died`, `tool-error`, `stuck`, `failed`, `scope-wrong`, `superseded`, `operator` or `cancelled` (0.27.2 "
       "and older also wrote `unknown`). Only this marker lists a task as abandoned.")),
-    (("abandoned_why",), "`abandon`",
+    (("abandoned_why",), "`abandon`, `drop` of a task in progress",
      "The `--why` text of the abandon. `launch` removes it with `abandoned`."),
     (("round", "round_from", "round_verdict", "round_onto"), "`round`",
      ("A round in flight: its kind (`rebase`), the verified head it started from, that head's verdict, and the target "
@@ -273,7 +273,7 @@ RESULT_KINDS: list[tuple[str, str, str, str]] = [
       "(`stage escalate` stopped an attempt that had reported, after it committed the WIP: one row, with the `Head:`). "
       "Only `Reason: pause` and `Reason: escalated` keep the attempt from counting toward the cap; a row with no `Reason:` line counts.")),
     ("`task`", "`ABANDONED`", "The Manager",
-     "A session `abandon` stopped: `Abandoned: <reason>` and `Why: <text>`."),
+     "A session `abandon` or `drop` stopped: `Abandoned: <reason>` and `Why: <text>`."),
     ("`task`", "`PASS`", "The Manager",
      "The evidence for an adopted task (`Worktree: None`, `Ran: not stated (adopted)`)."),
     ("`verify`", "`PASS`, `ISSUES`, `BLOCKED`", "The verifier or the Manager",
@@ -403,6 +403,14 @@ COMMAND_DOCS: dict[str, str] = {
      "`abandoned_why`, the `ABANDONED` row (`Abandoned:`, `Why:`) and the `abandoned` line. `unknown` is gone; a "
      "missing `--why` is refused. It also drops a task that waits for its merge: its branch stays unmerged, and in "
      "`pr` mode its request stays open on the host for the operator to close."),
+    "drop": ("Retires a task that will not be done: the task stays in Taskgraph as `dropped`, with the reason (`tg drop`). `--why` is "
+     "required, one line. A task in progress first ends as `abandon` does (`operator` as the reason code): its live worker and verifier "
+     "sessions stop, and its mailbox, verifier folders, scratch, proof, `ci_refs` and merge gate are cleaned up; the line names the "
+     "worktrees kept and the request left open, for the operator to remove or close. An open task has nothing to stop. It refuses, "
+     "with nothing changed and sessions left running, a task that another task that is not done or dropped waits for (the message "
+     "names them), a stage of a workflow instance (re-plan the instance with `stage replace` or `stage cancel`), a summary or "
+     "milestone, and a task that is done, dropped already, or merged and not yet done (`record` finishes it). `abandon` keeps its "
+     "meaning: an attempt failed and may be retried; `drop` ends the task."),
     "add": ("Creates a task and settles its dependencies in the same call. It passes `--notes` (or the text of `--notes-file`), `--meta`, `--type`, "
      "`--parent`, `--start`, `--due`, `--promised` and `--priority` to `tg add`, and needs exactly one way of "
      "settling dependencies: `--depends <ids>` and/or `--blocks <ids>`, or `--independent \"<reason>\"` (recorded as "

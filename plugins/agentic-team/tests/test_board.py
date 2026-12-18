@@ -313,6 +313,25 @@ class BoardTest(unittest.TestCase):
             board.flush()
         self.assertEqual(caught.exception.expect, {"status": ["open"]})
 
+    def test_drop_marks_the_copy_and_the_task_and_expects_it_not_to_be_finished(self):
+        tid = self.add(start=True)
+        board = self.board()
+        board.load(full=[tid])
+        board.drop_task(tid, "cut")
+        self.assertEqual(board.get(tid)["status"], "dropped")
+        board.flush()
+        shown = self.tg("show", str(tid))
+        self.assertEqual((shown["status"], shown["meta"]["dropped_why"]), ("dropped", "cut"))
+        other = self.add()
+        board = self.board()
+        board.load(full=[other])
+        board.drop_task(other, "cut")
+        self.tg("done", str(other))
+        with self.assertRaises(boards.Conflict) as caught:
+            board.flush()
+        self.assertEqual(caught.exception.expect, {"status": ["open", "in_progress"]})
+        self.assertEqual(self.tg("show", str(other))["status"], "done")
+
     def test_a_slim_task_raises_on_a_missing_meta_key_and_on_results(self):
         done = self.add(verdict="v", sessions=[], other="o")
         self.finish(done)

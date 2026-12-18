@@ -292,9 +292,9 @@ class Board:
             self.reload(sorted(self.stale))
 
     def tasks(self):
-        """Every task that is not done, as full copies, by id."""
+        """Every task that is neither done nor dropped, as full copies, by id."""
         self._all_fresh()
-        return [self._see(copy.deepcopy(t), own=False) for _, t in sorted(self.full.items()) if t["status"] != "done"]
+        return [self._see(copy.deepcopy(t), own=False) for _, t in sorted(self.full.items()) if t["status"] not in ("done", "dropped")]
 
     def everything(self):
         """Every task the Board holds, full where it has the full task, by id."""
@@ -370,6 +370,14 @@ class Board:
         if held is not None:
             held["status"] = "done"
         return self._queue({"op": "done", "id": int(tid)})
+
+    def drop_task(self, tid, why):
+        """Queue `tg drop` for an open or started task. The write expects that status, so a task that finished meanwhile is a Conflict."""
+        held = self._copy(tid)
+        if held is not None:
+            held["status"] = "dropped"
+            held["meta"].update(dropped_why=why)
+        return self._queue({"op": "drop", "id": int(tid), "why": why, "expect": {"status": ["open", "in_progress"]}})
 
     def gate(self, tid, key, label=None, ref=UNSET, clear=False):
         """Queue a gate set (`ref` None: no ref; left out: keep the old one) or its clear. The copy takes the gate as `tg gate`

@@ -33,6 +33,9 @@ Usage:
     abandon <id> <reason> --why <text>
                    mark a task abandoned after attempt 3 failed; the reason
                    code and the words are recorded
+    drop <id> --why <text>
+                   retire a task that will not be done: stop its sessions,
+                   clean up as abandon does, mark it dropped in Taskgraph
     status         print the status report (tables), with the Follow-ups
                    lines of the worker reports counted by label and the mean
                    attempts of the tasks done in the period
@@ -725,7 +728,7 @@ class Run:
     def listing(self, types=(), statuses=(), parent=None):
         """The tasks of this project as `tg ls` lists them (the fields of `show` without results, baseline and claimant; edges
         as ids), from the Board and so with its own queued writes. `statuses` match the derived status, or the stored one of a
-        task whose status is not derived; with none, a task that is not done. A listing of done tasks reads their slim meta."""
+        task whose status is not derived; with none, a task that is neither done nor dropped. A listing of done tasks reads their slim meta."""
         if not self.board.loaded:
             self.board.load()
         found = []
@@ -739,7 +742,7 @@ class Run:
                 computed = task["type"] in ("milestone", "objective") or bool(task.get("parts"))
                 if derived not in statuses and not (task["status"] in statuses and not computed):
                     continue
-            elif derived == "done":
+            elif derived in FINISHED:
                 continue
             found.append(ls_shape(task))
         return found
@@ -3557,7 +3560,7 @@ def waiting_for(run, task):
     for wid in task.get("waits_for") or []:
         node = run.show(wid)
         if node["derived_status"] != "done" and not (node["type"] == "task" and unmerged(node)):
-            blockers.append(f"#{wid}" + (f" ({node['type']})" if node["type"] != "task" else ""))
+            blockers.append(f"#{wid}" + (f" ({node['type']})" if node["type"] != "task" else " (dropped)" if node["status"] == "dropped" else ""))
     return blockers
 
 
@@ -3674,13 +3677,13 @@ def same_change(run, task, old_head, new_head, ref=None):
 
 
 def open_blocks(task, snap=None):
-    """Ids of the tasks that wait on this one and are not done."""
+    """Ids of the tasks that wait on this one and are not done or dropped."""
     found = []
     for b in task.get("blocks") or []:
         if isinstance(b, dict):  # from `tg show`
-            if b["derived_status"] != "done":
+            if b["derived_status"] not in FINISHED:
                 found.append(b["id"])
-        elif snap is None or b not in snap.by_id or snap.by_id[b]["status"] != "done":  # from `tg ls`
+        elif snap is None or b not in snap.by_id or snap.by_id[b]["status"] not in FINISHED:  # from `tg ls`
             found.append(b)
     return found
 
@@ -3778,6 +3781,8 @@ def cmd_launch(run, args):
         raise Refused(f"#{tid} is a workflow instance; it is never launched. Launch its stages: tg ls --parent {tid}")
     if task["derived_status"] == "done":
         raise Refused(f"#{tid} is done")
+    if task["status"] == "dropped":
+        raise Refused(f"#{tid} is dropped; tg reopen {tid} first")
     refuse_closed(run, task)
     refuse_round(task)
     refuse_legacy(run, task)
@@ -4105,6 +4110,8 @@ def cmd_adopt(run, args):
         raise Refused(f'#{tid} is a {task["type"]}, not a task')
     if task["derived_status"] == "done":
         raise Refused(f"#{tid} is done")
+    if task["status"] == "dropped":
+        raise Refused(f"#{tid} is dropped; tg reopen {tid} first")
     refuse_closed(run, task)
     refuse_round(task)
     refuse_legacy(run, task)
@@ -6294,7 +6301,7 @@ def record_closed(run, snap, task):
                          conflict_next(run, task, decision_text(
                              f"Resolve merge of {task_branch(tid)} into {target_name(run, task)}", task, snap)))
                 return
-            waits = [b for b in task.get("blocks") or [] if b in snap.by_id and snap.by_id[b]["status"] != "done"]
+            waits = [b for b in task.get("blocks") or [] if b in snap.by_id and snap.by_id[b]["status"] not in FINISHED]
             run.emit("unmerged", tid, None, None,
                      f"branch {task_branch(tid)} at {sha} is ready to merge; blocks {ids_text(waits)}")
     elif meta.get("merged_at"):
@@ -6480,7 +6487,7 @@ def cmd_record(run, args):
     for d in sorted(shown_decisions(snap.decisions), key=lambda t: t["id"]):
         if (d.get("meta") or {}).get("needs_replan"):  # pickup_decisions lists it, with its own line
             continue
-        blocks = [b for b in d.get("blocks") or [] if b not in snap.by_id or snap.by_id[b]["status"] != "done"]
+        blocks = [b for b in d.get("blocks") or [] if b not in snap.by_id or snap.by_id[b]["status"] not in FINISHED]
         run.emit("decision", d["id"], None, None,
                  f'"{d["title"]}" decider {(d.get("meta") or {}).get("decider") or "none"} '
                  f"by {d.get('due') or 'no date'} blocks {ids_text(blocks)}")
@@ -6604,7 +6611,7 @@ def due_events(run, snap):
     if maintenance["verify_skill_days"] and os.path.isfile(os.path.join(run.root, VERIFY_SKILL)):
         mine = [t for t in snap.by_id.values() if (t.get("meta") or {}).get("maintenance") == "verify-skill"
                 and not (t.get("meta") or {}).get("abandoned")]
-        if any(t["status"] != "done" for t in mine):
+        if any(t["status"] not in FINISHED for t in mine):
             return
         path = os.path.join(run.run_dir, LAST_MAINTENANCE)
         times = [m for t in mine if (m := lsn.parse_time(t.get("done_at")))] + [m for m in [lsn.parse_time(next(iter(read_lines(path)), ""))] if m]
@@ -10627,7 +10634,8 @@ def hours_from_now(hours):
     return datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)
 
 
-STAGE_STATUSES = ("open", "in_progress", "done", "ready", "blocked")
+STAGE_STATUSES = ("open", "in_progress", "done", "dropped", "ready", "blocked")
+FINISHED = ("done", "dropped")  # the stored statuses of a task that no longer waits for work
 
 
 def stage_parts_of(run, stage):
@@ -11621,7 +11629,7 @@ def stage_cancel(run, args):
     run.cancelling = {*getattr(run, "cancelling", set()), args.id}
     for t in sorted(tasks, key=lambda x: x["id"]):
         meta = t.get("meta") or {}
-        if t["status"] == "done" or meta.get("abandoned") or meta.get("merged_at") or task_phase(t) == "merged":
+        if t["status"] in FINISHED or meta.get("abandoned") or meta.get("merged_at") or task_phase(t) == "merged":
             kept.append(t["id"])
         elif t["status"] == "in_progress":
             cmd_abandon(run, argparse.Namespace(id=t["id"], mode=CANCELLED, why=f"instance #{args.id} was cancelled: {why}"))
@@ -11635,7 +11643,7 @@ def stage_cancel(run, args):
             if dec["status"] != "done":
                 close_approval(run, dec, f"Cancelled with instance #{args.id}: {why}.", state="cancelled")
                 approvals.append(dec["id"])
-    waiting = [b for b in ref_ids(run.show(args.id).get("blocks")) if run.show(b)["status"] != "done"]
+    waiting = [b for b in ref_ids(run.show(args.id).get("blocks")) if run.show(b)["status"] not in FINISHED]
     record["ended"] = {"kind": "cancelled", "why": why, "at": run.now(), "abandoned": abandoned, "skipped": skipped, "approvals": approvals}
     record.setdefault("adjustments", []).append({"kind": "cancel", "stage": None, "why": why, "row": None, "at": record["ended"]["at"],
                                                  "by": "manager", "trigger": "orphan"})
@@ -11784,7 +11792,7 @@ def orphan_note(run, task):
     waiting = []
     for b in run.show(task["id"]).get("blocks") or []:
         node = run.show(b["id"] if isinstance(b, dict) else b)
-        if node["status"] != "done":
+        if node["status"] not in FINISHED:
             waiting.append(f"#{node['id']} ({(node.get('meta') or {}).get('stage') or 'approval of ' + str((node.get('meta') or {}).get('approval_stage'))})")
     return (f"stage {meta['stage']} of #{task['parent']} (#{task['id']}) was abandoned; instance #{task['parent']} cannot finish"
             + (f", and {', '.join(waiting)} wait for it and never start" if waiting else ""),
@@ -11792,18 +11800,11 @@ def orphan_note(run, task):
             f"run.py stage {task['parent']} cancel --why \"<one line>\" (end the instance: skip what has not started, abandon what runs)")
 
 
-def cmd_abandon(run, args):
-    tid = args.id
-    why = (args.why or "").strip()
-    if not why:
-        raise Refused(f"abandon needs --why \"<one line: what happened and why the task is dropped>\" besides the reason code "
-                      f"{args.mode}; the codes are {', '.join(ABANDON_MODES)}")
-    task = run.show(tid)
-    if task["status"] != "in_progress":
-        raise Refused(f"#{tid} is not in progress")
-    if task_phase(task) == "merged":
-        raise Refused(f"#{tid} is merged and not yet done; run.py record finishes it")
-    refuse_legacy(run, task)
+def end_attempt(run, task, mode, why):
+    """Stop the live sessions of an in-progress task, record the attempt as abandoned with `mode` and `why`, and clean up what
+    the task left (mailbox, verifier folders, scratch, proof, ci refs, merge gate). Returns the words that the abandon and drop
+    lines share: (attempt, what the line says about the kept worktrees and the open request)."""
+    tid = task["id"]
     phase = next_phase(task, "abandon")  # before any session stops
     meta = task.get("meta") or {}
     attempt = wanted_attempt(task)
@@ -11812,7 +11813,7 @@ def cmd_abandon(run, args):
         if s.live:
             stop_session(run, s.sid, profile=s.profile)
             run.add_result(tid, "task", attempt, "manager", "ABANDONED",
-                           f"Session: {s.sid}\nWorktree: {s.worktree(run.root)}\nAbandoned: {args.mode}\nWhy: {why}")
+                           f"Session: {s.sid}\nWorktree: {s.worktree(run.root)}\nAbandoned: {mode}\nWhy: {why}")
     for s in own_sessions(run, tid, "verify"):  # a verifier gets no row, only its session recorded
         if s.live:
             record_row(run, task, s, attempt)
@@ -11823,11 +11824,11 @@ def cmd_abandon(run, args):
         if not task_rows(rows, attempt) and Thread(rows, task, attempt).holds():
             # a parked asker (or a session whose row is gone) holds an open thread and has no live process: abandon ends
             # the attempt as stop does, so that `launch --attempt` is not refused for an ask nobody can answer
-            run.add_result(tid, "task", attempt, "manager", "ABANDONED", f"Worktree: {task_worktree(run, tid)}\nAbandoned: {args.mode}\nWhy: {why}")
+            run.add_result(tid, "task", attempt, "manager", "ABANDONED", f"Worktree: {task_worktree(run, tid)}\nAbandoned: {mode}\nWhy: {why}")
         carry_thread(run, task, attempt)
     if closed or merge_gate(task):  # first: a crash before the abandoned write leaves a waiting task, and record gates it again
         clear_merge_gate(run, task)
-    run.edit_meta(tid, abandoned=args.mode, abandoned_why=why, phase=phase)
+    run.edit_meta(tid, abandoned=mode, abandoned_why=why, phase=phase)
     drop_mailbox(run, task, history=False)
     removed = set(drop_verifier_folders(run, task))
     drop_scratch(run, task, folder_gone=False)
@@ -11848,16 +11849,79 @@ def cmd_abandon(run, args):
                    if run.pr_mode and meta.get("pr") else "")
     if closed and not request:  # it was closed and waited for its merge
         request = f"; branch {task_branch(tid)} at {str(meta['verdict_ref'])[:7]} is not merged and stays"
-    run.emit("abandoned", tid, attempt, None,
-             f"({args.mode}: {why}): worktrees kept: {', '.join(sorted(names)) or 'none'}; "
-             "list them in the report for the operator to remove" + request)
+    return attempt, (f"worktrees kept: {', '.join(sorted(names)) or 'none'}; "
+                     "list them in the report for the operator to remove" + request)
+
+
+def cmd_abandon(run, args):
+    tid = args.id
+    why = (args.why or "").strip()
+    if not why:
+        raise Refused(f"abandon needs --why \"<one line: what happened and why the task is dropped>\" besides the reason code "
+                      f"{args.mode}; the codes are {', '.join(ABANDON_MODES)}")
+    task = run.show(tid)
+    if task["status"] != "in_progress":
+        raise Refused(f"#{tid} is not in progress" + (f"; run.py drop {tid} --why \"<one line>\" retires a task that will not be done"
+                                                      if task["status"] == "open" else ""))
+    if task_phase(task) == "merged":
+        raise Refused(f"#{tid} is merged and not yet done; run.py record finishes it")
+    refuse_legacy(run, task)
+    attempt, kept = end_attempt(run, task, args.mode, why)
+    run.emit("abandoned", tid, attempt, None, f"({args.mode}: {why}): {kept}")
     if note := orphan_note(run, run.show(tid)):
         run.emit("stage-orphaned", tid, None, None, *note)
 
 
+def dependents_waiting(run, tid):
+    """The ids of the tasks that wait for `tid` and are not done or dropped: those that depend on it, and those that depend on a
+    milestone that does (the rule of `tg drop`)."""
+    tasks = {t["id"]: t for t in run.board.everything()}
+    found, queue = set(), [tid]
+    while queue:
+        node = queue.pop()
+        for t in tasks.values():
+            if node in (t.get("waits_for") or []) and t["id"] not in found and t["derived_status"] not in FINISHED:
+                found.add(t["id"])
+                if t["type"] == "milestone":
+                    queue.append(t["id"])
+    return sorted(found)
+
+
+def cmd_drop(run, args):
+    tid = args.id
+    why = (args.why or "").strip()
+    if not why:
+        raise Refused("drop needs --why \"<one line: why the task will not be done>\"")
+    task = run.show(tid)
+    if task["status"] == "dropped":
+        raise Refused(f"#{tid} is dropped already; tg reopen {tid} brings it back")
+    if task["status"] == "done":
+        raise Refused(f"#{tid} is done; tg reopen {tid} first if it must be dropped")
+    if task_phase(task) == "merged":
+        raise Refused(f"#{tid} is merged and not yet done; run.py record finishes it")
+    if (task.get("meta") or {}).get("stage") and task.get("parent") is not None:
+        raise Refused(f"#{tid} is stage {task['meta']['stage']} of workflow instance #{task['parent']}; a stage cannot be dropped alone: "
+                      f"re-plan the instance (run.py stage {task['parent']} replace {task['meta']['stage']}, or "
+                      f"run.py stage {task['parent']} cancel --why \"<one line>\")")
+    if task["type"] == "milestone" or task.get("parts"):
+        raise Refused(f"#{tid} is a {'milestone' if task['type'] == 'milestone' else 'summary'}: its status is derived, so it cannot be dropped")
+    waiting = dependents_waiting(run, tid)
+    if waiting:
+        raise Refused(f"#{tid} is needed by {', '.join(f'#{i}' for i in waiting)}: remove the dependency (tg dep rm {waiting[0]} {tid}) "
+                      "or drop them first")
+    detail = f"({why})"
+    attempt = None
+    if task["status"] == "in_progress":
+        refuse_legacy(run, task)
+        attempt, kept = end_attempt(run, task, "operator", why)
+        detail += f": {kept}"
+    run.board.drop_task(tid, why)
+    run.emit("dropped", tid, attempt, None, detail)
+
+
 def scratch_state(run, tid, known):
     """(state, why) of the task behind a scratch folder. `known` is the set of task ids of Taskgraph. The state is
-    `running` (a session runs, or the task is in progress and not closed), `done`, `abandoned`, `waiting` (closed, waits
+    `running` (a session runs, or the task is in progress and not closed), `done`, `dropped`, `abandoned`, `waiting` (closed, waits
     for its merge), `unknown` (Taskgraph has no such task) or `failed` (the `tg show` of the task failed; `why` says how)."""
     if tid not in known:
         return "unknown", None
@@ -11872,6 +11936,8 @@ def scratch_state(run, tid, known):
         return "abandoned", None
     if task["status"] == "done" or task_phase(task) == "merged":
         return "done", None
+    if task["status"] == "dropped":
+        return "dropped", None
     return ("waiting" if awaiting(task) else "running"), None
 
 
@@ -11902,10 +11968,10 @@ def cmd_cleanup(run, args):
             run.emit("scratch", tid, None, None, f"{label}: kept, tg failed: {why}")
         elif state == "running":
             run.emit("scratch", tid, None, None, f"{label}: kept, task running")
-        elif state in ("done", "abandoned") or old:
+        elif state in ("done", "abandoned", "dropped") or old:
             found += size
             if not args.apply:
-                because = state if state in ("done", "abandoned") else f"older than {args.older_than:g} days, task {state}"
+                because = state if state in ("done", "abandoned", "dropped") else f"older than {args.older_than:g} days, task {state}"
                 run.emit("scratch", tid, None, None, f"{label}: would remove ({because})")
             else:
                 removed += remove_scratch(run, tid, name)
@@ -12457,7 +12523,7 @@ def cmd_status(run, args):
     changes = summary.get("changes") or {}
     change_text = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in changes.items() if v) or "no changes"
     decisions = [(f"#{d['id']} {d['title']}", (d.get("meta") or {}).get("decider"), d.get("due"),
-                  ids_text([b for b in d.get("blocks") or [] if b not in snap.by_id or snap.by_id[b]["status"] != "done"]))
+                  ids_text([b for b in d.get("blocks") or [] if b not in snap.by_id or snap.by_id[b]["status"] not in FINISHED]))
                  for d in shown_decisions(snap.decisions)]
     free, waits = snap.ready_tasks()
     ready = [(f"#{i}", snap.by_id[i]["title"] + (" (needs refine)" if readiness(run, snap.by_id[i]) else ""))
@@ -13651,6 +13717,10 @@ def build_parser():
     p.add_argument("mode", choices=ABANDON_MODES, metavar="reason", help="the reason code: " + ", ".join(ABANDON_MODES))
     p.add_argument("--why", help="one line of free text: what happened and why the task is dropped (required)")
 
+    p = sub.add_parser("drop", help="retire a task that will not be done: stop its sessions, clean up, mark it dropped in Taskgraph")
+    p.add_argument("id", type=int, help="the task id")
+    p.add_argument("--why", help="one line of free text: why the task will not be done (required)")
+
     p = sub.add_parser("cleanup", help="list, or with --apply remove, the scratch folders of finished verifiers")
     p.add_argument("--scratch", action="store_true", help="the scratch folders under the run directory (required)")
     p.add_argument("--older-than", type=float, metavar="DAYS", help="also the folders with no change for this many days "
@@ -13811,14 +13881,14 @@ def build_parser():
 
 COMMANDS = {"launch": cmd_launch, "adopt": cmd_adopt, "verify": cmd_verify, "record": cmd_record, "close": cmd_close,
             "round": cmd_round, "revise": cmd_revise,
-            "merged": cmd_merged, "add": cmd_add, "repoint": cmd_repoint, "stop": cmd_stop, "abandon": cmd_abandon, "cleanup": cmd_cleanup, "status": cmd_status,
+            "merged": cmd_merged, "add": cmd_add, "repoint": cmd_repoint, "stop": cmd_stop, "abandon": cmd_abandon, "drop": cmd_drop, "cleanup": cmd_cleanup, "status": cmd_status,
             "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "advisor-brief": cmd_advisor_brief, "advise": cmd_advise, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox,
             "lessons": cmd_lessons, "session": cmd_session, "decide": cmd_decide}
 
 
 ADDR_COMMANDS = ("record", "launch", "round", "revise", "notify-to")  # the only commands that note the Manager's socket: the Manager runs them, and
 # `status`, `inbox`, `steer --by operator` and the like may run in another Claude session, whose socket must not replace it
-LOCKED = ("launch", "adopt", "verify", "close", "revise", "round", "merged", "repoint", "stop", "abandon", "answer", "steer")  # the commands that take a task id and change it
+LOCKED = ("launch", "adopt", "verify", "close", "revise", "round", "merged", "repoint", "stop", "abandon", "drop", "answer", "steer")  # the commands that take a task id and change it
 
 
 def execute(run, args):

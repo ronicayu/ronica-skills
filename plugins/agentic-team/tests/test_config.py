@@ -722,6 +722,13 @@ class ConfigTest(unittest.TestCase):
             code, out, err = self.run_cli("check")
         self.assertEqual(code, 2)
         self.assertIn("is older than 1.27.0", out)
+        nodrop = os.path.join(self.root, "tg-nodrop.py")
+        with open(nodrop, "w") as fh:
+            fh.write("import sys\nif 'drop' in sys.argv:\n    sys.exit(2)\nprint('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
+        with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": nodrop}):
+            code, out, err = self.run_cli("check")
+        self.assertEqual(code, 2)
+        self.assertIn("is older than 1.28.0", out)
         with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": current}):
             self.assertEqual(self.run_cli("check"), (0, "ok\n", ""))
 
