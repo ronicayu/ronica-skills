@@ -1,6 +1,6 @@
 ---
 name: clean-code
-description: "Use when you write or review code that adds comments, handles errors or fallbacks, or adds tests. Avoid what makes code harder to read later: comments that point into the work process (spec sections, decision ids, review rounds) or narrate history and steps, errors hidden behind broad catches or defaults, and tests tied to internals or to the repository."
+description: "Use when you write or review code that adds comments, handles errors or fallbacks, puts logic behind a database, network or UI boundary, or adds tests. Avoid what makes code harder to read later: comments that point into the work process (spec sections, decision ids, review rounds) or narrate history and steps, errors hidden behind broad catches or defaults, tests tied to internals or to the repository, and rules buried in a boundary layer that only a fake can test."
 ---
 
 # Clean code
@@ -53,9 +53,19 @@ Do not write:
   test module, and does not depend on the order or leftovers of other tests.
   Its failure message makes sense without an outside document.
 
+## Boundaries
+
+- At a boundary that is hard to test (database, network, processes, UI),
+  move the rules into plain functions that take data and return data, and
+  keep the boundary layer thin: fetch, call the rules, write, respond.
+- Test the rules on those functions directly. Tests that go through the
+  boundary only check the wiring, one per outcome; a stand-in that matches
+  on SQL text or call order breaks as soon as the query is reworded.
+
 ## Credit
 
-Draws on Robert C. Martin's *Clean Code*, restated in our own words and
-narrowed to what models still get wrong. The comment rules come from comments
+Draws on Robert C. Martin's *Clean Code* and, for the boundaries (a humble
+object), *Clean Architecture*, restated in our own words and narrowed to what
+models still get wrong. The comment rules come from comments
 removed in clean-ups of real projects; the rest of the book is what models
 already do by default.

@@ -2,7 +2,7 @@
 
 ## 1.3.0
 
-- `clean-code`: what models still get wrong when they write code: comments that point into the work process (spec sections, decision ids, acceptance criteria, review rounds, also in test names), narrate history or steps, or divide the file with banners; errors hidden behind broad catches or default values; tests tied to internals or to the repository. Drawn from Robert C. Martin's *Clean Code*, narrowed after two small trials showed the rest is already default behaviour.
+- `clean-code`: what models still get wrong when they write code: comments that point into the work process (spec sections, decision ids, acceptance criteria, review rounds, also in test names), narrate history or steps, or divide the file with banners; errors hidden behind broad catches or default values; tests tied to internals or to the repository; rules buried in a boundary layer (keep it thin, test the rules as plain functions). Drawn from Robert C. Martin's *Clean Code* and *Clean Architecture*, narrowed after small trials showed the rest is already default behaviour.
 
 ## 1.2.0
 
