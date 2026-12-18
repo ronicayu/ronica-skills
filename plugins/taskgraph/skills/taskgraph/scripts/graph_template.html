@@ -32,7 +32,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
   --st-in_progress-bg: #34d399; --st-in_progress-fg: #052e16; --st-in_progress-bd: #34d399;
   --st-blocked-bg: #2f3744; --st-blocked-fg: #d1d5db; --st-blocked-bd: #6b7280;
   --st-done-bg: #2563eb; --st-done-fg: #ffffff; --st-done-bd: #2563eb; --st-done-op: .85;
-  --mark-ready: #e5e7eb; --mark-in_progress: #34d399; --mark-blocked: #9ca3af; --mark-done: #60a5fa;
+  --st-dropped-bg: #1f2530; --st-dropped-fg: #8b95a5; --st-dropped-bd: #4b5563; --st-dropped-op: .6;
+  --mark-ready: #e5e7eb; --mark-in_progress: #34d399; --mark-blocked: #9ca3af; --mark-done: #60a5fa; --mark-dropped: #8b95a5;
   --goal: #fbbf24; --amber: #f59e0b; --red: #ef4444; --issue: #f87171; --axis: #6b7280; --decision: #c4b5fd; --neutral: #9ca3af;
   --objective: #181c22; --band-0: #14181e; --band-1: #171b22; --band-line: #262c36; --label-bg: #15191f;
   --strong: #e5e7eb; --hl: #f9fafb; --hl-op: .18; --kbd: #93c5fd; --fresh: #fbbf24; --base: #9ca3af; --swatch: #343b47;
@@ -51,7 +52,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
   --st-in_progress-bg: #34d399; --st-in_progress-fg: #052e16; --st-in_progress-bd: #059669;
   --st-blocked-bg: #e3e6ea; --st-blocked-fg: #4b545e; --st-blocked-bd: #7d8590;
   --st-done-bg: #1d4ed8; --st-done-fg: #ffffff; --st-done-bd: #1d4ed8; --st-done-op: .85;
-  --mark-ready: #1f2328; --mark-in_progress: #047857; --mark-blocked: #59636e; --mark-done: #1d4ed8;
+  --st-dropped-bg: #eef0f3; --st-dropped-fg: #6b7280; --st-dropped-bd: #b6bdc8; --st-dropped-op: .6;
+  --mark-ready: #1f2328; --mark-in_progress: #047857; --mark-blocked: #59636e; --mark-done: #1d4ed8; --mark-dropped: #6b7280;
   --goal: #a16207; --amber: #b45309; --red: #c81e1e; --issue: #e11d48; --axis: #78808b; --decision: #7c3aed; --neutral: #6e7681;
   --objective: #ffffff; --band-0: #ffffff; --band-1: #eef1f4; --band-line: #dde1e6; --label-bg: #ffffff;
   --strong: #1f2328; --hl: #1f2328; --hl-op: .12; --kbd: #2563eb; --fresh: #f59e0b; --base: #3d444d; --swatch: #c9ced6;
@@ -529,7 +531,7 @@ table.load td.extra { color: var(--muted); text-align: right; padding: 0 8px; }
 let DATA = __DATA__;
 // The plan's colours come from the CSS tokens of the theme in force at an element, so the
 // canvas, the lists and the print sheet all draw from one place.
-const STATUS_KEYS = ['ready', 'in_progress', 'blocked', 'done'];
+const STATUS_KEYS = ['ready', 'in_progress', 'blocked', 'done', 'dropped'];
 function readPalette(at) {
   const css = getComputedStyle(at), v = k => css.getPropertyValue('--' + k).trim();
   const status = Object.fromEntries(STATUS_KEYS.map(s => [s, { bg: v(`st-${s}-bg`), fg: v(`st-${s}-fg`), bd: v(`st-${s}-bd`), op: Number(v(`st-${s}-op`)) || 1 }]));
@@ -540,10 +542,10 @@ function readPalette(at) {
 let P = readPalette(document.documentElement);
 const tone = s => STATUS_KEYS.includes(s) ? s : 'blocked';
 const statusStyle = (s, edge = 1) => `background:var(--st-${tone(s)}-bg);color:var(--st-${tone(s)}-fg);border:${edge}px solid var(--st-${tone(s)}-bd)`;
-const LABELS = { ready: 'Ready', in_progress: 'In progress', blocked: 'Blocked', done: 'Done' };
+const LABELS = { ready: 'Ready', in_progress: 'In progress', blocked: 'Blocked', done: 'Done', dropped: 'Dropped' };
 // Status by shape as well as colour: nodes carry a mark (none for ready, the usual state), lists
 // carry one always. The mark's colour is a tone of the status fill that reads as text.
-const MARKS = { ready: '○', in_progress: '◔', blocked: '⊘', done: '✓' };
+const MARKS = { ready: '○', in_progress: '◔', blocked: '⊘', done: '✓', dropped: '✕' };
 const nodeMark = n => n.derived_status === 'ready' || !MARKS[n.derived_status] ? '' : MARKS[n.derived_status] + ' ';
 // The priority badge on a node: P0 to P3, nothing when the item has none.
 const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
@@ -614,8 +616,10 @@ let themeFromUrl = Object.hasOwn(THEME_NAMES, query.get('theme') || '');
 let themeMode = [query.get('theme'), store.get('taskgraph.theme')].find(t => Object.hasOwn(THEME_NAMES, t || '')) || 'auto';
 // Filters. Types are remembered per browser; the rest live in the URL only. "none" in the URL
 // is an explicit empty choice; an owner or lane filter of null means everyone.
-const STATUSES = ['ready', 'in_progress', 'blocked', 'done'];
-const OPEN_STATUSES = STATUSES.filter(s => s !== 'done');
+const STATUSES = ['ready', 'in_progress', 'blocked', 'done', 'dropped'];
+const FINISHED = ['done', 'dropped'];
+const OPEN_STATUSES = STATUSES.filter(s => !FINISHED.includes(s));
+const isOpen = n => !FINISHED.includes(n.derived_status);
 const FLAGS = { late: 'Late', atrisk: 'At risk', conflict: 'Conflict', chase: 'Chase due' };
 const parseList = (s, valid) => s === 'none' ? [] : (s || '').split(',').map(v => v.trim()).filter(v => v && (!valid || valid.includes(v)));
 const listParam = (set, order) => set.size ? (order ? order.filter(v => set.has(v)) : [...set]).join(',') : 'none';
@@ -921,7 +925,7 @@ const keeps = n => {
   const project = $('project').value;
   const scope = goalScope();
   return (!project || n.project === project || (scope && scope.has(n.id))) && (!scope || scope.has(n.id))
-    && (statuses.has('done') || n.derived_status !== 'done');
+    && (!FINISHED.includes(n.derived_status) || statuses.has(n.derived_status));
 };
 const ownerOf = n => {
   const v = LANE_KEYS.owner(n);
@@ -1038,7 +1042,7 @@ function visibleData() {
 const collapsed = n => n.children.length > 0 && !expandedIds().has(n.id);
 const beneath = n => n.children.flatMap(c => byId.has(c) ? [byId.get(c), ...beneath(byId.get(c))] : []);
 function trouble(n) {
-  const open = beneath(n).filter(k => k.derived_status !== 'done' && k.type !== 'risk' && keeps(k));
+  const open = beneath(n).filter(k => isOpen(k) && k.type !== 'risk' && keeps(k));
   return { late: open.filter(k => k.late_days != null).length, conflicts: open.filter(conflicted).length };
 }
 const troubleText = n => {
@@ -1118,7 +1122,7 @@ const classesOf = (n, sources) => Object.entries(flagsOf(n, sources)).filter(([,
 const tasks = () => cy.nodes().not('.bg');
 const links = () => cy.edges().not('.bg');
 const conflicted = n => (n.conflicts ?? []).length > 0;
-const atRisk = n => !!(n.outlook && n.outlook.verdict === 'at_risk' && n.derived_status !== 'done');
+const atRisk = n => !!(n.outlook && n.outlook.verdict === 'at_risk' && isOpen(n));
 // "At risk" names what is late, the item to chase, before the slack figure.
 function outlookText(o) {
   const slack = o.min_slack != null ? `min slack ${o.min_slack > 0 ? '+' : ''}${o.min_slack}d` : null;
@@ -1303,7 +1307,7 @@ function dateText(n) {
 
 function criticalEdges(open) {
   const ids = new Set();
-  DATA.nodes.filter(n => n.outlook && n.derived_status !== 'done' && keeps(n)).forEach(n => {
+  DATA.nodes.filter(n => n.outlook && isOpen(n) && keeps(n)).forEach(n => {
     const chain = (n.outlook.driving || []).filter(i => byId.has(i)).map(i => topOf(byId.get(i), open).id);
     chain.slice(1).forEach((b, i) => { if (chain[i] !== b) ids.add(chain[i] + '-' + b); });
   });
@@ -1777,7 +1781,7 @@ function computeLoad() {
   const left = workingDays(today, plusDays(first, 4)).length;
   const capacity = weeks.map((w, i) => round1(weekHours * (i === 0 ? left / 5 : 1)));
   const groups = new Map(), unestimated = [];
-  DATA.nodes.filter(n => passes(n) && n.derived_status !== 'done' && leafForLoad(n) && !LOAD_SKIP.includes(n.type)).forEach(n => {
+  DATA.nodes.filter(n => passes(n) && isOpen(n) && leafForLoad(n) && !LOAD_SKIP.includes(n.type)).forEach(n => {
     if (estimateHours(n) == null) return unestimated.push(n);
     const name = loadGroup(n);
     if (!groups.has(name)) groups.set(name, { name, hours: weeks.map(() => 0), cells: weeks.map(() => new Map()), later: 0, unscheduled: 0 });
@@ -1958,7 +1962,7 @@ function fillGoals() {
   const scope = goalScope();
   info.hidden = !scope;
   if (!scope) return;
-  const leaves = [...scope].map(i => byId.get(i)).filter(n => !isSummary(n) && n.type !== 'milestone' && n.type !== 'risk');
+  const leaves = [...scope].map(i => byId.get(i)).filter(n => !isSummary(n) && n.type !== 'milestone' && n.type !== 'risk' && n.derived_status !== 'dropped');
   const g = byId.get(goal);
   const verdict = g.derived_status === 'done' ? 'done' : g.outlook ? { at_risk: 'at risk', on_track: 'on track', unknown: 'outlook unknown' }[g.outlook.verdict] : null;
   info.textContent = [`${leaves.filter(n => n.derived_status === 'done').length}/${leaves.length} done`, verdict].filter(Boolean).join(' · ');
@@ -2418,7 +2422,7 @@ const valueNodes = v => {
 };
 
 // The chain with the least slack into an open milestone or objective, first step first, as `tg.py path` prints it.
-const chainOf = n => n.outlook && n.derived_status !== 'done' ? (n.outlook.driving || []).filter(i => i !== n.id && byId.has(i)) : [];
+const chainOf = n => n.outlook && isOpen(n) ? (n.outlook.driving || []).filter(i => i !== n.id && byId.has(i)) : [];
 
 // Rows naming other items open them; `note` adds a right-hand word such as "4d late".
 function refList(ids, note) {
@@ -2484,7 +2488,7 @@ function facts(n) {
     if (k === 'chase') rows.push(row('Chase', day(m.chase), n.chase_due ? el('strong', { className: 'overdue', textContent: ' · overdue' }) : null));
     else rows.push(row(titleCase(k), ...(DATE_KEYS.includes(k) ? [day(m[k])] : valueNodes(m[k]))));
   });
-  if (n.outlook && n.derived_status !== 'done') rows.push(row('Outlook', outlookText(n.outlook)));
+  if (n.outlook && isOpen(n)) rows.push(row('Outlook', outlookText(n.outlook)));
   if (n.rollup && n.rollup.total) rows.push(row('Progress', `${n.rollup.done}/${n.rollup.total} done`));
   if (tagsOf(n).length) rows.push(row('Tags', ...tagsOf(n).map(t => el('span', { className: 'tag', textContent: t }))));
   LINK_KEYS.filter(k => m[k]).forEach(k => rows.push(row(titleCase(k), ...valueNodes(m[k]))));
@@ -2496,7 +2500,7 @@ const factKeys = n => new Set(['type', 'start', 'lane', 'team', 'estimate', 'tag
 function why(n) {
   const rows = [];
   if (n.late_days != null) rows.push(plain(`${DUE_LABEL[n.type] || 'Due'} ${day(n.due)} · ${n.late_days}d late`));
-  const lateInside = collapsed(n) ? beneath(n).filter(k => k.late_days != null && k.derived_status !== 'done' && k.type !== 'risk' && keeps(k)) : [];
+  const lateInside = collapsed(n) ? beneath(n).filter(k => k.late_days != null && isOpen(k) && k.type !== 'risk' && keeps(k)) : [];
   const late = atRisk(n) ? n.outlook.late_upstream.filter(i => byId.has(i)).sort((a, b) => byId.get(b).late_days - byId.get(a).late_days || a - b) : [];
   const parts = [];
   if (rows.length) parts.push(el('ul', null, ...rows));
@@ -2674,7 +2678,7 @@ function openPanel(n) {
       waitText(n) ? el('span', { className: 'badge gate', textContent: waitText(n) }) : null),
     el('div', { className: 'peek', ariaLabel: 'Dependencies' },
       el('button', { id: 'needsCount', onclick: () => { setDetent('full'); $('blockedByHead').scrollIntoView({ block: 'start' }); } },
-        el('span', { textContent: `← Needs ${n.depends_on.length}` }), el('small', { textContent: `${n.depends_on.filter(id => byId.get(id)?.derived_status !== 'done').length} still open` })),
+        el('span', { textContent: `← Needs ${n.depends_on.length}` }), el('small', { textContent: `${n.depends_on.filter(id => isOpen(byId.get(id))).length} still open` })),
       el('button', { id: 'unlocksCount', onclick: () => { setDetent('full'); $('blocksHead').scrollIntoView({ block: 'start' }); } },
         el('span', { textContent: `Unlocks ${n.blocks.length} →` }), el('small', { textContent: n.blocks.length ? n.blocks.map(id => '#' + id).join(' ') : 'nothing downstream' }))),
     el('table', { id: 'facts' }, ...facts(n)),
@@ -3044,7 +3048,7 @@ function chipList() {
   const g = goal != null && byId.get(goal);
   if (g) out.push({ key: 'goal', text: `Goal #${g.id} ${g.title}`, clear: () => { goal = null; } });
   if (!sameSet(statuses, OPEN_STATUSES)) {
-    const text = sameSet(statuses, STATUSES) ? 'Done shown' : 'Status: ' + (statuses.size ? STATUSES.filter(s => statuses.has(s)).map(s => LABELS[s]).join(', ') : 'none');
+    const text = sameSet(statuses, STATUSES) ? 'Done and dropped shown' : 'Status: ' + (statuses.size ? STATUSES.filter(s => statuses.has(s)).map(s => LABELS[s]).join(', ') : 'none');
     out.push({ key: 'status', text, clear: () => { statuses = new Set(OPEN_STATUSES); } });
   }
   if (types.size < TYPES.length) {
@@ -3362,6 +3366,7 @@ function syncLegend() {
   $('legendBaseline').hidden = !DATA.nodes.some(n => n.baseline && n.baseline.due);
   $('legendRag').hidden = view === 'graph';
   $('legend-done').hidden = !statuses.has('done');
+  $('legend-dropped').hidden = !statuses.has('dropped');
 }
 const setView = v => {
   if (v === view) return;
@@ -3602,7 +3607,7 @@ function exportTitle() {
   const g = goal != null && byId.has(goal) ? byId.get(goal) : null;
   return ['taskgraph', projectSelect.value || 'All projects', g && `#${g.id} ${g.title}`, VIEW_NAMES[view]].filter(Boolean).join(' · ');
 }
-const exportFilters = () => [!statuses.has('done') && 'done items hidden', ...chipList().filter(c => c.key !== 'goal').map(c => c.text)].filter(Boolean).map(t => ' · ' + t).join('');
+const exportFilters = () => [!FINISHED.every(s => statuses.has(s)) && 'done or dropped items hidden', ...chipList().filter(c => c.key !== 'goal').map(c => c.text)].filter(Boolean).map(t => ' · ' + t).join('');
 function exportName() {
   const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'all';
   return ['taskgraph', slug(projectSelect.value || 'all-projects'), goal != null && 'goal-' + goal, view, DATA.today || new Date().toLocaleDateString('sv')].filter(Boolean).join('-') + '.png';

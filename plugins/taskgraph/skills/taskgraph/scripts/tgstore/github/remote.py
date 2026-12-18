@@ -44,7 +44,10 @@ def task_from_item(item, server_time=None):
     ranked = sorted(l[len(PRIORITY):] for l in ranks if l[len(PRIORITY):] in PRIORITIES)  # more than one label: the highest priority counts
     problems += [f"priority:{l}" for l in ranks if l[len(PRIORITY):] not in PRIORITIES] + (["two_priorities"] if len(ranked) > 1 else [])
     parent = item.get("parent_issue_url")
-    status = "done" if item["state"] == "closed" else "in_progress" if IN_PROGRESS in labels else "open"
+    if item["state"] == "closed":
+        status = "dropped" if item.get("state_reason") == "not_planned" and REMOVED not in labels else "done"
+    else:
+        status = "in_progress" if IN_PROGRESS in labels else "open"
     return RemoteTask(
         number=item["number"], db_id=item["id"], node_id=item.get("node_id", ""), title=item["title"], notes=notes, meta=meta, problems=problems,
         body=item.get("body") or "", state=item["state"], labels=labels, status=status, type=known[0][len(TYPE):] if known else "task",
@@ -313,10 +316,11 @@ class GitHubRemote:
                 labels = [l for l in labels if not l.startswith(PRIORITY)] + ([PRIORITY + e.priority] if e.priority else [])
             if e.status is not None:
                 labels = [l for l in labels if l != IN_PROGRESS] + ([IN_PROGRESS] if e.status == "in_progress" else [])
-                if (e.status == "done") != (f.state == "closed"):
-                    patch["state"] = "closed" if e.status == "done" else "open"
-                    if e.status == "done":
-                        patch["state_reason"] = "completed"
+                closing = e.status in ("done", "dropped")
+                if closing != (f.state == "closed") or closing and (e.status == "dropped") != (f.status == "dropped"):
+                    patch["state"] = "closed" if closing else "open"
+                    if closing:
+                        patch["state_reason"] = "not_planned" if e.status == "dropped" else "completed"
             if set(labels) != set(f.labels):
                 patch["labels"] = labels
             need_body = e.notes is not None or bool(e.meta_set) or bool(e.meta_unset) or bool(e.gates_set) or bool(e.gates_unset)

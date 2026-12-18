@@ -9,12 +9,12 @@ from tgstore.changes import changeset, event_rows
 
 DB_TIMEOUT = 30  # seconds a writer waits for the lock; background agents add results concurrently
 
-SCHEMA = """
+TASKS_TABLE = """
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY,
   project TEXT NOT NULL,
   title TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_progress','done')),
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_progress','done','dropped')),
   notes TEXT NOT NULL DEFAULT '',
   meta TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(meta)),
   created_at TEXT NOT NULL,
@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   done_at TEXT,
   parent_id INTEGER REFERENCES tasks(id)
 );
+"""
+SCHEMA = TASKS_TABLE + """
 CREATE TABLE IF NOT EXISTS deps (
   task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   depends_on INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -77,9 +79,69 @@ def add_column(conn, table, column, definition):
             raise
 
 
+BACKUP_SUFFIX = ".bak-1.28.0"
+
+
+def tasks_definition(conn):
+    return conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone()[0]
+
+
+def keep_backup(conn):
+    """Copy the database before the rebuild. The first copy stays: a process that finds one already there leaves it, because it may be newer than the rebuild."""
+    source = db_path(conn)
+    if not source:
+        return
+    target = Path(source + BACKUP_SUFFIX)
+    if target.exists():
+        return
+    temp = Path(f"{target}.tmp-{os.getpid()}")
+    try:
+        with closing(sqlite3.connect(temp)) as copy:
+            conn.backup(copy)
+        os.link(temp, target)
+    except FileExistsError:
+        pass
+    except (OSError, sqlite3.Error) as e:
+        raise StoreError(f"cannot back up the database {source} before upgrading it: {e}")
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def rebuild_tasks(conn):
+    """SQLite cannot change a CHECK in place: build the table again, in one transaction with foreign keys off."""
+    if "'dropped'" in tasks_definition(conn):
+        return
+    keep_backup(conn)
+    columns = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(tasks)"))
+    conn.execute("PRAGMA foreign_keys=OFF")  # it cannot change inside a transaction
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if "'dropped'" in tasks_definition(conn):  # another process rebuilt it while this one waited for the lock
+                conn.rollback()
+                return
+            extras = [r[0] for r in conn.execute("SELECT sql FROM sqlite_master WHERE tbl_name='tasks' AND type IN ('index', 'trigger') AND sql IS NOT NULL")]
+            broken = sorted(map(tuple, conn.execute("PRAGMA foreign_key_check")))
+            conn.execute(TASKS_TABLE.replace("IF NOT EXISTS tasks", "tasks_new"))
+            conn.execute(f"INSERT INTO tasks_new ({columns}) SELECT {columns} FROM tasks")
+            conn.execute("DROP TABLE tasks")
+            conn.execute("ALTER TABLE tasks_new RENAME TO tasks")
+            for sql in extras:
+                conn.execute(sql)
+            if sorted(map(tuple, conn.execute("PRAGMA foreign_key_check"))) != broken:
+                raise StoreError("the upgrade of the tasks table broke a foreign key; the database is unchanged")
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
 def migrate(conn):
     add_column(conn, "tasks", "parent_id", "INTEGER REFERENCES tasks(id)")
     add_column(conn, "results", "summary", "TEXT NOT NULL DEFAULT ''")
+    rebuild_tasks(conn)
 
 
 def connect(path):
