@@ -123,7 +123,8 @@ reason. An open task has nothing to stop. A dropped task counts as neither done 
 and `record` leave it out, and it never makes a dependent ready. `drop` is refused, with nothing changed and the sessions
 still running, while another task that is not done or dropped waits for the task (remove the dependency or drop that
 task first), for a stage of a workflow instance (re-plan the instance with `stage replace` or `stage cancel`), for a
-summary or milestone, and for a task that is done, dropped already, or merged and not yet done (`record` finishes it).
+summary or milestone, and for a task that is done, dropped already, or merged and not yet done (`record` finishes it). A drop that
+stopped after its write and before its sessions did finishes when run again.
 `tg reopen <id>` brings a dropped task back to open; a task that was in progress keeps its `abandoned` marker, so
 `launch` asks for the next attempt number.
 

@@ -17867,6 +17867,21 @@ class DropTest(Base):
         self.assertIn("Session: sess-task-1-1", filed[0]["body"])
         self.assertIn("Abandoned: operator\nWhy: replaced by the new design", filed[0]["body"])
 
+    def test_a_drop_that_stopped_before_its_sessions_finishes_when_run_again(self):
+        task = self.running_task(mailbox="[]")
+        self.worktree("task-1")
+        self.agents(self.row("task-1"))
+        self.tg("drop", str(task), "--why", "cut")  # the state a drop leaves when it dies after its write
+        events = self.events("drop", str(task), "--why", "cut")
+        self.assertIn(["stop", "sess-task-1-1"], self.calls("stop"))
+        self.assertIn("worktrees kept: task-1;", self.one(events, "dropped")["detail"])
+        shown = self.tg("show", str(task))
+        self.assertEqual((shown["status"], shown["meta"]["abandoned"]), ("dropped", "operator"))
+        self.agents()
+        out = self.run_cmd("drop", str(task), "--why", "cut")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("is dropped already", out.stderr)
+
     def test_a_reopened_task_that_ran_asks_for_the_next_attempt(self):
         task = self.running_task()
         self.agents(self.row("task-1"))

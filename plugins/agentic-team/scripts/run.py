@@ -11879,7 +11879,13 @@ def cmd_drop(run, args):
         raise Refused("drop needs --why \"<one line: why the task will not be done>\"")
     task = run.show(tid)
     if task["status"] == "dropped":
-        raise Refused(f"#{tid} is dropped already; tg reopen {tid} brings it back")
+        meta = task.get("meta") or {}
+        if not any(s.live for s in own_sessions(run, tid)) and (meta.get("abandoned") or not meta.get("attempt")):
+            raise Refused(f"#{tid} is dropped already; tg reopen {tid} brings it back")
+        refuse_legacy(run, task)  # a drop that stopped before its sessions did: finish it
+        attempt, kept = end_attempt(run, task, "operator", why)
+        run.emit("dropped", tid, attempt, None, f"({why}): {kept}")
+        return
     if task["status"] == "done":
         raise Refused(f"#{tid} is done; tg reopen {tid} first if it must be dropped")
     if task_phase(task) == "merged":
