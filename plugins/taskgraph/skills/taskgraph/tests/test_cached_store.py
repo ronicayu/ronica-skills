@@ -783,3 +783,26 @@ def test_an_edit_of_local_meta_only_leaves_updated_at_alone(env, fake):
     assert env.ok("edit", str(a), "--meta", "session=s1")["updated_at"] == first
     env.age(3600)
     assert env.ok("show", str(a))["updated_at"] == first
+
+
+def test_an_issue_cached_as_done_that_github_closed_as_not_planned_is_dropped_after_the_upgrade(env, fake):
+    fake.add_issue("shelved")
+    fake.edit_issue(1, state="closed", state_reason="not_planned")
+    assert env.ok("--fresh", "ls", "--status", "dropped")[0]["id"] == 1
+    with closing(sqlite3.connect(env.cache)) as db:
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.execute("PRAGMA legacy_alter_table=ON")
+        db.execute("UPDATE tasks SET status='done'")
+        old = db.execute("SELECT sql FROM sqlite_master WHERE name='tasks'").fetchone()[0].replace(",'dropped'", "")
+        db.execute("ALTER TABLE tasks RENAME TO tasks_new")
+        db.execute(old)
+        db.execute("INSERT INTO tasks SELECT * FROM tasks_new")
+        db.execute("DROP TABLE tasks_new")
+        db.commit()
+    assert "'dropped'" not in old
+    with closing(sqlite3.connect(env.cache)) as db:
+        assert db.execute("SELECT status FROM tasks").fetchall() == [("done",)]
+    env.age(31)
+    assert [t["id"] for t in env.ok("ls", "--status", "dropped")] == [1]
+    assert env.ok("ls", "--status", "done") == []
+    assert not list(env.cache.parent.glob("*.bak-*"))

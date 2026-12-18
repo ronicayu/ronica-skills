@@ -43,6 +43,16 @@ class TaskGone(StoreError):
     """A task that GitHub no longer has as a task: deleted, unlabelled, removed, or a pull request."""
 
 
+def forget_pulls(conn):
+    """After the tasks table is rebuilt: make the next pull read every issue again, so an issue GitHub closed as not planned reads as dropped."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "remote_tasks" in tables:
+        conn.execute("UPDATE remote_tasks SET fingerprint=NULL")
+    if "sync_state" in tables:
+        conn.execute("DELETE FROM sync_state WHERE key IN ('pages', 'latest_etag', 'pulled_to')")
+        conn.execute("UPDATE sync_state SET value='0' WHERE key='last_full_at'")
+
+
 def open_cache(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -51,7 +61,7 @@ def open_cache(path):
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
-    migrate(conn)
+    migrate(conn, backup=False, after_rebuild=forget_pulls)  # a cache can be pulled again
     conn.executescript(EXTRA)
     return conn
 

@@ -1,7 +1,8 @@
 import hashlib
 import os
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
+from glob import escape as glob_escape
 from pathlib import Path
 
 from tgstore.base import Capabilities, StoreError, now
@@ -80,46 +81,101 @@ def add_column(conn, table, column, definition):
 
 
 BACKUP_SUFFIX = ".bak-1.28.0"
+BACKUP_TRIES = 5  # a rebuild retakes its copy when another process wrote since the copy began
+SKIP_BACKUP = "TASKGRAPH_MIGRATE_WITHOUT_BACKUP"
 
 
 def tasks_definition(conn):
     return conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").fetchone()[0]
 
 
-def keep_backup(conn):
-    """Copy the database before the rebuild. The first copy stays: a process that finds one already there leaves it, because it may be newer than the rebuild."""
-    source = db_path(conn)
-    if not source:
-        return
-    target = Path(source + BACKUP_SUFFIX)
-    if target.exists():
-        return
-    temp = Path(f"{target}.tmp-{os.getpid()}")
+def backup_targets(source):
+    name = Path(source).name + BACKUP_SUFFIX
+    return [Path(source + BACKUP_SUFFIX), Path.home() / ".taskgraph" / "backups" / name]
+
+
+def pid_alive(pid):
     try:
-        with closing(sqlite3.connect(temp)) as copy:
-            conn.backup(copy)
-        os.link(temp, target)
-    except FileExistsError:
-        pass
-    except (OSError, sqlite3.Error) as e:
-        raise StoreError(f"cannot back up the database {source} before upgrading it: {e}")
-    finally:
-        temp.unlink(missing_ok=True)
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
-def rebuild_tasks(conn):
-    """SQLite cannot change a CHECK in place: build the table again, in one transaction with foreign keys off."""
+def remove_dead_temps(target):
+    for stale in target.parent.glob(glob_escape(target.name) + ".tmp-*"):
+        suffix = stale.name.rsplit(".tmp-", 1)[1]
+        if suffix.isdigit() and int(suffix) != os.getpid() and not pid_alive(int(suffix)):
+            stale.unlink(missing_ok=True)
+
+
+def keep_backup(conn, made=None):
+    """Copy the database before the rebuild. A copy that exists already stays, because it may be newer than the rebuild.
+    `made` is the copy this process took on an earlier try; it is replaced. Returns the copy this process holds, or None."""
+    source = db_path(conn)
+    if not source or os.environ.get(SKIP_BACKUP) == "1":
+        return None
+    targets = backup_targets(source)
+    if made is None and any(t.exists() for t in targets):
+        return None
+    errors = []
+    for target in [made] if made else targets:
+        temp = Path(f"{target}.tmp-{os.getpid()}")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            remove_dead_temps(target)
+            with closing(sqlite3.connect(temp)) as copy:
+                conn.backup(copy)
+            if made:
+                os.replace(temp, target)
+            else:
+                os.link(temp, target)
+            return target
+        except FileExistsError:
+            return None
+        except (OSError, sqlite3.Error) as e:
+            errors.append(f"{target}: {getattr(e, 'strerror', None) or e}")
+        finally:
+            with suppress(OSError):
+                temp.unlink(missing_ok=True)
+    raise StoreError(
+        f"cannot back up the database {source} before upgrading it ({'; '.join(errors)}). Tried {' and '.join(map(str, targets))}. "
+        f"Make one of these folders writable, or set {SKIP_BACKUP}=1 to upgrade without a backup."
+    )
+
+
+def rebuild_tasks(conn, backup=True, after=None):
+    """SQLite cannot change a CHECK in place: build the table again, in one transaction with foreign keys off.
+    `after(conn)` runs in the same transaction, when the rebuild happened."""
     if "'dropped'" in tasks_definition(conn):
         return
-    keep_backup(conn)
+    made = None
+    for _ in range(BACKUP_TRIES):
+        seen = data_version(conn)
+        if backup:
+            made = keep_backup(conn, made)
+        if rebuild_once(conn, after, seen if made else None):
+            return
+    raise StoreError("cannot upgrade the database: other processes keep writing to it. Try again when it is quiet.")
+
+
+def rebuild_once(conn, after, seen):
+    """False: the database changed since the copy was taken (`seen` is its version then), nothing was done."""
     columns = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(tasks)"))
+    legacy = conn.execute("PRAGMA legacy_alter_table").fetchone()[0]
     conn.execute("PRAGMA foreign_keys=OFF")  # it cannot change inside a transaction
+    conn.execute("PRAGMA legacy_alter_table=ON")  # a view or trigger of the user that names tasks must not stop the rename
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
             if "'dropped'" in tasks_definition(conn):  # another process rebuilt it while this one waited for the lock
                 conn.rollback()
-                return
+                return True
+            if seen is not None and data_version(conn) != seen:
+                conn.rollback()
+                return False
             extras = [r[0] for r in conn.execute("SELECT sql FROM sqlite_master WHERE tbl_name='tasks' AND type IN ('index', 'trigger') AND sql IS NOT NULL")]
             broken = sorted(map(tuple, conn.execute("PRAGMA foreign_key_check")))
             conn.execute(TASKS_TABLE.replace("IF NOT EXISTS tasks", "tasks_new"))
@@ -130,18 +186,22 @@ def rebuild_tasks(conn):
                 conn.execute(sql)
             if sorted(map(tuple, conn.execute("PRAGMA foreign_key_check"))) != broken:
                 raise StoreError("the upgrade of the tasks table broke a foreign key; the database is unchanged")
+            if after:
+                after(conn)
             conn.commit()
+            return True
         except BaseException:
             conn.rollback()
             raise
     finally:
+        conn.execute(f"PRAGMA legacy_alter_table={'ON' if legacy else 'OFF'}")
         conn.execute("PRAGMA foreign_keys=ON")
 
 
-def migrate(conn):
+def migrate(conn, backup=True, after_rebuild=None):
     add_column(conn, "tasks", "parent_id", "INTEGER REFERENCES tasks(id)")
     add_column(conn, "results", "summary", "TEXT NOT NULL DEFAULT ''")
-    rebuild_tasks(conn)
+    rebuild_tasks(conn, backup, after_rebuild)
 
 
 def connect(path):

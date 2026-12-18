@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import subprocess
 import sys
@@ -10,7 +11,9 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from tgstore.cached import EXTRA, open_cache  # noqa: E402
+import tgstore.sqlite as store  # noqa: E402
 from tgstore.sqlite import BACKUP_SUFFIX, connect, rebuild_tasks  # noqa: E402
+from tgstore.base import StoreError  # noqa: E402
 
 # The database as the release before the one that added the status "dropped" created it.
 PREVIOUS_SCHEMA = """
@@ -257,4 +260,114 @@ def test_the_github_cache_is_rebuilt_without_losing_what_hangs_on_its_tasks(tmp_
         assert [tuple(r) for r in conn.execute("SELECT task_id, key, value FROM local_meta")] == [(2, "k", "v")]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert rows(path) == before
-    assert Path(str(path) + BACKUP_SUFFIX).exists()
+    assert not Path(str(path) + BACKUP_SUFFIX).exists()  # a cache can be pulled again
+
+
+def test_a_view_and_a_trigger_of_the_user_do_not_stop_the_rebuild(old_db):
+    with closing(sqlite3.connect(old_db)) as conn:
+        conn.execute("CREATE VIEW v_open AS SELECT id FROM tasks WHERE status='open'")
+        conn.execute("CREATE TABLE audit (n INTEGER)")
+        conn.execute("CREATE TRIGGER on_dep AFTER INSERT ON audit BEGIN UPDATE tasks SET notes='seen' WHERE id=1; END")
+        conn.commit()
+    with closing(connect(old_db)) as conn:
+        assert "'dropped'" in definition(old_db)
+        assert [r[0] for r in conn.execute("SELECT id FROM v_open ORDER BY id")] == [1, 7]
+        conn.execute("INSERT INTO audit VALUES (1)")
+        assert conn.execute("SELECT notes FROM tasks WHERE id=1").fetchone()[0] == "seen"
+        assert conn.execute("PRAGMA legacy_alter_table").fetchone()[0] == 0
+
+
+def read_only_folder(old_db, monkeypatch, tmp_path):
+    home = tmp_path.parent / (tmp_path.name + "-home")
+    monkeypatch.setenv("HOME", str(home))
+    keep = sqlite3.connect(old_db)  # keeps the -wal and -shm files in place, so the database opens in a folder that cannot be written
+    keep.execute("SELECT 1").fetchall()
+    os.chmod(old_db.parent, 0o555)
+    return home, keep
+
+
+def test_a_folder_that_cannot_be_written_gets_its_copy_in_the_home_folder(old_db, tmp_path, monkeypatch):
+    before = rows(old_db)
+    home, keep = read_only_folder(old_db, monkeypatch, tmp_path)
+    try:
+        with closing(connect(old_db)):
+            pass
+    finally:
+        os.chmod(old_db.parent, 0o755)
+        keep.close()
+    copy = home / ".taskgraph" / "backups" / ("tasks.db" + BACKUP_SUFFIX)
+    assert rows(copy) == before and "'dropped'" not in definition(copy) and "'dropped'" in definition(old_db)
+    assert not list(copy.parent.glob("*.tmp-*"))
+
+
+def test_without_any_place_for_a_copy_the_upgrade_stops_and_says_how_to_go_on(old_db, tmp_path, monkeypatch):
+    before = rows(old_db)
+    blocked = tmp_path.parent / (tmp_path.name + "-blocked")
+    monkeypatch.setenv("HOME", str(blocked))
+    blocked.write_text("a file where the folder should be")
+    keep = sqlite3.connect(old_db)
+    keep.execute("SELECT 1").fetchall()
+    os.chmod(old_db.parent, 0o555)
+    try:
+        with pytest.raises(StoreError) as e:
+            connect(old_db)
+        assert str(old_db) + BACKUP_SUFFIX in str(e.value) and str(blocked / ".taskgraph" / "backups") in str(e.value)
+        assert "TASKGRAPH_MIGRATE_WITHOUT_BACKUP=1" in str(e.value)
+        assert "'dropped'" not in definition(old_db) and rows(old_db) == before
+        monkeypatch.setenv("TASKGRAPH_MIGRATE_WITHOUT_BACKUP", "1")
+        with closing(connect(old_db)):
+            pass
+        assert "'dropped'" in definition(old_db) and rows(old_db) == before
+    finally:
+        os.chmod(old_db.parent, 0o755)
+        keep.close()
+
+
+def test_the_copy_is_taken_again_when_another_process_wrote_after_it(old_db, monkeypatch):
+    real = store.keep_backup
+    calls = []
+
+    def writing_in_between(conn, made=None):
+        result = real(conn, made)
+        calls.append(made)
+        if len(calls) == 1:
+            with closing(sqlite3.connect(old_db)) as other:
+                other.execute("INSERT INTO tasks (id, project, title, created_at, updated_at) VALUES (50, 'demo', 'late', 't', 't')")
+                other.commit()
+        return result
+
+    monkeypatch.setattr(store, "keep_backup", writing_in_between)
+    with closing(connect(old_db)):
+        pass
+    backup = Path(str(old_db) + BACKUP_SUFFIX)
+    assert len(calls) == 2 and rows(backup) == rows(old_db)
+    assert [r for r in rows(backup)["tasks"] if r[0] == 50] and "'dropped'" not in definition(backup)
+
+
+def test_a_copy_that_was_there_before_is_left_alone_when_the_database_changes(old_db, monkeypatch):
+    backup = Path(str(old_db) + BACKUP_SUFFIX)
+    backup.write_bytes(b"an earlier copy")
+    real = store.data_version
+    seen = []
+
+    def moving(conn):
+        seen.append(1)
+        return real(conn) + len(seen)
+
+    monkeypatch.setattr(store, "data_version", moving)
+    with closing(connect(old_db)):
+        pass
+    assert backup.read_bytes() == b"an earlier copy" and "'dropped'" in definition(old_db)
+
+
+def test_a_temporary_copy_of_a_dead_process_is_removed_and_one_of_a_live_process_stays(old_db):
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    backup = str(old_db) + BACKUP_SUFFIX
+    gone, live = Path(f"{backup}.tmp-{dead.pid}"), Path(f"{backup}.tmp-{os.getppid()}")
+    gone.write_bytes(b"x")
+    live.write_bytes(b"y")
+    with closing(connect(old_db)):
+        pass
+    assert not gone.exists() and live.read_bytes() == b"y"
+    assert Path(backup).exists()
