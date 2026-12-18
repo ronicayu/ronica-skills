@@ -15,7 +15,7 @@ SCOPE and VERIFY are the `scope` and `verify` meta, and TIMEBOX is twice the
 `estimate` meta (2 hours without one). CONTEXT holds the base commit, the last
 checkpoint, the previous report of a fix round, and the latest report of each
 task this one depends on (see "Carried reports" below). A code task's CONTEXT also has a COMPAT line, from `[compat] external_users`
-(`false`: "no external users: apply principle-no-compat-layers everywhere"; `true`: the documented public interface keeps the old
+(`false`: "no external users: apply principles:no-compat-layers everywhere"; `true`: the documented public interface keeps the old
 form for one release, everything else follows the principle), and, after two failures on one blocking category, a PREMISE line
 that the Manager wrote with `launch --premise` (see [Lessons retro](operations.md#lessons-retro)). To change the brief for every task, edit the
 template. `run.py verify` fills the same template, with verifier values in

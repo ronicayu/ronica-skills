@@ -138,8 +138,7 @@ class ReferenceTest(unittest.TestCase):
 
         own = os.path.join(PLUGIN, "skills")
         own_names = sorted(n for n in os.listdir(own) if os.path.isdir(os.path.join(own, n)) and n not in ("manager", "setup"))
-        self.assertLessEqual({"standing-orders", "principle-encode-lessons-in-structure", "principle-attack-the-premise",
-                              "principle-no-compat-layers"}, set(own_names))
+        self.assertLessEqual({"standing-orders"}, set(own_names))
         for name in own_names:
             with self.subTest("agentic-team", name=name):
                 front = front_of(own, name)

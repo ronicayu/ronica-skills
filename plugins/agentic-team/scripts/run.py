@@ -1558,9 +1558,8 @@ def premise_line(task, rows):
     text = premise_now(task, rows)
     if not text:
         return ""
-    path = os.path.join(PLUGIN_ROOT, "skills", "principle-attack-the-premise", "SKILL.md")
     return (f"\n- PREMISE: Test this premise before any fix: {text} Make the one observation that would come out differently if "
-            f"it were false, before you change anything, and report `premise: held|false: <evidence>` under `Ran:` (`{path}`). "
+            f"it were false, before you change anything, and report `premise: held|false: <evidence>` under `Ran:` (load `principles:attack-the-premise` with the Skill tool). "
             "If it is false, do not fix on it: report ISSUES with the evidence.")
 
 
@@ -12050,15 +12049,15 @@ def retro_skill_text(run):
             "changes the verdict:\n" + "\n".join(f"- `{r['target']}`: class `{r['class']}`, warn-only until {r['warn_until']}" for r in rows))
 
 
-COMPAT_TEXT = {False: "no external users: apply principle-no-compat-layers everywhere",
+COMPAT_TEXT = {False: "no external users: apply principles:no-compat-layers everywhere",
                True: "the documented public interface keeps the old form for one release; everything else follows "
-                     "principle-no-compat-layers"}
+                     "principles:no-compat-layers"}
 
 
 def compat_line(run):
     """The COMPAT line of a code brief, from `[compat] external_users`."""
-    path = os.path.join(PLUGIN_ROOT, "skills", "principle-no-compat-layers", "SKILL.md")
-    return f"\n- COMPAT: {COMPAT_TEXT[bool(run.config['compat']['external_users'])]} (`{path}`)"
+    return (f"\n- COMPAT: {COMPAT_TEXT[bool(run.config['compat']['external_users'])]} "
+            "(load `principles:no-compat-layers` with the Skill tool)")
 
 
 CHECK_TAIL_LINES = 20

@@ -2,6 +2,13 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.48.0
+
+Upgrading from 0.47.0: a project whose role extensions, standing orders or `lessons.md` rows cite `skills/principle-*` paths or `principle-<name>` must change each citation to `principles:<name>`. Install principles 1.3.0 or later. A project role that extends `software-engineer` and cites a Method step by number: steps 4 to 14 are now 3 to 13.
+
+- The three `principle-*` skills moved to the principles plugin as `principles:attack-the-premise`, `principles:encode-lessons-in-structure` and `principles:no-compat-layers`. The old names are gone, with no aliases. Briefs and the Manager load them by name with the Skill tool.
+- The `software-engineer` role loads `principles:clean-code`. Its comment rule (Method step 3) moved into that skill; Review item 6 now points to it.
+
 ## 0.47.0
 
 Upgrading from 0.46.0: install taskgraph 1.27.0 or later first; `config.py check` refuses an older one. No data to migrate.

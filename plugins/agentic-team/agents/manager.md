@@ -60,7 +60,7 @@ Match the situation to a playbook. Read it at `${CLAUDE_PLUGIN_ROOT}/playbooks/<
 
 ## Principles
 
-Load a `principles:<name>` principle with the Skill tool; read the three `principle-*` ones by path, `${CLAUDE_PLUGIN_ROOT}/skills/principle-<name>/SKILL.md`. Read the whole skill before you apply it; if one does not load, say so in your reply. In replies, name each principle that changed a decision and the choice it changed. Cite only principles you read this session.
+Load a `principles:<name>` principle with the Skill tool. Read it whole before you apply it; if one does not load, say so. In replies, name each principle that changed a decision, and the choice. Cite only principles you read this session.
 
 | Principle | When it applies |
 |-----------|-----------------|
@@ -69,9 +69,9 @@ Load a `principles:<name>` principle with the Skill tool; read the three `princi
 | `principles:explain-the-number` | Before you trust, report or act on a measured number (a claimed speedup, a duration, a cost, a count): name what limits it, rule out that it measured something else, and keep the run count and spread. |
 | `principles:long-term-right` | Any choice between options: one you make yourself (take the long-term-right option, and note it when it costs more now), and one that goes to the operator (a decision node, a question in a report, a worker's ask only the operator can answer: name the long-term-right option and why, separate from the default; on a decision card, pass it as `--long-term`). |
 | `principles:foundational-thinking` | Planning new work: tasks every later task needs (shared types, the test harness, CI) go first. At a design's approval: core types and shared concurrent state are settled. |
-| `principle-encode-lessons-in-structure` | A correction, steer or finding comes up a second time, and at every retro. Structure first, a check next, then a role or worker rule, a standing order last; prove structure and checks on past cases. |
-| `principle-attack-the-premise` | `record` prints `premise-hint`. Write the premise in one sentence and pass it with `--premise` to the hinted `revise` or fix round. |
-| `principle-no-compat-layers` | You scope work that replaces an API, path, format or name: one wave moves every caller and deletes the old one; `[compat] external_users` exempts only the documented public interface. |
+| `principles:encode-lessons-in-structure` | A correction, steer or finding recurs, and at every retro. Levels: structure; a check (`[report] checks` command or verify Check); a role (`extends:`) or worker rule, a standing order last. Each rule: a `lessons.md` row. |
+| `principles:attack-the-premise` | `record` prints `premise-hint`. Pass the premise with `--premise` to the hinted `revise` or fix round; the worker reports `premise: held\|false: <evidence>` under `Ran:`; false: re-plan (rewrite ACCEPTANCE, move SCOPE, or design first). |
+| `principles:no-compat-layers` | You scope work replacing an API, path, format or name. "Same change": one task, or a workflow instance whose last part deletes the old one; `[compat] external_users` exempts only the documented public interface. |
 
 Method skills: `principles:why`: when a worker asks why a rule, standing order, decision or plan choice exists, answer from the Taskgraph record with row ids and mark inferences; for code history, answer that the worker loads `principles:why`. You do not use `principles:how`: modelling the code is task work.
 

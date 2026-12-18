@@ -6729,8 +6729,8 @@ class RoleTest(Base):
         role = self.section(self.brief(self.add_task(role="software-engineer")), "ROLE")
         self.assertIn(f"Role: software-engineer ({path}, extends {plugin}).", role)
         self.assertIn("1. Read the code you will change", role)
-        self.assertIn("13. Atomic commits;", role)
-        self.assertTrue(role.endswith("a rerun finds nothing left.\n\n15. Paste the red line at base.\n16. Deflake: reproduce first."), role)
+        self.assertIn("12. Atomic commits;", role)
+        self.assertTrue(role.endswith("a rerun finds nothing left.\n\n14. Paste the red line at base.\n15. Deflake: reproduce first."), role)
         review = self.section(self.verify_text(self.running_task(role="software-engineer")), "ROLE")
         self.assertIn("5. Leftovers: no debug output", review)
         self.assertTrue(review.endswith("8. Sweep: a sweep diff without its script or codemod is a miss.\n\n9. Mutation check: delete each new guard."), review)
@@ -17111,12 +17111,12 @@ class LessonsTest(Base):
 
     def test_a_code_brief_has_the_compat_line_for_false_and_true_and_a_design_doc_brief_has_none(self):
         text = self.brief(self.add_task())
-        self.assertIn("- COMPAT: no external users: apply principle-no-compat-layers everywhere (`", text)
-        self.assertIn("skills/principle-no-compat-layers/SKILL.md`)", text)
+        self.assertIn("- COMPAT: no external users: apply principles:no-compat-layers everywhere (load", text)
+        self.assertIn("`principles:no-compat-layers` with the Skill tool)", text)
         self.write_config("[compat]\nexternal_users = true\n")
         text = self.brief(self.add_task())
         self.assertIn("- COMPAT: the documented public interface keeps the old form for one release; everything else follows "
-                      "principle-no-compat-layers (`", text)
+                      "principles:no-compat-layers (load", text)
         self.assertNotIn("no external users", text)
         self.assertNotIn("COMPAT", self.brief(self.add_task(verify_kind="design-doc")))
         self.assertIn("- COMPAT: the documented public interface keeps the old form", self.verify_text(self.running_task()))
