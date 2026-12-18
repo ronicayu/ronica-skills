@@ -17889,6 +17889,24 @@ class DropTest(Base):
         self.assertEqual(self.calls("stop"), [])
         self.assertEqual([self.tg("show", str(i)) for i in (task, waiting)], before)
 
+    def test_a_dependent_the_snapshot_does_not_hold_refuses_the_drop_before_a_session_stops(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        wrapper = os.path.join(self.dir, "tg-late-dependent.py")
+        with open(wrapper, "w") as fh:  # another writer adds a dependent after run.py read its snapshot
+            fh.write("import subprocess, sys\n"
+                     f"if 'apply' in sys.argv[1:]:\n    subprocess.run([sys.executable, {TG!r}, '--project', 'demo', 'add', 'Late', '--depends', '{task}'], check=True, capture_output=True)\n"
+                     f"done = subprocess.run([sys.executable, {TG!r}] + sys.argv[1:], capture_output=True, text=True, input=sys.stdin.read() if 'apply' in sys.argv[1:] else None)\n"
+                     "sys.stdout.write(done.stdout)\nsys.stderr.write(done.stderr)\nsys.exit(done.returncode)\n")
+        shown = lambda: (lambda t: (t["status"], t["meta"]))(self.tg("show", str(task)))
+        before = (shown(), self.results(task))
+        out = self.run_cmd("drop", str(task), "--why", "cut", tg=wrapper)
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertIn(f"#{task} is needed by #", out.stderr)
+        self.assertNotIn("tg apply failed", out.stderr)
+        self.assertEqual(self.calls("stop"), [])
+        self.assertEqual((shown(), self.results(task)), before)
+
     def test_a_task_that_waits_through_a_milestone_is_refused(self):
         task = self.add_task()
         milestone = self.tg("add", "Release", "--type", "milestone", "--depends", str(task))["id"]

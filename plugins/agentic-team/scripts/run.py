@@ -11872,21 +11872,6 @@ def cmd_abandon(run, args):
         run.emit("stage-orphaned", tid, None, None, *note)
 
 
-def dependents_waiting(run, tid):
-    """The ids of the tasks that wait for `tid` and are not done or dropped: those that depend on it, and those that depend on a
-    milestone that does (the rule of `tg drop`)."""
-    tasks = {t["id"]: t for t in run.board.everything()}
-    found, queue = set(), [tid]
-    while queue:
-        node = queue.pop()
-        for t in tasks.values():
-            if node in (t.get("waits_for") or []) and t["id"] not in found and t["derived_status"] not in FINISHED:
-                found.add(t["id"])
-                if t["type"] == "milestone":
-                    queue.append(t["id"])
-    return sorted(found)
-
-
 def cmd_drop(run, args):
     tid = args.id
     why = (args.why or "").strip()
@@ -11905,17 +11890,20 @@ def cmd_drop(run, args):
                       f"run.py stage {task['parent']} cancel --why \"<one line>\")")
     if task["type"] == "milestone" or task.get("parts"):
         raise Refused(f"#{tid} is a {'milestone' if task['type'] == 'milestone' else 'summary'}: its status is derived, so it cannot be dropped")
-    waiting = dependents_waiting(run, tid)
-    if waiting:
-        raise Refused(f"#{tid} is needed by {', '.join(f'#{i}' for i in waiting)}: remove the dependency (tg dep rm {waiting[0]} {tid}) "
-                      "or drop them first")
-    detail = f"({why})"
-    attempt = None
-    if task["status"] == "in_progress":
+    started = task["status"] == "in_progress"
+    if started:
         refuse_legacy(run, task)
+    run.board.drop_task(tid, why)
+    try:
+        run.board.flush()  # Taskgraph's own check of the dependents comes first: a refusal leaves every session running
+    except codehost.HostError as e:
+        if isinstance(e, brd.Conflict) or f"#{tid} is needed by" not in str(e):
+            raise
+        raise Refused(str(e).split("tg apply failed:", 1)[-1].strip().removeprefix("error:").strip()) from None
+    detail, attempt = f"({why})", None
+    if started:
         attempt, kept = end_attempt(run, task, "operator", why)
         detail += f": {kept}"
-    run.board.drop_task(tid, why)
     run.emit("dropped", tid, attempt, None, detail)
 
 

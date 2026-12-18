@@ -404,11 +404,12 @@ COMMAND_DOCS: dict[str, str] = {
      "missing `--why` is refused. It also drops a task that waits for its merge: its branch stays unmerged, and in "
      "`pr` mode its request stays open on the host for the operator to close."),
     "drop": ("Retires a task that will not be done: the task stays in Taskgraph as `dropped`, with the reason (`tg drop`). `--why` is "
-     "required, one line. A task in progress first ends as `abandon` does (`operator` as the reason code): its live worker and verifier "
+     "required, one line. The drop is written first, so that Taskgraph's own check of the dependents refuses before anything stops. "
+     "A task in progress then ends as `abandon` does (`operator` as the reason code): its live worker and verifier "
      "sessions stop, and its mailbox, verifier folders, scratch, proof, `ci_refs` and merge gate are cleaned up; the line names the "
      "worktrees kept and the request left open, for the operator to remove or close. An open task has nothing to stop. It refuses, "
-     "with nothing changed and sessions left running, a task that another task that is not done or dropped waits for (the message "
-     "names them), a stage of a workflow instance (re-plan the instance with `stage replace` or `stage cancel`), a summary or "
+     "with nothing changed and sessions left running, a task that another task that is not done or dropped waits for, in any project (Taskgraph's message "
+     "names them, exit 2), a stage of a workflow instance (re-plan the instance with `stage replace` or `stage cancel`), a summary or "
      "milestone, and a task that is done, dropped already, or merged and not yet done (`record` finishes it). `abandon` keeps its "
      "meaning: an attempt failed and may be retried; `drop` ends the task."),
     "add": ("Creates a task and settles its dependencies in the same call. It passes `--notes` (or the text of `--notes-file`), `--meta`, `--type`, "
