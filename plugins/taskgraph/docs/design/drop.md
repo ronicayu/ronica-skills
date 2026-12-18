@@ -56,7 +56,12 @@ stateDiagram-v2
    they leave out done ones. `ls --status dropped` shows them. `report`
    and project stats count them on their own line. The graph shows them
    greyed with a mark of their own.
-6. **Batch writes.** `tg apply` gains a `drop` op (`id`, `why`) with the
+6. **A dropped blocker is visible.** A task can still end up behind a
+   dropped one: an issue closed as "not planned" on GitHub skips the
+   dependents check. `ready`, `ls`, `show` and `report` mark such a task
+   `blocked by dropped #N` and `report` lists them under a heading of
+   their own, so someone removes the dependency or drops the task too.
+7. **Batch writes.** `tg apply` gains a `drop` op (`id`, `why`) with the
    same guards, and `expect.status` accepts `dropped`. A `reopen` op is
    added too, since `apply` has none.
 
@@ -83,21 +88,30 @@ definition and does nothing.
 
 This rewrites every user's database once, so it is a one-way door:
 
-- Before the rebuild, the file is copied to `tasks.db.bak-<version>`.
+- Before the rebuild, the file is copied to `tasks.db.bak-<version>`; when
+  its folder is not writable, to `~/.taskgraph/backups/`. If no backup can
+  be written, the migration stops and the error says how to proceed.
+  The backup is retaken if another process wrote in between.
+- The rebuild runs with `legacy_alter_table` on, so a view or trigger a
+  user added that names `tasks` does not block it.
 - The step is rehearsed in tests on a database made by the previous
   release, with tasks, edges, results and events, and every row is
   compared after it.
-- The GitHub cache database gets the same step; it can also be thrown
-  away and pulled again.
+- The GitHub cache database gets the same step without a backup (it can
+  be pulled again), and its fingerprints are cleared so the next pull
+  re-reads every issue: issues closed as "not planned" before the upgrade
+  then read as `dropped`. Their dependents become blocked; rule 6 shows
+  them.
 
 An older `tg` that reads a migrated database sees an unknown status on a
 dropped task. Projects upgrade every tool together, as they do now.
 
 ## agentic-team
 
-- `run.py drop <id> --why "<reason>"`: stops the task's live sessions and
-  cleans up as `abandon` does when the task is in progress, then calls
-  `tg drop`. A Manager never needs `tg start` + `abandon` to retire a task
+- `run.py drop <id> --why "<reason>"`: writes the drop first, so that
+  taskgraph's dependents check refuses before anything is stopped; then,
+  for a task in progress, stops its live sessions and cleans up as
+  `abandon` does. A Manager never needs `tg start` + `abandon` to retire a task
   again. `abandon` keeps its meaning: an attempt failed and may be retried.
 - Board, `status` and every "not done" listing treat `dropped` as closed.
 - A stage part of a workflow instance cannot be dropped on its own; the
