@@ -1,6 +1,6 @@
 # Dropping a task (`tg drop`)
 
-Status: draft, for the owner's review.
+Status: accepted by the owner on 2026-12-18 with the defaults below; being implemented.
 
 Taskgraph has no way to say "we will not do this task". Today the only
 choices are wrong in different ways:
@@ -106,11 +106,9 @@ dropped task. Projects upgrade every tool together, as they do now.
 - Upgrade note: tasks that were started only to be abandoned can be
   reopened and dropped (`tg reopen` then `run.py drop`).
 
-## Open decisions
+## Decisions (owner, 2026-12-18: the defaults)
 
-1. Rule 4: a summary whose parts are all dropped derives `dropped`
-   (default) rather than `done`.
-2. The backup file before the migration: kept until the user deletes it
-   (default), or removed after the first successful run.
-3. Release: taskgraph 1.28.0 and agentic-team 0.49.0 together, with
-   agentic-team requiring taskgraph `^1.28`.
+1. A summary whose parts are all dropped derives `dropped`, not `done`.
+2. The backup made before the migration is kept until the user deletes it.
+3. Released together as taskgraph 1.28.0 and agentic-team 0.49.0;
+   agentic-team requires taskgraph `^1.28`.
