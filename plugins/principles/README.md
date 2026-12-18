@@ -1,6 +1,6 @@
 # principles
 
-Thirteen short skills for engineering judgment. Each says when to apply it in its description, so Claude loads it by itself when the situation comes up. You can also name one, for example `principles:prove-it-works`. They are model-invocable in any session. [agentic-team](../agentic-team) depends on this plugin and tells its roles to load these skills by name.
+Sixteen short skills for engineering judgment. Each says when to apply it in its description, so Claude loads it by itself when the situation comes up. You can also name one, for example `principles:prove-it-works`. They are model-invocable in any session. [agentic-team](../agentic-team) depends on this plugin and tells its roles to load these skills by name.
 
 | Skill | Use it to |
 |-------|-----------|
@@ -13,6 +13,9 @@ Thirteen short skills for engineering judgment. Each says when to apply it in it
 | `make-operations-idempotent` | Make a retried or interrupted operation reach the same end state. |
 | `clean-code` | Keep the work process out of comments, never hide errors, keep tests off internals, and keep boundary layers thin. |
 | `exhaust-the-design-space` | Prototype 2 or 3 designs that differ in kind before you commit when no precedent exists. |
+| `attack-the-premise` | When a second fix fails the same check, name and test what both fixes assumed before a third. |
+| `encode-lessons-in-structure` | When a mistake recurs, enforce the lesson in structure or a check, not in text. |
+| `no-compat-layers` | When code replaces an API, move every caller and delete the old one; no shims unless outside users depend on it. |
 | `decision-forks` | Classify a question as observe, investigate or ask before you ask the user. |
 | `blast-radius` | Find what a change breaks outside its diff and prove the one fact it is safe because of. |
 | `why` | Answer from the commit and PR record before you change or remove code that looks wrong. |
