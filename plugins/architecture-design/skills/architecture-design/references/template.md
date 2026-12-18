@@ -267,7 +267,7 @@ erDiagram
 
 ## Testing
 
-<!-- CORE: architecture tests (fitness functions) and their thresholds. BUILD DETAIL: the rest. -->
+<!-- CORE: architecture tests (fitness functions) and their thresholds, including the check that enforces the allowed dependency direction between modules. BUILD DETAIL: the rest. -->
 
 | Check | Threshold | When |
 | --- | --- | --- |
