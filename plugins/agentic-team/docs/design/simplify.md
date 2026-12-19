@@ -1,6 +1,6 @@
 # Spec: a smaller agentic-team
 
-Status: draft, 2026-12-19. The owner kept workflows, CI-only verify and GitLab on 2026-12-19; A3, A4 and A7 wait for an answer. Base: agentic-team 0.49.0, taskgraph 1.28.0. The owner accepted the four defaults in section 2 on 2026-12-19.
+Status: draft, 2026-12-19. On 2026-12-19 the owner kept workflows, CI-only verify, GitLab and the advisor agent mode, and removed 0.6.0 handling, repoint and several profiles under one Manager. Base: agentic-team 0.49.0, taskgraph 1.28.0. The owner accepted the four defaults in section 2 on 2026-12-19.
 
 ## 1. Problem and goal
 
@@ -38,6 +38,9 @@ Out of scope: the team platform (PR #212) and anything that only matters across 
 | D1b | CI-only verify | Keep |
 | D1c | GitLab | Keep |
 | D1d | Tasks from 0.6.0 | Remove |
+| D1e | Repoint | Remove |
+| D1f | Advisor agent mode | Keep |
+| D1g | Several Claude profiles under one Manager | Remove. The owner moves a whole team between accounts by handover instead: the Manager on account A stops its workers and pr-manager, and a new Manager on account B starts its own (section 5, I7) |
 | D2 | Assume one Mac | Yes. The team platform stays a separate, later project |
 | D3 | Task-and-session view (529 lines) | Keep |
 | D4 | Dependency check before every launch | Only for `risk=high` tasks and tasks that `--depends` on an unmerged task |
@@ -51,13 +54,12 @@ Each item removes the code, its tests, its docs, its config keys and its TLA+ co
 | # | Remove | Files and keys | Lines (est.) | What is lost |
 | --- | --- | --- | --- | --- |
 | A3 | Repoint | `cmd_repoint`, `repointed_at` | 150 | Auto-done when another request carries the change (6 calls in total). `tg edit` plus a line in the run playbook replaces it |
-| A4 | Advisor agent mode | `advisor-brief`, `advise`, `agents/advisor.md`, `[advisor] mode = "agent"` | 150 | Where Claude Code's built-in advisor tool is missing (a DeepSeek or Kimi profile through CCR, Bedrock), no advisor at all. `builtin` mode (sessions start with `--advisor <model>`; the mode honest-router sets) stays |
 | A5 | Legacy 0.6.0 tasks | `is_legacy`, `refuse_legacy`, old folder names | 260 | Nothing: no 0.6.0 task is open |
-| A7 | Several Claude profiles | `[profiles]`, tier `profile =`, `pick_profile`, the profile reasoning in launch and the mailbox | 300 | Workers on a second account. Nobody sets it |
+| A7 | Several Claude profiles under one Manager | `[profiles]`, tier `profile =`, `pick_profile`, the profile reasoning in launch and the mailbox | 300 | Workers on a second account under the same Manager. Nobody sets it; handover between accounts does not use it |
 | A8 | Dependency check on every launch (D4) | the run playbook's step 4 and the Manager's instructions | text only | A check that found nothing in 304 recorded runs. It still runs for `risk=high` and for a `--depends` on an unmerged task |
 | A9 | Docs word-count script | `scripts/prose_audit.py`, its test | 140 | Nothing at run time; the audit page under `docs/audit/` stays as history |
 
-Total: about 1,000 lines of scripts, plus their tests and configs, if A3, A4 and A7 go (open: section 7).
+Total: about 850 lines of scripts, plus their tests and configs.
 
 ## 4. Part B: keep the guarantee, shrink the mechanism
 
@@ -135,6 +137,7 @@ Lines: about −570.
 | I4 | Done only when merged | `mark_merged`, `record`'s `pr_status` |
 | I5 | No lost meta update between writers | guarded writes (`board.py`, #214) |
 | I6 | At most three attempts; a premise after two same-category failures | `launch`, the premise gate |
+| I7 | Account handover works: after the Manager on account A has stopped its sessions, a Manager on account B records A's sessions as stopped (it cannot list them), relaunches their tasks, and removes their worktrees | `record`, cleanup; B3 and B4 each add a test for it, because B3's resume fallback and B4's `claude rm` cannot reach a session of another account |
 
 `model/Lifecycle.tla` stays the check for I1 to I4. A step that changes a transition updates the model and reruns its configs in the same commit.
 
