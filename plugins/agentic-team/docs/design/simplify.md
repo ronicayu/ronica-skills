@@ -45,7 +45,7 @@ Out of scope: the team platform (PR #212) and anything that only matters across 
 | D3 | Task-and-session view (529 lines) | Keep |
 | D4 | Dependency check before every launch | Only for `risk=high` tasks and tasks that `--depends` on an unmerged task |
 
-Section 7 lists the decisions still open.
+Section 7 lists the later decisions.
 
 ## 3. Part A: delete what is not used
 
@@ -153,9 +153,11 @@ Lines: about −570.
 
 All steps go on one branch with one pull request per version; the branch merges into main after each version's review, so the two projects can update one version at a time.
 
-## 7. Open decisions
+## 7. Later decisions
 
-| # | Question | Default | What changes |
+The owner accepted each default on 2026-12-19.
+
+| # | Question | Answer | What the other answer would change |
 | --- | --- | --- | --- |
 | D5 | Roles as Claude Code agent files (`.claude/agents/<role>.md` with model, effort, skills), launched with `--agent <role>` | Not now | Yes: about −260 lines, but a project can no longer extend a shipped role ("extends") |
 | D6 | Drop dollar estimates from `status` | Yes | No: the price table stays and goes stale at each model release |
