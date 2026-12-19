@@ -975,6 +975,76 @@ class Base(unittest.TestCase):
         return json.loads(out)
 
 
+class WaitPredicateTest(unittest.TestCase):
+    """run.wait_needs_manager and run.wait_changes: which changes of the wait state end a `wait`."""
+
+    def needs(self, key, old, new):
+        import run as runner
+        return runner.wait_needs_manager(key, old, new)
+
+    def test_results(self):
+        rows = ((1, "task", "PASS"),)
+        cases = [
+            ((), rows, True), (rows, rows + ((2, "verify", "PASS"),), True), (rows, rows + ((2, "revise", "ISSUES"),), True),
+            (rows, rows + ((2, "ask", "OPEN"),), True), (rows, rows + ((2, "check", "MISSING"),), True),
+            (rows, rows + ((2, "check", "OK"),), False), (rows, rows + ((2, "ack", "ACKED"),), False),
+            (rows, rows + ((2, "answer", "ANSWERED"),), False), (rows, rows + ((2, "steer", "OPEN"),), False),
+            (rows, rows + ((2, "triage", "OK"),), False), (rows, rows + ((2, "note", "OK"),), False),
+            (rows + ((2, "ack", "ACKED"),), rows, False), (rows, rows, False),
+            (rows, rows + ((2, "ack", "ACKED"), (3, "ask", "OPEN")), True),
+        ]
+        for old, new, want in cases:
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.needs(("results", 1), old, new), want)
+
+    def test_sessions(self):
+        busy = ("busy", "working", None, False, False, False)
+        idle = ("idle", "working", None, False, False, False)
+        ended = ("idle", "done", None, True, False, True)
+        stuck = ("waiting", "blocked", "permission prompt", False, True, False)
+        blocked = ("idle", "blocked", None, True, True, False)
+        cases = [(busy, idle, False), (idle, busy, False), (None, busy, False), (busy, ended, True), (busy, None, True),
+                 (None, None, False), (busy, stuck, True), (busy, blocked, True), (stuck, stuck, False),
+                 (stuck, busy, False), (None, stuck, True), (None, ended, True), (busy, busy, False)]
+        for old, new, want in cases:
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.needs(("session", 1, "s"), old, new), want)
+
+    def test_requests(self):
+        def request(state, merge_state="CLEAN", head="a" * 40, blockers=None):
+            return ("PR #1", state, merge_state, head, blockers)
+        cases = [(request("OPEN"), request("MERGED"), True), (request("OPEN"), request("CLOSED"), True),
+                 (request("OPEN"), request("OPEN", "BLOCKED"), False), (request("OPEN"), request("OPEN", head="b" * 40), False),
+                 (request("OPEN", "BLOCKED"), request("OPEN", "BLOCKED", blockers="CI"), False),
+                 (request("MERGED"), request("MERGED", "UNKNOWN"), False), (request("OPEN"), "error", False),
+                 ("error", request("OPEN"), False), ("error", request("MERGED"), True), (None, request("CLOSED"), True),
+                 (request("OPEN"), None, False)]
+        for old, new, want in cases:
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.needs(("request", 1), old, new), want)
+
+    def test_ci_runs(self):
+        cases = [((1, 1, "pending"), (1, 1, "success"), False), ((1, 1, "pending"), (1, 1, "failure"), True),
+                 ((1, 1, "pending"), (1, 1, "blocked"), False), (None, (1, 1, "failure"), True), (None, (1, 1, "pending"), False),
+                 ((1, 1, "failure"), None, False), ((1, 1, "pending"), "error", False), ("error", (1, 1, "failure"), True)]
+        for old, new, want in cases:
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.needs(("ci", 1), old, new), want)
+
+    def test_decisions(self):
+        for old, new, want in [(None, "open", True), ("open", "open", False), ("open", "blocked", True), ("open", None, False)]:
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.needs(("decision", 5), old, new), want)
+
+    def test_changes_lists_only_the_changes_that_need_the_manager(self):
+        import run as runner
+        before = {("results", 1): ((1, "task", "PASS"),), ("session", 1, "s"): ("busy", "working", None, False, False, False)}
+        after = {("results", 1): ((1, "task", "PASS"), (2, "ack", "ACKED"), (3, "ask", "OPEN")),
+                 ("session", 1, "s"): ("idle", "working", None, False, False, False)}
+        self.assertEqual(runner.wait_changes(before, after), [(1, None, "new result #3: ask OPEN")])
+        self.assertEqual(runner.wait_changes(before, before), [])
+
+
 class RunTest(Base):
     # --- common
 
@@ -5251,16 +5321,6 @@ class RunTest(Base):
 
     WAKE = "run.py record, then run.py wait again while work is in flight"
 
-    def notify_step(self, kind, attempt=1, task=1, name="manager-7"):
-        """The notify text at the end of REPORT, as the brief gives it."""
-        return ("When that command has succeeded, tell the Manager. This is your last action. Load the SendMessage "
-                "tool with ToolSearch (query `select:SendMessage`). Then call SendMessage once, with `to` set to "
-                f"`{name}` and `message` set to this one line, with the status from the command:\n\n"
-                f"```text\ntask {task} attempt {attempt} {kind} filed <STATUS>; run record\n```\n\n"
-                "This is a tool call, not a shell command. If the command did not succeed, send nothing. If "
-                "ToolSearch or SendMessage fails or is refused, do not try again and send nothing else; end "
-                "normally. Do not wait for a reply. The message only wakes the Manager; your result is in Taskgraph.")
-
     def test_102_notify_to_sets_shows_and_clears_the_address(self):
         path = os.path.join(self.root, ".agentic-team", "notify-to")
         shown = self.one(self.events("notify-to"), "notify-to")
@@ -5268,7 +5328,7 @@ class RunTest(Base):
                          ("none set", "run.py notify-to \"<this session's name from ListAgents>\""))
         events = self.events("notify-to", "  manager-7 ")
         self.assertEqual(self.one(events, "notify-to")["detail"],
-                         "manager-7; new briefs tell each session to message it after its result")
+                         "manager-7")
         with open(path) as fh:
             self.assertEqual(fh.read(), "manager-7\n")
         self.assertEqual(self.one(self.events("notify-to"), "notify-to")["detail"], "manager-7")
@@ -5283,44 +5343,24 @@ class RunTest(Base):
         self.assertIn("give a session name or --clear, not both", both.stderr)
         self.assertEqual(self.one(self.events("notify-to"), "notify-to")["detail"], "the manager")
         events = self.events("notify-to", "--clear")
-        self.assertEqual(self.one(events, "notify-to")["detail"], "cleared; new briefs have no notify step")
+        self.assertEqual(self.one(events, "notify-to")["detail"], "cleared")
         self.assertFalse(os.path.exists(path))
         self.ok("notify-to", "--clear")  # nothing to clear is fine
         self.assertEqual(self.one(self.events("notify-to"), "notify-to")["detail"], "none set")
 
-    def test_102_the_brief_has_a_notify_step_only_with_an_address(self):
+    def test_102_no_brief_has_a_notify_step_even_with_an_address(self):
         task = self.add_task()
+        self.ok("notify-to", "manager-7")
         report = self.section(self.brief(task), "REPORT")
         self.assertTrue(report.endswith("follow the Report\nsection of your agent instructions."))
-        self.assertNotIn("SendMessage", self.brief(task))
         self.assertIn("Then run this one command, once. Replace `<STATUS>` with `PASS`, `ISSUES`, or\n`BLOCKED`.", report)
-        self.ok("notify-to", "manager-7")
-        report = self.section(self.brief(task), "REPORT")
-        self.assertTrue(report.endswith("section of your agent instructions.\n\n" + self.notify_step("task")))
-        self.assertIn("```sh\n", report)  # the command block stays first: the step follows it
-        self.assertLess(report.index("report --status"), report.index("SendMessage"))
-        with open(os.path.join(self.root, ".agentic-team", "notify-to"), "w") as fh:
-            fh.write("manager [3fa9c1]\n")  # written by hand with its ref: not used
         self.assertNotIn("SendMessage", self.brief(task))
-
-    def test_102_the_verify_brief_has_the_notify_step(self):
-        task = self.running_task(attempt=2, session="task-1-2")
-        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n", attempt=2)
-        self.ok("notify-to", "manager-7")
-        report = self.section(self.ok("verify", str(task), "--dry-run").stdout, "REPORT")
-        self.assertTrue(report.endswith(self.notify_step("verify", attempt=2)))
-
-    def test_102_launch_and_verify_name_the_address(self):
-        task = self.add_task()
-        self.assertNotIn("notify", self.one(self.events("launch", str(task)), "launched")["detail"])
-        self.ok("notify-to", "manager-7")
-        other = self.add_task()
-        self.assertTrue(self.one(self.events("launch", str(other)), "launched")["detail"].endswith("; notify manager-7"))
-        with open(os.path.join(self.root, ".agentic-team", "briefs", f"task-{other}-1.md")) as fh:
-            self.assertIn(self.notify_step("task", task=other), fh.read())
+        self.assertNotIn("{{", self.brief(task))
+        self.assertNotIn("; notify", self.one(self.events("launch", str(task)), "launched")["detail"])
         self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
         self.agents(self.finished("task-1"))
-        self.assertTrue(self.one(self.events("verify", str(task)), "verifying")["detail"].endswith("; notify manager-7"))
+        self.assertNotIn("SendMessage", self.ok("verify", str(task), "--dry-run").stdout)
+        self.assertNotIn("; notify", self.one(self.events("verify", str(task)), "verifying")["detail"])
 
     def test_102_wait_exits_when_a_result_arrives_and_a_second_wait_is_harmless(self):
         task = self.running_task()
@@ -5334,7 +5374,7 @@ class RunTest(Base):
                                      "detail": "new result #1: task PASS", "next": self.WAKE})
         self.assertEqual(len(self.results(task)), 1)
 
-    def test_102_wait_exits_when_a_session_changes(self):
+    def test_102_wait_exits_when_a_session_ends_gets_stuck_or_vanishes(self):
         cases = [
             ((self.finished("task-1"),), "session sess-task-1-1 is idle/done; was busy/working", "sess-task-1-1"),
             ((self.row("task-1", status="idle", state="blocked"),),
@@ -5344,8 +5384,6 @@ class RunTest(Base):
             ((self.row("task-1", status=None, state="failed"),), "session sess-task-1-1 is None/failed; was busy/working",
              "sess-task-1-1"),
             ((), "session sess-task-1-1 is none; was busy/working", "sess-task-1-1"),
-            ((self.row("task-1"), self.row("verify-1-1")), "session sess-verify-1-1 is busy/working; was none",
-             "sess-verify-1-1"),
         ]
         task = self.running_task()
         for rows, detail, sid in cases:
@@ -5357,15 +5395,51 @@ class RunTest(Base):
                 self.assertEqual((event["event"], event["task"], event["session"], event["detail"], event["next"]),
                                  ("changed", task, sid, detail, self.WAKE))
 
-    def test_102_wait_exits_when_a_decision_is_answered(self):
+    def test_102_wait_goes_on_when_a_session_only_flips_between_busy_and_idle(self):
+        self.running_task()
+        self.agents(self.row("task-1"))
+        proc = self.start_wait("--timeout", "3")
+        self.swap_agents(self.row("task-1", status="idle", state="working"))
+        time.sleep(0.6)
+        self.swap_agents(self.row("task-1"), self.row("verify-1-1"))  # a new session that works: not an event
+        (event,) = self.end_wait(proc)
+        self.assertEqual((event["event"], event["detail"]), ("timeout", "no change in 3 seconds"))
+
+    def test_102_wait_goes_on_over_an_ack_and_a_check_ok_and_returns_on_a_check_missing(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        proc = self.start_wait("--timeout", "30")
+        self.add_result(task, "ACKED", "ok", kind="ack", by="worker")
+        self.add_result(task, "OK", "", kind="check", by="manager")
+        time.sleep(1.2)
+        self.assertIsNone(proc.poll())  # an ack and a check OK ended nothing
+        self.add_result(task, "MISSING", "needs #9", kind="check", by="manager")
+        (event,) = self.end_wait(proc)
+        self.assertEqual((event["event"], event["task"]), ("changed", task))
+        self.assertRegex(event["detail"], r"^new result #\d+: check MISSING$")
+
+    def test_102_wait_names_only_the_report_when_an_ack_came_before_it(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        proc = self.start_wait("--timeout", "30")
+        self.add_result(task, "ACKED", "ok", kind="ack", by="worker")
+        time.sleep(0.8)
+        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n")
+        (event,) = self.end_wait(proc)
+        self.assertEqual(event["detail"], f"new result #{self.results(task)[-1]['id']}: task PASS")
+
+    def test_102_wait_goes_on_when_a_decision_is_answered_and_returns_when_one_opens(self):
         self.running_task()
         self.agents(self.row("task-1"))
         decision = self.tg("add", "Which way?", "--type", "decision")["id"]
         proc = self.start_wait("--timeout", "30")
         self.tg("done", str(decision))
+        time.sleep(0.8)
+        self.assertIsNone(proc.poll())
+        other = self.tg("add", "Which database?", "--type", "decision")["id"]
         (event,) = self.end_wait(proc)
         self.assertEqual((event["event"], event["task"], event["detail"]),
-                         ("changed", decision, f"decision #{decision} is not open; was open"))
+                         ("changed", other, f"decision #{other} is open; was not open"))
 
     def test_102_wait_times_out(self):
         self.running_task()
@@ -8687,15 +8761,39 @@ class PrTest(Base):
         self.assertGreaterEqual(len(self.calls("agents")), 2)
 
     @both_hosts
-    def test_102_wait_exits_when_the_ci_run_changes(self):
+    def test_102_wait_goes_on_when_the_request_only_changes_its_merge_state_or_head(self):
+        task, wt, head = self.published()
+        self.host_then({"head": head, "merge_state": "UNKNOWN"}, {"head": "e" * 40, "merge_state": "BLOCKED"})
+        (event,) = self.events("wait", "--timeout", "2", "--interval", "0.2", "--host-interval", "0.1")
+        self.assertEqual(event["event"], "timeout")
+
+    @both_hosts
+    def test_102_wait_exits_when_the_request_is_closed(self):
+        task, wt, head = self.published()
+        self.host_then({"head": head, "merge_state": "UNKNOWN"}, {"head": head, "state": "CLOSED", "merge_state": "UNKNOWN"})
+        (event,) = self.end_wait(self.start_wait("--timeout", "30", "--host-interval", "0.1"))
+        self.assertIn("CLOSED/UNKNOWN", event["detail"])
+
+    @both_hosts
+    def test_102_wait_goes_on_while_ci_is_pending_or_passes(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN")
         self.ok("verify", str(task))
         self.host_then({"head": head, "merge_state": "UNKNOWN", "runs": [{"id": 11, "state": "pending"}]},
                        {"head": head, "merge_state": "UNKNOWN", "runs": [{"id": 11, "state": "success"}]})
+        (event,) = self.events("wait", "--timeout", "2", "--interval", "0.2", "--host-interval", "0.1")
+        self.assertEqual(event["event"], "timeout")
+
+    @both_hosts
+    def test_102_wait_exits_when_the_ci_run_fails(self):
+        task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
+        self.fake_host(head=head, merge_state="UNKNOWN")
+        self.ok("verify", str(task))
+        self.host_then({"head": head, "merge_state": "UNKNOWN", "runs": [{"id": 11, "state": "pending"}]},
+                       {"head": head, "merge_state": "UNKNOWN", "runs": [{"id": 11, "state": "failure"}]})
         (event,) = self.end_wait(self.start_wait("--timeout", "30", "--host-interval", "0.1"))
         self.assertEqual((event["event"], event["task"], event["detail"]),
-                         ("changed", task, "CI run is run 11 attempt 1 success; was run 11 attempt 1 pending"))
+                         ("changed", task, "CI run is run 11 attempt 1 failure; was run 11 attempt 1 pending"))
         self.assertEqual(self.ci_rows(task), [])  # record files the CI row, not wait
 
     def dispatch_calls(self):
@@ -10142,41 +10240,24 @@ class MessagingTest(Base):
                 self.ok("launch", str(task))
                 self.assertEqual(self.ctx()["asks_cap"], want)
 
-    def test_06_the_notify_step_names_the_managers_socket_and_falls_back_to_the_session_name(self):
+    def test_06_notify_to_notes_the_managers_socket_and_no_brief_names_it(self):
         task = self.add_task()
         self.ok("notify-to", "manager-7")
-        step = self.section(self.brief(task), "REPORT")
-        self.assertIn("`to` set to `manager-7`", step)  # no socket address known yet
         self.assertEqual(self.one(self.events("notify-to", "manager-7", env=self.with_socket()), "notify-to")["detail"],
-                         f"manager-7; new briefs tell each session to message it after its result, at uds:{self.SOCK}")
+                         f"manager-7, at uds:{self.SOCK}")
         with open(self.inbox_file("manager.addr").replace("inbox/", "")) as fh:
             self.assertEqual(json.load(fh)["socket"], self.SOCK)
         brief = self.brief(task)
-        self.assertIn(f"`to` set to `uds:{self.SOCK}`", self.section(brief, "REPORT"))
-        mailbox = self.section(brief, "MAILBOX")  # the wake step after an ask: the same address, the fixed line
-        self.assertIn(f"`to` set to `uds:{self.SOCK}` and `message` set to this one line", mailbox)
-        self.assertIn("```text\ntask 1 attempt 1 asked #<ask id>; run record\n```", mailbox)
-        # a call from a terminal (no socket variable) keeps the address; a new Manager session replaces it
-        self.assertIn("uds:" + self.SOCK, self.brief(task))
-        self.ok("record", env=self.with_socket(self.SOCK2))
-        self.assertIn(f"`to` set to `uds:{self.SOCK2}`", self.section(self.brief(task), "REPORT"))
-        # without the notify-to switch there is no step at all, whatever the address
-        self.ok("notify-to", "--clear")
-        self.assertNotIn("SendMessage", self.brief(task))
-        # a verifier names the address too
-        self.ok("notify-to", "manager-7")
-        self.running_task()
-        self.add_result(2, "PASS", f"Task: 2\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
-        self.assertIn(f"`to` set to `uds:{self.SOCK2}`", self.section(self.ok("verify", "2", "--dry-run").stdout, "REPORT"))
+        self.assertNotIn("SendMessage", brief)
+        self.assertNotIn(self.SOCK, brief)
+        self.assertNotIn("asked #<ask id>", self.section(brief, "MAILBOX"))
 
-    def test_r4_9_a_stale_manager_socket_is_not_named_in_a_brief(self):
-        task = self.add_task()
-        self.ok("notify-to", "manager-7", env=self.with_socket())
-        self.assertIn(f"`to` set to `uds:{self.SOCK}`", self.section(self.brief(task), "REPORT"))
+    def test_r4_9_a_stale_manager_socket_is_not_named_by_notify_to(self):
         self.managers[0].refuse()  # the Manager's session ended: the file stays, nothing listens
-        self.assertIn("`to` set to `manager-7`", self.section(self.brief(task), "REPORT"))
+        events = self.events("notify-to", "manager-7", env=self.with_socket())
+        self.assertEqual(self.one(events, "notify-to")["detail"], "manager-7")
         os.remove(self.SOCK)  # the socket file is gone too
-        self.assertIn("`to` set to `manager-7`", self.section(self.brief(task), "REPORT"))
+        self.assertEqual(self.one(self.events("notify-to", "manager-7"), "notify-to")["detail"], "manager-7")
         with open(os.path.join(self.root, ".agentic-team", "manager.addr")) as fh:
             self.assertEqual(json.load(fh)["socket"], self.SOCK)  # the file itself is left for the next record to replace
 

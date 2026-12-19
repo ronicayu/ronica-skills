@@ -47,10 +47,9 @@ Usage:
                    quoted in a worker report (--verifier: the blocking
                    labels of a verifier report); needs no config, Taskgraph
                    or repository
-    wait           poll until something in flight changes, or a time limit
-                   passes; it writes nothing
-    notify-to      set, clear, or show the session name that each new brief
-                   tells its session to message after its result
+    wait           poll until something changes that needs the Manager, or a
+                   time limit passes; it writes nothing
+    notify-to      set, clear, or show a session name; no brief uses it
     notify-queue   show the operator notices that events queued, or clear
                    them (--clear), queue one (--add), or print the daily
                    digest (--digest); it sends nothing
@@ -265,7 +264,7 @@ NOTIFY_DO = {"abandon": "decide whether to redo the task or drop it, and tell th
              "pr-closed": "reopen the request on the host, or tell the Manager to redo or drop the task"}
 NOTIFY_FILE = "notify-to"  # in the run directory: the session name that sessions message after their result
 MANAGER_SESSION = "manager-session"  # in the run directory: the Manager's session id, for the compaction hook
-MANAGER_ADDR = "manager.addr"  # in the run directory: the Manager's inbox socket, for the workers' notify step
+MANAGER_ADDR = "manager.addr"  # in the run directory: the Manager's inbox socket
 HOOKS_DIR = "hooks"  # in the run directory: each attempt's worker-hooks config
 INBOX_DIR = "inbox"  # in the run directory: each attempt's context file and socket address, each task's pointer flag
 STOPPED_FILE = "stopped-sessions"  # in the run directory: the session ids that run.py stopped, one per line
@@ -2561,7 +2560,7 @@ def refresh_manager_addr(run):
 def refresh_manager_session(run, replace):
     """Note the Manager's session id, from $CLAUDE_CODE_SESSION_ID, which only a Claude Code session's own Bash has. The
     compaction hook gives the role and orders back only to the session this file names. A call without the variable
-    leaves the file as it is. Only `notify-to` (Start step 4, run by the Manager) replaces an id (`replace`); `record`
+    leaves the file as it is. Only `notify-to` replaces an id (`replace`); `record`
     writes the file only when there is none, so that an operator's `record` in another session never takes the Manager's
     place."""
     session = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
@@ -2581,29 +2580,6 @@ def refresh_manager_session(run, replace):
             fh.write(session + "\n")
     except OSError:
         pass  # the compaction hook then stays silent
-
-
-def notify_target(run):
-    """The `to` of the notify step: `uds:<the Manager's socket>` when its address is known, else the session name from
-    notify-to, else None (no step)."""
-    name = notify_address(run)
-    if not name:
-        return None
-    sock = manager_socket(run)
-    return f"uds:{sock}" if sock else name
-
-
-def notify_step(to, tid, kind, attempt):
-    """The REPORT text that tells the session to message the Manager after its result, or "" with no address."""
-    if not to:
-        return ""
-    return ("\n\nWhen that command has succeeded, tell the Manager. This is your last action. Load the "
-            "SendMessage tool with ToolSearch (query `select:SendMessage`). Then call SendMessage once, with "
-            f"`to` set to `{to}` and `message` set to this one line, with the status from the command:\n\n"
-            f"```text\ntask {tid} attempt {attempt} {kind} filed <STATUS>; run record\n```\n\n"
-            "This is a tool call, not a shell command. If the command did not succeed, send nothing. If "
-            "ToolSearch or SendMessage fails or is refused, do not try again and send nothing else; end "
-            "normally. Do not wait for a reply. The message only wakes the Manager; your result is in Taskgraph.")
 
 
 # ----------------------------------------------------------------- the mailbox files and the brief section
@@ -2780,7 +2756,7 @@ def fenced(body, lang="sh"):
     return f"```{lang}\n{body}\n```"
 
 
-def mailbox_section(run, tid, attempt, session, cap, to, revisions=False):
+def mailbox_section(run, tid, attempt, session, cap, revisions=False):
     """The MAILBOX section of a worker's brief."""
     inbox, ack = mailbox_command(run, tid, attempt, "inbox"), mailbox_command(run, tid, attempt, "ack")
     ask_file = os.path.join(run.wt_dir, f"task-{tid}", REPORT_DIR, f"ask-{session}.md")
@@ -2800,14 +2776,6 @@ def mailbox_section(run, tid, attempt, session, cap, to, revisions=False):
                   "If the ask blocks you, end your turn with one line, `Waiting for answer to ask #<id>`. Do not "
                   "poll, sleep or loop: the answer arrives in this session as a new message, and it costs nothing "
                   "while you wait. If the ask does not block, go on with your Default."]
-        if to:
-            lines += ["",
-                      "When the ask command has succeeded, wake the Manager once. Load the SendMessage tool with "
-                      "ToolSearch (query `select:SendMessage`). Then call SendMessage once, with `to` set to "
-                      f"`{to}` and `message` set to this one line, with the ask id from the command:", "",
-                      fenced(f"task {tid} attempt {attempt} asked #<ask id>; run record", "text"), "",
-                      "If ToolSearch or SendMessage fails or is refused, do not try again; the Manager reads the row "
-                      "at its next check."]
     else:
         lines += ["Ask. This task allows no asks. Do not ask. If only the Manager can settle a question, report "
                   "`BLOCKED` and name it, with the line `Asked: none: this task allows no asks`."]
@@ -2822,7 +2790,7 @@ def mailbox_section(run, tid, attempt, session, cap, to, revisions=False):
               "has no ack."]
     if revisions:
         lines += ["",
-                  "Revision. After your report and the notify line, end your turn as usual and stay idle. A later pointer "
+                  "Revision. After your report, end your turn as usual and stay idle. A later pointer "
                   "line can be a revision: the verifier found blocking issues in your PASS, and the inbox prints them in "
                   "one steer of kind `finding`, as lines `F1: ...`, `F2: ...`, after a line `P0: premise: ...` when the Manager wrote "
                   "down a premise to test first (report `premise: held|false: <evidence>` under `Ran:`, and ack `P0` like "
@@ -2835,7 +2803,7 @@ def mailbox_section(run, tid, attempt, session, cap, to, revisions=False):
                   "4. Write a new, complete report: the same fields, with `Revision: <n>` after `Status:` (n from the "
                   "steer), and each finding under `Deviations:` as `finding F<n>: <what changed>`. Run the check "
                   "command, then the report command: it files a new result in the same attempt.",
-                  "5. Send the notify line. End your turn.",
+                  "5. End your turn.",
                   "A finding that conflicts with SCOPE, FORBIDDEN, STANDING ORDERS or ACCEPTANCE follows the steer rule "
                   "above: ask first when you have an ask left, else report `BLOCKED` and name the conflict and its "
                   "evidence. You do not answer the verifier."]
@@ -3041,13 +3009,12 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                                           report) if kind == "verify" else
                            # the same `tg result add`, behind a check that no steer of the attempt is unacked
                            mailbox_command(run, tid, attempt, "report", "--status", "<STATUS>", "--body-file", quote(report))),
-        "NOTIFY": notify_step(notify_target(run), tid, kind, attempt),
         "WORKFLOW": workflow_context(run, task) if kind != "verify" else "",
         "COMPAT": compat_line(run) if verify_kind(run, task, strict=False) == "code" else "",
         "PREMISE": premise_line(task, worker_rows) if kind != "verify" and not in_round(task) else "",
         "ADVISOR": advisor_line(run, task, worker_rows) if kind != "verify" else "",
         "MAILBOX": ("None. You file no question and take no message: judge the output and report." if kind == "verify"
-                    else mailbox_section(run, tid, attempt, session, cap, notify_target(run), revision_cap(run, task) > 0)),
+                    else mailbox_section(run, tid, attempt, session, cap, revision_cap(run, task) > 0)),
     }
     if kind == "verify":
         vkind = verify_kind(run, task)
@@ -3879,12 +3846,11 @@ def cmd_launch(run, args):
         attempt_edit(run, task, nxt, session, model, {**entry, **picked.stored, **({"cause": cause} if cause else {})}, "launch", keep,
                      ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS])
     where = f"base {base[:7]}" if mode in ("first", "base") else f"continues at {base[:7]}"
-    notify = notify_target(run)
     detail = (f"{model}{'/' + effort if effort else ''} "
               f"session {session} worktree {rel} {where} brief {path}; {picked.tier_text}"
               + "".join(f"; {n}" for n in notes)
               + (f"; claude said: {first_line(said)}" if said else "") + (f"; {id_note}" if id_note else "")
-              + (f"; {drift}" if drift else "") + (f"; notify {notify}" if notify else ""))
+              + (f"; {drift}" if drift else ""))
     run.emit("launched", tid, nxt, session, detail)
 
 
@@ -4263,13 +4229,11 @@ def cmd_verify(run, args):
     if entry and revision:
         entry["revision"] = revision
     run.edit_meta(tid, phase=phase, **({"sessions": recorded_sessions(task) + [entry]} if entry else {}))
-    notify = notify_target(run)
     run.emit("verifying", tid, attempt, name,
              f"{model} session {name} ref {ref} kind {kind} skill {where}"
              + (f" seat {folder}" if folder != name else "") + (f"; {replaced}" if replaced else "")
              + (f"; base worktree {base_path}" if base_path else "")
-             + (f"; {id_note}" if id_note else "") + (f"; {drift}" if drift else "")
-             + (f"; notify {notify}" if notify else ""))
+             + (f"; {id_note}" if id_note else "") + (f"; {drift}" if drift else ""))
 
 
 def folder_reusable(run, folder, ref):
@@ -4479,8 +4443,7 @@ def render_revision(run, task, attempt, revision, name, folder, old, new, worker
              f"`{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'run.py'))} check-report {quote(report)} --verifier`",
              "", "Then run this one command, once, with `<STATUS>` replaced:", "", "```sh",
              result_command(sys.executable, run.tg_path, run.db, run.project, tid, attempt, name, report), "```"]
-    notify = notify_step(notify_target(run), tid, "verify", attempt)
-    return "\n".join(lines) + (notify or "") + "\n"
+    return "\n".join(lines) + "\n"
 
 
 # ------------------------------------------------------------------ CI refs (#140)
@@ -6586,19 +6549,45 @@ def wait_value(kind, value):
     return str(value)
 
 
+def wake_result(row):
+    """Whether a result row (id, kind, status) is one the Manager must read."""
+    _, kind, status = row
+    return kind in ("task", "verify", "revise", "ask") or (kind == "check" and status == "MISSING")
+
+
+def wait_needs_manager(key, old, new):
+    """Whether the change of one wait_state value is one the Manager must act on. Every other change only moves the
+    baseline. A session needs it when it ended or vanished, or began to wait on a prompt (`stuck`, which holds
+    waitingFor and a blocked state); a request when it became MERGED or CLOSED; a CI run when it failed; a
+    decision when it is open and new or changed; a result list when it gained a task, verify or revise row, an
+    ask row, or a check row with status MISSING."""
+    kind = key[0]
+    if kind == "results":
+        return any(wake_result(r) for r in new or () if r not in (old or ()))
+    if kind == "session":
+        if new is None:
+            return old is not None
+        finished, stuck = new[5], new[4]
+        return finished or (stuck and not (old and old[4]))
+    if kind == "request":
+        return isinstance(new, tuple) and new[1] in ("MERGED", "CLOSED") and not (isinstance(old, tuple) and old[1] == new[1])
+    if kind == "ci":
+        return bool(new) and new != "error" and new[2] == "failure"
+    return new is not None and new != old  # an open decision, new or changed
+
+
 def wait_changes(before, after):
-    """(task or decision id, session id, detail) for each key whose value differs, by id, then kind."""
+    """(task or decision id, session id, detail) for each key whose value differs and needs the Manager, by id,
+    then kind."""
     found = []
     for key in sorted(set(before) | set(after), key=lambda k: (k[1], k[0], str(k[2:]))):
         old, new = before.get(key), after.get(key)
-        if old == new:
+        if old == new or not wait_needs_manager(key, old, new):
             continue
         kind, number = key[0], key[1]
         if kind == "results":
-            added = [r for r in new or () if r not in (old or ())]
-            found += [(number, None, f"new result #{i}: {k} {status}") for i, k, status in added]
-            if not added:
-                found.append((number, None, "a result was removed"))
+            found += [(number, None, f"new result #{i}: {k} {status}") for i, k, status in new
+                      if (i, k, status) not in (old or ()) and wake_result((i, k, status))]
             continue
         if kind == "session":
             what, sid = f"session {key[2]}", key[2]
@@ -6609,7 +6598,8 @@ def wait_changes(before, after):
 
 
 def cmd_wait(run, args):
-    """Poll until something in flight changes, or until the time limit. Prints one line per change, or one
+    """Poll until something changes that the Manager must act on (wait_needs_manager), or until the time limit. Any
+    other change moves the baseline and the wait goes on. Prints one line per change, or one
     `timeout` or `nothing-in-flight` line. Writes nothing: no Taskgraph row or meta, no git, no file."""
     if not 0 < args.timeout <= WAIT_TIMEOUT_MAX:
         raise Refused(f"--timeout must be more than 0 and at most {WAIT_TIMEOUT_MAX} seconds (110 minutes); "
@@ -6632,11 +6622,16 @@ def cmd_wait(run, args):
             host, host_read = None, now
         sessions_due = now - agents_read >= args.interval - 0.01
         agents_read = now if sessions_due else agents_read
-        after, host, _ = wait_state(run, host, fresh=sessions_due)
+        after, host, flight = wait_state(run, host, fresh=sessions_due)
         changes = wait_changes(before, after)
+        before = after
         for number, sid, detail in changes:
             run.emit("changed", number, None, sid, detail, WAKE_NEXT)
         if changes:
+            return
+        if not flight:
+            run.emit("nothing-in-flight", None, None, None, "no live session, open request or CI run to watch",
+                     "run.py record")
             return
         if time.monotonic() >= start + args.timeout:
             run.emit("timeout", None, None, None, f"no change in {args.timeout:g} seconds", WAKE_NEXT)
@@ -6651,7 +6646,7 @@ def cmd_notify_to(run, args):
     if args.clear:
         if os.path.lexists(path):
             os.remove(path)
-        run.emit("notify-to", None, None, None, "cleared; new briefs have no notify step")
+        run.emit("notify-to", None, None, None, "cleared")
         return
     if args.name is None:
         name = notify_address(run)
@@ -6666,7 +6661,7 @@ def cmd_notify_to(run, args):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(name + "\n")
     sock = manager_socket(run)
-    run.emit("notify-to", None, None, None, f"{name}; new briefs tell each session to message it after its result"
+    run.emit("notify-to", None, None, None, name
              + (f", at uds:{sock}" if sock else ""))
 
 
@@ -13530,7 +13525,7 @@ def build_parser():
                    "the newer of SHA and the merge base of HEAD with --target")
     p.add_argument("--target", metavar="REF", help="the branch the task merges into (with --base)")
 
-    p = sub.add_parser("wait", help="poll until something in flight changes, or a time limit; writes nothing")
+    p = sub.add_parser("wait", help="poll until something changes that needs the Manager, or a time limit; writes nothing")
     p.add_argument("--timeout", type=float, default=WAIT_TIMEOUT,
                    help=f"seconds to wait at most (default {WAIT_TIMEOUT}, at most {WAIT_TIMEOUT_MAX})")
     p.add_argument("--interval", type=float, default=WAIT_INTERVAL,
@@ -13572,9 +13567,9 @@ def build_parser():
     p.add_argument("--sent", action="store_true", help="with --digest: the digest was sent; count it as made")
     p.add_argument("--dry-run", action="store_true", help=argparse.SUPPRESS)
 
-    p = sub.add_parser("notify-to", help="set, clear, or show the session that sessions message after their result")
+    p = sub.add_parser("notify-to", help="set, clear, or show a session name; no brief uses it")
     p.add_argument("name", nargs="?", help="the bare session name from the first line of ListAgents")
-    p.add_argument("--clear", action="store_true", help="remove the name; new briefs have no notify step")
+    p.add_argument("--clear", action="store_true", help="remove the name")
     return parser
 
 
@@ -13626,7 +13621,7 @@ def main(argv=None):
         if args.command in ADDR_COMMANDS and not getattr(args, "dry_run", False):  # a dry run writes nothing
             refresh_manager_addr(run)
         if args.command in ("record", "notify-to") and not getattr(args, "dry_run", False):
-            # notify-to with a name or --clear is the Manager's Start step 4; printing the name replaces nothing
+            # printing the name replaces nothing
             refresh_manager_session(run, replace=args.command == "notify-to" and (args.name is not None or args.clear))
         execute(run, args)
     except codehost.HostError as exc:  # Refused is one

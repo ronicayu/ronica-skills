@@ -530,7 +530,7 @@ COMMAND_DOCS: dict[str, str] = {
      "recovers from a transcript or a file; it does run the `[report] checks` of a worker `PASS` (see [Report "
      "checks](operations.md#report-checks)). With `--check`, the command also refuses a `PASS` while `git status "
      "--porcelain` lists changes before or after the checks."),
-    "wait": ("Polls until something in flight changes and prints one `changed` line per change. It prints `timeout` after "
+    "wait": ("Polls until a change that the Manager must act on and prints one `changed` line per change: a new `task`, `verify`, `revise` or `ask` result, a `check` row `MISSING`, a session that ended, got stuck or waits on a prompt, a request that became `MERGED` or `CLOSED`, a failed CI run, an open decision. Other changes only move its baseline. It prints `timeout` after "
      "`--timeout` seconds (default 1800, at most 6600), or `nothing-in-flight` at once when no session runs and, in "
      "`pr` mode, no request is open and no CI run is read. It compares each poll with its own first read: the results "
      "of each task in progress, the state of each of their sessions, the open decisions, and in `pr` mode each open "
@@ -544,9 +544,8 @@ COMMAND_DOCS: dict[str, str] = {
      "[--do \"<text>\"]` queues one the Manager decides. `--digest` prints the daily digest once a day when "
      "`notifications.digest = \"daily\"`, of what happened since the last digest that was marked as sent; `--digest --sent` "
      "marks the printed digest as sent. It sends nothing."),
-    "notify-to": ("Stores the Manager's session name in the run directory. Each brief rendered after that tells its session to "
-     "send one line with SendMessage after its `result add`, to `uds:<the Manager's inbox socket>` when "
-     "`manager.addr` holds it, else to the name. `--clear` removes the name; with no argument it prints the name."),
+    "notify-to": ("Stores a session name in the run directory. No brief uses it since 0.51.0; the command goes in 0.54.0. "
+     "`--clear` removes the name; with no argument it prints the name."),
     "answer": ("Answers a worker's `ask` row with `--file F`, `--default` (the ask's own `Default:` line) or `--decision <id>` "
      "(a done decision with `--meta ask=<ask id>`; its notes are the answer). Options: `--ask <row id>` (default: the "
      "newest open ask of the current attempt), `--supersede` (answer an ask again), `--by operator`. It refuses an "
@@ -599,7 +598,7 @@ through the wrapper:
 `"${CLAUDE_PLUGIN_ROOT}/scripts/run" [--root DIR] [--tg PATH] [--run-dir DIR] [--json] <command>`.
 A `next:` hint that says `run.py <cmd>` means that wrapper with `<cmd>`.
 Only `wait` and the host catch-up in `close` sleep or poll, and `wait` writes nothing: `claude --bg` returns at once,
-and the Manager runs `record` when a session's message or the end of `wait` wakes it."""
+and the Manager runs `record` when the end of `wait` or a pr-manager message wakes it."""
 
 RUN_OUTPUT = """\
 Each event is one line: `<event> #<id> attempt <n>: <detail>`, followed by ` | next: <step>` when a step follows.

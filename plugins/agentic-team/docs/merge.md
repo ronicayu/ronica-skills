@@ -194,8 +194,9 @@ To use it:
 4. The Manager sends `ready PR #<n> task <id>` after a passing `close`, and `fixing PR #<n>` before a
    round on a published request, to the address the agent writes to `.agentic-team/pr-manager.addr`;
    when that send fails, it appends the line to `.agentic-team/to-pr-manager.log`, which the agent
-   reads every round. The agent reports to the Manager's socket in `.agentic-team/manager.addr`, and
-   appends to `.agentic-team/pr-manager.log` when that send fails.
+   reads every round. The agent reports `ci-failed`, `conflict`, `stuck` and judgement calls to the Manager's socket in
+   `.agentic-team/manager.addr`, and appends to `.agentic-team/pr-manager.log` when that send fails. It does not
+   report a merge: `record` reads it, and it ends `run.py wait`.
 
 With `[merge] after_rebase` set, `record` runs that check on every rebase the agent makes; a failure
 there is a `conflict` line from `record`, not from the agent.

@@ -2,6 +2,14 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.51.0
+
+Upgrading from 0.50.0: nothing to migrate. Workers launched by 0.50.0 keep the notify step of their brief and still message the Manager until they end; this is harmless, because `run record` reads the same rows. The Manager no longer runs `run.py notify-to` at Start; `notify-to` and `.agentic-team/manager.addr` stay callable and go in 0.54.0.
+
+- **`run.py wait` returns only on a change the Manager must act on:** a new `task`, `verify`, `revise` or `ask` result row, a `check` row `MISSING`, a session that ended, vanished, got stuck or waits on a prompt, a request that became `MERGED` or `CLOSED`, a CI run that failed, an open decision that appeared or changed, the time limit, and nothing in flight. Every other change (request mergeable state, head or blockers, pending or passing CI, a session going busy or idle, `ack`, `answer`, `steer`, `triage`, `note` and `check OK` rows, a removed row) moves the baseline and `wait` goes on. The printed lines have the same format.
+- **Workers send the Manager nothing after a result or an ask.** The `{{NOTIFY}}` step is gone from the brief and from the verifier's revision brief, and the wake line after an ask is gone from MAILBOX; the new row ends `wait`. The `launched` and `verifying` lines no longer end with `; notify <address>`.
+- **pr-manager reports only `ci-failed`, `conflict`, `stuck` and judgement calls.** It stops sending `merged`, `order` and `ready`; a merge ends `wait`, and `record` marks the task merged.
+
 ## 0.50.0
 
 Upgrading from 0.49.0: remove `[profiles]` and every `profile = ...` key of a tier, `models.overrides` or `models.verifier_by_tier` entry from `.agentic-team.toml` and `.agentic-team.local.toml`; `config.py check` names each one and the file. No data to migrate. Before upgrading, stop every session that runs under another profile: 0.50.0 looks for sessions and transcripts under the Manager's own account only, so a live session there would read as ended. Also finish every task that follows another task's request through `repoint`, or clear its `pr` and `pr_branch` meta: once that request merges, `record` marks the task merged by itself, but while it is open `close` would try to push to the other task's branch.

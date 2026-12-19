@@ -76,7 +76,7 @@ CLI". The Manager runs the steps below; you can run any of them yourself with
    "first task"`. A task needs notes, a SCOPE and a VERIFY command; `add` also
    makes you settle its dependencies.
 2. **Launch.** `run launch 1` starts a worker in `.claude/worktrees/task-1` and
-   prints the session. `run wait` sleeps until something changes, and
+   prints the session. `run wait` sleeps until something needs you, and
    `run record` prints one line per event: a result arrived, a session died, a
    question is waiting.
 3. **Verify.** The worker files a `PASS`, `ISSUES` or `BLOCKED` report. A `PASS`
