@@ -105,7 +105,7 @@ Called with JSON on stdin: `{"version": 1, "tasks": [412, 418], "tail": 40, "max
     "412": {"sessions": [{
       "id": "a1b2c3d4", "role": "worker", "attempt": 2, "name": "task-412",
       "status": "waiting_prompt", "waiting_for": "Bash: pnpm test --filter api",
-      "model": "claude-sonnet-4-5", "profile": "default",
+      "model": "claude-sonnet-4-5",
       "started_at": "2026-12-02T07:40:12Z", "last_write": "2026-12-02T08:10:51Z", "transcript": "local",
       "tail": [
         {"at": "2026-12-02T08:10:40Z", "kind": "text", "text": "The API tests pass."},

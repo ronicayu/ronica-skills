@@ -145,7 +145,7 @@ if "--no-gate" not in flags:
 
 def session(sid, status, task_id, *, role="worker", attempt=1, model="sonnet", started=-90, tail=(), **extra):
     return {
-        "id": sid, "role": role, "attempt": attempt, "name": f"task-{task_id}", "status": status, "model": model, "profile": "default",
+        "id": sid, "role": role, "attempt": attempt, "name": f"task-{task_id}", "status": status, "model": model,
         "started_at": stamp(minutes=started), "last_write": stamp(seconds=-4), "transcript": "local", "tail": list(tail), "skipped": {"sidechain": 2, "thinking": 3}, **extra,
     }
 

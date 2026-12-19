@@ -2,9 +2,9 @@
 
 Asks, answers and steers between a worker and the Manager.
 
-A worker may ask the Manager a question, and the Manager may answer it or steer a running worker. This works
-A worker cannot be reached with ListAgents or SendMessage by name, so
-the messages are Taskgraph rows, and a one-line doorbell only wakes the receiver.
+A worker may ask the Manager a question, and the Manager may answer it or steer a running worker. The messages
+are Taskgraph rows, so they outlive a restart or a compaction of either session, and a one-line doorbell only
+wakes the receiver.
 
 **Rows.** Every message is a Taskgraph result row (see [Results](reference.md#results)). The row id is the message id. `run.py` lists the
 id of each `answer` and `steer` row that it files in the task's `mailbox` meta, and a worker acts only on listed

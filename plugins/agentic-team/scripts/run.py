@@ -1628,8 +1628,7 @@ def kept_reason(run, task, kind, rows):
     folder = os.path.join(run.wt_dir, entry.get("worktree") or f"task-{task['id']}")
     if not os.path.isdir(folder):
         return f"the {word}'s folder {os.path.basename(folder)} is gone"
-    if not find_transcript(run, folder, entry["id"], {"sessionId": entry["sessionId"], "id": entry["id"]},
-                           )[0]:
+    if not find_transcript(run, folder, entry["id"], {"sessionId": entry["sessionId"], "id": entry["id"]})[0]:
         return f"the {word} session {entry['id']} has no transcript"
     own = [r for r in task_rows(rows, attempt, kind) if kind == "task" and is_worker_result(r)
            or kind == "verify" and r.get("author") == (entry.get("name") or entry.get("worktree"))]
@@ -2586,8 +2585,7 @@ def refresh_manager_session(run, replace):
 
 def notify_target(run):
     """The `to` of the notify step: `uds:<the Manager's socket>` when its address is known, else the session name from
-    notify-to, else None (no step). A socket address reaches the Manager from a worker; ListAgents
-    names do not."""
+    notify-to, else None (no step)."""
     name = notify_address(run)
     if not name:
         return None

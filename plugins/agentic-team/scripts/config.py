@@ -86,7 +86,6 @@ RISK_LEVELS = ("low", "medium", "high")
 ON_TIMEOUT = ("approve", "hold")
 REMOVED_PROFILES = ("remove [profiles] from {source}: one Manager runs all sessions under its own account (0.50.0)")
 REMOVED_PROFILE_KEY = ("remove profile from {where} in {source}: one Manager runs all sessions under its own account (0.50.0)")
-PLUGIN_NAME = "agentic-team"
 
 # [scope] adjacent: the kinds of change outside a task's SCOPE that a worker may make without reporting BLOCKED.
 # The worker brief and the verifier brief name the kinds that the project allows.
