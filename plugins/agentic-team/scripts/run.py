@@ -6504,8 +6504,9 @@ def wait_host(run, snap, watched):
 def wait_state(run, host=None, fresh=True):
     """(state, host part, things in flight) for `wait`. It reads only what `record` reads, and writes nothing.
 
-    The state maps a key to a value: ("results", task) to the task's (result id, kind, status) rows; ("session",
-    task, sid) to the row's (status, state, waitingFor, turn_over, stuck, finished); ("decision", id) to the status
+    The state maps a key to a value: ("results", task) to the task's (result id, kind, status, attempt) rows;
+    ("session", task, sid) to the row's (status, state, waitingFor, turn_over, stuck, finished, ghost, unknown,
+    attempt); ("decision", id) to the status
     of an open decision; in pr mode, ("request", task) and ("ci", task) from wait_host. The watched tasks are the
     tasks in progress with an attempt, not abandoned and not waiting on a lost cache. `host` is the host part of an earlier read, to
     reuse; None reads the host now (pr mode only). `fresh` False keeps the session rows of the last read instead of
@@ -6518,10 +6519,11 @@ def wait_state(run, host=None, fresh=True):
                and not (t.get("meta") or {}).get("abandoned") and not run.cache_lost(t)}
     state, flight = {}, 0
     for tid in watched:
-        state[("results", tid)] = tuple((r["id"], r["kind"], r["status"]) for r in snap.rows(tid))
+        state[("results", tid)] = tuple((r["id"], r["kind"], r["status"], r.get("attempt")) for r in snap.rows(tid))
     for s in run.sessions():
         if s.kind and s.task_id in watched:
-            state[("session", s.task_id, s.sid)] = (s.status, s.state, s.waiting, s.turn_over, s.stuck, s.finished)
+            state[("session", s.task_id, s.sid)] = (s.status, s.state, s.waiting, s.turn_over, s.stuck, s.finished,
+                                                         s.ghost, s.unknown, s.attempt)
             flight += s.live
     for d in snap.decisions:
         state[("decision", d["id"])] = d["status"]
@@ -6550,44 +6552,81 @@ def wait_value(kind, value):
 
 
 def wake_result(row):
-    """Whether a result row (id, kind, status) is one the Manager must read."""
-    _, kind, status = row
+    """Whether a result row (id, kind, status, attempt) is one the Manager must read."""
+    kind, status = row[1], row[2]
     return kind in ("task", "verify", "revise", "ask") or (kind == "check" and status == "MISSING")
 
 
-def wait_needs_manager(key, old, new):
-    """Whether the change of one wait_state value is one the Manager must act on. Every other change only moves the
-    baseline. A session needs it when it ended or vanished, or began to wait on a prompt (`stuck`, which holds
-    waitingFor and a blocked state); a request when it became MERGED or CLOSED; a CI run when it failed; a
-    decision when it is open and new or changed; a result list when it gained a task, verify or revise row, an
-    ask row, or a check row with status MISSING."""
+def pr_manager_live(run):
+    """True when `.agentic-team/pr-manager.addr` (one line, `uds:<path>`) names a socket that accepts a connection."""
+    try:
+        with open(os.path.join(run.run_dir, "pr-manager.addr"), encoding="utf-8") as fh:
+            line = fh.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    path = line[4:].strip() if line.startswith("uds:") else ""
+    return path.startswith("/") and socket_accepts(path)
+
+
+def wait_filed(before, task, attempt):
+    """True when the baseline's results of `task` hold a task or verify row of `attempt` (any attempt when None)."""
+    return any(r[1] in ("task", "verify") and attempt in (None, r[3]) for r in (before or {}).get(("results", task), ()))
+
+
+def wait_needs_manager(key, old, new, before=None, pr_manager=False, after_rebase=False):
+    """Whether the change of one wait_state value is one the Manager must act on: a change that `record` acts on.
+    Every other change only moves the baseline. `before` is the whole baseline, `pr_manager` says that a pr-manager
+    session is live, `after_rebase` that [merge] after_rebase is set.
+    - results: a task, verify, revise or ask row is new, or a check row with status MISSING.
+    - session: it ended or vanished; its row lost its process (a ghost); it began to wait on a prompt; or its turn
+      ended (blocked with no waitingFor, or a live row in no final state, Session.unknown), unless the baseline holds
+      a task or verify row of its attempt, which `record` already handled.
+    - request: MERGED or CLOSED. Any other change (merge state, head, blockers) only when no pr-manager is live,
+      because then `record` merges and catches up the request; a changed head also with after_rebase, because only
+      `record` runs that check.
+    - ci: the newest run's status left `pending`, once per run, attempt and status.
+    - decision: any change of its status, including open to answered."""
     kind = key[0]
     if kind == "results":
         return any(wake_result(r) for r in new or () if r not in (old or ()))
     if kind == "session":
         if new is None:
             return old is not None
-        finished, stuck = new[5], new[4]
-        return finished or (stuck and not (old and old[4]))
+        if new[5]:
+            return not (old and old[5])
+        was_live = old is not None and not old[5]
+        if new[6]:
+            return was_live and not old[6]
+        if new[4] and not (old and old[4]):
+            return bool(new[2]) or not wait_filed(before, key[1], new[8])
+        if new[7] and was_live and not old[7]:
+            return not wait_filed(before, key[1], new[8])
+        return False
     if kind == "request":
-        return isinstance(new, tuple) and new[1] in ("MERGED", "CLOSED") and not (isinstance(old, tuple) and old[1] == new[1])
+        if not isinstance(new, tuple):
+            return False
+        if new[1] in ("MERGED", "CLOSED"):
+            return not (isinstance(old, tuple) and old[1] == new[1])
+        if old == "error":
+            return False
+        return not pr_manager or (after_rebase and isinstance(old, tuple) and old[3] != new[3])
     if kind == "ci":
-        return bool(new) and new != "error" and new[2] == "failure"
-    return new is not None and new != old  # an open decision, new or changed
+        return isinstance(new, tuple) and new[2] != "pending"
+    return new != old
 
 
-def wait_changes(before, after):
+def wait_changes(before, after, pr_manager=False, after_rebase=False):
     """(task or decision id, session id, detail) for each key whose value differs and needs the Manager, by id,
     then kind."""
     found = []
     for key in sorted(set(before) | set(after), key=lambda k: (k[1], k[0], str(k[2:]))):
         old, new = before.get(key), after.get(key)
-        if old == new or not wait_needs_manager(key, old, new):
+        if old == new or not wait_needs_manager(key, old, new, before, pr_manager, after_rebase):
             continue
         kind, number = key[0], key[1]
         if kind == "results":
-            found += [(number, None, f"new result #{i}: {k} {status}") for i, k, status in new
-                      if (i, k, status) not in (old or ()) and wake_result((i, k, status))]
+            found += [(number, None, f"new result #{r[0]}: {r[1]} {r[2]}") for r in new
+                      if r not in (old or ()) and wake_result(r)]
             continue
         if kind == "session":
             what, sid = f"session {key[2]}", key[2]
@@ -6597,9 +6636,15 @@ def wait_changes(before, after):
     return found
 
 
+def wait_baseline(before, after):
+    """`after`, except that a host value that failed to read ("error") keeps the last value that read, so that the
+    read after it compares with that one."""
+    return {k: before[k] if v == "error" and k in before and before[k] != "error" else v for k, v in after.items()}
+
+
 def cmd_wait(run, args):
     """Poll until something changes that the Manager must act on (wait_needs_manager), or until the time limit. Any
-    other change moves the baseline and the wait goes on. Prints one line per change, or one
+    other change moves the baseline and the wait goes on; the baseline moves after every poll. Prints one line per change, or one
     `timeout` or `nothing-in-flight` line. Writes nothing: no Taskgraph row or meta, no git, no file."""
     if not 0 < args.timeout <= WAIT_TIMEOUT_MAX:
         raise Refused(f"--timeout must be more than 0 and at most {WAIT_TIMEOUT_MAX} seconds (110 minutes); "
@@ -6615,16 +6660,19 @@ def cmd_wait(run, args):
                  "run.py record")
         return
     host_read = agents_read = start
+    after_rebase = bool(run.config["merge"]["after_rebase"])
+    pr_manager = run.pr_mode and pr_manager_live(run)
     while True:
         time.sleep(max(0.0, min(tick, start + args.timeout - time.monotonic())))
         now = time.monotonic()
         if run.pr_mode and now - host_read >= args.host_interval:
             host, host_read = None, now
+            pr_manager = pr_manager_live(run)
         sessions_due = now - agents_read >= args.interval - 0.01
         agents_read = now if sessions_due else agents_read
         after, host, flight = wait_state(run, host, fresh=sessions_due)
-        changes = wait_changes(before, after)
-        before = after
+        changes = wait_changes(before, after, pr_manager, after_rebase)
+        before = wait_baseline(before, after)
         for number, sid, detail in changes:
             run.emit("changed", number, None, sid, detail, WAKE_NEXT)
         if changes:

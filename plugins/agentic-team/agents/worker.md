@@ -285,7 +285,7 @@ brief, then end.
 Git ignores your report file: it does not show in `git status`, `git add -A` does not add it, and it does not block the
 removal of your worktree. Do not commit it, delete it, or list it under `Files:`. If the `check-report` command is refused,
 or names a problem that you cannot fix, go on to the report command. If the report command fails, run it
-again once. The command is your last action, unless REPORT has a notify step.
+again once. The command is your last action.
 
 Never put report text in a shell command: no heredoc, no pipe, no `echo`, no `--body`.
 Use the path in REPORT and no other. If the Write tool or the command is refused, or the

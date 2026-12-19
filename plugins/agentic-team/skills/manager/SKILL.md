@@ -40,7 +40,8 @@ up).
    choice for each, then go on with your choices unless an item needs the
    operator. Do not wait for a reply otherwise.
 4. **Start.** Run the Start steps in `manager.md`: the config check and the
-   standing orders.
+   standing orders. Then run the pickup step, `"${CLAUDE_PLUGIN_ROOT}/scripts/run" record --manager`, which names this
+   session as the Manager.
 5. **Act on the list.** Now do the integration steps, create the tasks, and
    launch them.
 6. **Stay in the role.** It ends only when the operator says so.

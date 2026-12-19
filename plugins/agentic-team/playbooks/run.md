@@ -288,9 +288,10 @@ every report, and on every wake (step 6).
      the Bash tool's `run_in_background` and `timeout: 2400000`. It reads Taskgraph every
      5 seconds (`--tg-interval`), `claude agents` every 30 seconds, and in `pr` mode the code host
      every 5 minutes. It exits, with one `changed` line per change, only on a change you must act on: a new
-     `task`, `verify` or `revise` result, an ask, a `check` row `MISSING`, a session that ended, got stuck or waits
-     on a prompt, a request merged or closed, a failed CI run, an open decision. Any other change (a request
-     or CI state, a session working or idle, an ack, an answer, a steer) is skipped and `wait` goes on. It
+     `task`, `verify` or `revise` result, an ask, a `check` row `MISSING`, a session that ended, lost its process, got stuck,
+     waits on a prompt or went idle with no report filed, a request merged or closed, a CI run that left `pending`, any change of
+     a decision. Any other request change counts only when no pr-manager is live, or for a new head with
+     `[merge] after_rebase`. Any other change (an ack, an answer, a steer) is skipped and `wait` goes on. It
      also exits after 30 minutes with a `timeout` line, or with `nothing-in-flight`. It writes nothing.
    - Keep one `wait` at a time. A
      second one does no harm; it only wakes you twice.
