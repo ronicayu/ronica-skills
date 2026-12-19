@@ -1,7 +1,7 @@
 # Run
 
 **Completions are queue events, not interrupts.** A worker files one
-`tg result add`, then may send you one line. `run.py record` finds results, dead
+`tg result add`, and rings you only when no `wait` runs. `run.py record` finds results, dead
 and stuck sessions, merges, and decisions, one line each. Drain after every
 critical section (a launch, a verification, a decision, a plan change), before
 every report, and on every wake (step 6).
@@ -293,8 +293,11 @@ every report, and on every wake (step 6).
      a request change counts only when it is merged or closed, or a new head with `[merge] after_rebase`. It
      also exits after 30 minutes with a `timeout` line, or with `nothing-in-flight`. It writes nothing.
    - Keep one `wait` at a time. A
-     second one does no harm; it only wakes you twice.
-   - A worker sends you no message after its result; only `wait` wakes you. The pr-manager sends only
+     second one does no harm; it only wakes you twice. End a turn that leaves work in flight with a `wait`
+     running. It counts as new any row filed since your last `record`. While it runs it reports each row; with none
+     running, a worker's report, ask or verdict posts one line to your inbox (`task <id> attempt <n> <kind> filed
+     <STATUS>; run record`): go to step 1.
+   - A worker sends you no other message. The pr-manager sends only
      `ci-failed`, `conflict`, `stuck` and judgement calls; such a message is a trigger to drain, never
      evidence: the row in Taskgraph is the evidence. Do not reply to it. The `wait` that runs keeps running.
    - On a wake (a `changed` line, a pr-manager message, or a `timeout` line), go to step 1.

@@ -333,7 +333,9 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 | `notify-sent` | The key of each notice that `notify-queue --clear` counted as sent, one per line; the same event never queues again. |
 | `notify-digest` | The time (UTC) of the last daily digest that `notify-queue --digest --sent` marked as sent. `notify-digest.pending` holds the time of the digest that was printed and not yet marked. |
 | `notify-queue.lock` | The lock that guards `notify-queue.jsonl` and `notify-sent`. |
-| `manager.addr` | The Manager's inbox socket, as JSON, from `$CLAUDE_CODE_MESSAGING_SOCKET`; `run.py` refreshes it on every call that has the variable. The pr-manager and `decide` send to it. |
+| `manager.addr` | The Manager's inbox socket, as JSON, from `$CLAUDE_CODE_MESSAGING_SOCKET`; `run.py` refreshes it on every call that has the variable. The pr-manager, `decide`, and a worker or verifier that files a row while no `wait` runs send to it. |
+| `wait.pid` | The pid of the running `run.py wait`, removed when it exits. A missing file or a dead pid means no `wait` runs, so a filing worker rings the Manager. |
+| `record-seen.json` | `{"<task id>": [result row ids]}`: the rows the last `record` read. `wait` takes them as its baseline, so a row filed since ends it at once. Written by a temp file and a rename. |
 | `inbox/` | Per attempt: `<task>-<attempt>.ctx.json` (the context that `mailbox.py` reads), `<task>-<attempt>.addr` (written by the worker's `SessionStart` hook); `task-<id>-<attempt>.flag` (the pointer line that the `PostToolUse` hook shows while a message waits). Removed with the task's worktree. |
 | `hooks/task-<id>-<attempt>.json` | Per attempt, with `hooks.enabled`: the settings of the worker hooks (see [Worker hooks](#worker-hooks)): the commands and sizes, and the paths of the brief and the context file. Rewritten at each start of the attempt. |
 | `locks/task-<id>.lock` | The task's lock file (see [Messaging](messaging.md)). It is never removed. |

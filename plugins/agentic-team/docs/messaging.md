@@ -126,9 +126,12 @@ revision (the rows after the newest `revise` row). One doorbell wakes the kept w
 conflicts with SCOPE, FORBIDDEN, STANDING ORDERS or ACCEPTANCE is reported `BLOCKED`, as for any steer (after an ask, when one is left).
 
 Two socket failures in one `run.py` command turn the socket off for the rest of that command.
-**A worker sends the Manager no message.** A new result or `ask` row ends `run.py wait` (it reads Taskgraph every
-5 seconds). A brief rendered before 0.51.0 may still tell its worker to send one line to the Manager
-(`run.py notify-to`, `.agentic-team/manager.addr`); that stays harmless until the worker ends. Only `record`,
+**A worker sends the Manager no message of its own.** A new result or `ask` row ends `run.py wait` (it reads Taskgraph
+every 5 seconds). When no `wait` runs (`.agentic-team/wait.pid` is missing or names a dead process), `mailbox.py report`,
+`mailbox.py ask` and `mailbox.py file-verify` post one line to the socket in `manager.addr` after they file the row:
+`agentic-team: task <id> attempt <n> <kind> filed <STATUS>; run record`. A failed post is silent; `record` reads every
+row at the next wake. A brief rendered before 0.51.0 may still tell its worker to send one line to the Manager
+(`run.py notify-to`); that stays harmless until the worker ends. Only `record`,
 `launch` and `notify-to`, when they run in the Manager's own Bash (not `--dry-run`), refresh `manager.addr` from
 `$CLAUDE_CODE_MESSAGING_SOCKET`.
 

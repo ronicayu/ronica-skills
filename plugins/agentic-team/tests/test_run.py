@@ -1052,22 +1052,41 @@ class WaitPredicateTest(unittest.TestCase):
         self.addCleanup(bell.close)
         run_dir = tempfile.mkdtemp(prefix="at-run-")
         self.addCleanup(shutil.rmtree, run_dir, True)
-        run = types.SimpleNamespace(run_dir=run_dir, rows=[])
-        run.sessions = lambda: [types.SimpleNamespace(name=n, row={"pid": pid}, live=live, stuck=stuck, ghost=False)
-                                for n, pid, live, stuck in run.rows]
+        root = "/Users/me/projects/this-repo"
+        run = types.SimpleNamespace(run_dir=run_dir, root=root, rows=[])
+
+        def session(row):
+            return types.SimpleNamespace(
+                name=row.get("name", ""), row=row, cwd=row.get("cwd", ""), waiting=row.get("waitingFor"),
+                finished=row.get("state") == "stopped", live=row.get("state") != "stopped",
+                ghost=not row.get("status") and not row.get("pid"))
+        run.sessions = lambda: [session(r) for r in run.rows]
         self.assertFalse(runner.pr_manager_live(run))  # no addr file
         with open(os.path.join(run_dir, "pr-manager.addr"), "w") as fh:
             fh.write(f"uds:{bell.path}\n")
         self.assertFalse(runner.pr_manager_live(run))  # a socket, no row
-        for rows, want in [([("pr-manager", 1, True, False)], True), ([("other", 4242, True, False)], True),
-                           ([("other", 1, True, False)], False), ([("pr-manager", 4242, True, True)], False),
-                           ([("pr-manager", 4242, False, False)], False)]:
-            run.rows = rows
-            with self.subTest(rows=rows):
+        idle = {"pid": 4242, "cwd": root, "kind": "background", "name": "hr-pr-manager", "status": "idle", "state": "working"}
+        for row, want in [(idle, True),  # the row of a real pr-manager between /loop rounds
+                          ({**idle, "status": "busy"}, True),
+                          ({**idle, "state": "blocked"}, True),  # turn over, no prompt: record's turn_over, not stuck
+                          ({**idle, "cwd": "/Users/me/projects/other-repo"}, False),
+                          ({**idle, "pid": 1}, False),
+                          ({**idle, "pid": 1, "name": "pr-manager"}, False),  # a name alone never counts
+                          ({**idle, "status": "waiting", "state": "blocked", "waitingFor": "permission prompt"}, False),
+                          ({**idle, "state": "stopped", "status": None}, False)]:
+            run.rows = [row]
+            with self.subTest(row=row):
                 self.assertEqual(runner.pr_manager_live(run), want)
         bell.close()
-        run.rows = [("pr-manager", 4242, True, False)]
+        run.rows = [idle]
         self.assertFalse(runner.pr_manager_live(run))  # the socket is gone
+
+    def test_request_on_another_base_is_never_excluded(self):
+        def request(merge_state, base_ok):
+            return ("PR #1", "OPEN", merge_state, "a" * 40, None, base_ok)
+        self.assertFalse(self.needs(("request", 1), request("CLEAN", True), request("BEHIND", True), pr_manager=True))
+        self.assertTrue(self.needs(("request", 1), request("CLEAN", False), request("BEHIND", False), pr_manager=True))
+        self.assertTrue(self.needs(("request", 1), request("CLEAN", True), request("BEHIND", False), pr_manager=True))
 
 
 class RunTest(Base):
@@ -5432,6 +5451,44 @@ class RunTest(Base):
         (event,) = self.end_wait(proc)
         self.assertEqual((event["task"], event["detail"]),
                          (task, "session sess-task-1-1 is busy/working; was idle/working"))
+
+    def test_102_wait_reports_a_row_filed_after_record_at_the_first_poll(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        self.ok("record")
+        self.assertTrue(os.path.isfile(os.path.join(self.root, ".agentic-team", "record-seen.json")))
+        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n")  # after record, before wait
+        started = time.time()
+        (event,) = self.events("wait", "--timeout", "60", "--interval", "30", "--tg-interval", "30")
+        self.assertLess(time.time() - started, 20)
+        self.assertEqual(event["detail"], "new result #1: task PASS")
+
+    def test_102_wait_goes_on_over_a_row_that_record_saw(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        self.add_result(task, "OPEN", "Question: x\n", kind="ask", by="worker")
+        self.ok("record")
+        (event,) = self.events("wait", "--timeout", "1", "--interval", "0.2")
+        self.assertEqual(event["event"], "timeout")
+
+    def test_102_wait_without_a_record_file_takes_the_rows_at_its_start(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n")
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".agentic-team", "record-seen.json")))
+        (event,) = self.events("wait", "--timeout", "1", "--interval", "0.2")
+        self.assertEqual(event["event"], "timeout")
+
+    def test_102_wait_notes_its_pid_while_it_runs_and_removes_it(self):
+        self.running_task()
+        self.agents(self.row("task-1"))
+        path = os.path.join(self.root, ".agentic-team", "wait.pid")
+        proc = self.start_wait("--timeout", "1.5")
+        with open(path) as fh:
+            self.assertEqual(int(fh.read()), proc.pid)
+        (event,) = self.end_wait(proc)
+        self.assertEqual(event["event"], "timeout")
+        self.assertFalse(os.path.exists(path))
 
     def test_102_wait_goes_on_over_quiet_rows_and_returns_on_a_check_missing(self):
         task = self.running_task()
@@ -10269,7 +10326,7 @@ class MessagingTest(Base):
         ctx = self.ctx()
         self.assertEqual(ctx, {"python": sys.executable, "tg": TG, "db": self.db, "project": "demo", "task": 1, "attempt": 1,
                                "by": "task-1-1", "asks_cap": 3, "lock": os.path.join(self.root, ".agentic-team", "locks", "task-1.lock"),
-                               "scope": "src/", "inbox_dir": os.path.join(self.root, ".agentic-team", "inbox"),
+                               "run_dir": os.path.join(self.root, ".agentic-team"), "scope": "src/", "inbox_dir": os.path.join(self.root, ".agentic-team", "inbox"),
                                "report_checks": {"armed": [], "warn": []}})
         argv = self.calls("--bg")[0]
         self.assertEqual(argv[argv.index("--settings") + 1], self.worker_settings(1, 1))

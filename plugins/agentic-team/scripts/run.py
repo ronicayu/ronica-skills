@@ -262,8 +262,10 @@ NOTIFY_LEAD = {"abandon": "Task #{task} abandoned {detail}", "push-failed": "Tas
 NOTIFY_DO = {"abandon": "decide whether to redo the task or drop it, and tell the Manager",
              "push-failed": "fix the push on the machine, or tell the Manager to retry",
              "pr-closed": "reopen the request on the host, or tell the Manager to redo or drop the task"}
-NOTIFY_FILE = "notify-to"  # in the run directory: the session name that sessions message after their result
+NOTIFY_FILE = "notify-to"  # in the run directory: a session name set by `notify-to`; no brief reads it
 MANAGER_SESSION = "manager-session"  # in the run directory: the Manager's session id, for the compaction hook
+RECORD_SEEN = "record-seen.json"  # in the run directory: the result row ids of each task that the last `record` read
+WAIT_PID = mbx.WAIT_PID  # in the run directory: the pid of a running `wait`
 MANAGER_ADDR = "manager.addr"  # in the run directory: the Manager's inbox socket
 HOOKS_DIR = "hooks"  # in the run directory: each attempt's worker-hooks config
 INBOX_DIR = "inbox"  # in the run directory: each attempt's context file and socket address, each task's pointer flag
@@ -2681,7 +2683,7 @@ def write_ctx(run, task, attempt, session, cap):
     armed, warn = ([], []) if in_round(task) else split_checks(run, verify_kind(run, task, strict=False))  # frozen with the brief
     ctx = {"python": sys.executable, "tg": run.tg_path, "db": run.db, "project": run.project, "task": tid,
            "report_checks": {"armed": armed, "warn": [list(w) for w in warn]},
-           "attempt": attempt, "by": session, "asks_cap": cap, "lock": lock_file(run, tid),
+           "attempt": attempt, "by": session, "asks_cap": cap, "lock": lock_file(run, tid), "run_dir": run.run_dir,
            "scope": str((task.get("meta") or {}).get("scope", "")).strip(),
            "inbox_dir": os.path.join(run.run_dir, INBOX_DIR)}
     path = attempt_file(run, tid, attempt, "ctx.json")
@@ -2817,12 +2819,12 @@ def summary_language(run):
     return f"Write the `Summary:` line in {SUMMARY_LANGUAGES[run.config['report']['summary_lang']]}."
 
 
-def result_command(py, tg, db, project, task_id, attempt, session, report):
+def result_command(py, tg, db, project, task_id, attempt, session, report, run_dir=None):
     """The command the verifier runs last. It fills in only the status; the body comes from the report file. It
     files the `tg result add` row with the report's summary (mailbox.py file-verify)."""
     return (f"{quote(py)} {quote(mailbox_script())} file-verify --tg {quote(tg)} --db {quote(db)} "
             f"--project {shlex.quote(project)} --task {task_id} --attempt {attempt} --by {shlex.quote(session)} "
-            f"--status <STATUS> --body-file {quote(report)}")
+            f"--status <STATUS> --body-file {quote(report)}" + (f" --run-dir {quote(run_dir)}" if run_dir else ""))
 
 
 def adjacent_text(config):
@@ -3006,7 +3008,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                        if kind != "verify" else
                        " It also names an `ISSUES` report with an `Issues:` line that does not start with `blocking:`."),
         "RESULT_COMMAND": (result_command(sys.executable, run.tg_path, run.db, run.project, tid, attempt, session,
-                                          report) if kind == "verify" else
+                                          report, run.run_dir) if kind == "verify" else
                            # the same `tg result add`, behind a check that no steer of the attempt is unacked
                            mailbox_command(run, tid, attempt, "report", "--status", "<STATUS>", "--body-file", quote(report))),
         "WORKFLOW": workflow_context(run, task) if kind != "verify" else "",
@@ -4442,7 +4444,7 @@ def render_revision(run, task, attempt, revision, name, folder, old, new, worker
              "a `Verdict:` line and a `Summary:` line after `Status:` (" + summary_language(run) + "). Check it with:", "",
              f"`{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'run.py'))} check-report {quote(report)} --verifier`",
              "", "Then run this one command, once, with `<STATUS>` replaced:", "", "```sh",
-             result_command(sys.executable, run.tg_path, run.db, run.project, tid, attempt, name, report), "```"]
+             result_command(sys.executable, run.tg_path, run.db, run.project, tid, attempt, name, report, run.run_dir), "```"]
     return "\n".join(lines) + "\n"
 
 
@@ -6278,9 +6280,39 @@ def settle_milestones(run):
             run.emit("warn", item["id"], None, None, item["warning"])
 
 
+def write_record_seen(run, seen):
+    """Note, for each task `record` read, the ids of the result rows it saw: `wait` takes them as its baseline, so a row
+    filed after this read is reported at once. One temp file and a rename, so `wait` never reads half a file."""
+    path = os.path.join(run.run_dir, RECORD_SEEN)
+    temp = f"{path}.{os.getpid()}.tmp"
+    effect()
+    try:
+        os.makedirs(run.run_dir, exist_ok=True)
+        with open(temp, "w", encoding="utf-8") as fh:
+            json.dump({str(tid): ids for tid, ids in seen.items()}, fh)
+        os.replace(temp, path)
+    except OSError:
+        pass  # `wait` then takes the rows it finds at its start
+
+
+def read_record_seen(run):
+    """{task id: set of result row ids} from the last `record`, or {} when the file is missing or not valid."""
+    try:
+        with open(os.path.join(run.run_dir, RECORD_SEEN), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    found = {}
+    for key, ids in (data.items() if isinstance(data, dict) else ()):
+        if key.isdigit() and isinstance(ids, list):
+            found[int(key)] = {i for i in ids if isinstance(i, int)}
+    return found
+
+
 def cmd_record(run, args):
     snap = Snapshot(run)
     unmanaged = []
+    seen = {}  # task id -> ids of the result rows this record read, for `wait`
     for task in sorted(snap.in_progress, key=lambda t: t["id"]):
         with contextlib.ExitStack() as stack:
             if not record_lock(run, stack, task):
@@ -6293,8 +6325,10 @@ def cmd_record(run, args):
                 continue
             task["meta"] = node.get("meta") or {}
             snap.results[task["id"]] = run.results_for(task["id"])
+            seen[task["id"]] = [r["id"] for r in snap.results[task["id"]]]
             run._sessions = None
             host_guard(run, task, record_task, run, snap, task, unmanaged)
+    write_record_seen(run, seen)
     if unmanaged:
         run.emit("unmanaged", None, None, None, ids_text(unmanaged), "run.py adopt <id> --branch <b> --head <sha> [--pr <n>] "
                  "for work to bring under run.py; the others can stay")
@@ -6482,7 +6516,8 @@ def wait_host(run, snap, watched):
             host = run.host()
             p = host.pr(int(meta["pr"]))
             blockers = host.blockers(p.number) if p.state == "OPEN" and p.merge_state == "BLOCKED" else None
-            found[("request", task["id"])] = (host.label(p.number), p.state, p.merge_state, p.head, blockers)
+            found[("request", task["id"])] = (host.label(p.number), p.state, p.merge_state, p.head, blockers,
+                                              p.base_branch == merge_base(run))
         except Refused:
             raise
         except codehost.HostError:
@@ -6542,7 +6577,7 @@ def wait_value(kind, value):
         status, state, waiting = value[:3]
         return f"{status}/{state}" + (f", waiting for {waiting}" if waiting else "")
     if kind == "request":
-        label, state, merge_state, head, blockers = value
+        label, state, merge_state, head, blockers = value[:5]
         return f"{label} {state}/{merge_state} at {str(head)[:7]}" + (f"; {blockers}" if blockers else "")
     if kind == "ci":
         return f"run {value[0]} attempt {value[1]} {value[2]}"
@@ -6558,10 +6593,11 @@ def wake_result(row):
 
 
 def pr_manager_live(run):
-    """True when a pr-manager is running: `.agentic-team/pr-manager.addr` (one line, `uds:<path>`) names a socket that
-    accepts a connection, and the pr-manager's row in `claude agents` is live and not waiting on a prompt. The row is
-    the one whose pid is the socket's file name (`<pid>.sock`) or whose name contains `pr-manager`. With no such row
-    the pr-manager is not live."""
+    """True when this repository's pr-manager is running: `.agentic-team/pr-manager.addr` (one line, `uds:<path>`)
+    names a socket that accepts a connection, and `claude agents` has a row whose pid is the socket's file name
+    (`<pid>.sock`) and whose cwd is this repository root, and that row is not finished and does not wait on a prompt
+    (`waitingFor`). A name never counts. A row with state `blocked` and no `waitingFor` is live: a background session
+    that finished its turn, as a pr-manager does between /loop rounds (Session.turn_over reads it the same way)."""
     try:
         with open(os.path.join(run.run_dir, "pr-manager.addr"), encoding="utf-8") as fh:
             line = fh.readline().strip()
@@ -6571,8 +6607,16 @@ def pr_manager_live(run):
     if not (path.startswith("/") and socket_accepts(path)):
         return False
     pid = os.path.basename(path).partition(".")[0]
-    rows = [s for s in run.sessions() if "pr-manager" in s.name or (pid.isdigit() and str(s.row.get("pid")) == pid)]
-    return any(s.live and not s.stuck and not s.ghost for s in rows)
+    if not pid.isdigit():
+        return False
+    root = os.path.realpath(run.root)
+    return any(s.live and not s.waiting and not s.ghost and str(s.row.get("pid")) == pid and s.cwd
+               and os.path.realpath(s.cwd) == root for s in run.sessions())
+
+
+def merge_base(run):
+    """The branch the pr-manager queues requests for: [merge] base, else the host's default branch."""
+    return run.config["merge"]["base"] or run.target({})
 
 
 def wait_needs_manager(key, old, new, pr_manager=False, after_rebase=False):
@@ -6580,13 +6624,14 @@ def wait_needs_manager(key, old, new, pr_manager=False, after_rebase=False):
     `pr_manager` says that a pr-manager is live (pr_manager_live), `after_rebase` that [merge] after_rebase is set.
     - results: no row that is new is of a kind that needs the Manager: a new ack, answer, steer, triage, note or
       check OK is silent; so is a removed row.
-    - request, with a live pr-manager: only MERGED or CLOSED, or with after_rebase a changed head. Without one, any
-      change.
+    - request, with a live pr-manager and a request on the merge base (the sixth value; a value without it counts as
+      on the base): only MERGED or CLOSED, or with after_rebase a changed head. Without one, or for a request on
+      another base (the pr-manager does not queue it), any change.
     - everything else (session, CI, decision, "error" turning into a value): any change."""
     kind = key[0]
     if kind == "results":
         return any(wake_result(r) for r in new or () if r not in (old or ()))
-    if kind == "request" and pr_manager:
+    if kind == "request" and pr_manager and not (isinstance(new, tuple) and len(new) > 5 and not new[5]):
         if not isinstance(new, tuple):
             return False
         if new[1] in ("MERGED", "CLOSED"):
@@ -6616,11 +6661,46 @@ def wait_changes(before, after, pr_manager=False, after_rebase=False):
     return found
 
 
+def seen_baseline(run, state):
+    """`state` with each ("results", task) value cut to the rows that the last `record` saw (record-seen.json), so a row
+    filed after that `record` counts as new. A task the file does not list, or a missing file, keeps the current rows."""
+    seen = read_record_seen(run)
+    out = dict(state)
+    for key, rows in state.items():
+        if key[0] == "results" and key[1] in seen:
+            out[key] = tuple(r for r in rows if r[0] in seen[key[1]])
+    return out
+
+
+@contextlib.contextmanager
+def wait_marker(run):
+    """While the block runs, `wait.pid` in the run directory holds this process's pid, so that a worker that files a
+    row knows a `wait` will report it and rings nobody. Removed on exit, if it still holds this pid."""
+    path, mine = os.path.join(run.run_dir, WAIT_PID), str(os.getpid())
+    try:
+        os.makedirs(run.run_dir, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(mine + "\n")
+    except OSError:
+        pass  # a worker then rings the Manager, who has nothing to read twice
+    try:
+        yield
+    finally:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                held = fh.read().strip() == mine
+            if held:
+                os.remove(path)
+        except OSError:
+            pass
+
+
 def cmd_wait(run, args):
-    """Poll until a value of wait_state differs from the start in a way that wakes the Manager (wait_needs_manager), or
-    until the time limit. The baseline is the start: a change that does not wake is read again each poll and stays
-    silent. Prints one line per change, or one `timeout` or `nothing-in-flight` line. Writes nothing: no Taskgraph
-    row or meta, no git, no file."""
+    """Poll until a value of wait_state differs from the baseline in a way that wakes the Manager (wait_needs_manager),
+    or until the time limit. The baseline is the start, except that result rows are the ones the last `record` saw
+    (seen_baseline), so a row filed since is reported at the first poll. A change that does not wake is read again each
+    poll and stays silent. Prints one line per change, or one `timeout` or `nothing-in-flight` line. While it runs it
+    notes its pid in `wait.pid`; it writes no Taskgraph row or meta and no git."""
     if not 0 < args.timeout <= WAIT_TIMEOUT_MAX:
         raise Refused(f"--timeout must be more than 0 and at most {WAIT_TIMEOUT_MAX} seconds (110 minutes); "
                       "Bash stops a background command after 2 hours")
@@ -6629,33 +6709,35 @@ def cmd_wait(run, args):
         raise Refused("--interval, --tg-interval and --host-interval must be more than 0 seconds")
     tick = min(args.interval, tg_interval)  # Taskgraph is read every tick, `claude agents` every --interval
     start = time.monotonic()
-    before, host, flight = wait_state(run)
+    after, host, flight = wait_state(run)
     if not flight:
         run.emit("nothing-in-flight", None, None, None, "no live session, open request or CI run to watch",
                  "run.py record")
         return
+    before = seen_baseline(run, after)
     host_read = agents_read = start
     after_rebase = bool(run.config["merge"]["after_rebase"])
-    while True:
-        time.sleep(max(0.0, min(tick, start + args.timeout - time.monotonic())))
-        now = time.monotonic()
-        if run.pr_mode and now - host_read >= args.host_interval:
-            host, host_read = None, now
-        sessions_due = now - agents_read >= args.interval - 0.01
-        agents_read = now if sessions_due else agents_read
-        after, host, _ = wait_state(run, host, fresh=sessions_due)
-        changes = wait_changes(before, after, run.pr_mode and pr_manager_live(run), after_rebase)
-        for number, sid, detail in changes:
-            run.emit("changed", number, None, sid, detail, WAKE_NEXT)
-        if changes:
-            return
-        if time.monotonic() >= start + args.timeout:
-            run.emit("timeout", None, None, None, f"no change in {args.timeout:g} seconds", WAKE_NEXT)
-            return
+    with wait_marker(run):
+        while True:
+            changes = wait_changes(before, after, run.pr_mode and pr_manager_live(run), after_rebase)
+            for number, sid, detail in changes:
+                run.emit("changed", number, None, sid, detail, WAKE_NEXT)
+            if changes:
+                return
+            if time.monotonic() >= start + args.timeout:
+                run.emit("timeout", None, None, None, f"no change in {args.timeout:g} seconds", WAKE_NEXT)
+                return
+            time.sleep(max(0.0, min(tick, start + args.timeout - time.monotonic())))
+            now = time.monotonic()
+            if run.pr_mode and now - host_read >= args.host_interval:
+                host, host_read = None, now
+            sessions_due = now - agents_read >= args.interval - 0.01
+            agents_read = now if sessions_due else agents_read
+            after, host, _ = wait_state(run, host, fresh=sessions_due)
 
 
 def cmd_notify_to(run, args):
-    """Set, clear, or show the session name that each new brief tells its session to message after its result."""
+    """Set, clear, or show a session name in the run directory. No brief uses it since 0.51.0."""
     path = os.path.join(run.run_dir, NOTIFY_FILE)
     if args.clear and args.name is not None:
         raise Refused("give a session name or --clear, not both")
@@ -13550,7 +13632,7 @@ def build_parser():
                    help=f"seconds between two reads of claude agents (default {WAIT_INTERVAL})")
     p.add_argument("--tg-interval", type=float, default=None,
                    help="seconds between two reads of Taskgraph (default: [messaging] tg_poll_seconds, 5); "
-                        "claude agents is still read every --interval, so a new ask or answer row wakes the Manager sooner")
+                        "claude agents is still read every --interval")
     p.add_argument("--host-interval", type=float, default=WAIT_HOST_INTERVAL,
                    help=f"pr mode: seconds between two reads of the code host (default {WAIT_HOST_INTERVAL}; "
                         "the host limits its rate, so keep the default)")
