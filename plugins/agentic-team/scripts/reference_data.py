@@ -530,9 +530,9 @@ COMMAND_DOCS: dict[str, str] = {
      "recovers from a transcript or a file; it does run the `[report] checks` of a worker `PASS` (see [Report "
      "checks](operations.md#report-checks)). With `--check`, the command also refuses a `PASS` while `git status "
      "--porcelain` lists changes before or after the checks."),
-    "wait": ("Polls until a change that the Manager must act on and prints one `changed` line per change: a new `task`, `verify`, `revise` or `ask` result, a `check` row `MISSING`, a session that ended, lost its process, got stuck, waits on a prompt or went idle with no report filed, a request that became `MERGED` or `CLOSED` (any other change of a request only when no pr-manager is live, or, with `[merge] after_rebase`, a new head), a CI run that left `pending`, any change of a decision. Other changes only move its baseline. It prints `timeout` after "
+    "wait": ("Polls and prints one `changed` line per change of what it watches; a change of any watched value ends it, except two. A new `ack`, `answer`, `steer`, `triage`, `note` or `check` OK result row, and a removed row, do not. While a pr-manager is live (its `.agentic-team/pr-manager.addr` socket accepts a connection, and its row in `claude agents` is live and not waiting on a prompt), a request change ends it only when the request is `MERGED` or `CLOSED`, or, with `[merge] after_rebase`, when its head changed. It prints `timeout` after "
      "`--timeout` seconds (default 1800, at most 6600), or `nothing-in-flight` at once when no session runs and, in "
-     "`pr` mode, no request is open and no CI run is read. It compares each poll with the one before: the results "
+     "`pr` mode, no request is open and no CI run is read. It compares each poll with the start: the results "
      "of each task in progress, the state of each of their sessions, the open decisions, and in `pr` mode each open "
      "request of a closed task and the newest CI run that `record` reads. Options: `--tg-interval` (default 5 "
      "seconds, from `[messaging] tg_poll_seconds`: how often Taskgraph is read, so a new ask row wakes the Manager "

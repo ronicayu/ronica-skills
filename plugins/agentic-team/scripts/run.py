@@ -47,7 +47,7 @@ Usage:
                    quoted in a worker report (--verifier: the blocking
                    labels of a verifier report); needs no config, Taskgraph
                    or repository
-    wait           poll until something changes that needs the Manager, or a
+    wait           poll until something changes that wakes the Manager, or a
                    time limit passes; it writes nothing
     notify-to      set, clear, or show a session name; no brief uses it
     notify-queue   show the operator notices that events queued, or clear
@@ -6504,9 +6504,8 @@ def wait_host(run, snap, watched):
 def wait_state(run, host=None, fresh=True):
     """(state, host part, things in flight) for `wait`. It reads only what `record` reads, and writes nothing.
 
-    The state maps a key to a value: ("results", task) to the task's (result id, kind, status, attempt) rows;
-    ("session", task, sid) to the row's (status, state, waitingFor, turn_over, stuck, finished, ghost, unknown,
-    attempt); ("decision", id) to the status
+    The state maps a key to a value: ("results", task) to the task's (result id, kind, status) rows;
+    ("session", task, sid) to the row's (status, state, waitingFor, turn_over, stuck, finished); ("decision", id) to the status
     of an open decision; in pr mode, ("request", task) and ("ci", task) from wait_host. The watched tasks are the
     tasks in progress with an attempt, not abandoned and not waiting on a lost cache. `host` is the host part of an earlier read, to
     reuse; None reads the host now (pr mode only). `fresh` False keeps the session rows of the last read instead of
@@ -6519,11 +6518,10 @@ def wait_state(run, host=None, fresh=True):
                and not (t.get("meta") or {}).get("abandoned") and not run.cache_lost(t)}
     state, flight = {}, 0
     for tid in watched:
-        state[("results", tid)] = tuple((r["id"], r["kind"], r["status"], r.get("attempt")) for r in snap.rows(tid))
+        state[("results", tid)] = tuple((r["id"], r["kind"], r["status"]) for r in snap.rows(tid))
     for s in run.sessions():
         if s.kind and s.task_id in watched:
-            state[("session", s.task_id, s.sid)] = (s.status, s.state, s.waiting, s.turn_over, s.stuck, s.finished,
-                                                         s.ghost, s.unknown, s.attempt)
+            state[("session", s.task_id, s.sid)] = (s.status, s.state, s.waiting, s.turn_over, s.stuck, s.finished)
             flight += s.live
     for d in snap.decisions:
         state[("decision", d["id"])] = d["status"]
@@ -6551,82 +6549,64 @@ def wait_value(kind, value):
     return str(value)
 
 
+QUIET_RESULTS = ("ack", "answer", "steer", "triage", "note")  # result kinds that need no Manager action
+
+
 def wake_result(row):
-    """Whether a result row (id, kind, status, attempt) is one the Manager must read."""
-    kind, status = row[1], row[2]
-    return kind in ("task", "verify", "revise", "ask") or (kind == "check" and status == "MISSING")
+    """Whether a result row (id, kind, status) is one the Manager must read: any but a quiet kind or a check OK."""
+    return not (row[1] in QUIET_RESULTS or (row[1] == "check" and row[2] == "OK"))
 
 
 def pr_manager_live(run):
-    """True when `.agentic-team/pr-manager.addr` (one line, `uds:<path>`) names a socket that accepts a connection."""
+    """True when a pr-manager is running: `.agentic-team/pr-manager.addr` (one line, `uds:<path>`) names a socket that
+    accepts a connection, and the pr-manager's row in `claude agents` is live and not waiting on a prompt. The row is
+    the one whose pid is the socket's file name (`<pid>.sock`) or whose name contains `pr-manager`. With no such row
+    the pr-manager is not live."""
     try:
         with open(os.path.join(run.run_dir, "pr-manager.addr"), encoding="utf-8") as fh:
             line = fh.readline().strip()
     except (OSError, UnicodeDecodeError):
         return False
     path = line[4:].strip() if line.startswith("uds:") else ""
-    return path.startswith("/") and socket_accepts(path)
+    if not (path.startswith("/") and socket_accepts(path)):
+        return False
+    pid = os.path.basename(path).partition(".")[0]
+    rows = [s for s in run.sessions() if "pr-manager" in s.name or (pid.isdigit() and str(s.row.get("pid")) == pid)]
+    return any(s.live and not s.stuck and not s.ghost for s in rows)
 
 
-def wait_filed(before, task, attempt):
-    """True when the baseline's results of `task` hold a task or verify row of `attempt` (any attempt when None)."""
-    return any(r[1] in ("task", "verify") and attempt in (None, r[3]) for r in (before or {}).get(("results", task), ()))
-
-
-def wait_needs_manager(key, old, new, before=None, pr_manager=False, after_rebase=False):
-    """Whether the change of one wait_state value is one the Manager must act on: a change that `record` acts on.
-    Every other change only moves the baseline. `before` is the whole baseline, `pr_manager` says that a pr-manager
-    session is live, `after_rebase` that [merge] after_rebase is set.
-    - results: a task, verify, revise or ask row is new, or a check row with status MISSING.
-    - session: it ended or vanished; its row lost its process (a ghost); it began to wait on a prompt; or its turn
-      ended (blocked with no waitingFor, or a live row in no final state, Session.unknown), unless the baseline holds
-      a task or verify row of its attempt, which `record` already handled.
-    - request: MERGED or CLOSED. Any other change (merge state, head, blockers) only when no pr-manager is live,
-      because then `record` merges and catches up the request; a changed head also with after_rebase, because only
-      `record` runs that check.
-    - ci: the newest run's status left `pending`, once per run, attempt and status.
-    - decision: any change of its status, including open to answered."""
+def wait_needs_manager(key, old, new, pr_manager=False, after_rebase=False):
+    """Whether the change of one wait_state value wakes the Manager. Every change does, with two exclusions.
+    `pr_manager` says that a pr-manager is live (pr_manager_live), `after_rebase` that [merge] after_rebase is set.
+    - results: no row that is new is of a kind that needs the Manager: a new ack, answer, steer, triage, note or
+      check OK is silent; so is a removed row.
+    - request, with a live pr-manager: only MERGED or CLOSED, or with after_rebase a changed head. Without one, any
+      change.
+    - everything else (session, CI, decision, "error" turning into a value): any change."""
     kind = key[0]
     if kind == "results":
         return any(wake_result(r) for r in new or () if r not in (old or ()))
-    if kind == "session":
-        if new is None:
-            return old is not None
-        if new[5]:
-            return not (old and old[5])
-        was_live = old is not None and not old[5]
-        if new[6]:
-            return was_live and not old[6]
-        if new[4] and not (old and old[4]):
-            return bool(new[2]) or not wait_filed(before, key[1], new[8])
-        if new[7] and was_live and not old[7]:
-            return not wait_filed(before, key[1], new[8])
-        return False
-    if kind == "request":
+    if kind == "request" and pr_manager:
         if not isinstance(new, tuple):
             return False
         if new[1] in ("MERGED", "CLOSED"):
             return not (isinstance(old, tuple) and old[1] == new[1])
-        if old == "error":
-            return False
-        return not pr_manager or (after_rebase and isinstance(old, tuple) and old[3] != new[3])
-    if kind == "ci":
-        return isinstance(new, tuple) and new[2] != "pending"
+        return after_rebase and isinstance(old, tuple) and old[3] != new[3]
     return new != old
 
 
 def wait_changes(before, after, pr_manager=False, after_rebase=False):
-    """(task or decision id, session id, detail) for each key whose value differs and needs the Manager, by id,
-    then kind."""
+    """(task or decision id, session id, detail) for each key whose value differs and wakes the Manager, by id, then
+    kind."""
     found = []
     for key in sorted(set(before) | set(after), key=lambda k: (k[1], k[0], str(k[2:]))):
         old, new = before.get(key), after.get(key)
-        if old == new or not wait_needs_manager(key, old, new, before, pr_manager, after_rebase):
+        if old == new or not wait_needs_manager(key, old, new, pr_manager, after_rebase):
             continue
         kind, number = key[0], key[1]
         if kind == "results":
-            found += [(number, None, f"new result #{r[0]}: {r[1]} {r[2]}") for r in new
-                      if r not in (old or ()) and wake_result(r)]
+            found += [(number, None, f"new result #{i}: {k} {status}") for i, k, status in new
+                      if (i, k, status) not in (old or ()) and wake_result((i, k, status))]
             continue
         if kind == "session":
             what, sid = f"session {key[2]}", key[2]
@@ -6636,16 +6616,11 @@ def wait_changes(before, after, pr_manager=False, after_rebase=False):
     return found
 
 
-def wait_baseline(before, after):
-    """`after`, except that a host value that failed to read ("error") keeps the last value that read, so that the
-    read after it compares with that one."""
-    return {k: before[k] if v == "error" and k in before and before[k] != "error" else v for k, v in after.items()}
-
-
 def cmd_wait(run, args):
-    """Poll until something changes that the Manager must act on (wait_needs_manager), or until the time limit. Any
-    other change moves the baseline and the wait goes on; the baseline moves after every poll. Prints one line per change, or one
-    `timeout` or `nothing-in-flight` line. Writes nothing: no Taskgraph row or meta, no git, no file."""
+    """Poll until a value of wait_state differs from the start in a way that wakes the Manager (wait_needs_manager), or
+    until the time limit. The baseline is the start: a change that does not wake is read again each poll and stays
+    silent. Prints one line per change, or one `timeout` or `nothing-in-flight` line. Writes nothing: no Taskgraph
+    row or meta, no git, no file."""
     if not 0 < args.timeout <= WAIT_TIMEOUT_MAX:
         raise Refused(f"--timeout must be more than 0 and at most {WAIT_TIMEOUT_MAX} seconds (110 minutes); "
                       "Bash stops a background command after 2 hours")
@@ -6661,25 +6636,18 @@ def cmd_wait(run, args):
         return
     host_read = agents_read = start
     after_rebase = bool(run.config["merge"]["after_rebase"])
-    pr_manager = run.pr_mode and pr_manager_live(run)
     while True:
         time.sleep(max(0.0, min(tick, start + args.timeout - time.monotonic())))
         now = time.monotonic()
         if run.pr_mode and now - host_read >= args.host_interval:
             host, host_read = None, now
-            pr_manager = pr_manager_live(run)
         sessions_due = now - agents_read >= args.interval - 0.01
         agents_read = now if sessions_due else agents_read
-        after, host, flight = wait_state(run, host, fresh=sessions_due)
-        changes = wait_changes(before, after, pr_manager, after_rebase)
-        before = wait_baseline(before, after)
+        after, host, _ = wait_state(run, host, fresh=sessions_due)
+        changes = wait_changes(before, after, run.pr_mode and pr_manager_live(run), after_rebase)
         for number, sid, detail in changes:
             run.emit("changed", number, None, sid, detail, WAKE_NEXT)
         if changes:
-            return
-        if not flight:
-            run.emit("nothing-in-flight", None, None, None, "no live session, open request or CI run to watch",
-                     "run.py record")
             return
         if time.monotonic() >= start + args.timeout:
             run.emit("timeout", None, None, None, f"no change in {args.timeout:g} seconds", WAKE_NEXT)
@@ -13575,7 +13543,7 @@ def build_parser():
                    "the newer of SHA and the merge base of HEAD with --target")
     p.add_argument("--target", metavar="REF", help="the branch the task merges into (with --base)")
 
-    p = sub.add_parser("wait", help="poll until something changes that needs the Manager, or a time limit; writes nothing")
+    p = sub.add_parser("wait", help="poll until something changes that wakes the Manager, or a time limit; writes nothing")
     p.add_argument("--timeout", type=float, default=WAIT_TIMEOUT,
                    help=f"seconds to wait at most (default {WAIT_TIMEOUT}, at most {WAIT_TIMEOUT_MAX})")
     p.add_argument("--interval", type=float, default=WAIT_INTERVAL,

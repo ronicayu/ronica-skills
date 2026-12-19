@@ -287,11 +287,10 @@ every report, and on every wake (step 6).
      is open or a CI run is pending), run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" wait` with
      the Bash tool's `run_in_background` and `timeout: 2400000`. It reads Taskgraph every
      5 seconds (`--tg-interval`), `claude agents` every 30 seconds, and in `pr` mode the code host
-     every 5 minutes. It exits, with one `changed` line per change, only on a change you must act on: a new
-     `task`, `verify` or `revise` result, an ask, a `check` row `MISSING`, a session that ended, lost its process, got stuck,
-     waits on a prompt or went idle with no report filed, a request merged or closed, a CI run that left `pending`, any change of
-     a decision. Any other request change counts only when no pr-manager is live, or for a new head with
-     `[merge] after_rebase`. Any other change (an ack, an answer, a steer) is skipped and `wait` goes on. It
+     every 5 minutes. It exits, with one `changed` line per change, on any change of what it watches
+     (results, sessions, decisions, and in `pr` mode requests and CI runs), except two: a new `ack`, `answer`,
+     `steer`, `triage`, `note` or `check` OK row, or a removed row, is skipped; and while a pr-manager is live,
+     a request change counts only when it is merged or closed, or a new head with `[merge] after_rebase`. It
      also exits after 30 minutes with a `timeout` line, or with `nothing-in-flight`. It writes nothing.
    - Keep one `wait` at a time. A
      second one does no harm; it only wakes you twice.

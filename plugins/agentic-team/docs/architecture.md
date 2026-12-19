@@ -24,7 +24,7 @@ Three rules carry the rest:
 - Completions and questions are queue events. A worker files one
   `tg result add`, or an `ask` row, and sends no message. The Manager runs `run.py record` at drain
   points, reads one line per event, and returns to its current step.
-  `run.py wait`, in the background, wakes it on a change it must act on.
+  `run.py wait`, in the background, wakes it on a change.
 - The brief is the product. A worker may ask the Manager a question; the
   question and the answer are Taskgraph rows, and the answer reaches the same
   session. Its task content comes only from Taskgraph. `run.py launch` refuses

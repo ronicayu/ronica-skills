@@ -976,108 +976,98 @@ class Base(unittest.TestCase):
 
 
 class WaitPredicateTest(unittest.TestCase):
-    """run.wait_needs_manager and run.wait_changes: which changes of the wait state end a `wait`."""
+    """run.wait_needs_manager, run.wait_changes and run.pr_manager_live: which changes of the wait state end a `wait`."""
 
     def needs(self, key, old, new, **kw):
         import run as runner
         return runner.wait_needs_manager(key, old, new, **kw)
 
     def test_results(self):
-        rows = ((1, "task", "PASS", 1),)
-        cases = [
-            ((), rows, True), (rows, rows + ((2, "verify", "PASS", 1),), True), (rows, rows + ((2, "revise", "ISSUES", 1),), True),
-            (rows, rows + ((2, "ask", "OPEN", 1),), True), (rows, rows + ((2, "check", "MISSING", 1),), True),
-            (rows, rows + ((2, "check", "OK", 1),), False), (rows, rows + ((2, "ack", "ACKED", 1),), False),
-            (rows, rows + ((2, "answer", "ANSWERED", 1),), False), (rows, rows + ((2, "steer", "OPEN", 1),), False),
-            (rows, rows + ((2, "triage", "OK", 1),), False), (rows, rows + ((2, "note", "OK", 1),), False),
-            (rows + ((2, "ack", "ACKED", 1),), rows, False), (rows, rows, False),
-            (rows, rows + ((2, "ack", "ACKED", 1), (3, "ask", "OPEN", 1)), True),
-        ]
+        rows = ((1, "task", "PASS"),)
+        quiet = [(2, "ack", "ACKED"), (2, "answer", "ANSWERED"), (2, "steer", "OPEN"), (2, "triage", "OK"),
+                 (2, "note", "OK"), (2, "check", "OK")]
+        loud = [(2, "task", "PASS"), (2, "verify", "PASS"), (2, "revise", "ISSUES"), (2, "ask", "OPEN"),
+                (2, "check", "MISSING")]
+        cases = [((), rows, True), (rows, rows, False), (rows + (quiet[0],), rows, False)]
+        cases += [(rows, rows + (row,), False) for row in quiet]
+        cases += [(rows, rows + (row,), True) for row in loud]
+        cases += [(rows, rows + (quiet[0], (3, "ask", "OPEN")), True), (rows, rows + (quiet[0], quiet[1]), False)]
         for old, new, want in cases:
             with self.subTest(old=old, new=new):
                 self.assertEqual(self.needs(("results", 1), old, new), want)
 
-    def test_sessions(self):
-        def row(status="busy", state="working", waiting=None, turn_over=False, stuck=False, finished=False,
-                ghost=False, unknown=False, attempt=1):
-            return (status, state, waiting, turn_over, stuck, finished, ghost, unknown, attempt)
-        busy = row()
-        idle = row("idle", unknown=True)
-        ended = row("idle", "done", turn_over=True, finished=True)
-        prompt = row("waiting", "blocked", "permission prompt", stuck=True)
-        blocked = row("idle", "blocked", turn_over=True, stuck=True)
-        ghost = row(None, "working", ghost=True, unknown=True)
-        filed = {("results", 1): ((4, "task", "PASS", 1),)}
-        filed_old = {("results", 1): ((4, "verify", "PASS", 1),)}
-        other_attempt = {("results", 1): ((4, "task", "PASS", 2),)}
-        cases = [(busy, ended, True, None), (busy, None, True, None), (None, None, False, None), (busy, prompt, True, None),
-                 (busy, blocked, True, None), (prompt, prompt, False, None), (prompt, busy, False, None),
-                 (None, prompt, True, None), (None, ended, True, None), (busy, busy, False, None),
-                 (ended, ended, False, None),
-                 (busy, ghost, True, None), (None, ghost, False, None), (ended, ghost, False, None), (ghost, ghost, False, None),
-                 (busy, idle, True, None), (idle, busy, False, None), (None, idle, False, None), (idle, idle, False, None),
-                 (busy, prompt, True, filed), (busy, blocked, False, filed), (busy, blocked, False, filed_old),
-                 (busy, blocked, True, other_attempt), (busy, idle, False, filed), (busy, ghost, True, filed)]
-        for old, new, want, before in cases:
-            with self.subTest(old=old, new=new, before=before):
-                self.assertEqual(self.needs(("session", 1, "s"), old, new, before=before), want)
+    def test_sessions_wake_on_any_change(self):
+        busy, idle = ("busy", "working", None, False, False, False), ("idle", "working", None, False, False, False)
+        prompt = ("waiting", "blocked", "permission prompt", False, True, False)
+        ended = ("idle", "done", None, True, False, True)
+        for old, new, want in [(busy, idle, True), (idle, busy, True), (busy, prompt, True), (busy, ended, True),
+                               (busy, None, True), (None, busy, True), (busy, busy, False)]:
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.needs(("session", 1, "s"), old, new), want)
 
     def test_requests(self):
-        def request(state, merge_state="CLEAN", head="a" * 40, blockers=None):
+        def request(state="OPEN", merge_state="CLEAN", head="a" * 40, blockers=None):
             return ("PR #1", state, merge_state, head, blockers)
-        open_, behind = request("OPEN"), request("OPEN", "BEHIND")
-        cases = [
-            (open_, request("MERGED"), {}, True), (open_, request("CLOSED"), {}, True),
-            (open_, request("MERGED"), {"pr_manager": True}, True), (open_, request("CLOSED"), {"pr_manager": True}, True),
-            (request("MERGED"), request("MERGED", "UNKNOWN"), {}, False), (None, request("CLOSED"), {}, True),
-            ("error", request("MERGED"), {}, True),
-            (open_, behind, {}, True), (open_, request("OPEN", "DIRTY"), {}, True), (open_, request("OPEN", "BLOCKED"), {}, True),
-            (open_, request("OPEN", head="b" * 40), {}, True),
-            (request("OPEN", "BLOCKED"), request("OPEN", "BLOCKED", blockers="CI"), {}, True),
-            (open_, behind, {"pr_manager": True}, False), (open_, request("OPEN", "DIRTY"), {"pr_manager": True}, False),
-            (request("OPEN", "BLOCKED"), request("OPEN", "BLOCKED", blockers="CI"), {"pr_manager": True}, False),
-            (open_, request("OPEN", head="b" * 40), {"pr_manager": True}, False),
-            (open_, request("OPEN", head="b" * 40), {"pr_manager": True, "after_rebase": True}, True),
-            (open_, behind, {"pr_manager": True, "after_rebase": True}, False),
-            (open_, "error", {}, False), ("error", open_, {}, False), (open_, None, {}, False),
-        ]
-        for old, new, kw, want in cases:
-            with self.subTest(old=old, new=new, kw=kw):
-                self.assertEqual(self.needs(("request", 1), old, new, **kw), want)
+        open_, behind, moved = request(), request(merge_state="BEHIND"), request(head="b" * 40)
+        blocked = request(merge_state="BLOCKED")
+        silent = [(open_, behind), (open_, request(merge_state="DIRTY")), (blocked, request(merge_state="BLOCKED", blockers="CI")),
+                  (open_, moved), (open_, "error"), ("error", open_), (request("MERGED"), request("MERGED", "UNKNOWN"))]
+        wakes = [(open_, request("MERGED")), (open_, request("CLOSED")), (None, request("CLOSED")), ("error", request("MERGED"))]
+        for old, new in silent:  # a live pr-manager
+            with self.subTest(live=True, old=old, new=new):
+                self.assertFalse(self.needs(("request", 1), old, new, pr_manager=True))
+        for old, new in wakes:
+            for live in (True, False):
+                with self.subTest(live=live, old=old, new=new):
+                    self.assertTrue(self.needs(("request", 1), old, new, pr_manager=live))
+        for old, new in silent[:-1]:  # no pr-manager: any change wakes
+            with self.subTest(live=False, old=old, new=new):
+                self.assertTrue(self.needs(("request", 1), old, new))
+        self.assertTrue(self.needs(("request", 1), open_, moved, pr_manager=True, after_rebase=True))
+        self.assertFalse(self.needs(("request", 1), open_, behind, pr_manager=True, after_rebase=True))
 
-    def test_ci_runs(self):
-        cases = [((1, 1, "pending"), (1, 1, "success"), True), ((1, 1, "pending"), (1, 1, "failure"), True),
-                 ((1, 1, "pending"), (1, 1, "blocked"), True), ((1, 1, "pending"), (1, 1, "cancelled"), True),
-                 (None, (1, 1, "success"), True), (None, (1, 1, "failure"), True), (None, (1, 1, "pending"), False),
-                 ((1, 1, "pending"), (1, 2, "pending"), False), ((1, 1, "success"), (1, 2, "failure"), True),
-                 ((1, 1, "success"), (2, 1, "pending"), False), ((1, 1, "failure"), None, False),
-                 ((1, 1, "pending"), "error", False), ("error", (1, 1, "success"), True), ("error", (1, 1, "pending"), False)]
-        for old, new, want in cases:
+    def test_ci_and_decisions_wake_on_any_change(self):
+        for old, new, want in [((1, 1, "pending"), (1, 1, "success"), True), ((1, 1, "pending"), (1, 2, "pending"), True),
+                               (None, (1, 1, "pending"), True), ("error", (1, 1, "pending"), True),
+                               ((1, 1, "pending"), (1, 1, "pending"), False)]:
             with self.subTest(old=old, new=new):
-                self.assertEqual(self.needs(("ci", 1), old, new), want)
-
-    def test_decisions(self):
+                self.assertEqual(self.needs(("ci", 1), old, new, pr_manager=True), want)
         for old, new, want in [(None, "open", True), ("open", "open", False), ("open", "blocked", True), ("open", None, True)]:
             with self.subTest(old=old, new=new):
                 self.assertEqual(self.needs(("decision", 5), old, new), want)
 
-    def test_changes_lists_only_the_changes_that_need_the_manager(self):
+    def test_changes_lists_only_the_rows_that_wake(self):
         import run as runner
-        busy = ("busy", "working", None, False, False, False, False, False, 1)
-        before = {("results", 1): ((1, "task", "PASS", 1),), ("session", 1, "s"): busy}
-        after = {("results", 1): ((1, "task", "PASS", 1), (2, "ack", "ACKED", 1), (3, "ask", "OPEN", 1)),
-                 ("session", 1, "s"): busy}
+        busy = ("busy", "working", None, False, False, False)
+        before = {("results", 1): ((1, "task", "PASS"),), ("session", 1, "s"): busy}
+        after = {("results", 1): ((1, "task", "PASS"), (2, "ack", "ACKED"), (3, "ask", "OPEN")), ("session", 1, "s"): busy}
         self.assertEqual(runner.wait_changes(before, after), [(1, None, "new result #3: ask OPEN")])
         self.assertEqual(runner.wait_changes(before, before), [])
+        self.assertEqual(runner.wait_changes(before, {**before, ("results", 1): ()}), [])
 
-    def test_baseline_keeps_the_last_good_host_value_over_an_error(self):
+    def test_pr_manager_live(self):
+        import types
         import run as runner
-        key = ("ci", 1)
-        pending, success = (1, 1, "pending"), (1, 1, "success")
-        held = runner.wait_baseline({key: pending}, {key: "error"})
-        self.assertEqual(held, {key: pending})
-        self.assertEqual(runner.wait_changes(held, {key: success}), [(1, None, "CI run is run 1 attempt 1 success; was run 1 attempt 1 pending")])
-        self.assertEqual(runner.wait_baseline({key: "error"}, {key: "error"}), {key: "error"})
+        bell = Doorbell(pid=4242)
+        self.addCleanup(bell.close)
+        run_dir = tempfile.mkdtemp(prefix="at-run-")
+        self.addCleanup(shutil.rmtree, run_dir, True)
+        run = types.SimpleNamespace(run_dir=run_dir, rows=[])
+        run.sessions = lambda: [types.SimpleNamespace(name=n, row={"pid": pid}, live=live, stuck=stuck, ghost=False)
+                                for n, pid, live, stuck in run.rows]
+        self.assertFalse(runner.pr_manager_live(run))  # no addr file
+        with open(os.path.join(run_dir, "pr-manager.addr"), "w") as fh:
+            fh.write(f"uds:{bell.path}\n")
+        self.assertFalse(runner.pr_manager_live(run))  # a socket, no row
+        for rows, want in [([("pr-manager", 1, True, False)], True), ([("other", 4242, True, False)], True),
+                           ([("other", 1, True, False)], False), ([("pr-manager", 4242, True, True)], False),
+                           ([("pr-manager", 4242, False, False)], False)]:
+            run.rows = rows
+            with self.subTest(rows=rows):
+                self.assertEqual(runner.pr_manager_live(run), want)
+        bell.close()
+        run.rows = [("pr-manager", 4242, True, False)]
+        self.assertFalse(runner.pr_manager_live(run))  # the socket is gone
 
 
 class RunTest(Base):
@@ -5409,7 +5399,7 @@ class RunTest(Base):
                                      "detail": "new result #1: task PASS", "next": self.WAKE})
         self.assertEqual(len(self.results(task)), 1)
 
-    def test_102_wait_exits_when_a_session_ends_gets_stuck_or_vanishes(self):
+    def test_102_wait_exits_when_a_session_changes(self):
         cases = [
             ((self.finished("task-1"),), "session sess-task-1-1 is idle/done; was busy/working", "sess-task-1-1"),
             ((self.row("task-1", status="idle", state="blocked"),),
@@ -5419,6 +5409,10 @@ class RunTest(Base):
             ((self.row("task-1", status=None, state="failed"),), "session sess-task-1-1 is None/failed; was busy/working",
              "sess-task-1-1"),
             ((), "session sess-task-1-1 is none; was busy/working", "sess-task-1-1"),
+            ((self.row("task-1"), self.row("verify-1-1")), "session sess-verify-1-1 is busy/working; was none",
+             "sess-verify-1-1"),
+            ((self.row("task-1", status="idle", state="working"),),
+             "session sess-task-1-1 is idle/working; was busy/working", "sess-task-1-1"),
         ]
         task = self.running_task()
         for rows, detail, sid in cases:
@@ -5430,47 +5424,38 @@ class RunTest(Base):
                 self.assertEqual((event["event"], event["task"], event["session"], event["detail"], event["next"]),
                                  ("changed", task, sid, detail, self.WAKE))
 
-    def test_102_wait_exits_when_a_session_goes_idle_with_nothing_filed(self):
+    def test_102_wait_exits_when_a_session_goes_idle_and_busy_again(self):
         task = self.running_task()
-        self.agents(self.row("task-1"))
+        self.agents(self.row("task-1", status="idle", state="working"))
         proc = self.start_wait("--timeout", "30")
-        self.swap_agents(self.row("task-1", status="idle", state="working"))
+        self.swap_agents(self.row("task-1"))
         (event,) = self.end_wait(proc)
         self.assertEqual((event["task"], event["detail"]),
-                         (task, "session sess-task-1-1 is idle/working; was busy/working"))
+                         (task, "session sess-task-1-1 is busy/working; was idle/working"))
 
-    def test_102_wait_exits_when_a_session_loses_its_process(self):
-        task = self.running_task()
-        self.agents(self.row("task-1", pid=4242))
-        proc = self.start_wait("--timeout", "30")
-        self.swap_agents(self.row("task-1", status=None, state="working"))
-        (event,) = self.end_wait(proc)
-        self.assertEqual((event["task"], event["detail"]),
-                         (task, "session sess-task-1-1 is None/working; was busy/working"))
-
-    def test_102_wait_goes_on_when_a_worker_that_filed_ends_its_turn(self):
-        task = self.running_task()
-        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n")
-        self.agents(self.row("task-1"))
-        proc = self.start_wait("--timeout", "3")
-        self.swap_agents(self.row("task-1", status="idle", state="blocked"))
-        time.sleep(0.6)
-        self.swap_agents(self.row("task-1", status="idle", state="working"))
-        (event,) = self.end_wait(proc)
-        self.assertEqual((event["event"], event["detail"]), ("timeout", "no change in 3 seconds"))
-
-    def test_102_wait_goes_on_over_an_ack_and_a_check_ok_and_returns_on_a_check_missing(self):
+    def test_102_wait_goes_on_over_quiet_rows_and_returns_on_a_check_missing(self):
         task = self.running_task()
         self.agents(self.row("task-1"))
         proc = self.start_wait("--timeout", "30")
-        self.add_result(task, "ACKED", "ok", kind="ack", by="worker")
-        self.add_result(task, "OK", "", kind="check", by="manager")
+        for kind, status in (("ack", "ACKED"), ("answer", "ANSWERED"), ("steer", "OPEN"), ("triage", "OK"),
+                             ("note", "OK"), ("check", "OK")):
+            self.add_result(task, status, "ok", kind=kind, by="manager")
         time.sleep(1.2)
-        self.assertIsNone(proc.poll())  # an ack and a check OK ended nothing
+        self.assertIsNone(proc.poll())  # none of them ended the wait
         self.add_result(task, "MISSING", "needs #9", kind="check", by="manager")
         (event,) = self.end_wait(proc)
         self.assertEqual((event["event"], event["task"]), ("changed", task))
         self.assertRegex(event["detail"], r"^new result #\d+: check MISSING$")
+
+    def test_102_wait_exits_on_each_kind_of_row_that_needs_the_manager(self):
+        task = self.running_task()
+        self.agents(self.row("task-1"))
+        for kind, status in (("task", "PASS"), ("verify", "PASS"), ("revise", "ISSUES"), ("ask", "OPEN")):
+            with self.subTest(kind=kind):
+                proc = self.start_wait("--timeout", "30")
+                self.add_result(task, status, "x", kind=kind, by="worker")
+                (event,) = self.end_wait(proc)
+                self.assertRegex(event["detail"], rf"^new result #\d+: {kind} {status}$")
 
     def test_102_wait_names_only_the_report_when_an_ack_came_before_it(self):
         task = self.running_task()
@@ -5482,14 +5467,19 @@ class RunTest(Base):
         (event,) = self.end_wait(proc)
         self.assertEqual(event["detail"], f"new result #{self.results(task)[-1]['id']}: task PASS")
 
-    def test_102_wait_exits_when_a_decision_is_answered_and_when_one_opens(self):
+    def test_102_wait_exits_when_a_decision_is_answered(self):
         self.running_task()
         self.agents(self.row("task-1"))
         decision = self.tg("add", "Which way?", "--type", "decision")["id"]
         proc = self.start_wait("--timeout", "30")
         self.tg("done", str(decision))
         (event,) = self.end_wait(proc)
-        self.assertEqual((event["task"], event["detail"]), (decision, f"decision #{decision} is not open; was open"))
+        self.assertEqual((event["event"], event["task"], event["detail"]),
+                         ("changed", decision, f"decision #{decision} is not open; was open"))
+
+    def test_102_wait_exits_when_a_decision_opens(self):
+        self.running_task()
+        self.agents(self.row("task-1"))
         proc = self.start_wait("--timeout", "30")
         other = self.tg("add", "Which database?", "--type", "decision")["id"]
         (event,) = self.end_wait(proc)
@@ -8815,12 +8805,17 @@ class PrTest(Base):
         self.assertEqual(len(self.request_reads()) - before, 1)
         self.assertGreaterEqual(len(self.calls("agents")), 2)
 
-    def live_pr_manager(self):
-        bell = Doorbell()
+    PR_MANAGER_PID = 4242
+
+    def live_pr_manager(self, **row):
+        """A pr-manager: its addr file names a socket that accepts, and `claude agents` lists its row."""
+        bell = Doorbell(pid=self.PR_MANAGER_PID)
         self.addCleanup(bell.close)
         os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
         with open(os.path.join(self.root, ".agentic-team", "pr-manager.addr"), "w") as fh:
             fh.write(f"uds:{bell.path}\n")
+        self.agents({"id": "sess-pr-manager", "name": "pr-manager", "cwd": self.root, "status": "busy",
+                     "state": "working", "pid": self.PR_MANAGER_PID, **row})
 
     @both_hosts
     def test_102_wait_exits_when_the_request_changes_and_no_pr_manager_is_live(self):
@@ -8840,8 +8835,36 @@ class PrTest(Base):
         self.assertEqual(event["event"], "timeout")
 
     @both_hosts
-    def test_102_wait_exits_when_the_request_is_closed(self):
+    def test_102_wait_exits_when_the_request_changes_and_the_pr_manager_is_stuck(self):
         task, wt, head = self.published()
+        self.live_pr_manager(status="waiting", state="blocked", waitingFor="permission prompt")
+        self.host_then({"head": head, "merge_state": "BEHIND"}, {"head": head, "merge_state": "CLEAN"})
+        (event,) = self.end_wait(self.start_wait("--timeout", "30", "--host-interval", "0.1"))
+        self.assertEqual((event["event"], event["task"]), ("changed", task))
+        self.assertIn("OPEN/CLEAN", event["detail"])
+
+    @both_hosts
+    def test_102_wait_exits_when_the_request_changes_and_the_socket_has_no_row(self):
+        task, wt, head = self.published()
+        self.live_pr_manager(name="something-else", pid=1)
+        self.host_then({"head": head, "merge_state": "BEHIND"}, {"head": head, "merge_state": "CLEAN"})
+        (event,) = self.end_wait(self.start_wait("--timeout", "30", "--host-interval", "0.1"))
+        self.assertEqual((event["event"], event["task"]), ("changed", task))
+
+    @both_hosts
+    def test_102_wait_exits_on_a_new_head_with_after_rebase_and_a_live_pr_manager(self):
+        task, wt, head = self.published()
+        self.after_rebase("true")
+        self.live_pr_manager()
+        self.host_then({"head": head, "merge_state": "CLEAN"}, {"head": "e" * 40, "merge_state": "CLEAN"})
+        (event,) = self.end_wait(self.start_wait("--timeout", "30", "--host-interval", "0.1"))
+        self.assertEqual((event["event"], event["task"]), ("changed", task))
+        self.assertIn("e" * 7, event["detail"])
+
+    @both_hosts
+    def test_102_wait_exits_when_the_request_is_closed_even_with_a_live_pr_manager(self):
+        task, wt, head = self.published()
+        self.live_pr_manager()
         self.host_then({"head": head, "merge_state": "UNKNOWN"}, {"head": head, "state": "CLOSED", "merge_state": "UNKNOWN"})
         (event,) = self.end_wait(self.start_wait("--timeout", "30", "--host-interval", "0.1"))
         self.assertIn("CLOSED/UNKNOWN", event["detail"])
