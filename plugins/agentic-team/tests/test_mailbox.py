@@ -7,6 +7,7 @@ here reaches a real session or socket.
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -191,11 +192,20 @@ class MailboxTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(self.settle(lines, 3)[2:], [f"agentic-team: task {self.task} attempt 1 verify filed PASS; run record"])
 
-    def test_doorbell_posts_nothing_while_a_wait_runs(self):
+    def lock_holder(self, run_dir):
+        """A child process that holds the lock on wait.pid until it is killed."""
+        code = ("import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT)\n"
+                "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\nimport time\ntime.sleep(60)\n")
+        child = subprocess.Popen([sys.executable, "-c", code, os.path.join(run_dir, "wait.pid")], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline().strip(), "locked")
+        return child
+
+    def test_doorbell_posts_nothing_while_a_wait_holds_the_lock(self):
         run_dir, lines = self.manager_socket()
         self.write_ctx(run_dir=run_dir)
-        with open(os.path.join(run_dir, "wait.pid"), "w") as fh:
-            fh.write(f"{os.getpid()}\n")  # this test process is alive
+        self.lock_holder(run_dir)
         self.assertTrue(mailbox.wait_running(run_dir))
         self.mb("report", "--status", "PASS", "--body-file", self.write_file("r.md", "Status: PASS\n"))
         self.mb("ask", "--file", self.question())
@@ -203,18 +213,24 @@ class MailboxTest(unittest.TestCase):
         self.assertEqual(self.settle(lines, 1), [])
         self.assertEqual(len(self.rows("task")) + len(self.rows("ask")) + len(self.rows("verify")), 3)
 
-    def test_doorbell_counts_a_dead_pid_and_a_bad_pid_file_as_no_wait(self):
+    def test_wait_running_is_false_for_an_unlocked_file_even_with_a_live_pid_in_it(self):
         run_dir, lines = self.manager_socket()
         self.write_ctx(run_dir=run_dir)
-        for text in (f"{self.dead_pid()}\n", "not a pid\n", ""):
-            with self.subTest(text=text):
-                with open(os.path.join(run_dir, "wait.pid"), "w") as fh:
-                    fh.write(text)
-                self.assertFalse(mailbox.wait_running(run_dir))
+        self.assertFalse(mailbox.wait_running(run_dir))  # no file
         with open(os.path.join(run_dir, "wait.pid"), "w") as fh:
-            fh.write(f"{self.dead_pid()}\n")
+            fh.write(f"{os.getpid()}\n")  # alive, but nobody holds the lock
+        self.assertFalse(mailbox.wait_running(run_dir))
+        self.assertFalse(mailbox.wait_running(run_dir))  # the test lock was released
         self.mb("report", "--status", "ISSUES", "--body-file", self.write_file("r.md", "Status: ISSUES\n"))
         self.assertEqual(self.settle(lines, 1), [f"agentic-team: task {self.task} attempt 1 task filed ISSUES; run record"])
+
+    def test_wait_running_is_false_after_the_lock_holder_is_killed(self):
+        run_dir, _ = self.manager_socket()
+        child = self.lock_holder(run_dir)
+        self.assertTrue(mailbox.wait_running(run_dir))
+        child.send_signal(signal.SIGKILL)
+        child.wait()
+        self.assertFalse(mailbox.wait_running(run_dir))  # the file stays, the lock is gone
 
     def test_doorbell_failed_post_is_silent(self):
         run_dir = tempfile.mkdtemp(prefix="at-", dir="/tmp")

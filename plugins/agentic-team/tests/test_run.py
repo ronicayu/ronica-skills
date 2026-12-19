@@ -5479,16 +5479,48 @@ class RunTest(Base):
         (event,) = self.events("wait", "--timeout", "1", "--interval", "0.2")
         self.assertEqual(event["event"], "timeout")
 
-    def test_102_wait_notes_its_pid_while_it_runs_and_removes_it(self):
+    def manager_wait(self, session, *args):
+        """start_wait in a session with this id, the Manager being session `mgr-1`."""
+        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
+        with open(os.path.join(self.root, ".agentic-team", "manager-session"), "w") as fh:
+            fh.write("mgr-1\n")
+        saved = self.env
+        self.env = dict(saved, CLAUDE_CODE_SESSION_ID=session)
+        try:
+            return self.start_wait(*args)
+        finally:
+            self.env = saved
+
+    def test_102_the_managers_wait_locks_wait_pid_while_it_runs(self):
+        import mailbox as mbx
         self.running_task()
         self.agents(self.row("task-1"))
         path = os.path.join(self.root, ".agentic-team", "wait.pid")
-        proc = self.start_wait("--timeout", "1.5")
+        proc = self.manager_wait("mgr-1", "--timeout", "1.5")
         with open(path) as fh:
             self.assertEqual(int(fh.read()), proc.pid)
+        self.assertTrue(mbx.wait_running(os.path.dirname(path)))
         (event,) = self.end_wait(proc)
         self.assertEqual(event["event"], "timeout")
-        self.assertFalse(os.path.exists(path))
+        self.assertFalse(mbx.wait_running(os.path.dirname(path)))
+
+    def test_102_an_operators_wait_takes_no_marker(self):
+        self.running_task()
+        self.agents(self.row("task-1"))
+        proc = self.manager_wait("operator-9", "--timeout", "1.5")
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".agentic-team", "wait.pid")))
+        self.end_wait(proc)
+
+    def test_102_a_row_that_record_filed_itself_does_not_wake_the_next_wait(self):
+        task = self.running_task()
+        self.agents(self.finished("task-1"))
+        with open(os.path.join(self.logs, "sess-task-1-1.txt"), "w") as fh:
+            fh.write("Task: 1\nStatus: PASS\n")  # incomplete: record files DIED
+        self.ok("record")
+        self.assertEqual([r["status"] for r in self.results(task)], ["DIED"])
+        self.agents(self.row("task-1"))
+        (event,) = self.events("wait", "--timeout", "1", "--interval", "0.2")
+        self.assertEqual(event["event"], "timeout")
 
     def test_102_wait_goes_on_over_quiet_rows_and_returns_on_a_check_missing(self):
         task = self.running_task()
@@ -17300,6 +17332,15 @@ class EffectTest(Base):
         run.set_meta(held, phase="queued")
         run.add_result(task, "task", 1, "manager", "STOPPED", "b")
         self.assertEqual([x for x in sent if isinstance(x, list)], [["edit"], ["result_add"]])
+
+    def test_write_record_seen_counts_no_outside_effect(self):
+        board = types.SimpleNamespace(flush=lambda: None, effects=0)
+        saved, self.runner.ACTIVE_BOARD = self.runner.ACTIVE_BOARD, board
+        self.addCleanup(setattr, self.runner, "ACTIVE_BOARD", saved)
+        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"))
+        self.runner.write_record_seen(run, {1: [4, 5]})
+        self.assertEqual(board.effects, 0)
+        self.assertEqual(self.runner.read_record_seen(run), {1: {4, 5}})
 
     def test_a_conflict_in_an_edit_queued_before_add_result_files_no_row(self):
         task = self.add_task(start=True, sessions="[]")

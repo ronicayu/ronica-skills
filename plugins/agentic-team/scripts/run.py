@@ -6285,7 +6285,6 @@ def write_record_seen(run, seen):
     filed after this read is reported at once. One temp file and a rename, so `wait` never reads half a file."""
     path = os.path.join(run.run_dir, RECORD_SEEN)
     temp = f"{path}.{os.getpid()}.tmp"
-    effect()
     try:
         os.makedirs(run.run_dir, exist_ok=True)
         with open(temp, "w", encoding="utf-8") as fh:
@@ -6325,9 +6324,9 @@ def cmd_record(run, args):
                 continue
             task["meta"] = node.get("meta") or {}
             snap.results[task["id"]] = run.results_for(task["id"])
-            seen[task["id"]] = [r["id"] for r in snap.results[task["id"]]]
             run._sessions = None
             host_guard(run, task, record_task, run, snap, task, unmanaged)
+            seen[task["id"]] = [r["id"] for r in run.results_for(task["id"])]  # after the rows record filed itself
     write_record_seen(run, seen)
     if unmanaged:
         run.emit("unmanaged", None, None, None, ids_text(unmanaged), "run.py adopt <id> --branch <b> --head <sha> [--pr <n>] "
@@ -6672,27 +6671,41 @@ def seen_baseline(run, state):
     return out
 
 
+def in_manager_session(run):
+    """True when this process runs in the Manager's session: $CLAUDE_CODE_SESSION_ID is the id in `manager-session`,
+    or, when that file is missing, $CLAUDE_CODE_MESSAGING_SOCKET is the socket in `manager.addr`."""
+    session = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
+    known = manager_session_id(run)
+    if known:
+        return bool(session) and session == known
+    sock = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET")
+    return bool(sock) and sock == recorded_socket(run)
+
+
 @contextlib.contextmanager
 def wait_marker(run):
-    """While the block runs, `wait.pid` in the run directory holds this process's pid, so that a worker that files a
-    row knows a `wait` will report it and rings nobody. Removed on exit, if it still holds this pid."""
-    path, mine = os.path.join(run.run_dir, WAIT_PID), str(os.getpid())
-    try:
-        os.makedirs(run.run_dir, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(mine + "\n")
-    except OSError:
-        pass  # a worker then rings the Manager, who has nothing to read twice
+    """While the block runs, this process holds an flock on `wait.pid` in the run directory (its pid is written in it
+    for people), so that a worker that files a row knows a `wait` will report it and rings nobody. Only a wait of the
+    Manager's session takes it; an operator's wait in a terminal does not. A second wait does not block: if another
+    holds the lock it goes on without the marker. The kernel drops the lock when the process dies, and the file stays."""
+    import fcntl
+    fd = None
+    if in_manager_session(run):
+        try:
+            os.makedirs(run.run_dir, exist_ok=True)
+            fd = os.open(os.path.join(run.run_dir, WAIT_PID), os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.ftruncate(fd, 0)
+            os.write(fd, f"{os.getpid()}\n".encode())
+        except OSError:  # locked by another wait, or no write access: a worker then rings the Manager
+            if fd is not None:
+                os.close(fd)
+            fd = None
     try:
         yield
     finally:
-        try:
-            with open(path, encoding="utf-8") as fh:
-                held = fh.read().strip() == mine
-            if held:
-                os.remove(path)
-        except OSError:
-            pass
+        if fd is not None:
+            os.close(fd)  # drops the lock
 
 
 def cmd_wait(run, args):
@@ -6700,7 +6713,7 @@ def cmd_wait(run, args):
     or until the time limit. The baseline is the start, except that result rows are the ones the last `record` saw
     (seen_baseline), so a row filed since is reported at the first poll. A change that does not wake is read again each
     poll and stays silent. Prints one line per change, or one `timeout` or `nothing-in-flight` line. While it runs it
-    notes its pid in `wait.pid`; it writes no Taskgraph row or meta and no git."""
+    holds a lock on `wait.pid` when it runs in the Manager's session; it writes no Taskgraph row or meta and no git."""
     if not 0 < args.timeout <= WAIT_TIMEOUT_MAX:
         raise Refused(f"--timeout must be more than 0 and at most {WAIT_TIMEOUT_MAX} seconds (110 minutes); "
                       "Bash stops a background command after 2 hours")

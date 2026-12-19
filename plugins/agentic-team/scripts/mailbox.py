@@ -41,7 +41,7 @@ ASK, ANSWER, STEER, ACK = "ask", "answer", "steer", "ack"
 SENDERS = ("manager", "operator")  # the authors whose answer and steer rows a worker acts on
 LABELS = ("Question", "Options", "Default", "Blocking", "Why", "Re", "Answer", "Source", "Steer", "Kind", "Action")
 SOCKET_TIMEOUT = 5  # seconds for one post
-WAIT_PID = "wait.pid"  # in the run directory: the pid of a running `run.py wait`
+WAIT_PID = "wait.pid"  # in the run directory: locked (flock) by a running `run.py wait` of the Manager's session
 MANAGER_ADDR = "manager.addr"  # in the run directory: the Manager's inbox socket
 FILED_DOORBELL = "agentic-team: task {task} attempt {attempt} {kind} filed {status}; run record"  # the line a worker or verifier posts
 DECISION_DOORBELL = "agentic-team: decision #{id} has answer #{row}. Run: {record}"  # the line `run.py decide` posts to the Manager
@@ -290,18 +290,25 @@ def post_line(path, line, token=None):
 
 
 def wait_running(run_dir):
-    """True when `wait.pid` in the run directory names a live process. A missing file or a dead pid is no wait."""
+    """True when another process holds the lock on `wait.pid` in the run directory: a `run.py wait` of the Manager's
+    session runs. The kernel drops the lock when that process ends in any way, so a killed wait leaves no false
+    marker. A missing file, or a lock nobody holds, is no wait (the lock taken to test is released at once)."""
+    import fcntl
     try:
-        with open(os.path.join(run_dir, WAIT_PID), encoding="utf-8") as fh:
-            pid = int(fh.read().strip())
-        if pid <= 0:
-            return False
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except (OSError, ValueError):
+        fd = os.open(os.path.join(run_dir, WAIT_PID), os.O_RDONLY)
+    except OSError:
         return False
-    return True
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
 
 
 def ring_filed(run_dir, task, attempt, kind, status):
