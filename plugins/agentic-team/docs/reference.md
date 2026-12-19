@@ -123,10 +123,14 @@ Starts a verifier for a `PASS` result, pinned to its `Head`, in the task worktre
 #### `run.py record`
 
 ```text
-run.py record
+run.py record [--manager]
 ```
 
 Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, the CI runs, and merges. For decisions it applies the deadline default of each open operator decision whose `default` is not `hold`, finishes an answer whose state was not written, and prints each answer once (`decided`, `decision-override`, `decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`. It also prints `premise-hint` while a task has failed twice on one blocking category or reported `ISSUES` twice, `lesson-warn` once for each new `lesson-warn:` follow-up, `lesson-armed` once when a check leaves its warn period, `retro-due` and `maintenance-due` (see [Lessons retro](operations.md#lessons-retro)).
+
+| Option | Argument | Default | Meaning |
+|---|---|---|---|
+| `--manager` |  |  | this session is the Manager: note its session id for the compaction hook, replacing an earlier one |
 
 #### `run.py lessons`
 

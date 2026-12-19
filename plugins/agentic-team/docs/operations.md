@@ -8,7 +8,7 @@ After a context compaction, the Manager would have only a summary. The plugin
 ships a `SessionStart` hook with the matcher `compact` (`hooks/hooks.json`,
 `scripts/recompact`, `scripts/recompact.py`) that puts the role and the orders
 back, in the Manager session only. `run.py` writes the Manager's session id
-(`$CLAUDE_CODE_SESSION_ID`) to `.agentic-team/manager-session` in `notify-to` (with a name or `--clear`), and in `record` only when the file does not exist yet, so a `record` in another Claude session never takes the
+(`$CLAUDE_CODE_SESSION_ID`) to `.agentic-team/manager-session` in `record --manager` (the Manager's pickup step) and `notify-to` (with a name or `--clear`), and in a plain `record` only when the file does not exist yet, so a `record` in another Claude session never takes the
 Manager's place. The hook finds
 the project from the session's working directory (the nearest directory upward
 with `.agentic-team.toml`) and prints nothing unless the session id equals that
@@ -325,7 +325,7 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 | `standing-orders.md` | Numbered directives, pasted into the briefs they apply to (see [Standing orders](#lessons-retro)). `STOP: <reason>` as the first line makes `launch`, `revise` and new rounds refuse. A line that starts with `MERGE:` lets the Manager merge verified branches into a clean main checkout, or (in `pr` mode) lets `record` merge a clean request. |
 | `briefs/task-<id>-<attempt>.md` | Every brief sent, as rendered (`-verify` for a verifier brief, `-verify-<k>` for a second one). A record only; never edited or read as a source. |
 | `proof/task-<id>-<attempt>/` | The files of a worker report's `Proof:` field (screenshots, recordings, CLI transcripts). `launch` creates the folder; the worker writes absolute paths under it; the cleanup after the merge and `abandon` remove it. |
-| `manager-session` | The Manager's session id, one line, written by `run.py` from `$CLAUDE_CODE_SESSION_ID`: `notify-to` replaces it, `record` writes it only when there is none; the compaction hook gives the role and orders back only to the session it names. |
+| `manager-session` | The Manager's session id, one line, written by `run.py` from `$CLAUDE_CODE_SESSION_ID`: `record --manager` and `notify-to` replace it, a plain `record` writes it only when there is none; the compaction hook gives the role and orders back only to the session it names. |
 | `manager-orders.md` | Optional. Orders for the Manager only (not pasted into briefs); the compaction hook shows it in full. |
 | `last-report` | Time of the last status report. |
 | `notify-to` | The Manager's session name, one line, from `run.py notify-to`. No brief uses it since 0.51.0. |

@@ -2560,7 +2560,7 @@ def refresh_manager_addr(run):
 def refresh_manager_session(run, replace):
     """Note the Manager's session id, from $CLAUDE_CODE_SESSION_ID, which only a Claude Code session's own Bash has. The
     compaction hook gives the role and orders back only to the session this file names. A call without the variable
-    leaves the file as it is. Only `notify-to` replaces an id (`replace`); `record`
+    leaves the file as it is. Only `record --manager` and `notify-to` replace an id (`replace`); a plain `record`
     writes the file only when there is none, so that an operator's `record` in another session never takes the Manager's
     place."""
     session = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
@@ -13323,7 +13323,9 @@ def build_parser():
                         "request's branch) so the verifier judges its CI runs; merge.mode = pr")
     p.add_argument("--dry-run", action="store_true", help="print the brief and the claude command; write nothing")
 
-    sub.add_parser("record", help="read the queue and print one line per event")
+    p = sub.add_parser("record", help="read the queue and print one line per event")
+    p.add_argument("--manager", action="store_true",
+                   help="this session is the Manager: note its session id for the compaction hook, replacing an earlier one")
 
     p = sub.add_parser("lessons", help="the retro read: group the recorded mistakes into classes (two cases make a class) and "
                                        "report their enforcers; read only, no model")
@@ -13622,7 +13624,8 @@ def main(argv=None):
             refresh_manager_addr(run)
         if args.command in ("record", "notify-to") and not getattr(args, "dry_run", False):
             # printing the name replaces nothing
-            refresh_manager_session(run, replace=args.command == "notify-to" and (args.name is not None or args.clear))
+            refresh_manager_session(run, replace=(args.command == "notify-to" and (args.name is not None or args.clear))
+                                    or (args.command == "record" and args.manager))
         execute(run, args)
     except codehost.HostError as exc:  # Refused is one
         if run is not None:

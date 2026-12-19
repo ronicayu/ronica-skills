@@ -12264,9 +12264,12 @@ class PhaseTest(Base):
         self.ok("notify-to", env=self.with_session("sess-operator"))  # printing the name replaces nothing
         with open(path) as fh:
             self.assertEqual(fh.read(), "sess-manager\n")
-        self.ok("notify-to", "mgr2", env=self.with_session("sess-new"))  # a new Manager's Start step 4 does
+        self.ok("notify-to", "mgr2", env=self.with_session("sess-new"))
         with open(path) as fh:
             self.assertEqual(fh.read(), "sess-new\n")
+        self.ok("record", "--manager", env=self.with_session("sess-restarted"))  # a new Manager's pickup step
+        with open(path) as fh:
+            self.assertEqual(fh.read(), "sess-restarted\n")
         with open(path, "w") as fh:
             fh.write("\n")
         self.ok("record", env=self.with_session("sess-x"))  # an empty file counts as none
