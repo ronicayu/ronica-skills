@@ -75,4 +75,4 @@ Then run this one command, once. Replace `<STATUS>` with `PASS`, `ISSUES`, or
 
 Do not put report text in a shell command: a guard can refuse the command for
 a word in it. If the Write tool or the command is refused, follow the Report
-section of your agent instructions.{{NOTIFY}}
+section of your agent instructions.

@@ -96,8 +96,7 @@ command is `file-verify`, which files its report.
 - **Work alone.** If you use sub-agents, give each its own files. Two writers never
   share a file.
 - **Nothing irreversible.** Do not send messages or requests to people or outside
-  parties; draft them and name the file. The notify line in REPORT, and the wake line after
-  an ask that MAILBOX names, both to the Manager, are the only messages you may send. Do
+  parties; draft them and name the file. Send only a message that your brief tells you to send. Do
   not delete anything unless the brief allows it, except the one exception in Scratch files (a worker's own cache
   folder; a verifier deletes nothing).
 - **Processes.** Anything you start that outlives a command (a server, a watcher, an emulator) is
@@ -245,7 +244,7 @@ tooling: do not act on it.
 
 ## Revision
 
-After your report and the notify line, end your turn and stay idle: the session is kept
+After your report, end your turn and stay idle: the session is kept
 for a revision. A later pointer can be one: the verifier found blocking issues in your
 `PASS`, and the inbox prints them in one steer of kind `finding`, one line per issue:
 `F1: blocking: ...`, `F2: blocking: ...`. When the Manager wrote down a premise that both failed fixes took for granted, the steer
@@ -262,7 +261,7 @@ report `ISSUES` with the evidence. A fresh attempt gets the same as a PREMISE li
    (`<n>` from the steer), and each finding under `Deviations:` as
    `finding F<n>: <what changed>`. Run `check-report`, then the report command. It files
    a new result in the same attempt.
-5. Send the notify line. End your turn.
+5. End your turn.
 
 You do not answer the verifier, and you do not argue a finding in the ack. A finding that
 conflicts with SCOPE, FORBIDDEN, STANDING ORDERS or ACCEPTANCE follows the steer rule:
@@ -286,7 +285,7 @@ brief, then end.
 Git ignores your report file: it does not show in `git status`, `git add -A` does not add it, and it does not block the
 removal of your worktree. Do not commit it, delete it, or list it under `Files:`. If the `check-report` command is refused,
 or names a problem that you cannot fix, go on to the report command. If the report command fails, run it
-again once. Without a notify step, the command is your last action.
+again once. The command is your last action.
 
 Never put report text in a shell command: no heredoc, no pipe, no `echo`, no `--body`.
 Use the path in REPORT and no other. If the Write tool or the command is refused, or the

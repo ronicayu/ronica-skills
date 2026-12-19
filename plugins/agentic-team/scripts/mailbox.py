@@ -11,6 +11,7 @@ Usage:
     mailbox.py --ctx FILE report --status S --body-file F
                                         file the worker's report; refused while a steer has no ack
     mailbox.py file-verify --tg T --db D --project N --task ID --attempt N --by NAME --status S --body-file F
+                                        [--run-dir DIR]
                                         file a verifier's report, with no context file
     mailbox.py hook --flag FILE [--match PREFIX]
                                         a PostToolUse hook: print the flag file's pointer line, if the file exists
@@ -24,7 +25,9 @@ Every message is a Taskgraph result row (kind ask, answer, steer or ack); the ro
 acts on the rows that `inbox` prints, and only on those: rows by `manager` or `operator` whose id run.py listed in the
 task's `mailbox` meta. `--ctx` names the JSON file that run.py wrote for the attempt (python, tg.py, database,
 project, task, attempt, session name, ask cap, SCOPE, folders). `hook` reads no context and no Taskgraph. The worker
-wakes the Manager with its SendMessage tool, as the brief says; this script posts to no socket itself.
+never messages the Manager itself. When it files a report or an ask and no `run.py wait` runs (`wait.pid` in the run
+directory names no live process), this script posts one line to the Manager's inbox socket (`manager.addr`), so an
+idle Manager runs `record`; a failed post is silent. While a `wait` runs, it reports the row and nothing is posted.
 
 Exit codes: 0 done; 1 a tool failed (tg); 2 refused, the message names the fix. Stdlib only.
 """
@@ -38,6 +41,9 @@ ASK, ANSWER, STEER, ACK = "ask", "answer", "steer", "ack"
 SENDERS = ("manager", "operator")  # the authors whose answer and steer rows a worker acts on
 LABELS = ("Question", "Options", "Default", "Blocking", "Why", "Re", "Answer", "Source", "Steer", "Kind", "Action")
 SOCKET_TIMEOUT = 5  # seconds for one post
+WAIT_PID = "wait.pid"  # in the run directory: locked (flock) by a running `run.py wait` of the Manager's session
+MANAGER_ADDR = "manager.addr"  # in the run directory: the Manager's inbox socket
+FILED_DOORBELL = "agentic-team: task {task} attempt {attempt} {kind} filed {status}; run record"  # the line a worker or verifier posts
 DECISION_DOORBELL = "agentic-team: decision #{id} has answer #{row}. Run: {record}"  # the line `run.py decide` posts to the Manager
 
 
@@ -283,6 +289,44 @@ def post_line(path, line, token=None):
     return True, ""
 
 
+def wait_running(run_dir):
+    """True when another process holds the lock on `wait.pid` in the run directory: a `run.py wait` of the Manager's
+    session runs. The kernel drops the lock when that process ends in any way, so a killed wait leaves no false
+    marker. A missing file, or a lock nobody holds, is no wait (the lock taken to test is released at once)."""
+    import fcntl
+    try:
+        fd = os.open(os.path.join(run_dir, WAIT_PID), os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def ring_filed(run_dir, task, attempt, kind, status):
+    """After a row is filed: post one line to the Manager's inbox socket when no `wait` runs. Silent on every failure:
+    the next `record` reads all rows."""
+    try:
+        if not run_dir or wait_running(run_dir):
+            return False
+        addr = read_addr(os.path.join(run_dir, MANAGER_ADDR))
+        path = addr.get("socket") if addr else None
+        if not (isinstance(path, str) and path.startswith("/")):
+            return False
+        line = FILED_DOORBELL.format(task=task, attempt=attempt, kind=kind, status=status)
+        return post_line(path, line, addr.get("token"))[0]
+    except Exception:
+        return False
+
+
 def read_addr(path):
     """The JSON object in an address file (written by `checkin`, or by run.py for the Manager), else None."""
     try:
@@ -362,6 +406,7 @@ def cmd_ask(ctx, args):
     row = tg_json(ctx, "result", "add", str(task), "--kind", ASK, "--attempt", str(attempt), "--by", ctx["by"],
                   "--status", "OPEN", *summary_args(ctx, ASK, "OPEN", text), "--body-file", "-",
                   input=text if text.endswith("\n") else text + "\n")
+    ring_filed(ctx.get("run_dir"), task, attempt, ASK, "OPEN")
     print(f"ask #{row['id']} filed ({len(filed) + 1} of {cap} asks this attempt).")
     if ask_blocking(text):
         print(f"End your turn now with one line: Waiting for answer to ask #{row['id']}. "
@@ -459,6 +504,7 @@ def cmd_report(ctx, args):
             raise Fail("; ".join(unacked_text(r, rows) for r in waiting) + ": run the inbox command from "
                        "MAILBOX, act on it and ack it, then run this command again")
         row = file_report(ctx, "task", args.status, args.body_file)
+    ring_filed(ctx.get("run_dir"), ctx["task"], ctx["attempt"], "task", args.status)
     print(f"result #{row['id']} filed for task {ctx['task']} attempt {ctx['attempt']}: {args.status}")
     return 0
 
@@ -484,6 +530,7 @@ def cmd_file_verify(args):
     ctx = {"python": sys.executable, "tg": args.tg, "db": args.db, "project": args.project, "task": args.task,
            "attempt": args.attempt, "by": args.by}
     row = file_report(ctx, "verify", args.status, args.body_file)
+    ring_filed(args.run_dir, args.task, args.attempt, "verify", args.status)
     print(f"result #{row['id']} filed for task {args.task} attempt {args.attempt}: {args.status}")
     return 0
 
@@ -513,6 +560,7 @@ def main(argv=None):
         p.add_argument(f"--{name}", required=True)
     p.add_argument("--task", type=int, required=True)
     p.add_argument("--attempt", type=int, required=True)
+    p.add_argument("--run-dir", help="the run directory, for the doorbell to the Manager; a brief of an older version has none")
     for name in ("python", "lang"):  # ignored: briefs of the previous version pass them
         p.add_argument(f"--{name}", help=argparse.SUPPRESS)
     sub.add_parser("hook", help="PostToolUse hook: print the pointer line of --flag")

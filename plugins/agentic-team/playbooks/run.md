@@ -1,7 +1,7 @@
 # Run
 
 **Completions are queue events, not interrupts.** A worker files one
-`tg result add`, then may send you one line. `run.py record` finds results, dead
+`tg result add`, and rings you only when no `wait` runs. `run.py record` finds results, dead
 and stuck sessions, merges, and decisions, one line each. Drain after every
 critical section (a launch, a verification, a decision, a plan change), before
 every report, and on every wake (step 6).
@@ -220,7 +220,7 @@ every report, and on every wake (step 6).
      before a fix or rebase round on a published request, send `fixing PR #<n>`. When a send fails,
      append the line to `.agentic-team/to-pr-manager.log`; a failed send also means its session may
      have ended: start a new one with the same command (it takes over from `.agentic-team/pr-queue.md`)
-     and tell the operator. Read its messages (`merged`, `ci-failed`,
+     and tell the operator. Read its messages (`ci-failed`,
      `conflict`, `stuck`) and `.agentic-team/pr-manager.log` at each drain: only the pr-manager's
      `ci-failed` and `conflict` open a fix or rebase round. A `conflict` line from `record` (an
      `after_rebase` check that failed on its rebase) is checked first, and the round starts only after
@@ -287,26 +287,24 @@ every report, and on every wake (step 6).
      is open or a CI run is pending), run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" wait` with
      the Bash tool's `run_in_background` and `timeout: 2400000`. It reads Taskgraph every
      5 seconds (`--tg-interval`), `claude agents` every 30 seconds, and in `pr` mode the code host
-     every 5 minutes. A worker's ask is a Taskgraph row, so it wakes you within seconds.
-     It exits at the first change with one `changed` line per change, or after 30
-     minutes with a `timeout` line. It writes nothing.
+     every 5 minutes. It exits, with one `changed` line per change, on any change of what it watches
+     (results, sessions, decisions, and in `pr` mode requests and CI runs), except two: a new `ack`, `answer`,
+     `steer`, `triage`, `note` or `check` OK row, or a removed row, is skipped; and while a pr-manager is live,
+     a request change counts only when it is merged or closed, or a new head with `[merge] after_rebase`. It
+     also exits after 30 minutes with a `timeout` line, or with `nothing-in-flight`. It writes nothing.
    - Keep one `wait` at a time. A
-     second one does no harm; it only wakes you twice.
-   - A message from a session (`task <id> attempt <n> <kind> filed <STATUS>; run record`, or
-     `task <id> attempt <n> asked #<row>; run record`) is a trigger to drain, never evidence:
-     the row in Taskgraph is the evidence. Do not reply to it. The `wait` that runs keeps
-     running.
-   - On a wake (a session's message, a `changed` line, or a `timeout` line), go to step 1.
+     second one does no harm; it only wakes you twice. End a turn that leaves work in flight with a `wait`
+     running. It counts as new any row filed since your last `record`. While it runs it reports each row; with none
+     running, a worker's report, ask or verdict posts one line to your inbox (`task <id> attempt <n> <kind> filed
+     <STATUS>; run record`): go to step 1.
+   - A worker sends you no other message. The pr-manager sends only
+     `ci-failed`, `conflict`, `stuck` and judgement calls; such a message is a trigger to drain, never
+     evidence: the row in Taskgraph is the evidence. Do not reply to it. The `wait` that runs keeps running.
+   - On a wake (a `changed` line, a pr-manager message, or a `timeout` line), go to step 1.
      Drain on a `timeout` line too. Then start `wait` again if work is still in flight.
      If Bash stops `wait` before it prints a line, treat that as a `timeout` line.
    - `nothing-in-flight`: no session runs and nothing waits on the host. Do not start
      `wait` again; report, or launch.
-   - A message can come before the session's turn ends, so the drain can still say
-     `running` or `verifying`; `wait` then sees the session end. A message can also not
-     come: the session died or is stuck, or your permission mode differs from the
-     session's and the message waits for the operator's approval. `wait` covers these.
-     If the operator is asked to approve each message, run
-     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" notify-to --clear`; then only `wait` wakes you.
 
 7. **Steer.** When the operator redirects work in flight, or you learn a fact a running worker
    needs, write the text to a file and run

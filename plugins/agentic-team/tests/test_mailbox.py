@@ -7,9 +7,12 @@ here reaches a real session or socket.
 import json
 import os
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -126,8 +129,8 @@ class MailboxTest(unittest.TestCase):
         self.assertEqual(self.rows("ask"), [])
 
     def test_t2_ask_posts_to_no_socket_itself(self):
-        """The Manager's doorbell is the worker's SendMessage step in the brief (run.py's tests cover its `to`); the
-        script never connects to a socket, even with an address file and the notify-to switch in its folder."""
+        """With no run_dir in the context (a context of an older version) the script never connects to a socket, even
+        with an address file and the notify-to switch in its folder."""
         with open(os.path.join(self.dir, "manager.addr"), "w") as fh:
             json.dump({"socket": os.path.join(self.dir, "none.sock")}, fh)
         with open(os.path.join(self.dir, "notify-to"), "w") as fh:
@@ -136,6 +139,107 @@ class MailboxTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertNotIn("doorbell", out.stdout)
         self.assertEqual(len(self.rows("ask")), 1)
+
+    # --- the doorbell to the Manager after a filing, when no wait runs
+
+    def manager_socket(self):
+        """A fake Manager inbox in a short path: (run directory with manager.addr, the lines it received)."""
+        run_dir = tempfile.mkdtemp(prefix="at-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, run_dir, True)
+        path = os.path.join(run_dir, "m.sock")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(path)
+        server.listen(5)
+        self.addCleanup(server.close)
+        lines = []
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                with conn:
+                    data = b""
+                    while chunk := conn.recv(4096):
+                        data += chunk
+                    lines.extend(json.loads(x)["message"]["content"] for x in data.decode().splitlines() if x)
+
+        threading.Thread(target=serve, daemon=True).start()
+        mailbox.write_addr(os.path.join(run_dir, "manager.addr"), path)
+        return run_dir, lines
+
+    def settle(self, lines, count, seconds=3):
+        end = time.time() + seconds
+        while len(lines) < count and time.time() < end:
+            time.sleep(0.02)
+        time.sleep(0.2)  # a second line that should not come
+        return list(lines)
+
+    def dead_pid(self):
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        return proc.pid
+
+    def test_doorbell_report_ask_and_verdict_post_one_line_when_no_wait_runs(self):
+        run_dir, lines = self.manager_socket()
+        self.write_ctx(run_dir=run_dir)
+        self.assertEqual(self.mb("report", "--status", "PASS", "--body-file", self.write_file("r.md", "Status: PASS\n")).returncode, 0)
+        self.assertEqual(self.settle(lines, 1), [f"agentic-team: task {self.task} attempt 1 task filed PASS; run record"])
+        self.assertEqual(self.mb("ask", "--file", self.question()).returncode, 0)
+        self.assertEqual(self.settle(lines, 2)[1:], [f"agentic-team: task {self.task} attempt 1 ask filed OPEN; run record"])
+        out = self.file_verify(TG, "--run-dir", run_dir)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.settle(lines, 3)[2:], [f"agentic-team: task {self.task} attempt 1 verify filed PASS; run record"])
+
+    def lock_holder(self, run_dir):
+        """A child process that holds the lock on wait.pid until it is killed."""
+        code = ("import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT)\n"
+                "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\nimport time\ntime.sleep(60)\n")
+        child = subprocess.Popen([sys.executable, "-c", code, os.path.join(run_dir, "wait.pid")], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline().strip(), "locked")
+        return child
+
+    def test_doorbell_posts_nothing_while_a_wait_holds_the_lock(self):
+        run_dir, lines = self.manager_socket()
+        self.write_ctx(run_dir=run_dir)
+        self.lock_holder(run_dir)
+        self.assertTrue(mailbox.wait_running(run_dir))
+        self.mb("report", "--status", "PASS", "--body-file", self.write_file("r.md", "Status: PASS\n"))
+        self.mb("ask", "--file", self.question())
+        self.assertEqual(self.file_verify(TG, "--run-dir", run_dir).returncode, 0)
+        self.assertEqual(self.settle(lines, 1), [])
+        self.assertEqual(len(self.rows("task")) + len(self.rows("ask")) + len(self.rows("verify")), 3)
+
+    def test_wait_running_is_false_for_an_unlocked_file_even_with_a_live_pid_in_it(self):
+        run_dir, lines = self.manager_socket()
+        self.write_ctx(run_dir=run_dir)
+        self.assertFalse(mailbox.wait_running(run_dir))  # no file
+        with open(os.path.join(run_dir, "wait.pid"), "w") as fh:
+            fh.write(f"{os.getpid()}\n")  # alive, but nobody holds the lock
+        self.assertFalse(mailbox.wait_running(run_dir))
+        self.assertFalse(mailbox.wait_running(run_dir))  # the test lock was released
+        self.mb("report", "--status", "ISSUES", "--body-file", self.write_file("r.md", "Status: ISSUES\n"))
+        self.assertEqual(self.settle(lines, 1), [f"agentic-team: task {self.task} attempt 1 task filed ISSUES; run record"])
+
+    def test_wait_running_is_false_after_the_lock_holder_is_killed(self):
+        run_dir, _ = self.manager_socket()
+        child = self.lock_holder(run_dir)
+        self.assertTrue(mailbox.wait_running(run_dir))
+        child.send_signal(signal.SIGKILL)
+        child.wait()
+        self.assertFalse(mailbox.wait_running(run_dir))  # the file stays, the lock is gone
+
+    def test_doorbell_failed_post_is_silent(self):
+        run_dir = tempfile.mkdtemp(prefix="at-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, run_dir, True)
+        mailbox.write_addr(os.path.join(run_dir, "manager.addr"), os.path.join(run_dir, "gone.sock"))
+        self.write_ctx(run_dir=run_dir)
+        out = self.mb("report", "--status", "PASS", "--body-file", self.write_file("r.md", "Status: PASS\n"))
+        self.assertEqual((out.returncode, out.stderr), (0, ""))
+        self.assertEqual(len(self.rows("task")), 1)
 
     # --- T8d: checkin
 

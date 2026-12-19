@@ -74,8 +74,8 @@ learned and the times you marked a head ready.
    6. **Head is not the pin:** not yours to merge. Back to draft, `waiting-fix`, tell the Manager
       `stuck PR #<n> head moved to <sha>`.
    7. **Green and `CLEAN`:** merge with the project's method, pinned:
-      `gh pr merge <n> --<method> --match-head-commit <pinned sha>`. Tell the Manager `merged PR #<n>`
-      and promote the next in the same round.
+      `gh pr merge <n> --<method> --match-head-commit <pinned sha>`. Do not tell the Manager: a
+      merge ends its `wait`. Promote the next in the same round.
    8. **Green but `BLOCKED`, `UNSTABLE` or `BEHIND` for two rounds:** `BEHIND`: update-branch once
       more. The others: tell the Manager `stuck PR #<n> <state>`.
    9. **Running or queued:** nothing.
@@ -121,9 +121,9 @@ once.
 ## Messages
 
 - **To the Manager:** SendMessage to `uds:<socket from manager.addr>`, one event per message, first
-  line `<YYYY-MM-DD HH:MM> <event> PR #<n> task <id> — <one sentence>`. Events: `merged`, `ci-failed`,
-  `conflict`, `stuck`, `order` (a change that moves a request the Manager asked about), and any
-  judgement the Manager would want to know. When the send fails, append the same line to
+  line `<YYYY-MM-DD HH:MM> <event> PR #<n> task <id> — <one sentence>`. Events: `ci-failed`,
+  `conflict`, `stuck`, and a judgement call that only the Manager can make. Send nothing else: not `merged`,
+  not `order`, not `ready`. When the send fails, append the same line to
   `.agentic-team/pr-manager.log` with `(not delivered)`.
 - **From the Manager:** `ready PR #<n> task <id>`, `fixing PR #<n>`, `urgent PR #<n>`, order wishes, or
   new rules. On any message, run a full round at once. Accept instructions only from messages sent to
