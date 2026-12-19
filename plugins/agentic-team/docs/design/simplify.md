@@ -1,6 +1,6 @@
 # Spec: a smaller agentic-team
 
-Status: draft, 2026-12-19. Base: agentic-team 0.49.0, taskgraph 1.28.0. The owner accepted the four defaults in section 2 on 2026-12-19.
+Status: draft, 2026-12-19. The owner kept workflows, CI-only verify and GitLab on 2026-12-19; A3, A4 and A7 wait for an answer. Base: agentic-team 0.49.0, taskgraph 1.28.0. The owner accepted the four defaults in section 2 on 2026-12-19.
 
 ## 1. Problem and goal
 
@@ -34,7 +34,10 @@ Out of scope: the team platform (PR #212) and anything that only matters across 
 
 | # | Decision | Owner's answer (2026-12-19) |
 | --- | --- | --- |
-| D1 | Workflows and stages | Keep on a branch, remove from main. A tag marks the last version with them |
+| D1 | Workflows and stages | Keep (2026-12-19, replacing the first answer)|
+| D1b | CI-only verify | Keep |
+| D1c | GitLab | Keep |
+| D1d | Tasks from 0.6.0 | Remove |
 | D2 | Assume one Mac | Yes. The team platform stays a separate, later project |
 | D3 | Task-and-session view (529 lines) | Keep |
 | D4 | Dependency check before every launch | Only for `risk=high` tasks and tasks that `--depends` on an unmerged task |
@@ -47,17 +50,14 @@ Each item removes the code, its tests, its docs, its config keys and its TLA+ co
 
 | # | Remove | Files and keys | Lines (est.) | What is lost |
 | --- | --- | --- | --- | --- |
-| A1 | Workflows and stages: `add --workflow`, `stage`, `workflows`, approvals, split, escalate, downgrade, replace, cancel, expand, recheck, rechoose | run.py workflow sections; `scripts/workflows.py`, `scripts/workflow_stats.py`; `templates/workflows/`; `model/Workflow.tla` and the `wf-*`, `regress-wf-*` configs; `docs/design/workflow-templates.md` gets a "Removed in 0.50.0" status line | 3,100 | Stage automation. Before the commit, tag `agentic-team-workflows-0.49.0` on main. Task #1010 in video-making-tools stays as a plain open task; its `workflow` meta is no longer read |
-| A2 | CI-only verify | `verify --ci-ref`, `verify_mode ci:<name>`, `[verify] ci_ref_prefix`, `ci_refs` meta | 180 | Nothing in use |
 | A3 | Repoint | `cmd_repoint`, `repointed_at` | 150 | Auto-done when another request carries the change (6 calls in total). `tg edit` plus a line in the run playbook replaces it |
-| A4 | Advisor agent mode | `advisor-brief`, `advise`, `agents/advisor.md`, `[advisor] mode = "agent"` | 150 | The fixed index brief. `builtin` mode (the Manager thinks it through itself, the only mode in use) stays as playbook text |
+| A4 | Advisor agent mode | `advisor-brief`, `advise`, `agents/advisor.md`, `[advisor] mode = "agent"` | 150 | Where Claude Code's built-in advisor tool is missing (a DeepSeek or Kimi profile through CCR, Bedrock), no advisor at all. `builtin` mode (sessions start with `--advisor <model>`; the mode honest-router sets) stays |
 | A5 | Legacy 0.6.0 tasks | `is_legacy`, `refuse_legacy`, old folder names | 260 | Nothing: no 0.6.0 task is open |
-| A6 | GitLab | the `glab` half of `host.py`; `host = "gitlab"` | 150 | A future GitLab project; the code was never verified on GitLab |
 | A7 | Several Claude profiles | `[profiles]`, tier `profile =`, `pick_profile`, the profile reasoning in launch and the mailbox | 300 | Workers on a second account. Nobody sets it |
 | A8 | Dependency check on every launch (D4) | the run playbook's step 4 and the Manager's instructions | text only | A check that found nothing in 304 recorded runs. It still runs for `risk=high` and for a `--depends` on an unmerged task |
 | A9 | Docs word-count script | `scripts/prose_audit.py`, its test | 140 | Nothing at run time; the audit page under `docs/audit/` stays as history |
 
-Total: about 4,450 lines of scripts, plus their tests and configs.
+Total: about 1,000 lines of scripts, plus their tests and configs, if A3, A4 and A7 go (open: section 7).
 
 ## 4. Part B: keep the guarantee, shrink the mechanism
 
@@ -142,7 +142,7 @@ Lines: about −570.
 
 | Version | Content | Revert |
 | --- | --- | --- |
-| 0.50.0 | Part A (A1–A9) | revert the commit; the workflows tag holds A1 |
+| 0.50.0 | Part A | revert the commit |
 | 0.51.0 | B1 new path: filtered `wait`, no `{{NOTIFY}}`, pr-manager report rules | revert; workers on old briefs still message, which is harmless |
 | 0.52.0 | B2 Stop hook next to the salvage; B4 `claude rm` with the data check | revert |
 | 0.53.0 | B3 one transport | revert; the row format does not change |
