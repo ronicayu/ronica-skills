@@ -115,7 +115,7 @@ you or the Manager answer with `run answer`.
 | Tune report checks, worker hooks, notifications, cost, the lessons retro, the advisor and the run directory | [docs/operations.md](docs/operations.md) |
 | Shape briefs and task roles, or plan new work with workflows (stages, approvals, a pick) | [docs/roles-and-briefs.md](docs/roles-and-briefs.md) |
 | Run the project on the Taskgraph GitHub backend | [docs/github-backend.md](docs/github-backend.md) |
-| Read the config, pick verifier models, or use more than one Claude profile | [docs/configuration.md](docs/configuration.md) |
+| Read the config or pick verifier models | [docs/configuration.md](docs/configuration.md) |
 | See how the parts fit, the file layout, and how to extend the plugin | [docs/architecture.md](docs/architecture.md) |
 | Upgrade from an older version | [CHANGELOG.md](CHANGELOG.md) |
 

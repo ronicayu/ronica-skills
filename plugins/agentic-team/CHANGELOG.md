@@ -2,6 +2,16 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.50.0
+
+Upgrading from 0.49.0: remove `[profiles]` and every `profile = ...` key of a tier, `models.overrides` or `models.verifier_by_tier` entry from `.agentic-team.toml` and `.agentic-team.local.toml`; `config.py check` names each one and the file. No data to migrate. A task that follows another task's request through `repoint` keeps its `pr` meta: when that request has merged, run `run.py merged <id> --by operator`.
+
+- **One Manager, one account.** `[profiles]`, the `profile` key of a tier, `launch --profile`, `verify --profile`, `round --profile`, the `"profile"` key of a `sessions` entry, the second `claude agents` read per profile, the `Profile` column of `status`, the `profile` field of `session --json`, and the plugin check of `config.py check` per profile are gone. Every session starts under the Manager's own environment. To move a team to another account, stop its sessions and start a new Manager there.
+- **`run.py repoint` is gone**, with the `repointed_*` meta keys, `merged_by=repoint`, `merged_via`, the events `repointed`, `follows`, `target-check`, `kept-open`, `superseded` and `pr-retargeted`, and the host call that closed the old request. To combine requests, combine them by hand, then run `run.py merged <id> --by operator` for each task. `run.py merged` stays.
+- **Tasks started under 0.6.0 are no longer recognised.** The `legacy` event, its refusals, and the cleanup of `task-<id>-<n>` folders are gone. A task in progress that lost its `sessions` meta with a local Taskgraph cache is still rebuilt from `claude agents` (`sessions-restored`).
+- **The dependency check runs less often.** The Manager starts `agentic-team:dependency-check` only before the launch of a `risk=high` task and of a task that `--depends` on a task not merged yet. `run.py depcheck` is unchanged.
+- **`scripts/prose_audit.py` and its test are gone.** `docs/audit/` stays as history.
+
 ## 0.49.0
 
 Upgrading from 0.48.0: install taskgraph 1.28.0 first; `config.py check` refuses an older one. The first `tg` command with 1.28.0 rebuilds the Taskgraph database once and keeps a backup (`~/.taskgraph/tasks.db.bak-1.28.0`; see the taskgraph changelog). Upgrade every tool that reads the database together: a `tg` older than 1.28.0 cannot read a dropped task. Tasks that were started only to be abandoned can be reopened and dropped: `tg reopen <id>`, then `run.py drop <id> --why "<one line>"`.
@@ -510,7 +520,7 @@ Version 0.16.0 lets a worker ask the Manager and lets the Manager answer and ste
 
 Upgrading from 0.14.1.
 
-Version 0.15.0 lets a model tier name a Claude profile (a `CLAUDE_CONFIG_DIR`), so one Manager can start workers and verifiers under more than one account: a `[profiles]` table, a `profile` key on tiers and overrides, `--profile` on `launch` and `verify`, and a `profile` key in a `sessions` entry. A project without a `[profiles]` table sees no change: its `sessions` entries, its `claude` calls and its tables stay as they were. To use a second profile, follow [Workers on more than one Claude profile](docs/configuration.md#workers-on-more-than-one-claude-profile): trust the repository and install `agentic-team` in that profile, and mirror the permission rules. No migration.
+Version 0.15.0 lets a model tier name a Claude profile (a `CLAUDE_CONFIG_DIR`), so one Manager can start workers and verifiers under more than one account: a `[profiles]` table, a `profile` key on tiers and overrides, `--profile` on `launch` and `verify`, and a `profile` key in a `sessions` entry. A project without a `[profiles]` table sees no change: its `sessions` entries, its `claude` calls and its tables stay as they were. To use a second profile, follow "Workers on more than one Claude profile" (removed in 0.50.0): trust the repository and install `agentic-team` in that profile, and mirror the permission rules. No migration.
 
 ## 0.14.1
 

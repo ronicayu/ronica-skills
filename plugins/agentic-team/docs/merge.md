@@ -113,8 +113,7 @@ the operator's standing permission for `run.py` to push task branches to
    that waits for its merge and whose change conflicts with its target, on the
    same branch and the same request. It takes a task with
    `phase=awaiting_merge` whose request (in `pr` mode) is open at the pushed
-   head, which is the verified head; it refuses a task that is repointed,
-   already in a round, or at `[rounds] cap` without `--attempt <n>`, and a task
+   head, which is the verified head; it refuses a task already in a round, or at `[rounds] cap` without `--attempt <n>`, and a task
    with no conflict that `run.py` can see (the host says the request is
    `DIRTY`, or `git merge-tree --write-tree <target> <head>` finds a conflict;
    in `local` mode the second check only, which `record` also runs and prints
@@ -157,58 +156,7 @@ the operator's standing permission for `run.py` to push task branches to
    unmerged head, so cleanup keeps it with a `kept` line. `launch` and `adopt`
    refuse a task in a round; `abandon` drops it, and a later `launch` starts a
    plain fix round.
-6. **Repoint.** When the changes of several tasks go into one request (the
-   operator combined their requests to resolve a conflict), each task follows
-   that request: `run.py repoint <id> --pr <n>`. It takes only a task with
-   `phase=awaiting_merge` in `pr` mode, and refuses a request that is closed,
-   that merges into another branch than the task's target, or that is the task's
-   own. It writes `pr` and `pr_branch` of request `<n>` and `repointed_at`; the
-   first repoint keeps the task's own request in `repointed_from`,
-   `repointed_branch` and `repointed_pushed`, and unsets `pushed`: the head of
-   `<n>` is not pinned, because the task that owns `<n>` may add commits to it.
-   The merge gate becomes `PR #<n>` or `MR !<n>` with its URL (`tg gate`). By
-   default it closes the task's own request with a comment that names `<n>`
-   (`superseded`; GitHub `gh pr close --comment`, GitLab a note, then
-   `state_event=close`); `--keep-old` leaves it open. It also leaves it open, with
-   `kept-open` naming them, while another task that waits for its merge follows
-   that request (it was repointed to it before). The phase does not change,
-   so the transition table has no row for it. A repeat with the same request does
-   the steps a failed run left (`host-error` when the close failed). When the
-   comment was posted but the close failed, the repeat posts the comment again,
-   so the old request can show it twice.
-   `record` then reads `<n>` for the task as information only: `follows` while
-   it is open, whatever its merge state; it opens no decision and never rebases,
-   pushes or merges `<n>` for this task. The task that owns `<n>` does that.
-   When `<n>` is merged, the merge completes the task: the repoint is your word
-   that the task's change goes in through `<n>`, as `run.py merged <id> --by
-   operator` is. `record` records the merge with `merged_by=repoint` and
-   `merged_via=<n>`: the task is done, the gate is cleared, and its dependents
-   become ready. The cleanup of the merged task then removes its worktree and
-   its local branch, even when the task's commit is not in the target; the
-   commit stays on the host on the branch of the task's own request
-   (`repointed_branch`). Before the merge record it prints one `target-check` line, for information
-   only: `in target` when the task's `verdict_ref` is in the fetched target
-   branch (the commit or one with the same patch, `git merge-base
-   --is-ancestor` and `git cherry`: a merge commit, or a rebase merge of one
-   commit; else `git merge-tree --write-tree <target> <verdict_ref>` gives the
-   target's own tree: a squash merge, or a rebase merge of several commits, git
-   2.38 or later), else `not proven in target (<why>): its content may have been
-   redone in <n>`. A combined request that another task redid and rebased often
-   holds neither the task's commits nor their exact content, so the check does
-   not hold the task back; read the line when you want to look. When `<n>` was
-   merged into another branch than the task's target (its base changed after the
-   repoint), `record` prints `pr-retargeted` and does not mark the task merged:
-   repoint it to a request into the target, or run `run.py merged <id> --by
-   operator` when the change is in the target. When `<n>` is
-   closed without a merge, `record` prints `pr-closed`: repoint the task again,
-   run `run.py merged <id> --by operator` when the change is in the target
-   another way, or abandon it and launch the next attempt.
-   `close` refuses a repointed task (its publish would push to another task's
-   branch). `abandon` leaves `<n>` alone, and the next `launch` gives the task its
-   own request back (`pr`, `pr_branch` and `pushed` from the `repointed_*`
-   keys); if repoint closed that request, the next `close` reports it as
-   `pr-closed` until you reopen it on the host. `status` shows the request as
-   `#<n> (repointed from #<own>)`.
+6. **Combined requests.** To put the changes of several tasks into one request, combine the requests by hand, then run `run.py merged <id> --by operator` for each task once the combined request is merged.
 7. `run.py close` posts the verdict on the request as one comment: the level, whether it closes the task, the verified head, the kind, the attempt, who filed it, and the evidence from that verify result (its `Ran:`, `Issues:` and `Follow-ups:` lines; for CI, `Run:` and `Conclusion:`; for an override, `Overrides:` and `Reason:`). A hidden marker is the comment's first line; a later verdict on the task edits that comment instead of adding one. A verdict that does not close the task is posted too, when a request exists; before any push there is none, and nothing is posted. A failed post is one `comment-failed` line with the next step, and `close` still exits 0. GitHub: `gh api` on the issue-comments resource. GitLab: `glab api` on the merge request notes.
 
 ## A PR manager session
@@ -254,8 +202,8 @@ there is a `conflict` line from `record`, not from the agent.
 
 **Batching** is not in the agent. A project that wants it describes it in the project file and lets
 the agent push: build the batch in a separate worktree or clone, never in the main checkout; the agent
-sends the Manager `batch PR #<b> members #a #b`, and the Manager runs `run.py repoint <id> --pr <b>`
-for each member's task, so `record` completes them when the batch merges (item 6).
+sends the Manager `batch PR #<b> members #a #b`, and the Manager runs `run.py merged <id> --by operator`
+for each member's task once the batch merges (item 6).
 
 Its state is the queue file `.agentic-team/pr-queue.md`, GitHub and the project file, so a new session
 picks up where the last one stopped. A session can end on its own; when a send to its address fails,

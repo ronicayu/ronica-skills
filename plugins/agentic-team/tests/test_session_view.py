@@ -269,9 +269,10 @@ class SessionTest(Base):
         self.assertEqual((reply["version"], sorted(reply["tasks"])), (1, [str(tid)]))
         self.assertRegex(reply["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         (s,) = reply["tasks"][str(tid)]["sessions"]
-        self.assertEqual({k: s[k] for k in ("id", "role", "attempt", "name", "status", "waiting_for", "profile", "transcript")},
+        self.assertEqual({k: s[k] for k in ("id", "role", "attempt", "name", "status", "waiting_for", "transcript")},
                          {"id": "sess-task-1-1", "role": "worker", "attempt": 1, "name": "task-1-1", "status": "busy", "waiting_for": None,
-                          "profile": "default", "transcript": "local"})
+                          "transcript": "local"})
+        self.assertNotIn("profile", s)
         self.assertEqual((s["model"], s["started_at"]), ("sonnet", "2025-12-02T07:40:12Z"))
         self.assertRegex(s["last_write"], r"^\d{4}-.*Z$")
         self.assertEqual([(i["kind"], i["text"]) for i in s["tail"]], [

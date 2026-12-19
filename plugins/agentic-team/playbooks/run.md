@@ -120,7 +120,6 @@ every report, and on every wake (step 6).
    - `transition-error`: `run.py` found no row of its transition table for that task's phase and event (`record`
      goes on with the other tasks and exits 1). Check the task's `phase` as for `phase-mismatch`; if it is right,
      tell the operator: it is a bug in `run.py`.
-   - `legacy`: a task that agentic-team 0.6.0 started. Follow the `next:` line.
    - `sessions-restored`: this machine's Taskgraph cache had lost the task's `sessions` meta and `run.py` rebuilt it;
      nothing to do. `sessions-lost`: it could not, and the worker may run on another machine. Do not relaunch it;
      tell the operator and follow the `next:` line only when they say the worker is gone.
@@ -235,8 +234,9 @@ every report, and on every wake (step 6).
    without one; ties by id), while `slots` has
    room: skip a task whose work needs a person or an outside party (a drafting
    task may prepare a request but never send it).
-   - **Dependency check.** Before the first attempt of a task (attempt 1), and before
-     a later attempt that starts on a different base than the attempt before it, start the
+   - **Dependency check.** Only for a task with `risk=high` or one that `--depends` on a task
+     not merged yet; any other task launches at once. Before attempt 1, and before
+     a later attempt on a different base than the attempt before it, start the
      subagent `agentic-team:dependency-check` with the Agent tool. Never start it in a
      session of its own (`claude --bg`): that costs a session slot, and you need only
      its verdict. Give it in the prompt: the task id and title, its SCOPE and notes
@@ -244,8 +244,7 @@ every report, and on every wake (step 6).
      target branch, its current dependencies, and the Taskgraph command with the real
      plugin path and project. Pass the base as a ref fetched just before (for example
      `origin/main` after `git fetch`): the subagent does not fetch. For several tasks, start one subagent per task in one
-     message. A retry on the same base needs no check. Do the check for docs-only
-     tasks too: a document often describes code that is not merged yet.
+     message. A retry on the same base needs no check.
    - Act on the verdict. `ok`: launch. A `missing:` line: add the dependency
      (`"${CLAUDE_PLUGIN_ROOT}/scripts/tg" --project <project> dep add <id> <n>`; the task leaves
      `ready`), wait for the request it names, or launch with `--base <branch>` on

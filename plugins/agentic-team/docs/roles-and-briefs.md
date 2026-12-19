@@ -185,7 +185,7 @@ The `launched` line says where the tier came from, for example `tier judgement (
 
 ### Skills
 
-A role's `skills` are loaded by the worker with the Skill tool, as its brief tells it. Skills belong to a Claude profile, so a worker on another profile may not have them. The brief tells the worker to say so under `Deviations:` when a skill does not load, and to follow the Method text instead. The Method must therefore work without the skills. `run.py` does not check that a profile has them.
+A role's `skills` are loaded by the worker with the Skill tool, as its brief tells it. The brief tells the worker to say so under `Deviations:` when a skill does not load, and to follow the Method text instead. The Method must therefore work without the skills. `run.py` does not check that the skills are installed.
 
 ## Workflows
 

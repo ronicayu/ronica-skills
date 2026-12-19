@@ -193,10 +193,9 @@ works in two steps.
    the folder with its ignored files, so `run.py` skips every session whose
    folder fails the container, `git status` or ignored-file check of step 2.
    Step 2 then names the reason.
-2. It then removes every folder of the task that is still there: `task-<id>`,
-   an old `task-<id>-<n>`, and `verify-<id>-<n>[-<k>]`. This covers a task that
-   0.6.0 started, a folder whose lock owner has no row, and a row `claude rm`
-   refused. It reads `claude agents` again first. A folder is removed only when
+2. It then removes every folder of the task that is still there: `task-<id>`
+   and `verify-<id>-<n>[-<k>]`. This covers a folder whose lock owner has no
+   row, and a row `claude rm` refused. It reads `claude agents` again first. A folder is removed only when
    all five checks hold, in this order:
    - No live session or process uses it: no live row has it as its working
      directory, and (when `lsof` is installed) no process has its working
@@ -263,8 +262,7 @@ submodule), the folder and its lock stay and the `kept` line quotes git's first
 line; `run.py` does not retry with force. `run.py` never deletes a file and
 never forces a worktree removal. A closed task that waits for its merge keeps
 its worktree, and so does an abandoned task. `run.py record` repeats this for every done task with `merged_at` that
-still has a folder, so it also removes the leftovers of tasks closed under 0.4.0
-to 0.6.0. It prints a folder's `kept` line only when the reason differs from
+still has a folder, so it also removes the leftovers of tasks closed earlier. It prints a folder's `kept` line only when the reason differs from
 the last one (stored in the task's `cleanup_kept` meta); the merge and
 `run.py merged` always print it. The sweep is cheap on a project with many
 kept folders: one `record` reads `claude agents`, `lsof` and `git worktree list`

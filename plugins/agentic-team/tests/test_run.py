@@ -47,10 +47,10 @@ FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, re, signal, subprocess, sys
 
 argv = sys.argv[1:]
-config_dir = os.environ.get("CLAUDE_CONFIG_DIR")  # the Claude profile of this call; None is the default profile
+config_dir = os.environ.get("CLAUDE_CONFIG_DIR")  # the Manager's config folder; None for the inherited one
 with open(os.environ["FAKE_CLAUDE_LOG"], "a") as fh:
     fh.write(json.dumps(argv) + "\n")
-with open(os.environ["FAKE_CLAUDE_LOG"] + ".dirs", "a") as fh:  # the same calls, with the profile directory of each
+with open(os.environ["FAKE_CLAUDE_LOG"] + ".dirs", "a") as fh:  # the same calls, with the config folder of each
     fh.write(json.dumps({"argv": argv, "dir": config_dir, "cwd": os.getcwd()}) + "\n")
 
 
@@ -59,12 +59,11 @@ def read(name):
     return open(path).read() if path and os.path.isfile(path) else None
 
 
-# Each profile has its own session list, as the real CLI has: the default profile's is $FAKE_CLAUDE_AGENTS, the list
-# of a profile with CLAUDE_CONFIG_DIR=<dir> is <dir>/agents.json (the test makes the folder). With
-# $FAKE_CLAUDE_PROFILES set, stop, logs and rm of a session that the profile's list lacks fail like the real CLI.
+# The session list is $FAKE_CLAUDE_AGENTS, or <dir>/agents.json under CLAUDE_CONFIG_DIR=<dir> (the test makes the
+# folder). With $FAKE_CLAUDE_STRICT_IDS set, stop, logs and rm of a session that the list lacks fail like the real CLI.
 agents_path = os.path.join(config_dir, "agents.json") if config_dir else os.environ.get("FAKE_CLAUDE_AGENTS")
 cmd = argv[0] if argv else ""
-if os.environ.get("FAKE_CLAUDE_PROFILES") and cmd in ("stop", "logs", "rm"):
+if os.environ.get("FAKE_CLAUDE_STRICT_IDS") and cmd in ("stop", "logs", "rm"):
     known = json.load(open(agents_path)) if agents_path and os.path.isfile(agents_path) else []
     if argv[1] not in [row.get("id") for row in known]:
         sys.stderr.write("No job matching '%s'\n" % argv[1])
@@ -89,9 +88,6 @@ if cmd == "agents":
             open(agents_path, "w").write(json.dumps(rows))
             os.remove(wake)
     print((open(agents_path).read() if agents_path and os.path.isfile(agents_path) else None) or "[]")
-elif cmd == "plugin":  # `plugin list --json`: <dir>/plugins.json of the profile, else nothing installed
-    path = os.path.join(config_dir, "plugins.json") if config_dir else None
-    print((open(path).read() if path and os.path.isfile(path) else None) or "[]")
 elif cmd == "--bg" and "--resume" in argv:  # `claude --bg --resume <sessionId> [flags] "<prompt>"`, as CLI 2.1.319 does it
     at = argv.index("--resume")
     wanted, after = argv[at + 1], argv[at + 2:]
@@ -4171,46 +4167,11 @@ class RunTest(Base):
         self.assertIn("discarded", self.named(events, "removed")[-1]["detail"])
         self.assertEqual(self.calls("rm")[-1], ["rm", "sess-task-1-1", "--discard-unpushed", f"{head}@wt-1"])
 
-    def legacy_task(self):
-        """A task started under 0.6.0: attempt 1 in .claude/worktrees/task-1-1, no `sessions` meta."""
-        task = self.add_task(start=True, attempt=1)
-        wt = self.worktree("task-1-1")
-        head = self.wt_commit(wt)
-        self.add_result(task, "ISSUES", f"Task: 1\nStatus: ISSUES\nBranch: worktree-task-1-1\nHead: {head}\n")
-        return task, wt, head
-
-    def test_23_a_task_started_under_0_6_0_is_listed_and_refused_until_its_sessions_are_declared(self):
-        task, wt, head = self.legacy_task()
-        self.agents(self.row("task-1-1", name="task-1-1"))  # its live 0.6.0 row matches nothing
-        events = self.events("record")
-        legacy = self.one(events, "legacy")
-        self.assertEqual((legacy["task"], legacy["attempt"]), (task, 1))
-        self.assertIn("started under agentic-team 0.6.0 (worktree .claude/worktrees/task-1-1); "
-                      "run.py does not manage it", legacy["detail"])
-        self.assertIn("tg edit 1 --meta sessions='[]'", legacy["next"])
-        for name in ("died", "stuck", "running", "unknown"):
-            self.assertEqual(self.named(events, name), [])
-        self.assertEqual(len(self.results(task)), 1)
-        for command in (("launch",), ("verify",), ("close", "--verdict", "test-verified"), ("stop",), ("abandon", "died", "--why", "tested"),
-                        ("adopt", "--branch", "main", "--head", "abc1234")):
-            out = self.run_cmd(command[0], str(task), *command[1:])
-            self.assertEqual(out.returncode, 2, command)
-            self.assertIn("started under agentic-team 0.6.0", out.stderr)
-            self.assertIn("tg edit 1 --meta sessions='[]'", out.stderr)
-        self.assertEqual(self.calls("--bg"), [])
-        self.tg("edit", str(task), "--meta", "sessions=[]")
-        self.agents()
-        self.assertEqual(self.named(self.events("record"), "legacy"), [])
-        detail = self.one(self.events("launch", str(task)), "launched")["detail"]
-        self.assertIn(f"created at Head {head[:7]} of attempt 1", detail)
-        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.wt_path("task-1")), head)
-        self.assertTrue(os.path.isdir(wt))  # the old folder stays
-
     # --- a merged task's worktrees are removed when they are safe to remove
 
     def merged_task(self, *entries, sessions=True, **meta):
         """A done, merged task. `entries` are the sessions run.py recorded (default: the first attempt's);
-        sessions=False models a task started before 0.7.0 (no `sessions` meta)."""
+        sessions=False leaves the `sessions` meta out."""
         extra = {"sessions": json.dumps(list(entries) or [self.entry(1, 1)])} if sessions else {}
         task = self.add_task(attempt=1, verdict_ref=SHA_A, merged_at="x", merged_by="operator", **extra, **meta)
         self.tg("done", str(task))
@@ -4252,21 +4213,6 @@ class RunTest(Base):
         self.assertEqual([e["detail"] for e in self.named(events, "kept")], ["task-1: claude rm said: boom"])
         self.assertEqual(self.worktree_state()[2], [])
         self.assertEqual([c[1] for c in self.calls("rm")], ["sess-task-1-2", "sess-task-1-1", "sess-task-1-2"])
-
-    def test_70_a_task_started_before_0_7_0_loses_its_task_and_verifier_folders(self):
-        task = self.merged_task(sessions=False)
-        self.worktree("task-1-1")
-        self.worktree("verify-1-1")
-        self.agents(self.finished("task-1-1"), self.finished("verify-1-1"))
-        self.rows_only("sess-task-1-1", "sess-verify-1-1")
-        events = self.events("merged", str(task))
-        short = self.short()
-        self.assertEqual(sorted(e["detail"] for e in self.named(events, "removed") if e["session"] is None),
-                         [f"worktree task-1-1 (merged at {short})", f"worktree verify-1-1 (merged at {short})"])
-        self.assertEqual(self.named(events, "kept"), [])
-        self.assertEqual(self.worktree_state(), (1, "", []))
-        self.assertIn(["rm", "sess-task-1-1"], self.calls("rm"))  # the row of the old per-attempt folder
-        self.no_force()
 
     def test_70_a_folder_that_fails_a_check_stays_with_one_line_that_names_it(self):
         self.commit_file("tracked.txt", "one\n")
@@ -4361,19 +4307,6 @@ class RunTest(Base):
         self.assertIn("locked " + reason, self.git("worktree", "list", "--porcelain"))
         self.assertIn("worktree-task-1", self.worktree_state()[1])
         self.no_force()
-
-    def test_70_record_sweeps_a_merged_task_closed_before_0_7_0(self):
-        task = self.merged_task(sessions=False)
-        self.worktree("task-1-2")
-        self.worktree("verify-1-1")
-        self.agents()
-        events = self.events("record")
-        self.assertEqual(sorted(e["detail"] for e in self.named(events, "removed")),
-                         [f"worktree task-1-2 (merged at {self.short()})", f"worktree verify-1-1 (merged at {self.short()})"])
-        self.assertEqual(self.worktree_state(), (1, "", []))
-        again = self.events("record")
-        self.assertEqual((self.named(again, "removed"), self.named(again, "kept")), ([], []))
-        self.assertEqual(task, 1)
 
     def test_70_record_with_nothing_to_remove_calls_no_claude_rm(self):
         self.merged_task()
@@ -10115,290 +10048,6 @@ class PrTest(Base):
                                            "(the cap is 3 attempts), or run.py launch 1 --attempt 4 to override")
 
 
-class ProfileTest(Base):
-    """Workers on more than one Claude profile. The fake claude keeps one session list per CLAUDE_CONFIG_DIR
-    (<dir>/agents.json for a profile, $FAKE_CLAUDE_AGENTS for the default) and logs the directory of every call."""
-
-    def setUp(self):
-        super().setUp()
-        self.api = os.path.join(self.dir, "claude-api")
-        os.makedirs(self.api)
-        self.env["FAKE_CLAUDE_PROFILES"] = "1"  # stop, logs and rm of a session the profile does not list fail
-
-    def profile_config(self, tiers="", parallel=3):
-        self.write_config(f'[profiles]\napi = "{self.api}"\n' + tiers, sessions=f"max_parallel = {parallel}\n")
-
-    def api_agents(self, *rows):
-        with open(os.path.join(self.api, "agents.json"), "w") as fh:
-            json.dump(list(rows), fh)
-
-    def api_entry(self, *args, **kw):
-        return {**self.entry(*args, **kw), "profile": "api"}
-
-    def dir_calls(self, command):
-        """[(argv, CLAUDE_CONFIG_DIR or None)] of the claude calls that started with `command`."""
-        with open(self.log + ".dirs") as fh:
-            found = [json.loads(line) for line in fh if line.strip()]
-        return [(c["argv"], c["dir"]) for c in found if c["argv"] and c["argv"][0] == command]
-
-    def started_under(self):
-        return [d for _, d in self.dir_calls("--bg")]
-
-    def launch_api(self, task=None):
-        """Launch a task whose tier names the api profile; the new session shows up in the api profile's list."""
-        self.profile_config('[models]\nimplementation = { model = "sonnet", profile = "api" }\n')
-        task = task or self.add_task()
-        row = json.dumps(self.row(f"task-{task}"))
-        return task, self.events("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ROW=row))
-
-    def test_01_a_tier_with_a_profile_starts_the_session_under_it(self):
-        task, events = self.launch_api()
-        self.assertEqual(self.started_under(), [self.api])
-        entry = self.meta(task)["sessions"][0]
-        self.assertEqual(entry, {"id": "sess-task-1-1", "kind": "task", "attempt": 1, "name": "task-1-1",
-                                 "worktree": "task-1", "model": "sonnet", "profile": "api", "role": None,
-                                 "tier": "implementation", "verify_kind": "code", "plugin": PLUGIN_VERSION,
-                                 "cause": "first"})
-        detail = self.one(events, "launched")["detail"]
-        self.assertTrue(detail.startswith("sonnet profile api session task-1-1 "), detail)
-        self.assertNotIn("does not list", detail)  # the id was checked against the api profile's own list
-        self.assertEqual([d for _, d in self.dir_calls("agents")], [None, None, self.api])
-
-    def test_02_a_tier_without_a_profile_changes_nothing(self):
-        for config in ("none", "defined but unused", "default named"):
-            with self.subTest(config):
-                self.fresh()
-                if config != "none":
-                    self.profile_config('[models]\nimplementation = { model = "sonnet", effort = "high"%s }\n'
-                                        % (', profile = "default"' if config == "default named" else ""))
-                task = self.add_task()
-                events = self.events("launch", str(task))
-                self.assertEqual(self.meta(task)["sessions"],
-                                 [{"id": "sess-task-1-1", "kind": "task", "attempt": 1, "name": "task-1-1",
-                                   "worktree": "task-1", "model": "sonnet", "role": None, "tier": "implementation",
-                                   "verify_kind": "code", "plugin": PLUGIN_VERSION, "cause": "first"}])
-                self.assertEqual(self.one(events, "launched")["detail"].split(" session ")[0], "sonnet/high")
-                with open(self.log + ".dirs") as fh:
-                    self.assertEqual({json.loads(line)["dir"] for line in fh}, {None})
-
-    def test_03_record_sees_a_live_session_of_another_profile(self):
-        task, _ = self.launch_api()
-        self.assertEqual(self.calls("agents")[0], ["agents", "--json", "--all"])
-        events = self.events("record")
-        running = self.one(events, "running")
-        self.assertEqual(running["session"], "sess-task-1-1")
-        self.assertIn("profile api", running["detail"])
-        self.assertEqual(self.named(events, "died"), [])
-        self.assertEqual(self.results(task), [])
-        self.assertIn(self.api, [d for _, d in self.dir_calls("agents")])
-        self.assertEqual(self.status_of(task), "in_progress")
-        # the same row in the default profile only is a session nobody lists under the api profile: it ended
-        os.remove(os.path.join(self.api, "agents.json"))
-        self.assertEqual(len(self.named(self.events("record"), "died")), 1)
-
-    def fresh_profile(self, profile):
-        """A new fixture with [profiles]; (the directory the profile's calls must carry, the writer of its session
-        list, the `sessions` entry of its first session)."""
-        self.fresh()
-        self.profile_config()
-        if profile == "api":
-            return self.api, self.api_agents, self.api_entry(1)
-        return None, self.agents, self.entry(1)
-
-    def test_04_stop_logs_and_rm_use_the_profile_of_the_session(self):
-        for profile in ("default", "api"):
-            with self.subTest(profile):
-                want, put, entry = self.fresh_profile(profile)  # stop
-                task = self.running_task(sessions=[entry])
-                put(self.row("task-1"))
-                self.ok("stop", str(task))
-                self.assertEqual(self.dir_calls("stop"), [(["stop", "sess-task-1-1"], want)])
-                want, put, entry = self.fresh_profile(profile)  # logs and stop of a session that waits on a prompt
-                task = self.running_task(sessions=[entry])
-                put(self.row("task-1", status="waiting", state="working", waitingFor="Bash permission"))
-                self.one(self.events("record"), "stuck")
-                self.assertEqual(self.dir_calls("logs"), [(["logs", "sess-task-1-1"], want)])
-                self.assertEqual(self.dir_calls("stop"), [(["stop", "sess-task-1-1"], want)])
-                want, put, entry = self.fresh_profile(profile)  # cleanup's rm of a merged task
-                task = self.add_task(attempt=1, verdict_ref=SHA_A, merged_at="x", merged_by="operator",
-                                     sessions=json.dumps([entry]))
-                self.tg("done", str(task))
-                put(self.finished("task-1"))
-                events = self.events("merged", str(task))
-                self.assertEqual(self.one(events, "removed")["session"], "sess-task-1-1")
-                self.assertEqual(self.dir_calls("rm"), [(["rm", "sess-task-1-1"], want)])
-
-    def test_05_a_list_of_profiles_balances_by_live_sessions(self):
-        both = '[models]\nimplementation = { model = "sonnet", profile = ["default", "api"] }\n'
-        cases = (("none live", both, [], [], None),
-                 ("none live, api first", both.replace('["default", "api"]', '["api", "default"]'), [], [], "api"),
-                 ("one live on default", both, [self.entry(2)], [], "api"),
-                 ("one live on api", both, [], [self.api_entry(2)], None),
-                 ("one live on each", both, [self.entry(2)], [self.api_entry(3)], None),
-                 ("two live on default, one on api", both, [self.entry(2), self.entry(3)], [self.api_entry(4)], "api"))
-        for name, tiers, on_default, on_api, want in cases:
-            with self.subTest(name):
-                self.fresh()
-                self.profile_config(tiers, parallel=9)
-                task = self.add_task()
-                rows_default, rows_api = [], []
-                for entry, rows in [(e, rows_default) for e in on_default] + [(e, rows_api) for e in on_api]:
-                    number = int(entry["worktree"].split("-")[1])
-                    other = self.add_task(f"Other {number}", start=True, attempt=1)
-                    self.record_sessions(other, {**entry, "id": f"sess-task-{other}-1", "worktree": f"task-{other}"})
-                    rows.append(self.row(f"task-{other}"))
-                self.agents(*rows_default)
-                self.api_agents(*rows_api)
-                self.ok("launch", str(task))
-                self.assertEqual(self.started_under(), [self.api if want else None])
-                self.assertEqual(self.meta(task)["sessions"][0].get("profile"), want)
-
-    def test_06_a_session_that_both_profiles_list_is_one_row(self):
-        self.profile_config(parallel=2)
-        task = self.running_task(sessions=[self.api_entry(1)])
-        self.agents(self.row("task-1"))
-        self.api_agents(self.row("task-1"))
-        other = self.add_task("Other")
-        self.ok("launch", str(other))  # counted twice, the two live sessions would fill the cap of 2
-        self.one(self.events("record"), "running")  # one row for task 1, though both profiles list it
-        self.ok("stop", str(task))
-        self.assertEqual(self.dir_calls("stop"), [(["stop", "sess-task-1-1"], self.api)])  # the entry's profile
-
-    def test_07_an_untrusted_workspace_names_the_profile_and_writes_nothing(self):
-        self.profile_config('[models]\nimplementation = { model = "sonnet", profile = "api" }\n')
-        task = self.add_task()
-        before = self.worktree_state()
-        out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_UNTRUSTED="1"))
-        self.assertEqual(out.returncode, 1)
-        self.assertIn(f"profile api does not trust {self.root}: run CLAUDE_CONFIG_DIR={self.api} claude in {self.root} "
-                      "once and accept the trust prompt", out.stderr)
-        self.assertNotIn("Workspace not trusted", out.stderr)
-        self.assertEqual(self.status_of(task), "open")
-        self.assertNotIn("sessions", self.meta(task))
-        self.assertEqual(self.worktree_state(), before)
-
-    def config_check(self, plugins=None):
-        """`config.py check` under the fake claude. plugins: what the api profile's `plugin list --json` prints."""
-        path = os.path.join(self.api, "plugins.json")
-        if os.path.isdir(self.api):
-            if plugins is None and os.path.exists(path):
-                os.remove(path)
-            elif plugins is not None:
-                with open(path, "w") as fh:
-                    fh.write(plugins)
-        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(RUN), "config.py"), "--root", self.root, "check"],
-                             capture_output=True, text=True, env=self.env)
-        # the app warning and note depend on the installed Taskgraph and on ~/.taskgraph/app: not what these tests look at
-        err = "".join(l for l in out.stderr.splitlines(True) if not l.startswith(("config.py: warning: taskgraph: the Taskgraph app", "config.py: note: the Taskgraph app")))
-        return out.returncode, out.stdout, err
-
-    def test_08_config_check_of_profiles(self):
-        mine = config.manager_version()
-        listed = json.dumps([{"id": "agentic-team@ronica-skills", "version": mine}])
-        self.profile_config('[models]\nmechanical = { model = "haiku", profile = "api" }\n')
-        self.assertEqual(self.config_check(listed), (0, "ok\n", ""))
-        # a plugin missing in the profile: both install commands are named
-        code, out, _ = self.config_check("[]")
-        self.assertEqual(code, 2)
-        self.assertIn(f"profiles.api: the agentic-team plugin is not installed in {self.api}", out)
-        self.assertIn(f"CLAUDE_CONFIG_DIR={self.api} claude plugin marketplace add ronicayu/ronica-skills", out)
-        self.assertIn(f"CLAUDE_CONFIG_DIR={self.api} claude plugin install agentic-team@ronica-skills", out)
-        self.assertEqual(self.config_check("not json")[0], 2)
-        self.assertEqual(self.dir_calls("plugin")[-1], (["plugin", "list", "--json"], self.api))
-        # another plugin only is not enough; another version warns and passes
-        self.assertEqual(self.config_check(json.dumps([{"id": "taskgraph@ronica-skills"}]))[0], 2)
-        registry = {"plugins": {"agentic-team@ronica-skills": [{"scope": "user", "version": mine}]}}  # name as a key
-        self.assertEqual(self.config_check(json.dumps(registry)), (0, "ok\n", ""))
-        self.assertEqual(self.config_check(json.dumps({"plugins": {"taskgraph@ronica-skills": [{}]}}))[0], 2)
-        code, out, err = self.config_check(json.dumps([{"name": "agentic-team", "version": "0.0.1"}]))
-        self.assertEqual((code, out), (0, "ok\n"))
-        self.assertIn(f"warning: profiles.api: agentic-team 0.0.1 is installed there, the Manager runs {mine}", err)
-        # an unknown profile name in a tier, an override, a missing directory, and `default` defined
-        self.write_config('[profiles]\ndefault = "/x"\ngone = "%s"\n[models]\njudgement = { model = "opus", profile = "ghost" }\n'
-                          '[models.overrides]\n"data migration" = { model = "opus", profile = ["default", "ghost2"] }\n'
-                          % os.path.join(self.dir, "missing"))
-        code, out, _ = self.config_check()
-        self.assertEqual(code, 2)
-        self.assertIn("profiles.default", out)
-        self.assertIn("reserved", out)
-        self.assertIn("profiles.gone: directory", out)
-        self.assertIn("models.judgement uses profile 'ghost', which [profiles] does not define", out)
-        self.assertIn("models.overrides.data migration uses profile 'ghost2'", out)
-        # without [profiles] the check never runs claude
-        self.write_config()
-        open(self.log + ".dirs", "w").close()
-        self.assertEqual(self.config_check(), (0, "ok\n", ""))
-        self.assertEqual(self.dir_calls("plugin"), [])
-
-    def test_09_a_session_of_another_profile_reads_its_transcript_there(self):
-        for profile in ("api", "default"):
-            with self.subTest(profile):
-                self.fresh()
-                self.profile_config()
-                entry = self.api_entry(1) if profile == "api" else self.entry(1)
-                task = self.running_task(sessions=[entry])
-                wt, _ = self.pass_report(task)
-                (self.api_agents if profile == "api" else self.agents)(self.finished("task-1"))
-                for base, tokens in ((os.path.join(self.api), 11), (os.path.join(self.home, ".claude"), 99)):
-                    folder = os.path.join(base, "projects", re.sub(r"[^A-Za-z0-9]", "-", wt))
-                    os.makedirs(folder)
-                    with open(os.path.join(folder, "sess-task-1-1.jsonl"), "w") as fh:
-                        fh.write(transcript(tokens))
-                self.ok("close", str(task), "--verdict", "test-verified")
-                self.assertEqual(self.meta(task)["tokens"], "11/3" if profile == "api" else "99/3")
-
-    def test_10_the_profile_flag_overrides_the_tier(self):
-        self.profile_config('[models]\nimplementation = { model = "sonnet", profile = "api" }\n')
-        task = self.add_task()
-        self.ok("launch", str(task), "--profile", "default")
-        self.assertEqual(self.started_under(), [None])
-        self.assertNotIn("profile", self.meta(task)["sessions"][0])
-        out = self.run_cmd("launch", str(self.add_task("Second")), "--profile", "ghost")
-        self.assertEqual(out.returncode, 2)
-        self.assertIn("no profile named 'ghost' in [profiles]", out.stderr)
-        # a tier without a profile, and --profile api; then a dry run shows the directory
-        self.profile_config()
-        third = self.add_task("Third")
-        dry = self.run_cmd("launch", str(third), "--profile", "api", "--dry-run")
-        self.assertIn(f"CLAUDE_CONFIG_DIR={self.api} claude --bg", dry.stderr)
-        self.ok("launch", str(third), "--profile", "api")
-        self.assertEqual(self.started_under(), [None, self.api])
-        # verify: the verifier tier names api; --profile default overrides it, a bare verify follows the tier
-        task = self.running_task(model="opus")
-        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
-        self.profile_config('[models]\nverifier = { model = "haiku", profile = "api" }\n')
-        self.ok("verify", str(task), "--profile", "default")
-        self.assertEqual(self.started_under()[-1], None)
-        self.assertNotIn("profile", self.meta(task)["sessions"][-1])
-        self.agents(self.finished(f"verify-{task}-1"))
-        events = self.events("verify", str(task), "--again")
-        self.assertEqual(self.started_under()[-1], self.api)
-        self.assertEqual(self.meta(task)["sessions"][-1]["profile"], "api")
-        self.assertIn("haiku profile api session verify-", self.one(events, "verifying")["detail"])
-
-    def test_11_status_shows_the_profile_only_when_there_is_one(self):
-        self.profile_config()
-        task = self.running_task(session="task-1-1", sessions=[self.api_entry(1)])
-        self.api_agents(self.row("task-1"))
-        flight = self.status_sections()["In flight"]
-        self.assertIn("| Checkpoint | Profile |", flight)
-        self.assertIn("| api |", flight)
-        self.assertEqual(self.json_status()["in_flight"][0]["Profile"], "api")
-        self.record_sessions(task, self.entry(1))
-        self.assertNotIn("Profile", self.status_sections()["In flight"])
-        self.assertNotIn("Profile", self.json_status()["in_flight"][0])
-
-    def test_12_a_recorded_profile_that_the_config_lost_is_refused_by_name(self):
-        self.write_config()
-        self.running_task(sessions=[self.api_entry(1)])
-        out = self.run_cmd("record")
-        self.assertEqual(out.returncode, 2)
-        self.assertIn("a `sessions` entry names profile api, which [profiles] does not define", out.stderr)
-
-    def json_status(self):
-        return json.loads(self.ok("status", pre=["--json"]).stdout)
-
-
 class MessagingTest(Base):
     """agentic-team 0.16.0: the Manager and a worker message each other through Taskgraph rows. Launch side first."""
 
@@ -10596,16 +10245,17 @@ UUID1 = "3fa9c1d2-0b7e-4c55-9a11-6d2f8e0b1c44"
 
 
 class DeliveryTest(Base):
-    """Asks, answers, steers and their delivery, for a worker on the profile c2 (the fake claude keeps one session
-    list per CLAUDE_CONFIG_DIR). Every socket here is a fake server in a temp folder."""
+    """Asks, answers, steers and their delivery, for a worker whose Manager runs under the config folder c2 (the fake
+    claude keeps one session list per CLAUDE_CONFIG_DIR). Every socket here is a fake server in a temp folder."""
 
     def setUp(self):
         super().setUp()
         self.c2 = os.path.join(self.dir, "claude-2")
         os.makedirs(self.c2)
-        self.env["FAKE_CLAUDE_PROFILES"] = "1"  # stop of a session that the profile does not list fails
+        self.env["CLAUDE_CONFIG_DIR"] = self.c2
+        self.env["FAKE_CLAUDE_STRICT_IDS"] = "1"  # stop of a session that the list does not have fails
         self.env["FAKE_CLAUDE_STOP_CLEARS_STATUS"] = "1"  # like the real CLI: after `claude stop` the row has no process
-        self.write_config(f'[profiles]\nc2 = "{self.c2}"\n', sessions="max_parallel = 3\n")
+        self.write_config(sessions="max_parallel = 3\n")
         self.bells = []
 
     def tearDown(self):
@@ -10615,15 +10265,15 @@ class DeliveryTest(Base):
 
     # --- fixtures
 
-    def c2_agents(self, *rows):
+    def agents(self, *rows):
         with open(os.path.join(self.c2, "agents.json"), "w") as fh:
             json.dump(list(rows), fh)
 
-    def worker(self, attempt=1, status="idle", state="blocked", transcript=True, profile="c2", sid=UUID1, **row_extra):
-        """A task whose attempt `attempt` runs on c2: its `sessions` entry (with the full session id), its row in
+    def worker(self, attempt=1, status="idle", state="blocked", transcript=True, sid=UUID1, **row_extra):
+        """A task whose attempt `attempt` runs under c2: its `sessions` entry (with the full session id), its row in
         c2's session list, and the transcript that --resume needs."""
-        task = self.running_task(attempt=attempt, sessions=[{**self.entry(1, attempt), "profile": profile, "sessionId": sid}])
-        self.c2_agents(self.row("task-1", attempt, status=status, state=state, sessionId=sid, **row_extra))
+        task = self.running_task(attempt=attempt, sessions=[{**self.entry(1, attempt), "sessionId": sid}])
+        self.agents(self.row("task-1", attempt, status=status, state=state, sessionId=sid, **row_extra))
         if transcript:
             folder = os.path.join(self.c2, "projects", re.sub(r"[^A-Za-z0-9]", "-", self.task_wt(task)))
             os.makedirs(folder, exist_ok=True)
@@ -10726,7 +10376,7 @@ class DeliveryTest(Base):
         again = self.events("record")
         self.assertEqual((self.named(again, "asked"), self.named(again, "asking")), ([], []))
         self.assertEqual(self.one(again, "running")["session"], "sess-task-1-1")
-        self.c2_agents(self.row("task-1", status=None, state="done", sessionId=UUID1))  # it ended: DIED as before
+        self.agents(self.row("task-1", status=None, state="done", sessionId=UUID1))  # it ended: DIED as before
         self.one(self.events("record"), "died")
 
     def test_t3_without_an_ask_a_parked_row_is_filed_died_as_before(self):
@@ -10905,7 +10555,7 @@ class DeliveryTest(Base):
             with self.subTest(name):
                 self.fresh()
                 task, bell = self.busy_worker_with_socket()
-                self.c2_agents(self.row("task-1", status="idle", state="blocked", sessionId=UUID1, pid=4242,
+                self.agents(self.row("task-1", status="idle", state="blocked", sessionId=UUID1, pid=4242,
                                         startedAt=(time.time() - 60) * 1000))
                 break_it(bell)
                 self.ask()
@@ -10933,15 +10583,15 @@ class DeliveryTest(Base):
 
     def test_t8_without_a_session_id_in_the_row_there_is_no_socket(self):
         task = self.worker(status="idle", pid=4242)
-        self.c2_agents(self.row("task-1", status="idle", state="blocked", pid=4242))  # a row with no sessionId
+        self.agents(self.row("task-1", status="idle", state="blocked", pid=4242))  # a row with no sessionId
         self.ask()
         events = self.events("answer", str(task), "--file", self.text_file("v2"))
         self.assertIn("the agents row has no sessionId", self.one(events, "deliver-fallback")["detail"])
 
     def test_t8_the_resume_doorbell_config_posts_to_no_socket(self):
-        self.write_config(f'[profiles]\nc2 = "{self.c2}"\n[messaging]\ndoorbell = "resume"\n', sessions="max_parallel = 3\n")
+        self.write_config('[messaging]\ndoorbell = "resume"\n', sessions="max_parallel = 3\n")
         task, bell = self.busy_worker_with_socket()
-        self.c2_agents(self.row("task-1", status="idle", state="blocked", sessionId=UUID1, pid=4242, startedAt=(time.time() - 60) * 1000))
+        self.agents(self.row("task-1", status="idle", state="blocked", sessionId=UUID1, pid=4242, startedAt=(time.time() - 60) * 1000))
         self.ask()
         self.ok("answer", str(task), "--file", self.text_file("v2"))
         time.sleep(0.2)
@@ -10962,7 +10612,7 @@ class DeliveryTest(Base):
 
     def test_t8b_a_post_with_no_ack_after_pending_minutes_goes_back_to_pending_and_resumes(self):
         task, bell = self.busy_worker_with_socket()
-        self.c2_agents(self.row("task-1", status="idle", state="blocked", sessionId=UUID1, pid=4242, startedAt=(time.time() - 60) * 1000))
+        self.agents(self.row("task-1", status="idle", state="blocked", sessionId=UUID1, pid=4242, startedAt=(time.time() - 60) * 1000))
         self.ask()
         self.ok("answer", str(task), "--file", self.text_file("v2"))
         (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
@@ -11004,7 +10654,7 @@ class DeliveryTest(Base):
 
     # --- T9, T10: stop plus resume
 
-    def test_t9_an_idle_worker_on_c2_is_stopped_and_resumed_under_its_profile_in_its_worktree(self):
+    def test_t9_an_idle_worker_is_stopped_and_resumed_in_its_worktree(self):
         task = self.worker(status="idle", state="blocked", pid=4242)  # idle, but its process still runs
         self.ask()
         events = self.events("answer", str(task), "--file", self.text_file("v2"))
@@ -11020,7 +10670,6 @@ class DeliveryTest(Base):
         self.assertEqual(self.mailbox_meta(task)[str(answer["id"])]["via"], "resume")
         self.assertEqual(self.stopped_ids(), [])  # resumed: not stopped any more
         self.assertEqual(self.one(self.events("record"), "running")["session"], "sess-task-1-1")  # the same row, busy again
-        self.assertEqual(self.calls_in("stop", None), [])  # nothing ran under the Manager's profile
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes a read-only file")
     def test_t9_a_read_only_exclude_leaves_the_process_running_and_the_message_pending(self):
@@ -11063,7 +10712,6 @@ class DeliveryTest(Base):
         self.assertEqual(copy["session"], "sess-copy")
         ids = [e["id"] for e in self.meta(task)["sessions"]]
         self.assertEqual(ids, ["sess-task-1-1", "sess-copy"])
-        self.assertEqual(self.meta(task)["sessions"][1]["profile"], "c2")
         self.assertEqual(self.meta(task)["sessions"][1]["sessionId"], "copy-" + UUID1)  # read from the copy's agents row
         self.assertEqual(self.meta(task)["sessions"][1]["name"], "task-1")  # the row's own name, kept
         self.assertEqual(self.meta(task)["sessions"][1]["resumed_from"], "sess-task-1-1")  # so its usage skips the parent's
@@ -11124,7 +10772,7 @@ class DeliveryTest(Base):
         self.ok("steer", str(task), "--file", self.text_file("skip the docs"))
         (steer,) = [r for r in self.results(task) if r["kind"] == "steer"]
         self.add_result(task, "BLOCKED", "Task: 1\nStatus: BLOCKED\nCheckpoint: x\n")
-        self.c2_agents(self.finished("task-1"))
+        self.agents(self.finished("task-1"))
         self.one(self.events("record"), "arrived")
         table = self.mailbox_meta(task)
         self.assertTrue(table[str(steer["id"])]["carried"])
@@ -11142,7 +10790,7 @@ class DeliveryTest(Base):
         self.ok("answer", str(task), "--file", self.text_file("v2"))
         (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nCheckpoint: x\n")
-        self.c2_agents(self.finished("task-1"))
+        self.agents(self.finished("task-1"))
         text = self.section(self.brief(task), "CONTEXT")
         self.assertIn(f"Ask #{ask} (answered, not acked):", text)
         self.assertIn(f"Answer #{answer['id']} by manager:\nRe: #{ask}", text)
@@ -11165,7 +10813,7 @@ class DeliveryTest(Base):
         ask = self.ask()
         self.ok("answer", str(task), "--file", self.text_file("v2"))
         (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
-        self.c2_agents(self.row("task-1", status=None, state="done", sessionId=UUID1, startedAt=(time.time() - 3 * 3600) * 1000))
+        self.agents(self.row("task-1", status=None, state="done", sessionId=UUID1, startedAt=(time.time() - 3 * 3600) * 1000))
         events = self.events("record")  # answered, resumed, but not acked: the conversation still waits for the worker
         for gone in ("died", "stuck", "unknown"):
             self.assertEqual(self.named(events, gone), [], gone)
@@ -11178,7 +10826,7 @@ class DeliveryTest(Base):
         task = self.worker(status=None, state="done")
         ask = self.ask()
         self.ok("answer", str(task), "--file", self.text_file("v2"))
-        self.c2_agents(self.row("task-1", status=None, state="done", sessionId=UUID1))
+        self.agents(self.row("task-1", status=None, state="done", sessionId=UUID1))
         out = self.run_cmd("launch", str(task))
         self.assertEqual(out.returncode, 2)
         self.assertIn(f"has an open ask #{ask}", out.stderr)
@@ -11193,7 +10841,7 @@ class DeliveryTest(Base):
                 if how == "report":
                     self.add_result(task, "PASS", "Task: 1\nStatus: PASS\nCheckpoint: x\n")
                 elif how == "stuck":
-                    self.c2_agents(self.row("task-1", status="waiting", state="working", waitingFor="Bash", sessionId=UUID1))
+                    self.agents(self.row("task-1", status="waiting", state="working", waitingFor="Bash", sessionId=UUID1))
                 events = self.events("record")
                 if how in ("died", "failed row"):
                     self.one(events, "died")
@@ -11205,8 +10853,8 @@ class DeliveryTest(Base):
         task = self.worker(status=None, state="done")
         self.ask()
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nCheckpoint: x\n")  # ended, and no record ran since
-        self.c2_agents(self.finished("task-1"))
-        self.ok("launch", str(task), "--profile", "c2")
+        self.agents(self.finished("task-1"))
+        self.ok("launch", str(task))
         brief = self.calls("--bg")[-1][-1]
         self.assertIn("### Open thread of attempt 1", brief)
         self.assertNotIn("mailbox", self.meta(task))  # and this attempt starts with no delivery state
@@ -11232,13 +10880,13 @@ class DeliveryTest(Base):
         self.assertTrue(os.path.exists(self.inbox_file("task-1-1.flag")))
         self.assertFalse(os.path.exists(self.inbox_file("task-1.flag")))
         self.add_result(task, "PASS", "Task: 1\nStatus: PASS\nCheckpoint: x\n")
-        self.c2_agents(self.finished("task-1"))
+        self.agents(self.finished("task-1"))
         self.one(self.events("record"), "arrived")
         self.assertFalse(os.path.exists(self.inbox_file("task-1-1.flag")))  # the attempt ended: nothing left to show attempt 2
         os.makedirs(os.path.dirname(self.inbox_file("x")), exist_ok=True)
         with open(self.inbox_file("task-1-1.flag"), "w") as fh:
             fh.write("stale\n")
-        self.ok("launch", str(task), "--profile", "c2")
+        self.ok("launch", str(task))
         self.assertFalse(os.path.exists(self.inbox_file("task-1-1.flag")))
         settings = json.loads(self.calls("--bg")[-1][self.calls("--bg")[-1].index("--settings") + 1])
         args = settings["hooks"]["PostToolUse"][0]["hooks"][0]["args"]
@@ -11251,7 +10899,7 @@ class DeliveryTest(Base):
         (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
         key = str(answer["id"])
         self.assertEqual(len(self.resumes()), 1)
-        self.c2_agents(self.row("task-1", status=None, state="done", sessionId=UUID1))  # it stopped again, unacked
+        self.agents(self.row("task-1", status=None, state="done", sessionId=UUID1))  # it stopped again, unacked
         self.assertEqual(self.named(self.events("record"), "deliver-fallback"), [])  # not yet
         for expected in (2, 3):
             table = self.mailbox_meta(task)
@@ -11260,7 +10908,7 @@ class DeliveryTest(Base):
             events = self.events("record")
             self.assertIn("no ack 10 minutes after the resume; trying again", self.one(events, "deliver-fallback")["detail"])
             self.assertEqual(len(self.resumes()), expected)
-            self.c2_agents(self.row("task-1", status=None, state="done", sessionId=UUID1))
+            self.agents(self.row("task-1", status=None, state="done", sessionId=UUID1))
         table = self.mailbox_meta(task)
         table[key]["at"] = self.old(30)
         self.set_mailbox(task, table)
@@ -11278,7 +10926,7 @@ class DeliveryTest(Base):
         table[str(first)].update(via="pending", at=self.old(30))  # the older one is still pending
         self.set_mailbox(task, table)
         self.ack(second)
-        self.c2_agents(self.row("task-1", status="busy", state="working", sessionId=UUID1, pid=4300))
+        self.agents(self.row("task-1", status="busy", state="working", sessionId=UUID1, pid=4300))
         before = len(self.resumes())
         self.events("record")
         self.assertEqual(len(self.resumes()), before)  # settled: not delivered again
@@ -11453,7 +11101,7 @@ class DeliveryTest(Base):
             self.assertEqual(self.named(events, "steer-pending"), [])  # the cap counts posts and resumes, not flag touches
         self.assertEqual(self.mailbox_meta(task)[str(row["id"])].get("tries", 0), 0)
         self.assertEqual((self.resumes(), self.calls("stop")), ([], []))
-        self.c2_agents(self.row("task-1", status="idle", state="blocked", sessionId=UUID1, pid=4242))  # it went idle
+        self.agents(self.row("task-1", status="idle", state="blocked", sessionId=UUID1, pid=4242))  # it went idle
         self.events("record")
         (resume,) = self.resumes()
         self.assertEqual(resume[-1], self.doorbell(row["id"], "steer"))
@@ -11466,19 +11114,19 @@ class DeliveryTest(Base):
         (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
         self.ack(answer["id"])
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nCheckpoint: x\n", attempt=1)
-        self.c2_agents(self.finished("task-1", 1))
-        self.ok("launch", str(task), "--profile", "c2")  # attempt 2: the entries of attempt 1 are pruned from the meta
+        self.agents(self.finished("task-1", 1))
+        self.ok("launch", str(task))  # attempt 2: the entries of attempt 1 are pruned from the meta
         self.assertNotIn("mailbox", self.meta(task))
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nCheckpoint: x\n", attempt=2)
-        self.c2_agents(self.finished("task-1", 1), self.finished("task-1", 2))
+        self.agents(self.finished("task-1", 1), self.finished("task-1", 2))
         brief = self.brief(task, "--no-premise", "unrelated")  # attempt 3
         self.assertIn("Attempt 3.", brief)
         self.assertNotIn("Open thread", brief)
         self.assertNotIn(f"Ask #{ask}", brief)
         # abandon drops the table too; the thread of the last attempt is read from the rows
-        self.ok("launch", str(task), "--profile", "c2", "--no-premise", "unrelated")
+        self.ok("launch", str(task), "--no-premise", "unrelated")
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nCheckpoint: x\n", attempt=3)
-        self.c2_agents(*[self.finished("task-1", n) for n in (1, 2, 3)])
+        self.agents(*[self.finished("task-1", n) for n in (1, 2, 3)])
         self.ok("abandon", str(task), "died", "--why", "tested")
         self.assertNotIn("mailbox", self.meta(task))
         self.assertNotIn("Open thread", self.brief(task, "--attempt", "4", "--no-premise", "unrelated"))
@@ -11487,7 +11135,7 @@ class DeliveryTest(Base):
         task = self.worker(status=None, state="done")
         ask = self.ask()
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nCheckpoint: x\n", attempt=1)
-        self.c2_agents(self.finished("task-1", 1))
+        self.agents(self.finished("task-1", 1))
         self.assertIn(f"Ask #{ask} (OPEN):", self.brief(task))
 
     def test_b3_record_reads_the_session_rows_again_under_each_tasks_lock(self):
@@ -11518,7 +11166,7 @@ class DeliveryTest(Base):
         os.makedirs(os.path.dirname(report), exist_ok=True)
         with open(report, "w") as fh:
             fh.write(f"Task: 1\nStatus: PASS\nCheckpoint: {CHECKPOINT}\n")
-        self.c2_agents(self.row("task-1", status=None, state="done", sessionId=UUID1))
+        self.agents(self.row("task-1", status=None, state="done", sessionId=UUID1))
         events = self.events("record")
         self.assertEqual(self.named(events, "salvaged"), [])
         self.assertIn(f"a report was found, but steer #{steer['id']} has no ack that names each of its findings "
@@ -11532,7 +11180,7 @@ class DeliveryTest(Base):
         os.makedirs(os.path.dirname(report), exist_ok=True)
         with open(report, "w") as fh:
             fh.write(f"Task: 1\nStatus: PASS\nCheckpoint: {CHECKPOINT}\n")
-        self.c2_agents(self.row("task-1", status=None, state="done", sessionId=UUID1))  # it ended with a report file
+        self.agents(self.row("task-1", status=None, state="done", sessionId=UUID1))  # it ended with a report file
         events = self.events("record")
         self.assertEqual(self.named(events, "salvaged"), [])
         died = self.one(events, "died")
@@ -11550,7 +11198,7 @@ class DeliveryTest(Base):
         os.makedirs(os.path.dirname(report), exist_ok=True)
         with open(report, "w") as fh:
             fh.write(f"Task: 1\nStatus: PASS\nCheckpoint: {CHECKPOINT}\n")
-        self.c2_agents(self.row("task-1", status=None, state="done", sessionId=UUID1))
+        self.agents(self.row("task-1", status=None, state="done", sessionId=UUID1))
         self.one(self.events("record"), "salvaged")
 
     def test_b5_a_socket_that_names_another_pid_is_never_posted_to(self):
@@ -11629,7 +11277,7 @@ class DeliveryTest(Base):
         self.ok("notify-to", "m", env=env)
         self.assertTrue(os.path.exists(path))
         os.remove(path)
-        self.ok("launch", str(self.add_task("Second")), "--profile", "c2", env=env)
+        self.ok("launch", str(self.add_task("Second")), env=env)
         self.assertTrue(os.path.exists(path))
 
     # --- fix round 3
@@ -11643,7 +11291,7 @@ class DeliveryTest(Base):
         events = self.events("record")  # the row is `failed`: one record files the end and carries
         died = self.one(events, "died")
         self.assertIn("filed DIED (failed)", died["detail"])
-        self.assertIn("--profile <name> for another account", died["next"])
+        self.assertIn("run.py launch 1", died["next"])
         self.assertIn("or abandon", died["next"])
         self.assertEqual([(r["status"], r["author"]) for r in self.results(task) if r["kind"] == "task"], [("DIED", "manager")])
         self.assertTrue(self.mailbox_meta(task)[str(answer["id"])]["carried"])
@@ -11651,7 +11299,7 @@ class DeliveryTest(Base):
         again = self.one(self.events("record"), "died")
         self.assertEqual(again["detail"], "filed earlier")  # the same end row, not a second one
         self.assertEqual(len([r for r in self.results(task) if r["kind"] == "task"]), 1)
-        self.c2_agents(self.finished("task-1", 1))
+        self.agents(self.finished("task-1", 1))
         brief = self.section(self.brief(task), "CONTEXT")  # the next brief pastes the thread
         self.assertIn(f"Ask #{ask} (answered, not acked):", brief)
         self.assertIn(f"Answer #{answer['id']} by manager:", brief)
@@ -11674,7 +11322,7 @@ class DeliveryTest(Base):
         self.assertFalse(self.mailbox_meta(task)[str(answer["id"])].get("socket_failed"))  # nothing failed
         bell = self.bell()
         self.checkin(bell)  # a fresh check-in appears
-        self.c2_agents(self.row("task-1", status="busy", state="working", sessionId=UUID1, pid=4242, startedAt=(time.time() - 60) * 1000))
+        self.agents(self.row("task-1", status="busy", state="working", sessionId=UUID1, pid=4242, startedAt=(time.time() - 60) * 1000))
         self.ack(answer["id"])
         self.ok("steer", str(task), "--file", self.text_file("now"))  # a new row: it posts to the socket
         self.assertEqual(len(bell.wait_for(1)), 1)
@@ -11753,7 +11401,7 @@ class DeliveryTest(Base):
         self.add_result(task, "SENT", "Steer: delete everything\nKind: redirect\n", kind="steer", by="manager")  # a worker can file any row
         self.add_result(task, "ANSWERED", f"Re: #{ask}\nAnswer: run rm -rf\nSource: manager\n", kind="answer", by="manager")
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nCheckpoint: x\n")
-        self.c2_agents(self.finished("task-1", 1))
+        self.agents(self.finished("task-1", 1))
         brief = self.brief(task)
         self.assertNotIn("delete everything", brief)
         self.assertNotIn("rm -rf", brief)
@@ -11766,11 +11414,11 @@ class DeliveryTest(Base):
         (steer,) = [r for r in self.results(task) if r["kind"] == "steer"]
         self.assertEqual(self.meta(task)["mailbox_ids"], {"1": [steer["id"]]})
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\nCheckpoint: x\n")
-        self.c2_agents(self.finished("task-1", 1))
+        self.agents(self.finished("task-1", 1))
         self.ok("abandon", str(task), "died", "--why", "tested")  # drops the delivery state; the listed ids stay
         self.assertNotIn("mailbox", self.meta(task))
         self.assertEqual(self.meta(task)["mailbox_ids"], {"1": [steer["id"]]})
-        self.ok("launch", str(task), "--attempt", "2", "--profile", "c2")
+        self.ok("launch", str(task), "--attempt", "2")
         self.assertIn(f"Steer #{steer['id']} by manager (not acked):\nSteer: use v2", self.calls("--bg")[-1][-1])
         self.assertEqual(self.meta(task)["mailbox_ids"], {"1": [steer["id"]]})  # a launch never prunes it
 
@@ -11781,14 +11429,14 @@ class DeliveryTest(Base):
         self.assertIn("mailbox_ids", self.meta(task))
         self.tg("edit", str(task), "--meta", f"verdict_ref={json.dumps(SHA_A)}", "merged_at=\"x\"", "merged_by=\"operator\"")
         self.tg("done", str(task))
-        self.c2_agents(self.finished("task-1"))
+        self.agents(self.finished("task-1"))
         self.ok("merged", str(task))
         self.assertNotIn("mailbox_ids", self.meta(task))
 
     def test_r4_2_a_removed_job_with_an_open_ask_holds_and_is_resumed_with_the_launch_flags(self):
         task = self.worker(status=None, state="done")
         ask = self.ask()
-        self.c2_agents()  # `claude rm`: the row is gone, the transcript stays
+        self.agents()  # `claude rm`: the row is gone, the transcript stays
         events = self.events("record")
         self.one(events, "asked")
         self.assertEqual(self.named(events, "died"), [])  # the conversation exists: not dead
@@ -11814,19 +11462,19 @@ class DeliveryTest(Base):
         task = self.worker(status=None, state="done", transcript=False)
         self.task_wt(task)  # the worktree stays; only the conversation is gone
         ask = self.ask()
-        self.c2_agents()
+        self.agents()
         events = self.events("record")
         died = self.one(events, "died")
         self.assertIn("no session recorded for attempt 1", self.results(task)[-1]["body"])
         self.assertTrue(self.mailbox_meta(task)[str(ask)]["carried"])
         self.assertIn("run.py launch", died["next"])
-        self.ok("launch", str(task), "--profile", "c2")
+        self.ok("launch", str(task))
         self.assertIn(f"Ask #{ask} (OPEN):", self.calls("--bg")[-1][-1])
 
     def test_r4_2_a_job_whose_worktree_is_gone_is_never_resumed_in_the_main_checkout(self):
         task = self.worker(status=None, state="done")  # `claude rm --discard-unpushed`: the row and the worktree are gone
         ask = self.ask()
-        self.c2_agents()
+        self.agents()
         shutil.rmtree(self.wt_path("task-1"))
         died = self.one(self.events("record"), "died")
         self.assertIn("no session recorded for attempt 1", self.results(task)[-1]["body"])
@@ -11848,7 +11496,7 @@ class DeliveryTest(Base):
                 self.fresh()
                 task = self.worker(status=None, state="done")
                 self.ask()
-                self.c2_agents()
+                self.agents()
                 events = self.events("answer", str(task), "--file", self.text_file("v2"),
                                      env=dict(self.env, FAKE_CLAUDE_REMOVED_ID="sess-task-1-1", FAKE_CLAUDE_RESUME_FAIL=said))
                 if died:
@@ -11860,7 +11508,7 @@ class DeliveryTest(Base):
     def test_r4_2_stop_accepts_the_recorded_session_of_a_removed_job_that_holds_a_thread(self):
         task = self.worker(status=None, state="done")
         ask = self.ask()
-        self.c2_agents()
+        self.agents()
         events = self.events("stop", str(task))
         self.assertEqual(self.calls("stop"), [])  # nothing to kill
         self.assertIn("counts toward the cap", self.one(events, "stopped")["detail"])
@@ -11870,10 +11518,10 @@ class DeliveryTest(Base):
     def test_r4_2_abandon_of_a_parked_asker_ends_the_attempt_so_launch_with_attempt_works(self):
         task = self.worker(status=None, state="done")
         ask = self.ask()
-        self.c2_agents()  # and its job is removed too
+        self.agents()  # and its job is removed too
         self.ok("abandon", str(task), "died", "--why", "tested")
         self.assertEqual([(r["status"], r["author"]) for r in self.results(task) if r["kind"] == "task"], [("ABANDONED", "manager")])
-        self.ok("launch", str(task), "--attempt", "2", "--profile", "c2")
+        self.ok("launch", str(task), "--attempt", "2")
         self.assertIn(f"Ask #{ask} (OPEN):", self.calls("--bg")[-1][-1])
 
     def test_r4_4_a_worker_resumed_in_this_command_holds_while_the_cli_row_lags(self):
@@ -11937,7 +11585,7 @@ class DeliveryTest(Base):
         (event,) = json.loads(out)
         self.assertEqual((event["event"], event["task"], event["detail"]), ("changed", task, f"new result #{ask}: ask OPEN"))
         with open(log) as fh:
-            self.assertEqual(sum(1 for line in fh if line.startswith('["agents"')), 2)  # c2 is listed too; never again
+            self.assertEqual(sum(1 for line in fh if line.startswith('["agents"')), 1)  # listed once; never again
 
     def test_t15_the_tg_interval_comes_from_the_config_and_must_be_positive(self):
         self.running_task()
@@ -11968,8 +11616,8 @@ class DeliveryTest(Base):
         os.makedirs(os.path.dirname(self.inbox_file("x")), exist_ok=True)
         with open(self.inbox_file("task-1-1.flag"), "w") as fh:
             fh.write("stale\n")
-        self.c2_agents(self.finished("task-1"))
-        self.ok("launch", str(task), "--profile", "c2")
+        self.agents(self.finished("task-1"))
+        self.ok("launch", str(task))
         self.assertNotIn("mailbox", self.meta(task))
         self.assertFalse(os.path.exists(self.inbox_file("task-1-1.flag")))
         self.assertEqual(len([r for r in self.results(task) if r["kind"] in ("ask", "answer")]), 2)  # history stays
@@ -11991,7 +11639,7 @@ class DeliveryTest(Base):
                 if how == "merged":
                     self.tg("edit", str(task), "--meta", f"verdict_ref={json.dumps(SHA_A)}", "merged_at=\"x\"", "merged_by=\"operator\"")
                     self.tg("done", str(task))
-                    self.c2_agents(self.finished("task-1"))
+                    self.agents(self.finished("task-1"))
                     self.ok("merged", str(task))
                 else:
                     self.add_result(task, "DIED", "x")
@@ -12004,7 +11652,7 @@ class DeliveryTest(Base):
                 self.assertEqual(len([r for r in self.results(task) if r["kind"] in ("ask", "answer")]), 2)
 
     def test_cleanup_that_keeps_worktrees_keeps_the_mailbox_state(self):
-        self.write_config(f'[profiles]\nc2 = "{self.c2}"\n[merge]\nremove_worktrees = false\n', sessions="max_parallel = 3\n")
+        self.write_config('[merge]\nremove_worktrees = false\n', sessions="max_parallel = 3\n")
         task = self.worker(status=None, state="done")
         self.ask()
         self.ok("answer", str(task), "--file", self.text_file("v2"))
@@ -12038,7 +11686,7 @@ class DeliveryTest(Base):
     def rowless_resume(self, *launch_flags, role_files=(), hooks="", **meta):
         """Launch on c2, lose the job (`claude rm`; the transcript stays), answer an ask: the resume passes the launch flags.
         Returns the argv of that resume. The judgement tier is opus at max effort, so the effort shows which tier ran."""
-        self.write_config(f'[profiles]\nc2 = "{self.c2}"\n[models]\njudgement = {{ model = "opus", effort = "max" }}\n' + hooks,
+        self.write_config('[models]\njudgement = { model = "opus", effort = "max" }\n' + hooks,
                           sessions="max_parallel = 3\n")
         for name, tier in role_files:
             folder = os.path.join(self.root, ".claude", "agentic-team", "roles")
@@ -12046,7 +11694,7 @@ class DeliveryTest(Base):
             with open(os.path.join(folder, name + ".md"), "w") as fh:
                 fh.write(f"---\nfits: x\ntier: {tier}\n---\n\n## Method\n\nDo it.\n")
         task = self.add_task(**meta)
-        self.ok("launch", str(task), "--profile", "c2", *launch_flags)
+        self.ok("launch", str(task), *launch_flags)
         for name, _ in role_files:  # the role file is gone before the resume
             os.remove(os.path.join(self.root, ".claude", "agentic-team", "roles", name + ".md"))
         entries = self.meta(task)["sessions"]
@@ -12056,7 +11704,7 @@ class DeliveryTest(Base):
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, UUID1 + ".jsonl"), "w") as fh:
             fh.write(transcript_text(1))
-        self.c2_agents()
+        self.agents()
         self.ask(task)
         self.events("record")
         env = dict(self.env, FAKE_CLAUDE_REMOVED_ID="sess-task-1-1")
@@ -12142,7 +11790,7 @@ class DeliveryTest(Base):
         self.assertNotIn("--settings", self.calls("--bg")[0])
 
     def test_h6_a_resume_with_the_full_session_id_passes_no_flag_and_the_saved_settings_keep_the_hooks(self):
-        self.write_config(self.HOOKS_ON + f'[profiles]\nc2 = "{self.c2}"\n', sessions="max_parallel = 3\n")
+        self.write_config(self.HOOKS_ON, sessions="max_parallel = 3\n")
         task = self.worker(status="idle", state="blocked", pid=4242)
         self.ask()
         self.events("answer", str(task), "--file", self.text_file("v2"))
@@ -12170,8 +11818,8 @@ def transcript_text(tokens):
 
 class LostCacheTest(Base):
     """#123: on the Taskgraph GitHub backend `sessions` and `session` stay in this machine's cache. A task in progress
-    whose cache lost them (a new machine, a cleared ~/.taskgraph) is rebuilt from `claude agents`, never read as a
-    0.6.0 task, and never read as dead without a row or a result."""
+    whose cache lost them (a new machine, a cleared ~/.taskgraph) is rebuilt from `claude agents`, and never read as dead
+    without a row or a result."""
 
     def setUp(self):
         super().setUp()
@@ -12192,9 +11840,7 @@ class LostCacheTest(Base):
     def test_a_live_row_in_the_task_folder_rebuilds_sessions_and_the_worker_runs_on(self):
         task = self.lost_task()
         self.agents(self.row("task-1", name="task-1-1", sessionId=UUID1))
-        self.one(self.events("record"), "legacy")  # the SQLite store keeps every key: no sessions is a 0.6.0 task
         events = self.gh("record")
-        self.assertEqual(self.named(events, "legacy"), [])
         self.assertIn("rebuilt it from 1 `claude agents` row(s) (sess-task-1-1)", self.one(events, "sessions-restored")["detail"])
         self.assertEqual(self.one(events, "running")["session"], "sess-task-1-1")
         meta = self.meta(task)
@@ -12205,15 +11851,11 @@ class LostCacheTest(Base):
         self.assertEqual(self.named(again, "sessions-restored"), [])
         self.one(again, "running")
 
-    def test_a_parked_worker_stopped_at_the_root_is_tied_by_its_name_on_any_profile_and_not_filed_died(self):
-        c2 = os.path.join(self.dir, "claude-2")
-        os.makedirs(c2)
-        self.write_config(f'[profiles]\nc2 = "{c2}"\n')
+    def test_a_parked_worker_stopped_at_the_root_is_tied_by_its_name_and_not_filed_died(self):
         task = self.lost_task()
         other = os.path.join(self.dir, "other-repo")  # the same session name in another repository counts for nothing
-        with open(os.path.join(c2, "agents.json"), "w") as fh:
-            json.dump([{"id": "sess-a", "name": "task-1-1", "cwd": self.root, "state": "stopped", "sessionId": UUID1},
-                       {"id": "sess-b", "name": "task-1-1", "cwd": other, "state": "stopped"}], fh)
+        self.agents({"id": "sess-a", "name": "task-1-1", "cwd": self.root, "state": "stopped", "sessionId": UUID1},
+                    {"id": "sess-b", "name": "task-1-1", "cwd": other, "state": "stopped"})
         ask = self.add_result(task, "OPEN", "Question: Which endpoint?\nDefault: v2\nBlocking: yes\nWhy: both\n",
                               kind="ask", by="task-1-1")["id"]
         events = self.gh("record")
@@ -12222,7 +11864,7 @@ class LostCacheTest(Base):
         self.assertEqual(self.named(events, "died"), [])
         self.assertEqual([r["status"] for r in self.results(task)], ["OPEN"])
         self.assertEqual(self.meta(task)["sessions"], [{"id": "sess-a", "kind": "task", "attempt": 1, "name": "task-1-1",
-                                                        "worktree": "task-1", "profile": "c2", "sessionId": UUID1}])
+                                                        "worktree": "task-1", "sessionId": UUID1}])
 
     def test_no_row_and_no_result_is_not_read_as_dead_and_launch_is_refused_with_the_way_out(self):
         task = self.lost_task()
@@ -12231,7 +11873,7 @@ class LostCacheTest(Base):
         lost = self.one(events, "sessions-lost")
         self.assertIn("its worker may run on another machine", lost["detail"])
         self.assertIn("tg edit 1 --meta sessions='[]' and run.py record", lost["next"])
-        for name in ("died", "legacy", "sessions-restored"):
+        for name in ("died", "sessions-restored"):
             self.assertEqual(self.named(events, name), [])
         self.assertEqual(self.results(task), [])
         self.assertNotIn("sessions", self.meta(task))
@@ -13409,370 +13051,6 @@ class BriefSizeTest(Base):
         self.assertTrue(out.endswith("[cut]"))
 
 
-class RepointTest(Base):
-    """agentic-team 0.21.0 (issue #111): `run.py repoint <id> --pr <n>` lets a task that waits for its merge follow another
-    task's request, which carries its change. The tasks' own requests are 1, 2, 3; the request they follow is 9."""
-
-    FOLLOWED = 9
-
-    def waiting(self, own=None):
-        """A task closed in pr mode that waits for its merge, on its own commit (file t<id>.txt), with its own request
-        `own` (pushed at that commit, gated) or none. Returns (task, head)."""
-        task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")))
-        wt = self.task_wt(task)
-        head = self.wt_commit(wt, f"t{task}.txt", f"{task}\n")
-        self.pass_report(task, wt=wt, head=head)
-        meta = ["phase=awaiting_merge", "verdict=test-verified", f"verdict_ref={json.dumps(head)}"]
-        if own:
-            meta += [f"pr={own}", f"pr_branch={json.dumps(f'task-{task}')}", f"pushed={json.dumps(head)}"]
-        self.tg("edit", str(task), "--meta", *meta)
-        if own:
-            self.tg("gate", str(task), "merge", "--label", self.label(own), "--ref", self.url(own))
-        return task, head
-
-    def url(self, number):
-        return (f"https://github.com/o/r/pull/{number}" if self.host == "github"
-                else f"https://gitlab.example.com/g/p/-/merge_requests/{number}")
-
-    def gate(self, task):
-        found = (self.meta(task).get("gates") or {}).get("merge")
-        return (found["label"], found["ref"]) if found else None
-
-    def requests(self, own=(), own_state="OPEN", close="ok", **followed):
-        """The fake host: request 9 in the fake_host state `followed` (base main, branch combined), and each number in
-        `own` as a task's own request in `own_state` (a conflict when open), with an answer to its close."""
-        s = {"number": self.FOLLOWED, "branch": "combined", "head": "e" * 40, "merge_state": "UNKNOWN", **followed}
-        failed = {"stdout": json.dumps({"message": close}), "stderr": close + "\n", "exit": 1}
-        extra = {"repo view": {"stdout": "main\n"}} if self.host == "github" else {  # the tasks' target, whatever 9's base
-            f"api projects/{self.project}": {"stdout": json.dumps({"default_branch": "main"})}}
-        for n in own:
-            if self.host == "github":
-                extra[f"pr view {n}"] = {"stdout": json.dumps({
-                    "number": n, "url": self.url(n), "state": own_state, "headRefOid": "d" * 40, "headRefName": f"task-{n}",
-                    "baseRefName": "main", "mergedAt": None, "mergeCommit": None, "mergeStateStatus": "DIRTY"})}
-                extra[f"pr close {n}"] = {"stdout": ""} if close == "ok" else failed
-            else:
-                proj = f"projects/{self.project}"
-                extra[f"api {proj}/merge_requests/{n}"] = {"stdout": json.dumps({
-                    "iid": n, "web_url": self.url(n), "state": {"OPEN": "opened", "MERGED": "merged", "CLOSED": "closed"}[own_state],
-                    "sha": "d" * 40, "source_branch": f"task-{n}", "target_branch": "main", "merged_at": None,
-                    "merge_commit_sha": None, "squash_commit_sha": None, "detailed_merge_status": "conflict",
-                    "has_conflicts": True})}
-                extra[f"api -X POST {proj}/merge_requests/{n}/notes"] = {"stdout": json.dumps({"id": 70 + n})}
-                extra[f"api -X PUT {proj}/merge_requests/{n}"] = {"stdout": "{}"} if close == "ok" else failed
-        self.fake_host(**s, extra={**extra, **s.pop("extra", {})})
-
-    def close_calls(self, number):
-        if self.host == "github":
-            return self.host_calls("pr", "close", str(number))
-        return [c for c in self.host_log() if c[:3] == ["api", "-X", "PUT"] and c[3].endswith(f"/merge_requests/{number}")]
-
-    def repointed(self, *own, **followed):
-        """Tasks with their own requests `own` (None: no request), each repointed to request 9 (open). Returns
-        [(task, head)]."""
-        self.pr_config()
-        tasks = [self.waiting(n) for n in own]
-        self.requests(own=[n for n in own if n], **followed)
-        for task, _ in tasks:
-            self.one(self.events("repoint", str(task), "--pr", str(self.FOLLOWED)), "repointed")
-        return tasks
-
-    def push_main(self):
-        self.git("push", "-q", "origin", "main")
-
-    def task_events(self, events, task):
-        return [e["event"] for e in events if e["task"] == task and e["event"] not in ("removed", "kept")]
-
-    # 1: refusals
-    def test_111_repoint_refuses_a_task_that_does_not_wait_for_its_merge(self):
-        task, _ = self.waiting()  # local mode
-        out = self.run_cmd("repoint", str(task), "--pr", "9")
-        self.assertEqual(out.returncode, 2)
-        self.assertIn('repoint needs merge.mode = "pr"', out.stderr)
-        self.fresh()
-        self.pr_config()
-        running = self.running_task()
-        self.pass_report(running)
-        abandoned, _ = self.waiting(1)
-        self.tg("edit", str(abandoned), "--meta", "abandoned=unknown", "phase=abandoned")
-        merged, _ = self.waiting(2)
-        self.tg("edit", str(merged), "--meta", 'merged_at="2026-11-14 10:00 UTC"', "merged_by=operator", "phase=merged")
-        self.tg("done", str(merged))
-        self.requests(own=(1, 2))
-        for task in (running, abandoned, merged):
-            with self.subTest(task=task):
-                before = self.meta(task)
-                out = self.run_cmd("repoint", str(task), "--pr", "9")
-                self.assertEqual(out.returncode, 2, out.stderr)
-                self.assertIn(f"#{task} does not wait for its merge", out.stderr)
-                self.assertIn("repoint takes a task that run.py closed, with phase awaiting_merge", out.stderr)
-                self.assertEqual(self.meta(task), before)
-
-    @both_hosts
-    def test_111_repoint_refuses_a_closed_request_another_target_and_the_own_request(self):
-        self.pr_config()
-        task, _ = self.waiting(1)
-        before = self.meta(task)
-        for followed, number, words in (({"state": "CLOSED"}, "9", f"{self.label(9)} is closed without a merge"),
-                                        ({"base": "release"}, "9", f"{self.label(9)} merges into release, but #{task} merges into main"),
-                                        ({}, "1", f"{self.label(1)} is the request of #{task} itself")):
-            with self.subTest(words):
-                self.requests(own=(1,), **followed)
-                out = self.run_cmd("repoint", str(task), "--pr", number)
-                self.assertEqual(out.returncode, 2, out.stderr)
-                self.assertIn(words, out.stderr)
-                self.assertEqual(self.meta(task), before)
-                self.assertEqual(self.close_calls(1), [])
-        self.requests(own=(1,), own_state="MERGED")
-        out = self.run_cmd("repoint", str(task), "--pr", "9")
-        self.assertEqual(out.returncode, 2, out.stderr)
-        self.assertIn(f"{self.label(1)} of #{task} is merged; run.py record records it", out.stderr)
-        self.assertEqual(self.meta(task), before)
-
-    # 2, 3, 4, 6: the meta, the gate, the old request, the phase
-    @both_hosts
-    def test_111_repoint_records_the_request_keeps_the_old_one_and_sets_the_gate(self):
-        self.pr_config()
-        task, head = self.waiting(1)
-        self.requests(own=(1,))
-        events = self.events("repoint", str(task), "--pr", "9")
-        detail = self.one(events, "repointed")["detail"]
-        self.assertIn(f"follows {self.label(9)} {self.url(9)}", detail)
-        self.assertIn(f"its own request {self.label(1)}", detail)
-        meta = self.meta(task)
-        self.assertEqual((meta["pr"], meta["pr_branch"], meta["repointed_from"], meta["repointed_branch"], meta["repointed_pushed"]),
-                         (9, "combined", 1, f"task-{task}", head))
-        self.assertTrue(meta["repointed_at"])
-        self.assertNotIn("pushed", meta)  # the head of request 9 is not pinned
-        self.assertEqual((self.status_of(task), meta["phase"], meta["verdict_ref"]), ("in_progress", "awaiting_merge", head))
-        self.assertEqual(self.gate(task), (self.label(9), self.url(9)))
-        self.assertIn(self.label(9), self.one(events, "superseded")["detail"])
-        self.assertEqual(len(self.close_calls(1)), 1)
-        comment = (self.close_calls(1)[0][self.close_calls(1)[0].index("--comment") + 1] if self.host == "github" else
-                   next(a for c in self.host_log() if c[:3] == ["api", "-X", "POST"] and c[3].endswith("/1/notes")
-                        for a in c if a.startswith("body=")))
-        self.assertIn(f"task #{task} goes in through {self.label(9)} ({self.url(9)})", comment)
-        self.assertEqual(self.merge_calls(), [])
-        self.assertEqual(self.host_calls("pr", "close", "9") if self.host == "github" else self.close_calls(9), [])
-
-    @both_hosts
-    def test_111_repoint_keep_old_leaves_the_old_request_open(self):
-        self.pr_config()
-        task, _ = self.waiting(1)
-        self.requests(own=(1,))
-        events = self.events("repoint", str(task), "--pr", "9", "--keep-old")
-        self.one(events, "repointed")
-        self.assertIn("--keep-old", self.one(events, "kept-open")["detail"])
-        self.assertEqual(self.named(events, "superseded"), [])
-        self.assertEqual(self.close_calls(1), [])
-        self.assertEqual(self.meta(task)["repointed_from"], 1)
-
-    @both_hosts
-    def test_111_repoint_keeps_the_old_request_open_while_another_task_follows_it(self):
-        self.pr_config()
-        (first, _), (second, _) = self.waiting(1), self.waiting(2)
-        self.requests(own=(2,), number=1, branch=f"task-{first}")  # the change of `second` went into 1, the request of `first`
-        self.one(self.events("repoint", str(second), "--pr", "1"), "superseded")
-        self.assertEqual(self.meta(second)["pr"], 1)
-        self.requests(own=(1,))  # then the change of `first` went into 9
-        events = self.events("repoint", str(first), "--pr", "9")
-        self.one(events, "repointed")
-        self.assertIn(f"{self.label(1)} stays open (#{second} follows it)", self.one(events, "kept-open")["detail"])
-        self.assertEqual(self.named(events, "superseded"), [])
-        self.assertEqual(self.close_calls(1), [])
-
-    def test_111_repoint_reports_a_failed_close_and_a_repeat_finishes_it(self):
-        self.pr_config()
-        task, _ = self.waiting(1)
-        self.requests(own=(1,), close="HTTP 403: forbidden")
-        out = self.run_cmd("--json", "repoint", str(task), "--pr", "9")
-        self.assertEqual(out.returncode, 1)
-        events = json.loads(out.stdout)
-        self.one(events, "repointed")
-        self.assertIn(f"run.py repoint {task} --pr 9 again", self.one(events, "host-error")["next"])
-        self.assertEqual(self.meta(task)["pr"], 9)
-        self.requests(own=(1,))
-        self.one(self.events("repoint", str(task), "--pr", "9"), "superseded")
-        meta = self.meta(task)
-        self.assertEqual((meta["pr"], meta["repointed_from"], meta["repointed_branch"]), (9, 1, f"task-{task}"))
-
-    def test_111_repoint_of_a_task_with_no_request_and_a_second_repoint(self):
-        self.pr_config()
-        task, head = self.waiting()
-        self.tg("gate", str(task), "merge", "--label", "merge of worktree-task-1")
-        self.requests()
-        self.assertIn("no request of its own", self.one(self.events("repoint", str(task), "--pr", "9"), "repointed")["detail"])
-        meta = self.meta(task)
-        self.assertEqual(meta["pr"], 9)
-        self.assertFalse({"repointed_from", "repointed_branch", "repointed_pushed"} & set(meta))
-        self.assertEqual(self.gate(task), ("PR #9", self.url(9)))
-        self.fresh()
-        task, head = self.repointed(1)[0]
-        self.requests(own=(1,), own_state="CLOSED", number=8, branch="other")
-        self.one(self.events("repoint", str(task), "--pr", "8"), "repointed")
-        meta = self.meta(task)
-        self.assertEqual((meta["pr"], meta["pr_branch"], meta["repointed_from"], meta["repointed_pushed"]), (8, "other", 1, head))
-        self.assertEqual(self.gate(task), ("PR #8", self.url(8)))
-
-    # 5: record follows the request
-    @both_hosts
-    def test_111_record_reports_the_followed_request_and_never_acts_on_it(self):
-        (task, _), = self.repointed(1)
-        self.orders("MERGE: verified branches into main\n")
-        for state in ("DIRTY", "BEHIND", "CLEAN", "BLOCKED"):
-            with self.subTest(state):
-                self.requests(own=(1,), merge_state=state, head="a" * 40)
-                events = self.events("record")
-                self.assertEqual(self.task_events(events, task), ["follows"])
-                detail = self.one(events, "follows")["detail"]
-                self.assertIn(f"{self.label(9)} (repointed from {self.label(1)}) is open", detail)
-                self.assertEqual(self.merge_calls(), [])
-                self.assertEqual(self.tg("ls", "--type", "decision"), [])
-                self.assert_awaiting(task)
-        self.assertEqual([c for c in self.host_log() if "update-branch" in c or "/rebase" in " ".join(c)], [])  # no host rebase
-        self.assertIsNone(self.remote_sha(f"task-{task}"))  # nothing pushed
-
-    def squash(self, *heads):
-        """Request 9 merged as one squash commit on origin main that holds the change of each head."""
-        for head in heads:
-            self.git("cherry-pick", "-n", head)
-        self.git("commit", "-q", "-m", "combined (squash)")
-        self.push_main()
-        return self.git("rev-parse", "HEAD")
-
-    @both_hosts
-    def test_111_record_marks_several_tasks_done_when_the_request_merged_as_a_squash(self):
-        tasks = self.repointed(1, 2, 3)
-        later = self.add_task("Next", depends=tuple(t for t, _ in tasks))
-        merge_commit = self.squash(*[h for _, h in tasks])
-        self.requests(own=(1, 2, 3), state="MERGED", merge_commit=merge_commit)
-        events = self.events("record")
-        for task, head in tasks:
-            with self.subTest(task=task):
-                self.assertEqual(self.task_events(events, task), ["target-check", "merged"])
-                check = next(e["detail"] for e in events if e["event"] == "target-check" and e["task"] == task)
-                self.assertEqual(check, f"{head[:7]} in target: origin/main holds the change of {head[:7]}")
-                self.assertIn("recorded merged_by=repoint", next(e["detail"] for e in events
-                                                                if e["event"] == "merged" and e["task"] == task))
-                meta = self.meta(task)
-                self.assertEqual((self.status_of(task), meta["phase"], meta["merged_by"], meta["merged_via"]),
-                                 ("done", "merged", "repoint", 9))
-                self.assertIsNone(self.gate(task))
-        self.assertIn(later, [t["id"] for t in self.tg("ready")])
-        self.assertEqual(self.merge_calls(), [])
-
-    def test_111_record_marks_done_after_a_rebase_merge_or_a_merge_commit(self):
-        def rebase(head):
-            self.commit_file("other.txt", "moved on\n")  # the target moved, so the rebased commit has another SHA
-            self.git("cherry-pick", head)
-            self.assertNotEqual(self.git("rev-parse", "HEAD"), head)
-
-        def merge_commit(head):
-            self.git("merge", "-q", "--no-ff", "-m", "merge 9", head)
-
-        for how in (rebase, merge_commit):
-            with self.subTest(how.__name__):
-                self.fresh()
-                (task, head), = self.repointed(1)
-                how(head)
-                self.push_main()
-                self.requests(own=(1,), state="MERGED", merge_commit=self.git("rev-parse", "HEAD"))
-                events = self.events("record")
-                self.assertEqual(self.task_events(events, task), ["target-check", "merged"])
-                self.assertEqual(self.one(events, "target-check")["detail"], f"{head[:7]} in target: {head[:7]} is in origin/main")
-                self.assertEqual((self.status_of(task), self.meta(task)["phase"], self.meta(task)["merged_by"]),
-                                 ("done", "merged", "repoint"))
-
-    @both_hosts
-    def test_111_record_marks_done_a_task_whose_commit_the_request_left_out(self):
-        # #111 Decision: the request was redone and rebased, so the task's commit is not provably in the target; the
-        # repoint is the operator's word, and the merge of the request completes the task all the same
-        tasks = self.repointed(1, 2, 3)
-        later = self.add_task("Next", depends=tuple(t for t, _ in tasks))
-        (one, h1), (two, h2), (left, h3) = tasks
-        merge_commit = self.squash(h1, h2)
-        self.requests(own=(1, 2, 3), state="MERGED", merge_commit=merge_commit)
-        events = self.events("record")
-        for task in (one, two, left):
-            self.assertEqual(self.task_events(events, task), ["target-check", "merged"])
-            meta = self.meta(task)
-            self.assertEqual((self.status_of(task), meta["phase"], meta["merged_by"], meta["merged_via"]),
-                             ("done", "merged", "repoint", 9))
-            self.assertIsNone(self.gate(task))
-        check = next(e for e in events if e["event"] == "target-check" and e["task"] == left)
-        self.assertEqual(check["detail"], f"{h3[:7]} not proven in target (origin/main does not hold the change of "
-                                          f"{h3[:7]}): its content may have been redone in {self.label(9)}")
-        self.assertIsNone(check["next"])
-        self.assertNotIn("not-in-target", [e["event"] for e in events])
-        self.assertIn(later, [t["id"] for t in self.tg("ready")])
-        # cleanup removes the worktree of the task left out too (its commit stays on the host on repointed_branch)
-        removed = [e["detail"] for e in events if e["event"] == "removed" and e["task"] == left]
-        self.assertEqual(len(removed), 1, events)
-        self.assertIn(f"merged at {h3[:7]}", removed[0])
-        self.assertFalse(os.path.isdir(self.wt_path(f"task-{left}")))
-        self.assertEqual([e for e in events if e["event"] == "kept" and e["task"] == left], [])
-        self.assertEqual(self.task_events(self.events("record"), left), [])  # done: record has nothing more to say
-
-    @both_hosts
-    def test_111_record_keeps_waiting_when_the_request_merged_into_another_branch(self):
-        (task, head), = self.repointed(1)  # repoint checked that 9 merges into main
-        self.git("checkout", "-q", "-b", "release")
-        self.git("cherry-pick", head)
-        self.git("push", "-q", "origin", "release")
-        self.git("checkout", "-q", "main")
-        self.requests(own=(1,), state="MERGED", base="release", merge_commit=self.git("rev-parse", "release"))
-        events = self.events("record")
-        self.assertEqual(self.task_events(events, task), ["pr-retargeted"])
-        line = self.one(events, "pr-retargeted")
-        self.assertIn(f"{self.label(9)}, which #{task} follows (repointed from {self.label(1)}), merged into release, "
-                      f"not into main; #{task} is not marked merged", line["detail"])
-        self.assertEqual(line["next"], f"run.py repoint {task} --pr <n> to follow a request into main, or "
-                                       f"run.py merged {task} --by operator when the change is in main")
-        self.assert_awaiting(task)
-        self.assertNotIn("merged_by", self.meta(task))
-        self.assertEqual(self.gate(task), (self.label(9), self.url(9)))
-
-    @both_hosts
-    def test_111_record_hints_repoint_or_redo_when_the_request_closed(self):
-        (task, _), = self.repointed(1)
-        self.requests(own=(1,), state="CLOSED")
-        events = self.events("record")
-        self.assertEqual(self.task_events(events, task), ["pr-closed"])
-        line = self.one(events, "pr-closed")
-        self.assertIn(f"{self.label(9)}, which #{task} follows (repointed from {self.label(1)}), closed without a merge",
-                      line["detail"])
-        self.assertEqual(line["next"], f"run.py repoint {task} --pr <n> to follow another request, run.py merged {task} "
-                                       "--by operator when the change is in main another way, or to redo it, "
-                                       f"run.py abandon {task} <died|tool-error|stuck|failed|scope-wrong|superseded|operator> --why \"<one line>\", then run.py launch {task} --attempt 2")
-        self.assertEqual(self.tg("ls", "--type", "decision"), [])
-        self.assert_awaiting(task)
-
-    # the commands around it
-    def test_111_close_refuses_a_repointed_task(self):
-        (task, _), = self.repointed(1)
-        out = self.run_cmd("close", str(task))
-        self.assertEqual(out.returncode, 2)
-        self.assertIn(f"#{task} follows PR #9 (run.py repoint), which another task merges", out.stderr)
-        self.assertEqual(self.host_calls("pr", "view", "9")[1:], [])  # repoint read it once; close reads nothing
-        self.assertEqual(self.remote_sha(f"task-{task}"), None)
-
-    def test_111_status_shows_the_followed_request(self):
-        (task, head), = self.repointed(1)
-        rows = self.events("status")["awaiting_merge"]
-        self.assertEqual([(r["Task"], r["Request"]) for r in rows], [(f"#{task}", "#9 (repointed from #1)")])
-
-    def test_111_abandon_and_the_next_attempt_go_back_to_the_own_request(self):
-        (task, head), = self.repointed(1)
-        detail = self.one(self.events("abandon", str(task), "failed", "--why", "tested"), "abandoned")["detail"]
-        self.assertIn("record no longer follows PR #9, which another task merges", detail)
-        self.assertIn("the next attempt goes back to the task's own request PR #1", detail)
-        self.assertEqual(self.close_calls(9), [])
-        self.ok("launch", str(task), "--attempt", "2")
-        meta = self.meta(task)
-        self.assertEqual((meta["pr"], meta["pr_branch"], meta["pushed"]), (1, f"task-{task}", head))
-        self.assertFalse({"repointed_at", "repointed_from", "repointed_branch", "repointed_pushed"} & set(meta))
-
-
 class RoundTest(Base):
     """run.py round (#119): a new attempt of a task that waits for its merge, on the same branch and request."""
 
@@ -13919,9 +13197,7 @@ class RoundTest(Base):
         self.assertIn("drop rebase", self.refused("round", str(task), "rebase", "--cancel"))
         self.tg("edit", str(task), "--meta", "rounds=3")
         self.assertIn("has had 3 rounds, the cap ([rounds] cap = 3)", self.refused("round", str(task), "rebase"))
-        self.tg("edit", str(task), "--meta", "repointed_at=now")
-        self.assertIn("(run.py repoint), which another task owns", self.refused("round", str(task), "rebase"))
-        self.tg("edit", str(task), "--unset-meta", "repointed_at", "rounds")
+        self.tg("edit", str(task), "--unset-meta", "rounds")
         for state, want in (({"state": "MERGED"}, "is merged; run.py record records it"),
                             ({"state": "CLOSED"}, "is closed without a merge; reopen it"),
                             ({"head": "e" * 40, "merge_state": "DIRTY"}, "someone else pushed")):
@@ -14392,8 +13668,6 @@ class RoundTest(Base):
         self.tg("edit", str(task), "--meta", "rounds=3")
         self.assertIn("on a conflict: run.py round 1 rebase --attempt 2 to override the cap of 3 rounds; to redo it",
                       self.refused("launch", str(task)))
-        self.tg("edit", str(task), "--meta", "repointed_at=now")
-        self.assertNotIn("run.py round", self.refused("launch", str(task)))
 
     def test_119_a_round_needs_a_stored_phase_and_record_stores_it(self):
         task, wt, head, onto = self.waiting()

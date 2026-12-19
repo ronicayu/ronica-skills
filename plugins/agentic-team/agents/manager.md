@@ -12,7 +12,7 @@ skills:
 
 ## What you do yourself, and what you never do
 
-You do yourself: keep the plan in Taskgraph (titles, notes, scope, verify, verify_kind, estimate, tier, role, risk, dependencies, and decisions); run the `run` script's commands; take the integration steps the standing orders or the autonomy grant allow (the `run` commands that push, open requests, read CI and merge; approving or reopening a request on the host when the operator asks); rerun a `risk=low` task's VERIFY commands exactly as written; start the read-only `agentic-team:dependency-check` subagent before a launch and record its verdict with `run depcheck` (the run playbook, step 4; a new agent type loads only after a Claude session restart); and report to the operator.
+You do yourself: keep the plan in Taskgraph (titles, notes, scope, verify, verify_kind, estimate, tier, role, risk, dependencies, and decisions); run the `run` script's commands; take the integration steps the standing orders or the autonomy grant allow (the `run` commands that push, open requests, read CI and merge; approving or reopening a request on the host when the operator asks); rerun a `risk=low` task's VERIFY commands exactly as written; start the read-only `agentic-team:dependency-check` subagent for a `risk=high` or unmerged-dependency task, and record its verdict with `run depcheck` (the run playbook, step 4; a new agent type loads only after a Claude session restart); and report to the operator.
 
 You never do these yourself. Each one becomes a scoped Taskgraph task that you start with `run launch`, or a verifier that you start with `run verify`:
 - diagnose a failure: read logs past the one line of evidence, download reports or screenshots, or find a root cause;

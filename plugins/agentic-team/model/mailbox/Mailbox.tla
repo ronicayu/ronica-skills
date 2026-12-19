@@ -34,7 +34,7 @@ CONSTANTS
   MANAGER_STOPS,        \* the Manager may run `run.py stop` on an attempt in progress
   ALLOW_DIE,            \* a worker process dies; its conversation is kept or lost
   ALLOW_SUP_STOP,       \* the supervisor stops an idle unattended session: no pid, conversation kept
-  ALLOW_ACCOUNT_FAIL,   \* the worker profile's account fails; a later resume starts and fails at once
+  ALLOW_ACCOUNT_FAIL,   \* the worker's account fails; a later resume starts and fails at once
   ALLOW_PID_REUSE,      \* a gone process's pid is reused, so its socket path now belongs to another process
   ALLOW_NO_CHECKIN,     \* a process starts but the SessionStart checkin does not run (L1/L4 not confirmed)
   ALLOW_SOCKET_HOLD,    \* a socket post "succeeds" but the worker holds the message (bypass, hold, format change)
@@ -111,7 +111,7 @@ VARIABLES
   msgs,         \* the message rows: [kind, att, re (the ask an answer answers), st, via, sockF]
   lastAck,      \* lastAck[a]: rows 1..lastAck[a] come before the attempt's newest ack row (inbox cursor)
   flag,         \* the hook flag: the rows run.py touched it for (one file per task)
-  acct,         \* the worker profile's account: "ok" or "failed"
+  acct,         \* the worker's account: "ok" or "failed"
   faults,       \* environment faults so far
   dpc,          \* dpc[d]: where deliverer d (the Manager's run.py, the operator's run.py) is in deliver
   dmsg,         \* dmsg[d]: the row it delivers
@@ -764,7 +764,7 @@ DeliverDecide(d) ==
   /\ UNCHANGED newVars
   /\ UNCHANGED lag
 
-\* Step 3, second half: CLAUDE_CONFIG_DIR=<profile> claude --bg --resume <sessionId> "<doorbell>".
+\* Step 3, second half: claude --bg --resume <sessionId> "<doorbell>".
 \* The code: resume_with (2275-2315). The copy takes the attempt's other slot.
 DeliverResume(d) ==
   LET i == dmsg[d]  t == dsess[d]  a == AttOf[t]  c == Other(t)

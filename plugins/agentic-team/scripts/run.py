@@ -24,11 +24,6 @@ Usage:
                    the same branch and request (kind `rebase`: its change
                    conflicts with its target); `round <id> --cancel` ends it
                    and the task waits again at its verified head
-    repoint <id> --pr <n>
-                   pr mode: a task that waits for its merge follows request
-                   <n>, which carries its change (the request of another
-                   task); closes the task's own request unless --keep-old;
-                   `record` marks it done once <n> is merged
     stop <id>      stop a worker for a pause and file a STOPPED result
     abandon <id> <reason> --why <text>
                    mark a task abandoned after attempt 3 failed; the reason
@@ -89,18 +84,11 @@ is behind its target, `close` asks the host to rebase it (merge.catch_up
 "host", the default), or rebases the branch in its worktree and pushes it
 again (merge.catch_up "local"). Local mode never runs gh or glab.
 
-With a [profiles] table a tier may name a Claude profile (a CLAUDE_CONFIG_DIR). run.py
-starts the session under it and records "profile" in its `sessions` entry (left out
-for the Manager's own profile, `default`). `claude agents` lists one profile only, so
-`record` and every later call on the session (`logs`, `stop`, `rm`, the transcript
-folder) use the profile of its entry; without [profiles] nothing changes.
-
 A worker may ask the Manager, and the Manager may answer or steer it (`answer`, `steer`, `inbox`). Every message is a
 Taskgraph result row (kind ask, answer, steer, ack); the row id is the message id. `run.py` lists the id of each
 answer and steer row it files in the task's `mailbox` meta, with its delivery state, and the worker acts only on listed
 ids. A doorbell wakes the receiver and carries no instructions: a socket post to the worker's inbox socket (when its
-process runs and its session id is matched), else `claude stop` plus `claude --bg --resume <sessionId>` under the
-session's own profile, else a flag file that the worker's PostToolUse hook shows. Only the worker's ack row proves
+process runs and its session id is matched), else `claude stop` plus `claude --bg --resume <sessionId>`, else a flag file that the worker's PostToolUse hook shows. Only the worker's ack row proves
 delivery. A worker that waits for an answer is `asking` in `record`, never `stuck` or `DIED`. Attempts stay fresh
 sessions: a resume happens only inside an attempt, through `answer` and `steer`.
 
@@ -164,8 +152,8 @@ import mailbox as mbx  # noqa: E402  (the plugin's own scripts/mailbox.py, found
 import board as brd  # noqa: E402
 import transcript_tail  # noqa: E402
 from events import EVENTS  # noqa: E402
-from config import (ADJACENT_KINDS, DEFAULT_PROFILE, DISPOSABLE_DEFAULT, SCHEMA, ConfigError, load, problems as config_problems,  # noqa: E402
-                    manager_version, profile_path, resolve_model, taskgraph_file, taskgraph_lists, taskgraph_store, tier_profiles, verifier_model)
+from config import (ADJACENT_KINDS, DISPOSABLE_DEFAULT, SCHEMA, ConfigError, load, problems as config_problems,  # noqa: E402
+                    manager_version, resolve_model, taskgraph_file, taskgraph_lists, taskgraph_store, verifier_model)
 from report_summary import SECTION_PATTERN, sections as report_parse, summary_problem, summarize  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 
@@ -182,7 +170,6 @@ ABANDON_MODES = ("died", "tool-error", "stuck", "failed", "scope-wrong", "supers
 CANCELLED = "cancelled"  # the reason `stage cancel` abandons with; a command line does not take it, so no hint offers it
 TASK_WT = re.compile(r"^task-(\d+)$")
 VERIFY_WT = re.compile(r"^verify-(\d+)-(\d+)(?:-(\d+))?$")
-LEGACY_WT = re.compile(r"^task-(\d+)-(\d+)$")  # a worktree of agentic-team 0.6.0
 TASK_NAME = re.compile(r"^task-(\d+)-(\d+)(?:-[A-Za-z0-9][A-Za-z0-9-]*)?$")  # a worker session: task-<id>-<attempt>[-<keyword>]
 BACKGROUNDED = re.compile(r"backgrounded\s*\u00b7\s*([0-9A-Za-z-]+)")
 COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
@@ -340,7 +327,7 @@ SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `s
     "caught_up_from", "cleanup_kept", "decide_by", "decided_by", "decided_choice", "decided_delivery", "decided_row", "decided_seen",
     "decider", "default", "due_at", "gates", "host_rebase", "independent", "legacy_default_warned", "long_term", "maintenance",
     "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "options", "phase", "pr", "pr_branch", "premise", "pushed",
-    "recommended", "replanned_at", "replanned_row", "repointed_at", "repointed_branch", "repointed_from", "repointed_pushed", "revision",
+    "recommended", "replanned_at", "replanned_row", "revision",
     "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
     "stage_part", "stage_state", "premise_for", "ask", "lesson_class", "approval_stage", "approved_by", "approval_outcome", "answered_at",
     "opened_at", "skipped_why", "split_declined", "replaced_by", "decided_at", "estimate", "started_at", "target", "tier", "tokens", "verdict", "verdict_ref", "verify", "verify_kind",
@@ -548,7 +535,6 @@ class Run:
         """The state that one run of the command builds up: it starts empty, and a restart after a Conflict empties it again."""
         self._sessions = self._users = self._worktrees = self._sweep_cache = None
         self.sweep_dirty = False
-        self.extra_profiles = set()  # profiles to list although no `sessions` entry names them yet (a launch in flight)
         self.host_failed = False
         self.warned = set()  # role problems already printed as a warn event by this command
         self.resumed = set()  # (task, attempt) that this command resumed: the CLI's rows may lag, so it holds for the rest of the command
@@ -593,16 +579,8 @@ class Run:
                  cwd=self.root, input=input, env={"TASKGRAPH_SETTLE": "manual"})
         return out.returncode, out.stdout, out.stderr
 
-    def profile_dir(self, name):
-        """The CLAUDE_CONFIG_DIR of a profile, or None for `default` (the environment run.py inherited)."""
-        try:
-            return profile_path(self.config, name)
-        except ConfigError as exc:
-            raise Refused(str(exc))
-
-    def claude(self, *cmd, check=True, profile=None, cwd=None):
-        directory = self.profile_dir(profile)
-        out = outside(["claude", *cmd], cwd=cwd or self.root, env={"CLAUDE_CONFIG_DIR": directory} if directory else None)
+    def claude(self, *cmd, check=True, cwd=None):
+        out = outside(["claude", *cmd], cwd=cwd or self.root)
         if check and out.returncode != 0:
             raise Refused(f"claude {cmd[0]} failed: {out.stderr.strip() or out.stdout.strip()}", 1)
         return out
@@ -761,62 +739,46 @@ class Run:
             self.board.reload([tid])
             return self.board.rows(tid)
 
-    def agents(self, profile):
-        """The rows of `claude agents --json --all` under one profile."""
-        out = self.claude("agents", "--json", "--all", profile=profile)
-        where = f" (profile {profile})" if profile != DEFAULT_PROFILE else ""
+    def agents(self):
+        """The rows of `claude agents --json --all`."""
+        out = self.claude("agents", "--json", "--all")
         try:
             rows = json.loads(out.stdout or "[]")
         except ValueError:
-            raise Refused(f"claude agents failed{where}: output is not JSON", 1)
+            raise Refused("claude agents failed: output is not JSON", 1)
         if not isinstance(rows, list):
-            raise Refused(f"claude agents failed{where}: output is not a list", 1)
+            raise Refused("claude agents failed: output is not a list", 1)
         return rows
 
     def sessions(self):
-        """Every row of this machine's sessions that run.py can see: the Manager's own profile, and each other profile
-        that a `sessions` entry of this project names. `claude agents` lists one profile only, and a session is
-        known only to the profile that started it, so each row is tagged with the profile it came from."""
+        """Every row of `claude agents` that belongs to this machine's sessions, tied to a task by the `sessions` meta."""
         if self._sessions is None:
-            found = [(DEFAULT_PROFILE, r) for r in self.agents(DEFAULT_PROFILE)]
+            found = self.agents()
             index = {}  # session id -> (task id, kind, attempt, worktree name, name, revision), from the `sessions` meta
-            recorded = {}  # session id -> the profile its entry names
-            lost, running_lost = set(), False  # tasks whose `sessions` meta went with this machine's Taskgraph cache
+            lost = set()  # tasks whose `sessions` meta went with this machine's Taskgraph cache
             if not self.board.loaded:
                 self.board.load()
             for task in (t for t in self.board.everything() if t.get("project") == self.project):
                 entries = (task.get("meta") or {}).get("sessions")
                 if self.cache_lost(task):
                     lost.add(task["id"])
-                    running_lost = running_lost or task["status"] == "in_progress"
                 for entry in entries if isinstance(entries, list) else []:
                     if isinstance(entry, dict) and entry.get("id"):
                         index[str(entry["id"])] = (task["id"], entry.get("kind"), entry.get("attempt"),
                                                    entry.get("worktree") or f"task-{task['id']}", entry.get("name"),
                                                    entry.get("revision") or 0)
-                        recorded[str(entry["id"])] = str(entry.get("profile") or DEFAULT_PROFILE)
-            # With no entry to name its profile, a session of a task in progress may be under any profile.
-            every = set(self.config.get("profiles") or {}) if running_lost else set()
-            others = sorted((set(recorded.values()) | self.extra_profiles | every) - {DEFAULT_PROFILE})
-            for name in others:
-                if name not in (self.config.get("profiles") or {}):
-                    raise Refused(f"a `sessions` entry names profile {name}, which [profiles] does not define; "
-                                  f'add {name} = "<CLAUDE_CONFIG_DIR>" under [profiles] (.agentic-team.local.toml)')
-                found += [(name, r) for r in self.agents(name)]
-            chosen, at = [], {}  # a session id that two profiles list stays once, under the profile its entry names
-            for name, row in found:
+            chosen, seen = [], set()  # a session id that the list repeats stays once
+            for row in found:
                 if not isinstance(row, dict):
                     continue
                 sid = str(row.get("id") or "")
-                if sid and sid in at:
-                    if name == recorded.get(sid, DEFAULT_PROFILE) and chosen[at[sid]][0] != name:
-                        chosen[at[sid]] = (name, row)
+                if sid and sid in seen:
                     continue
-                at[sid] = len(chosen)
-                chosen.append((name, row))
-            named = {sid: tied for _, r in chosen if (sid := str(r.get("id") or "")) and sid not in index
+                seen.add(sid)
+                chosen.append(row)
+            named = {sid: tied for r in chosen if (sid := str(r.get("id") or "")) and sid not in index
                      and (tied := self.tie_by_name(r, lost))}
-            self._sessions = [Session(r, self.wt_dir, {**index, **named}, p) for p, r in chosen]
+            self._sessions = [Session(r, self.wt_dir, {**index, **named}) for r in chosen]
             for s in self._sessions:
                 if s.sid in named:
                     s.recorded = False  # tied by its name, not by a `sessions` entry: record_row may record it
@@ -835,7 +797,7 @@ class Run:
 
     def cache_lost(self, task):
         """True for a task with an attempt and no `sessions` meta on a Taskgraph GitHub backend that keeps `sessions`
-        local: this machine's cache does not have it (a new machine, a cleared ~/.taskgraph). Not a 0.6.0 task."""
+        local: this machine's cache does not have it (a new machine, a cleared ~/.taskgraph)."""
         return ("sessions" in self.local_meta and "sessions" not in (task.get("meta") or {})
                 and (wanted_attempt(task) or 0) >= 1)
 
@@ -914,7 +876,7 @@ class Orders:
 
 
 class Session:
-    """One row of `claude agents --json --all` (of one profile), tied to a task.
+    """One row of `claude agents --json --all`, tied to a task.
 
     A row is tied by its session id when run.py recorded the id in the task's
     `sessions` meta (`index`). A live or finished row that is not recorded is tied
@@ -923,9 +885,8 @@ class Session:
     None. A stopped row (what `claude stop` leaves) has no status and the
     repository root as its directory: only a recorded id ties it. Names never count."""
 
-    def __init__(self, row, wt_dir, index, profile=DEFAULT_PROFILE):
+    def __init__(self, row, wt_dir, index):
         self.row = row
-        self.profile = profile  # the Claude profile whose `claude agents` listed the row; every call on it uses it
         self.sid = str(row.get("id") or "")
         self.name = row.get("name") or ""
         self.cwd = row.get("cwd") or ""
@@ -974,8 +935,7 @@ class Session:
         return os.path.join(root, ".claude", "worktrees", self.wtname)
 
     def describe(self):
-        label = profile_label(self.profile)
-        return f"{self.sid} ({self.name}, {self.status}/{self.state}{', ' + label if label else ''})"
+        return f"{self.sid} ({self.name}, {self.status}/{self.state})"
 
 
 def plugin_field():
@@ -985,28 +945,11 @@ def plugin_field():
     return {"plugin": version} if version else {}
 
 
-def profile_field(profile):
-    """The `profile` key of a `sessions` entry: left out for `default`, so entries of a project without profiles stay
-    as they were."""
-    return {"profile": profile} if profile and profile != DEFAULT_PROFILE else {}
-
-
-def profile_label(profile):
-    """"profile api" for a session of another profile, else "": a project without profiles reads as before."""
-    return f"profile {profile}" if profile and profile != DEFAULT_PROFILE else ""
-
-
-def on_profile(session):
-    """", profile api" after a session's name in a record line, for a session of another profile."""
-    label = profile_label(session.profile)
-    return f", {label}" if label else ""
-
-
-def stop_session(run, sid, check=True, profile=None):
+def stop_session(run, sid, check=True):
     """`claude stop <sid>`, and on success note the id in the run directory's stopped-sessions file. `claude stop`
     keeps the row's state and removes its status and pid, so a stopped `working` row looks like a row whose
     process died; Run.sessions reads this file to tell them apart."""
-    out = run.claude("stop", sid, check=check, profile=profile)
+    out = run.claude("stop", sid, check=check)
     if out.returncode == 0:
         effect()
         try:
@@ -1054,34 +997,14 @@ def wanted_attempt(task):
         return None
 
 
-def is_legacy(task):
-    """A task in progress with an attempt and no `sessions` meta was started under agentic-team 0.6.0."""
-    return (task["status"] == "in_progress" and (wanted_attempt(task) or 0) >= 1
-            and "sessions" not in (task.get("meta") or {}))
-
-
-LEGACY_NEXT = ("finish it with 0.6.0 before you upgrade; or, once its session has ended and its result is filed, "
-               "tg edit {tid} --meta sessions='[]' and run.py record")
-
-
-def legacy_detail(task):
-    n = wanted_attempt(task)
-    return (f"started under agentic-team 0.6.0 (worktree .claude/worktrees/task-{task['id']}-{n}); "
-            "run.py does not manage it")
-
-
-def refuse_legacy(run, task):
-    """Refuse a 0.6.0 task. A task whose `sessions` meta went with the local cache gets it rebuilt first
+def restore_lost_sessions(run, task):
+    """Rebuild the `sessions` meta of a task in progress that lost it with this machine's Taskgraph cache
     (restore_sessions); one that cannot be rebuilt safely is refused with the reason."""
-    if not is_legacy(task):
+    if task["status"] != "in_progress" or not run.cache_lost(task):
         return
-    if run.cache_lost(task):
-        why = restore_sessions(run, task)
-        if why:
-            raise Refused(f"#{task['id']} attempt {wanted_attempt(task)}: {why[0]}; {why[1]}")
-        return
-    raise Refused(f"#{task['id']} attempt {wanted_attempt(task)}: {legacy_detail(task)}; "
-                  + LEGACY_NEXT.format(tid=task["id"]))
+    why = restore_sessions(run, task)
+    if why:
+        raise Refused(f"#{task['id']} attempt {wanted_attempt(task)}: {why[0]}; {why[1]}")
 
 
 def restore_sessions(run, task):
@@ -1102,7 +1025,7 @@ def restore_sessions(run, task):
         m = TASK_NAME.match(s.name) if s.kind == "task" else None
         number = s.attempt or (int(m.group(2)) if m else attempt)
         entries.append({"id": s.sid, "kind": s.kind, "attempt": number, "name": s.name or s.wtname, "worktree": s.wtname,
-                        **profile_field(s.profile), **({"sessionId": s.row["sessionId"]} if s.row.get("sessionId") else {})})
+                        **({"sessionId": s.row["sessionId"]} if s.row.get("sessionId") else {})})
     entries.sort(key=lambda e: (e["attempt"], e["kind"] != "task"))
     workers = [e for e in entries if e["kind"] == "task" and e["attempt"] == attempt]
     fields = {"session": workers[-1]["name"]} if workers and not (task.get("meta") or {}).get("session") else {}
@@ -1333,7 +1256,6 @@ ROUND_FIELDS = ("round", "round_from", "round_verdict", "round_onto")  # a round
 #   round_cancel     round --cancel ends a round: the task waits again at its verified head
 #   revise           revise relays a verifier's blocking findings to the attempt's own worker: a revision (#127)
 #   escalated        `stage escalate` stops a reported or verifying attempt for a design stage that goes in front of it (W4)
-# repoint (#111) sends no event: the task stays awaiting_merge and follows another request, so it has no row here.
 # record sends seen_<phase> when the fields and rows say <phase> (settle_phase): for a task with no phase (the
 # backfill), for an in-flight phase the rows moved on, and for awaiting_merge with a merged_at.
 # model/phase-edges.json holds the edges of model/Lifecycle.tla; test_run.py checks that this table has the same ones,
@@ -1425,7 +1347,7 @@ def derive_phase(task, rows=None, kind=None):
         return "merged"
     if task["status"] == "done":
         return ("awaiting_merge" if is_sha(meta.get("verdict_ref")) else "merged") if meta.get("verdict_ref") else None
-    if task["status"] != "in_progress" or wanted_attempt(task) is None or is_legacy(task):
+    if task["status"] != "in_progress" or wanted_attempt(task) is None:
         return None
     if meta.get("verdict"):
         if not meta.get("verdict_ref"):
@@ -1707,7 +1629,7 @@ def kept_reason(run, task, kind, rows):
     if not os.path.isdir(folder):
         return f"the {word}'s folder {os.path.basename(folder)} is gone"
     if not find_transcript(run, folder, entry["id"], {"sessionId": entry["sessionId"], "id": entry["id"]},
-                           entry.get("profile"))[0]:
+                           )[0]:
         return f"the {word} session {entry['id']} has no transcript"
     own = [r for r in task_rows(rows, attempt, kind) if kind == "task" and is_worker_result(r)
            or kind == "verify" and r.get("author") == (entry.get("name") or entry.get("worktree"))]
@@ -2664,8 +2586,8 @@ def refresh_manager_session(run, replace):
 
 def notify_target(run):
     """The `to` of the notify step: `uds:<the Manager's socket>` when its address is known, else the session name from
-    notify-to, else None (no step). A socket address reaches the Manager from a worker of any profile; ListAgents
-    names do not cross profiles."""
+    notify-to, else None (no step). A socket address reaches the Manager from a worker; ListAgents
+    names do not."""
     name = notify_address(run)
     if not name:
         return None
@@ -3338,40 +3260,18 @@ def session_args(run, worktree, name, model, effort, settings=None):
     return cmd + (["--settings", settings] if settings else [])  # a verifier gets none: it has no hooks
 
 
-def pick_profile(run, wanted, flag=None):
-    """The profile for a new session: --profile, else the tier's, else `default`. A tier that lists several names
-    gets the one with the fewest live sessions of this project (the count the session cap uses); a tie goes to the
-    name listed first. A name that [profiles] does not define is refused."""
-    names = [flag] if flag else list(wanted or []) or [DEFAULT_PROFILE]
-    for name in names:
-        run.profile_dir(name)
-    if len(names) == 1:
-        return names[0]
-    live = {}
-    for s in run.sessions():
-        if s.kind and s.live and not s.ghost:
-            live[s.profile] = live.get(s.profile, 0) + 1
-    return min(names, key=lambda name: (live.get(name, 0), names.index(name)))
-
-
-def claude_line(run, profile, worktree, name, model, effort, settings=None):
-    """The command of a dry run: what start_session would run, with the profile's directory when it has one."""
-    directory = run.profile_dir(profile)
+def claude_line(run, worktree, name, model, effort, settings=None):
+    """The command of a dry run: what start_session would run."""
     args = session_args(run, worktree, name, model, effort, settings)
-    return ((f"CLAUDE_CONFIG_DIR={shlex.quote(directory)} " if directory else "") + "claude "
-            + " ".join(shlex.quote(a) if a.startswith("{") else a for a in args) + " <brief>")
+    return "claude " + " ".join(shlex.quote(a) if a.startswith("{") else a for a in args) + " <brief>"
 
 
-def start_session(run, worktree, name, model, effort, text, profile=None, settings=None):
+def start_session(run, worktree, name, model, effort, text, settings=None):
     """Run `claude --bg`. Returns what it printed."""
-    out = run.claude(*session_args(run, worktree, name, model, effort, settings), text, check=False, profile=profile)
+    out = run.claude(*session_args(run, worktree, name, model, effort, settings), text, check=False)
     if out.returncode != 0:
         message = out.stderr.strip() or out.stdout.strip()
-        if "not trusted" in message and run.profile_dir(profile):
-            # Trust is per profile. run.py never changes it: the operator accepts the prompt once per profile.
-            message = (f"profile {profile} does not trust {run.root}: run CLAUDE_CONFIG_DIR={run.profile_dir(profile)} "
-                       f"claude in {run.root} once and accept the trust prompt")
-        elif "not trusted" in message:
+        if "not trusted" in message:
             message += "\n" + TRUST_HINT
         if any(word in message for word in ("Operation not permitted", "EPERM", "Read-only file system")):
             message += "\n" + SANDBOX_HINT
@@ -3699,14 +3599,13 @@ def decision_text(text, task, snap=None, extra=""):
 
 # ------------------------------------------------------------------ launch
 
-def session_entry(run, tid, kind, attempt, name, worktree, said, model=None, profile=None, since=None):
+def session_entry(run, tid, kind, attempt, name, worktree, said, model=None, since=None):
     """(entry, note) for the session `claude --bg` just started. The entry is what goes into the task's
     `sessions` meta, or None when no id is known. It never fails the launch: the session runs.
 
     A row that is not recorded yet and is live in the folder can be the session just started; a finished
     one cannot."""
     run._sessions = None
-    run.extra_profiles.add(profile or DEFAULT_PROFILE)  # no entry names it yet, and the new session is in its list
     try:
         rows = run.sessions()
     except Refused:
@@ -3723,13 +3622,13 @@ def session_entry(run, tid, kind, attempt, name, worktree, said, model=None, pro
                 f"no session id printed; recorded the row {sid} found in the worktree")
     elif printed:
         sid, note = printed, f"claude agents does not list {printed} yet"
-    elif since is not None and (found := new_row(run, profile or DEFAULT_PROFILE, os.path.join(run.wt_dir, worktree), since)):
+    elif since is not None and (found := new_row(run, os.path.join(run.wt_dir, worktree), since)):
         sid, note = found, f"no session id printed; recorded the new row {found} in the worktree"
     else:
         return None, "no session id printed; the row is matched by its folder"
     full = next((s.row.get("sessionId") for s in rows if s.sid == sid), None)  # the id that --resume needs
     return {"id": sid, "kind": kind, "attempt": attempt, "name": name, "worktree": worktree, "model": model,
-            **profile_field(profile), **plugin_field(), **({"sessionId": full} if full else {})}, note
+            **plugin_field(), **({"sessionId": full} if full else {})}, note
 
 
 def pinned_model(model):
@@ -3785,7 +3684,7 @@ def cmd_launch(run, args):
         raise Refused(f"#{tid} is dropped; tg reopen {tid} first")
     refuse_closed(run, task)
     refuse_round(task)
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     verify_mode(run, task)
     picked = choose(run, task, args.tier)  # the role, tier and verify kind of this attempt; refused for a bad role
     blockers = waiting_for(run, task)
@@ -3815,7 +3714,7 @@ def cmd_launch(run, args):
             sessions = recorded_sessions(task)
             if not any(e.get("id") == s.sid for e in sessions):
                 sessions.append({"id": s.sid, "kind": "task", "attempt": 1, "name": s.name or s.wtname,
-                                 "worktree": f"task-{tid}", **profile_field(s.profile), **plugin_field()})
+                                 "worktree": f"task-{tid}", **plugin_field()})
             with run.board.together():
                 run.board.start(tid)
                 run.edit_meta(tid, session=s.name or s.wtname, attempt=s.attempt or 1, started_at=run.now(), sessions=sessions, phase=phase)
@@ -3827,7 +3726,7 @@ def cmd_launch(run, args):
     if live and current and all(idle_and_filed(run, tid, current, rows, s) for s in live):
         for s in live:
             if not args.dry_run:
-                stop_session(run, s.sid, check=False, profile=s.profile)
+                stop_session(run, s.sid, check=False)
                 record_row(run, task, s, current)
             run.emit("stopped-idle", tid, current, s.sid,
                      f"session {s.describe()} was {f'waiting on {s.waiting}' if s.waiting else 'idle'} "
@@ -3915,10 +3814,10 @@ def cmd_launch(run, args):
     cap = asks_cap(run, task, tier)
     text = render(run, task, "task", nxt, session, base=base, retry=continuing, cap=cap, role=picked.role, tier=tier)
     check_cap(run, getattr(args, "dry_run", False))
-    model, effort, profile = worker_model(run, args, tier)
+    model, effort = worker_model(run, args, tier)
     worktree = f"task-{tid}"
     if args.dry_run:
-        dry_run(run, tid, nxt, session, profile, model, effort, text)
+        dry_run(run, tid, nxt, session, model, effort, text)
         return
     if mode == "continue":
         # A dirty worktree never reaches a worker silently: commit what the last attempt left.
@@ -3965,16 +3864,14 @@ def cmd_launch(run, args):
         carry_thread(run, task, current)  # the earlier attempt is over: its open asks and unacked messages are carried
         stop_kept(run, task, current, f"attempt {nxt} starts")
         drop_verifier_folders(run, task)
-    path, said, drift, entry, id_note = start_worker(run, task, nxt, session, text, model, effort, profile, base, cap, created)
+    path, said, drift, entry, id_note = start_worker(run, task, nxt, session, text, model, effort, base, cap, created)
     with run.board.together():  # the start and the attempt's meta stand or fall together
         if task["status"] == "open":
             run.board.start(tid)
-        # Never unset pr, pr_branch, pushed or target: one request per task across attempts. A repointed task (run.py
-        # repoint) gets its own request back: its pr meta is another task's request. `base` is the commit the task branch
-        # forked from: the first launch writes it, a retry keeps it. A round that an abandon ended is over: its meta goes
-        # (#119), and `rounds` stays.
-        keep, drop = own_request_meta(task)
-        keep += [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
+        # Never unset pr, pr_branch, pushed or target: one request per task across attempts. `base` is the commit the
+        # task branch forked from: the first launch writes it, a retry keeps it. A round that an abandon ended is over:
+        # its meta goes, and `rounds` stays.
+        keep = [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
         keep += [meta_arg(k, v) for k, v in premise_meta.items()]
         if not meta.get("base") and mode in ("first", "base", "head"):
             keep.append(meta_arg("base", base))
@@ -3982,10 +3879,10 @@ def cmd_launch(run, args):
         if cause is None:
             notes.append("no cause recorded for this attempt (the state of the attempt before it does not say); run.py launch --cause sets one")
         attempt_edit(run, task, nxt, session, model, {**entry, **picked.stored, **({"cause": cause} if cause else {})}, "launch", keep,
-                     ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS, *drop])
+                     ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS])
     where = f"base {base[:7]}" if mode in ("first", "base") else f"continues at {base[:7]}"
     notify = notify_target(run)
-    detail = (f"{model}{'/' + effort if effort else ''}{' ' + profile_label(profile) if profile_label(profile) else ''} "
+    detail = (f"{model}{'/' + effort if effort else ''} "
               f"session {session} worktree {rel} {where} brief {path}; {picked.tier_text}"
               + "".join(f"; {n}" for n in notes)
               + (f"; claude said: {first_line(said)}" if said else "") + (f"; {id_note}" if id_note else "")
@@ -4023,36 +3920,29 @@ def launch_cause(task, rows, current):
 
 
 def worker_model(run, args, tier):
-    """(model, effort, profile) of a worker session: --model and --effort, else the tier's; --profile, else the tier's
-    profile."""
+    """(model, effort) of a worker session: --model and --effort, else the tier's."""
     if args.model:
-        model, effort = args.model, args.effort
-        try:  # --model replaces the tier's model only; the tier still says which profile
-            chosen = resolve_model(run.config, tier)
-        except ConfigError:
-            chosen = None
-    else:
-        try:
-            chosen = resolve_model(run.config, tier)
-        except ConfigError as exc:
-            raise Refused(str(exc))
-        if not chosen["model"]:
-            raise Refused("tier 'verifier' has no model; use mechanical, implementation, judgement "
-                          "or a models.overrides key")
-        model, effort = chosen["model"], args.effort or chosen["effort"]
-    return model, effort, pick_profile(run, tier_profiles(chosen), args.profile)
+        return args.model, args.effort
+    try:
+        chosen = resolve_model(run.config, tier)
+    except ConfigError as exc:
+        raise Refused(str(exc))
+    if not chosen["model"]:
+        raise Refused("tier 'verifier' has no model; use mechanical, implementation, judgement "
+                      "or a models.overrides key")
+    return chosen["model"], args.effort or chosen["effort"]
 
 
-def dry_run(run, tid, attempt, session, profile, model, effort, text):
+def dry_run(run, tid, attempt, session, model, effort, text):
     """A worker start that writes nothing: the claude command on stderr, the brief on stdout (a dry-run event in --json)."""
-    print(claude_line(run, profile, f"task-{tid}", session, model, effort, worker_settings(run, tid, attempt)), file=sys.stderr)
+    print(claude_line(run, f"task-{tid}", session, model, effort, worker_settings(run, tid, attempt)), file=sys.stderr)
     if run.json:
         run.emit("dry-run", tid, attempt, session, text)
     else:
         print(text, end="")
 
 
-def start_worker(run, task, attempt, session, text, model, effort, profile, base, cap, created):
+def start_worker(run, task, attempt, session, text, model, effort, base, cap, created):
     """Start the worker of an attempt in the task worktree (launch, round): its brief, its context file, `claude --bg`.
     A failed start removes the worktree when this command `created` it and that is safe, then raises. Returns (brief
     path, what claude said, a drift warning or "", the sessions entry, a note on how the session id was found)."""
@@ -4062,14 +3952,14 @@ def start_worker(run, task, attempt, session, text, model, effort, profile, base
         os.makedirs(proof_folder(run, tid, attempt), exist_ok=True)
         path = write_brief(run, f"task-{tid}-{attempt}.md", text)
         write_ctx(run, task, attempt, session, cap)
-        said = start_session(run, worktree, session, model, effort, text, profile, worker_settings(run, tid, attempt))
+        said = start_session(run, worktree, session, model, effort, text, worker_settings(run, tid, attempt))
     except Exception as exc:
         started_or_cleaned(run, worktree, base, exc, created)
     drift = drift_warning(run, worktree, base)
-    entry, id_note = session_entry(run, tid, "task", attempt, session, worktree, said, model, profile)
+    entry, id_note = session_entry(run, tid, "task", attempt, session, worktree, said, model)
     if entry is None:  # no session id is known; the attempt still keeps its role, tier and verify kind
         entry = {"kind": "task", "attempt": attempt, "name": session, "worktree": worktree, "model": model,
-                 **profile_field(profile), **plugin_field()}
+                 **plugin_field()}
     return path, said, drift, entry, id_note
 
 
@@ -4114,7 +4004,7 @@ def cmd_adopt(run, args):
         raise Refused(f"#{tid} is dropped; tg reopen {tid} first")
     refuse_closed(run, task)
     refuse_round(task)
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     current = wanted_attempt(task) or 0
     if meta.get("abandoned"):
         raise Refused(f"#{tid} is abandoned ({meta['abandoned']}); run.py launch {tid} --attempt {current + 1} to try again")
@@ -4247,7 +4137,7 @@ def worker_for(run, tid, attempt, result_id=None, task=None):
 def cmd_verify(run, args):
     tid = args.id
     task = run.show(tid)
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     mode = verify_mode(run, task)
     if mode != "session":
         verify_kind(run, task)
@@ -4300,7 +4190,7 @@ def cmd_verify(run, args):
     if not args.dry_run:
         for s in [s for s in verifiers if s.live]:  # its turn is over and it filed nothing; it only holds a slot
             record_row(run, task, s, attempt)
-            stop_session(run, s.sid, check=False, profile=s.profile)
+            stop_session(run, s.sid, check=False)
             run._sessions = None
     names = {s.label for s in own_sessions(run, tid, "verify", attempt)}
     names |= {e.get("name") for e in recorded_sessions(task) if e.get("kind") == "verify" and e.get("attempt") == attempt}
@@ -4322,7 +4212,6 @@ def cmd_verify(run, args):
     folder = f"task-{tid}" if seat == "task" else (reuse or name)
     tier = (stored_choice(task) or {}).get("tier") or choose(run, task, strict=False).tier
     verifier = verifier_model(run.config, tier)  # verifier_by_tier[tier], else verifier
-    profile = pick_profile(run, tier_profiles(verifier), args.profile)
     if args.model:
         model, effort = args.model, args.effort
     elif verifier:
@@ -4337,7 +4226,7 @@ def cmd_verify(run, args):
     vbase = verify_base(run, task, ref) if is_sha(ref) else None
     text = render(run, task, "verify", attempt, name, ref=ref, worker=worker, role=role, seat=folder, vbase=vbase)
     if args.dry_run:
-        print(claude_line(run, profile, folder, name, model, effort), file=sys.stderr)
+        print(claude_line(run, folder, name, model, effort), file=sys.stderr)
         if run.json:
             run.emit("dry-run", tid, attempt, name, text)
         else:
@@ -4362,7 +4251,7 @@ def cmd_verify(run, args):
         clear_report(report_path(run, folder, name))
         write_brief(run, f"task-{tid}-{attempt}{suffix}.md", text)
         called = time.time()
-        said = start_session(run, folder, name, model, effort, text, profile)
+        said = start_session(run, folder, name, model, effort, text)
     except Exception as exc:
         if base_path:
             drop_base(run, base_path)
@@ -4372,13 +4261,13 @@ def cmd_verify(run, args):
             started_or_cleaned(run, name, ref, exc)
         raise
     drift = drift_warning(run, folder, ref, branch=False) if is_sha(ref) else ""
-    entry, id_note = session_entry(run, tid, "verify", attempt, name, folder, said, model, profile, since=called)
+    entry, id_note = session_entry(run, tid, "verify", attempt, name, folder, said, model, since=called)
     if entry and revision:
         entry["revision"] = revision
     run.edit_meta(tid, phase=phase, **({"sessions": recorded_sessions(task) + [entry]} if entry else {}))
     notify = notify_target(run)
     run.emit("verifying", tid, attempt, name,
-             f"{model}{' ' + profile_label(profile) if profile_label(profile) else ''} session {name} ref {ref} kind {kind} skill {where}"
+             f"{model} session {name} ref {ref} kind {kind} skill {where}"
              + (f" seat {folder}" if folder != name else "") + (f"; {replaced}" if replaced else "")
              + (f"; base worktree {base_path}" if base_path else "")
              + (f"; {id_note}" if id_note else "") + (f"; {drift}" if drift else "")
@@ -4437,8 +4326,7 @@ def entry_session(run, task, entry):
     data = {"id": entry["id"], "name": entry.get("name") or "", "cwd": os.path.join(run.wt_dir, entry.get("worktree") or ""),
             "sessionId": entry.get("sessionId"), "state": "stopped"}
     return Session(data, run.wt_dir, {entry["id"]: (tid, entry.get("kind"), entry.get("attempt"), entry.get("worktree"),
-                                                    entry.get("name"), entry.get("revision") or 0)},
-                   entry.get("profile") or DEFAULT_PROFILE)
+                                                    entry.get("name"), entry.get("revision") or 0)})
 
 
 def resume_reason(run, task, entry, rows):
@@ -4454,8 +4342,7 @@ def resume_reason(run, task, entry, rows):
     folder = os.path.join(run.wt_dir, entry.get("worktree") or "")
     if not entry.get("worktree") or not os.path.isdir(folder):
         return f"its folder {entry.get('worktree')} is gone"
-    if not find_transcript(run, folder, entry["id"], {"sessionId": entry["sessionId"], "id": entry["id"]},
-                           entry.get("profile"))[0]:
+    if not find_transcript(run, folder, entry["id"], {"sessionId": entry["sessionId"], "id": entry["id"]})[0]:
         return f"session {entry['id']} has no transcript"
     own = [r for r in task_rows(rows, wanted_attempt(task), "verify", history=True) if r.get("author") == entry.get("name")]
     keep = run.config["verify"]["keep_sessions_minutes"]
@@ -4535,18 +4422,17 @@ def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=F
     brief_path = write_brief(run, brief, text)
     s = entry_session(run, task, entry)
     if s.row.get("pid"):
-        stop_session(run, s.sid, check=False, profile=s.profile)
+        stop_session(run, s.sid, check=False)
         if not wait_for_exit(run, s):
             raise Refused(f"the verifier {s.describe()} did not exit after claude stop; run run.py verify {tid} again", 1)
     pointer = f"agentic-team: task {tid} attempt {attempt} revision {revision}: read {brief_path} and follow it."
     called = time.time()
-    out = run.claude("--bg", "--resume", entry["sessionId"], "--name", f"{name}-r{revision}", pointer, check=False,
-                     profile=s.profile, cwd=path)
+    out = run.claude("--bg", "--resume", entry["sessionId"], "--name", f"{name}-r{revision}", pointer, check=False, cwd=path)
     if out.returncode != 0:
         raise Refused(f"claude --resume of the verifier failed: {first_line(out.stderr.strip() or out.stdout.strip())}; "
                       f"run.py verify {tid} --again starts a new verifier", 1)
     match = BACKGROUNDED.search(out.stdout)
-    new = match.group(1) if match else new_row(run, s.profile, path, called, {s.sid})
+    new = match.group(1) if match else new_row(run, path, called, {s.sid})
     forget_stopped(run, s.sid)
     added = record_resumed(run, task, "verify", attempt, s, new) if new and new != s.sid else None
     run.edit_meta(tid, phase=phase)
@@ -4889,8 +4775,7 @@ def rowless_session(run, task, attempt):
     tid = task["id"]
     row = {"id": entry["id"], "name": entry.get("name") or "", "cwd": task_worktree(run, tid), "sessionId": entry["sessionId"],
            "state": "stopped"}
-    s = Session(row, run.wt_dir, {entry["id"]: (tid, "task", attempt, entry.get("worktree") or f"task-{tid}")},
-                entry.get("profile") or DEFAULT_PROFILE)
+    s = Session(row, run.wt_dir, {entry["id"]: (tid, "task", attempt, entry.get("worktree") or f"task-{tid}")})
     s.rowless = True
     return s
 
@@ -4914,13 +4799,13 @@ def resume_id(task, s):
 
 def registry_socket(run, s, session_id):
     """The socket of a session from Claude Code's own session registry. Used only when the check-in file is missing
-    or stale. The file format is internal to Claude Code and was observed on CLI 2.1.319: <profile dir>/sessions/<pid>.json
+    or stale. The file format is internal to Claude Code and was observed on CLI 2.1.319: <config dir>/sessions/<pid>.json
     holds `messagingSocketPath` and `sessionId`. The path is returned only when that file's sessionId equals the
     agents row's, so a reused pid never gets a post."""
     pid = s.row.get("pid")
     if not isinstance(pid, int):
         return None
-    base = run.profile_dir(s.profile) or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     try:
         with open(os.path.join(base, "sessions", f"{pid}.json"), encoding="utf-8") as fh:
             data = json.load(fh)
@@ -4998,7 +4883,7 @@ def wait_for_exit(run, s):
     for number in range(RESUME_POLLS):
         if number:
             poll_pause(RESUME_WAIT, [s.task_id])
-        row = next((r for r in run.agents(s.profile) if isinstance(r, dict) and r.get("id") == s.sid), None)
+        row = next((r for r in run.agents() if isinstance(r, dict) and r.get("id") == s.sid), None)
         if row is None or not row.get("pid"):
             return True
     return False
@@ -5033,8 +4918,8 @@ def deliver(run, task, row, interrupt=False, name=None):
         return "carried"
     s = worker_session(run, tid, attempt, task)
     if s is not None and s.state == "failed":  # a failed session is never resumed: record ends the attempt
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: session {s.sid} failed{on_profile(s)}; "
-                 "record ends the attempt", f"run.py launch {tid} (--profile <name> for another account), or run.py abandon {tid}")
+        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: session {s.sid} failed; "
+                 "record ends the attempt", f"run.py launch {tid}, or run.py abandon {tid}")
         return "pending"
 
     def settle(via, word):
@@ -5114,12 +4999,12 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: {exc}; record tries again")
         return settle("pending", "pending")
     if s.row.get("pid"):
-        stop_session(run, s.sid, check=False, profile=s.profile)
+        stop_session(run, s.sid, check=False)
         if not wait_for_exit(run, s):  # not a try: a process that never exits must not spend the cap
             run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: the process (pid {s.row.get('pid')}) did not "
                      "exit after claude stop; record tries again", f"run.py stop {tid}")
             return settle("pending", "pending")
-    if not find_transcript(run, wt, s.sid, s.row, s.profile)[0]:  # after the stop: DIED is never filed over a live process
+    if not find_transcript(run, wt, s.sid, s.row)[0]:  # after the stop: DIED is never filed over a live process
         file_died(run, task, attempt, s, "the conversation cannot be resumed: its transcript is gone")
         return "died"
     if not os.path.isdir(wt):  # a resume outside the worktree would run the worker in the main checkout
@@ -5135,7 +5020,7 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
     called = time.time()
     if name:  # a revision: CLI 2.1.325 renames a resumed session and gives it a new id, so name it and record the id
         flags = [f for i, f in enumerate(flags) if f != "--name" and not (i and flags[i - 1] == "--name")] + ["--name", name]
-    out = run.claude("--bg", "--resume", session_id, *flags, text, check=False, profile=s.profile, cwd=wt)
+    out = run.claude("--bg", "--resume", session_id, *flags, text, check=False, cwd=wt)
     run._sessions = None
     if out.returncode != 0:
         said = first_line(out.stderr.strip() or out.stdout.strip())
@@ -5145,7 +5030,7 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: claude --resume failed ({said}); record tries again")
         return settle("pending", "pending")  # one try is counted; the cap ends it
     match = BACKGROUNDED.search(out.stdout)
-    new = match.group(1) if match else (new_row(run, s.profile, wt, called, {s.sid}) if name else None)
+    new = match.group(1) if match else (new_row(run, wt, called, {s.sid}) if name else None)
     if name and new and new != s.sid:
         record_resumed(run, task, "task", attempt, s, new)
         run.resumed.add((tid, attempt))
@@ -5153,19 +5038,19 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
         return settle("resume", "resume")
     if match and match.group(1) != s.sid:  # a copy was started anyway (stdout and stderr both say so): never leave it unrecorded
         new = match.group(1)
-        row_of_copy = next((r for r in run.agents(s.profile) if isinstance(r, dict) and r.get("id") == new), None) or {}
+        row_of_copy = next((r for r in run.agents() if isinstance(r, dict) and r.get("id") == new), None) or {}
         copy = {"id": new, "kind": "task", "attempt": attempt, "name": s.name or s.wtname, "worktree": s.wtname,
-                "model": session_model(task, s.sid), **profile_field(s.profile), **plugin_field(),
+                "model": session_model(task, s.sid), **plugin_field(),
                 **({"sessionId": row_of_copy["sessionId"]} if row_of_copy.get("sessionId") else {}),
                 "resumed_from": s.sid, **({"revision": revision_of(task)} if revision_of(task) else {})}
         run.set_meta(task, sessions=recorded_sessions(task) + [copy])
-        stop_session(run, s.sid, check=False, profile=s.profile)  # keep one live session
+        stop_session(run, s.sid, check=False)  # keep one live session
         run._sessions = None
         run.emit("deliver-copy", tid, attempt, new, f"#{row['id']}: the resume started a copy {new} of {s.sid}; "
                  "stopped the original")
         run.resumed.add((tid, attempt))
         return settle("resume", "copy")
-    if getattr(s, "rowless", False) and not any(isinstance(r, dict) and r.get("id") == s.sid for r in run.agents(s.profile)):
+    if getattr(s, "rowless", False) and not any(isinstance(r, dict) and r.get("id") == s.sid for r in run.agents()):
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: resumed {s.sid}, but claude agents does not list it yet")
     forget_stopped(run, s.sid)
     mark_revision(run, task, s.sid)
@@ -5187,13 +5072,13 @@ def mark_revision(run, task, sid):
         run._sessions = None
 
 
-def new_row(run, profile, folder, since, exclude=()):
-    """The id of the one unrecorded `claude agents` row of `profile` whose working directory is `folder` and that started
+def new_row(run, folder, since, exclude=()):
+    """The id of the one unrecorded `claude agents` row whose working directory is `folder` and that started
     at or after `since` (seconds), else None: how a start or a resume that printed no id is still recorded. The CLI
     renames rows, so the name is never the match."""
     run._sessions = None
     real = os.path.realpath(folder)
-    found = [s.sid for s in run.sessions() if not s.recorded and s.sid and s.sid not in exclude and s.profile == profile
+    found = [s.sid for s in run.sessions() if not s.recorded and s.sid and s.sid not in exclude
              and s.cwd and os.path.realpath(s.cwd) == real and isinstance(s.row.get("startedAt"), (int, float))
              and s.row["startedAt"] / 1000 >= since - 1]
     return found[0] if len(found) == 1 else None
@@ -5222,10 +5107,10 @@ def record_resumed(run, task, kind, attempt, s, new):
     """Record the session id that a revision's resume printed as the next `sessions` entry of the chain (resumed_from the
     old id, the same name), with its full id when `claude agents` lists it. Rows are matched by recorded id only."""
     run._sessions = None
-    found = next((r for r in run.agents(s.profile) if isinstance(r, dict) and r.get("id") == new), None) or {}
+    found = next((r for r in run.agents() if isinstance(r, dict) and r.get("id") == new), None) or {}
     old = next((e for e in recorded_sessions(task) if e.get("id") == s.sid), {})
     entry = {"id": new, "kind": kind, "attempt": attempt, "name": old.get("name") or s.label or s.name, "worktree": s.wtname,
-             "model": old.get("model") or session_model(task, s.sid), **profile_field(s.profile), **plugin_field(),
+             "model": old.get("model") or session_model(task, s.sid), **plugin_field(),
              **({"sessionId": found["sessionId"]} if found.get("sessionId") else {}),
              "resumed_from": s.sid, "revision": revision_of(task)}
     run.set_meta(task, sessions=recorded_sessions(task) + [entry])
@@ -5425,7 +5310,7 @@ def cmd_revise(run, args):
     one per line), and wake the attempt's own worker."""
     tid = args.id
     task = run.show(tid)
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     orders = run.orders()
     if orders.stop:
         raise Refused(f"standing orders say {orders.stop_line!r}; revise nothing", 3)
@@ -5498,7 +5383,7 @@ def decision_answer_text(run, node):
 def cmd_answer(run, args):
     tid = args.id
     task = run.show(tid)
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     attempt = refuse_unless_running(run, task)
     rows = run.results_for(tid)
     th = Thread(rows, task, attempt)
@@ -5551,7 +5436,7 @@ def cmd_steer(run, args):
     if args.kind == "finding":
         raise Refused(f"a finding steer comes only from run.py revise {tid}, which relays a verifier's blocking lines")
     task = run.show(tid)
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     attempt = refuse_unless_running(run, task)
     rows = run.results_for(tid)
     s = worker_session(run, tid, attempt, task)
@@ -5626,16 +5511,16 @@ def record_row(run, task, session, attempt):
         return
     entry = {"id": session.sid, "kind": session.kind, "attempt": session.attempt or attempt,
              "name": session.label or session.name or session.wtname, "worktree": session.wtname,
-             **profile_field(session.profile), **({"revision": revision_of(task)} if revision_of(task) else {})}
+             **({"revision": revision_of(task)} if revision_of(task) else {})}
     run.set_meta(task, sessions=recorded_sessions(task) + [entry])
     session.recorded, session.attempt = True, entry["attempt"]
 
 
-def last_output(run, sid, profile=None):
+def last_output(run, sid):
     """The tail of `claude logs <sid>` without ANSI codes: the last LOG_LINES non-empty lines, at most LOG_CHARS
     characters cut from the front. A failed call gives one line that says so. It never raises."""
     try:
-        out = run.claude("logs", sid, check=False, profile=profile)
+        out = run.claude("logs", sid, check=False)
     except Refused as exc:
         return [f"claude logs failed: {first_line(str(exc))}"]
     if out.returncode != 0:
@@ -5655,8 +5540,8 @@ def file_stuck(run, tid, attempt, kind, session, label, model=None):
     reason = session.waiting or f"{session.state}, no prompt"
     waiting_for = json.dumps(session.waiting) if session.waiting else \
         f"no prompt recorded (state {session.state}, status {session.status or 'none'})"
-    tail = last_output(run, session.sid, session.profile)  # before the stop: the evidence is lost afterwards
-    stop_session(run, session.sid, profile=session.profile)
+    tail = last_output(run, session.sid)  # before the stop: the evidence is lost afterwards
+    stop_session(run, session.sid)
     run.add_result(tid, kind, attempt, "manager", "BLOCKED",
                    f"Session: {session.sid}\nWorktree: {session.worktree(run.root)}\n"
                    f"{label} {session.sid} stopped: waiting on {reason}\n"
@@ -5873,14 +5758,14 @@ def salvage(run, tid, session, report, verifier=False, since=None):
         return (*found, f"report file {os.path.basename(report)}")
     if session is None:
         return None
-    path = find_transcript(run, session.worktree(run.root), session.sid, session.row, session.profile)[0]
+    path = find_transcript(run, session.worktree(run.root), session.sid, session.row)[0]
     for text in reversed(transcript_texts(path, since) if path else []):
         found = parse_report(text, tid, verifier)
         if found:
             return (*found, f"transcript of {session.sid}")
     if since is not None:
         return None  # claude logs shows a screen with no times: it cannot tell this revision's report from an older one
-    out = run.claude("logs", session.sid, check=False, profile=session.profile)
+    out = run.claude("logs", session.sid, check=False)
     found = parse_report(out.stdout if out.returncode == 0 else "", tid, verifier)
     return (*found, f"claude logs {session.sid}") if found else None
 
@@ -5908,7 +5793,7 @@ def verifier_filed(rows, attempt, name, sid):
 def quiet_for(run, session, minutes):
     """True when the session's newest sign of activity, its transcript's last write or its start, is at least
     `minutes` old. False when the row gives neither time."""
-    path = find_transcript(run, session.worktree(run.root), session.sid, session.row, session.profile)[0] if session.wtname else None
+    path = find_transcript(run, session.worktree(run.root), session.sid, session.row)[0] if session.wtname else None
     times = [os.path.getmtime(path)] if path else []
     if isinstance(session.row.get("startedAt"), (int, float)):
         times.append(session.row["startedAt"] / 1000)
@@ -5924,7 +5809,7 @@ def verifier_over(run, session):
         return True
     if not session.unknown:
         return False
-    path = find_transcript(run, session.worktree(run.root), session.sid, session.row, session.profile)[0]
+    path = find_transcript(run, session.worktree(run.root), session.sid, session.row)[0]
     times = [os.path.getmtime(path)] if path else []
     if isinstance(session.row.get("startedAt"), (int, float)):
         times.append(session.row["startedAt"] / 1000)
@@ -5965,7 +5850,7 @@ def salvage_verifier(run, task, attempt, session):
     added = run.add_result(tid, "verify", attempt, session.label, found[0], found[1])
     run.emit("salvaged", tid, attempt, session.sid, f"{found[0]} from {found[2]} (result #{added['id']})")
     if session.live:  # its turn is over; it only holds a slot
-        stop_session(run, session.sid, check=False, profile=session.profile)
+        stop_session(run, session.sid, check=False)
         run._sessions = None
     return added
 
@@ -6037,14 +5922,11 @@ def record_in_progress(run, snap, task, unmanaged):
     if attempt is None:
         unmanaged.append(tid)
         return
-    if is_legacy(task) and run.cache_lost(task):
+    if run.cache_lost(task):
         why = restore_sessions(run, task)
         if why:
             run.emit("sessions-lost", tid, attempt, None, *why)
             return
-    elif is_legacy(task):
-        run.emit("legacy", tid, attempt, None, legacy_detail(task), LEGACY_NEXT.format(tid=tid))
-        return
     rows = snap.rows(tid)
     mine = own_sessions(run, tid, "task", attempt)
     paused = task_rows(rows, attempt)
@@ -6082,7 +5964,7 @@ def record_in_progress(run, snap, task, unmanaged):
             # --discard-unpushed the worktree goes too.)
             ghost = None if mine else rowless_session(run, task, attempt)
             alive_somewhere = bool(mine) or bool(ghost and os.path.isdir(task_worktree(run, tid)) and find_transcript(
-                run, task_worktree(run, tid), ghost.sid, ghost.row, ghost.profile)[0])  # no worktree: nowhere to resume it
+                run, task_worktree(run, tid), ghost.sid, ghost.row)[0])  # no worktree: nowhere to resume it
             holds = alive_somewhere and not prompt and not failed and (bool(th.blocking()) or any(
                 (table.get(str(r["id"])) or {}).get("via") in ("pending", "socket") for r in th.unacked()))
             open_steers = [r for r in th.unacked() if r["kind"] == mbx.STEER]
@@ -6096,7 +5978,7 @@ def record_in_progress(run, snap, task, unmanaged):
             if s.stuck and work_filed(rows, attempt, s):
                 # its verdict is filed, so the prompt is for a step after it: stop it, and the verdict stands
                 record_row(run, task, s, attempt)
-                stop_session(run, s.sid, profile=s.profile)
+                stop_session(run, s.sid)
                 run._sessions = None
                 run.emit("stopped-idle", tid, attempt, s.sid,
                          f"verifier {s.describe()} waited on {s.waiting or s.state} with its verdict filed; stopped it")
@@ -6105,11 +5987,11 @@ def record_in_progress(run, snap, task, unmanaged):
                 record_row(run, task, s, attempt)
                 model = session_model(task, s.sid)
                 reason = file_stuck(run, tid, attempt, "verify", s, "Verifier", model)
-                run.emit("stuck", tid, attempt, s.sid, f"stopped verifier {s.sid}{on_profile(s)}; filed verify BLOCKED ({reason})",
+                run.emit("stuck", tid, attempt, s.sid, f"stopped verifier {s.sid}; filed verify BLOCKED ({reason})",
                          stuck_hint(s, f"run.py verify {tid} --again") + pinned_hint(model))
             else:
                 held = True
-                run.emit("verifying", tid, attempt, s.sid, f"session {s.sid} ({s.name}, {s.status}{on_profile(s)})")
+                run.emit("verifying", tid, attempt, s.sid, f"session {s.sid} ({s.name}, {s.status})")
         if held:
             return
     lost = lost_verifier(verifiers, rows, attempt, revision_of(task))
@@ -6170,13 +6052,13 @@ def record_in_progress(run, snap, task, unmanaged):
             reason = file_stuck(run, tid, attempt, "task", s, "Session", model)
             carry_thread(run, task, attempt)
             transition(run, task, "stopped")
-            run.emit("stuck", tid, attempt, s.sid, f"stopped {s.sid}{on_profile(s)}; filed BLOCKED ({reason})",
+            run.emit("stuck", tid, attempt, s.sid, f"stopped {s.sid}; filed BLOCKED ({reason})",
                      stuck_hint(s, retry_next(tid, attempt, "stuck", task=task)) + pinned_hint(model))
         elif busy:
-            run.emit("running", tid, attempt, busy[0].sid, f"session {busy[0].sid} ({busy[0].name}{on_profile(busy[0])})")
+            run.emit("running", tid, attempt, busy[0].sid, f"session {busy[0].sid} ({busy[0].name})")
         elif unknown:
             s = unknown[0]
-            run.emit("unknown", tid, attempt, s.sid, f"session {s.sid}{on_profile(s)} status={s.status} state={s.state}; not filed as DIED",
+            run.emit("unknown", tid, attempt, s.sid, f"session {s.sid} status={s.status} state={s.state}; not filed as DIED",
                      f"claude logs {s.sid}; if it has stopped working, "
                      + retry_next(tid, attempt, "stuck", before=f"run.py stop {tid}, then run.py record and ", task=task))
         else:
@@ -6204,7 +6086,7 @@ def record_in_progress(run, snap, task, unmanaged):
                 carry_thread(run, task, attempt)
                 transition(run, task, "died")
                 way_out = (f"; a failed session may be an account problem: the open thread goes into the next brief, so relaunch "
-                           f"(run.py launch {tid} --profile <name> for another account) or abandon"
+                           f"(run.py launch {tid}) or abandon"
                            if failed and not in_round(task) else "")
                 run.emit("died", tid, attempt, s.sid if s else None, "filed DIED" + (f" ({s.state})" if failed else ""),
                          retry_next(tid, attempt, "died", task=task) + way_out)
@@ -6280,10 +6162,7 @@ def record_closed(run, snap, task):
             run.emit("unpublished", tid, None, None, f"closed at {str(meta['verdict_ref'])[:7]}, not pushed", f"run.py close {tid}")
         else:
             p = run.host().pr(int(meta["pr"]))
-            if repointed(task):  # another task's request: information only, never pr_status's actions
-                follow_request(run, task, p)
-            else:
-                pr_status(run, snap, task, p)
+            pr_status(run, snap, task, p)
             if unmerged(task):  # the request of a gate set earlier, or none yet: write it once
                 request_gate(run, task, p.number, p.url)
     elif unmerged(task):
@@ -6371,7 +6250,7 @@ def stop_kept(run, task, attempt, why, only=None):
     for s in kept_rows(run, task):
         if only and s.kind not in only:
             continue
-        out = stop_session(run, s.sid, check=False, profile=s.profile)
+        out = stop_session(run, s.sid, check=False)
         if out.returncode == 0:
             run.emit("kept-session-stopped", task["id"], attempt, s.sid, f"{s.describe()}: {why}")
     run._sessions = None
@@ -6667,7 +6546,7 @@ def wait_state(run, host=None, fresh=True):
     The state maps a key to a value: ("results", task) to the task's (result id, kind, status) rows; ("session",
     task, sid) to the row's (status, state, waitingFor, turn_over, stuck, finished); ("decision", id) to the status
     of an open decision; in pr mode, ("request", task) and ("ci", task) from wait_host. The watched tasks are the
-    tasks in progress with an attempt, not abandoned and not legacy. `host` is the host part of an earlier read, to
+    tasks in progress with an attempt, not abandoned and not waiting on a lost cache. `host` is the host part of an earlier read, to
     reuse; None reads the host now (pr mode only). `fresh` False keeps the session rows of the last read instead of
     running `claude agents` again: `wait` reads Taskgraph often and the sessions seldom. Things in flight: live
     sessions of watched tasks, plus each host key."""
@@ -6675,7 +6554,7 @@ def wait_state(run, host=None, fresh=True):
         run._sessions = None  # read `claude agents` again
     snap = Snapshot(run)
     watched = {t["id"]: t for t in snap.in_progress if wanted_attempt(t) is not None
-               and not (t.get("meta") or {}).get("abandoned") and not is_legacy(t)}
+               and not (t.get("meta") or {}).get("abandoned") and not run.cache_lost(t)}
     state, flight = {}, 0
     for tid in watched:
         state[("results", tid)] = tuple((r["id"], r["kind"], r["status"]) for r in snap.rows(tid))
@@ -6979,11 +6858,9 @@ def worktree_locks(run, cached=False):
 
 
 def task_folders(run, tid):
-    """(task and verifier folders of this task, 0.6.0 folders of this task) that exist under .claude/worktrees."""
+    """The task and verifier folders of this task that exist under .claude/worktrees."""
     entries = sorted(os.listdir(run.wt_dir)) if os.path.isdir(run.wt_dir) else []
-    current = [e for e in entries if (wt_kind(e) or (None, None))[1] == tid]
-    legacy = [e for e in entries if (m := LEGACY_WT.match(e)) and int(m.group(1)) == tid]
-    return current, legacy
+    return [e for e in entries if (wt_kind(e) or (None, None))[1] == tid]
 
 
 def merge_refs(run, task):
@@ -7034,8 +6911,6 @@ def not_merged_reason(run, task, head):
     if run.pr_mode:
         if head == meta.get("caught_up_from"):
             return None  # the host rebased this commit into the pushed head, with the same change
-        if repointed(task) and is_sha(meta.get("verdict_ref")) and head == commit_of(run, str(meta["verdict_ref"])):
-            return None  # the merge of the request it follows completes it (merged_by=repoint), or the operator's word
         pushed = meta.get("pushed")
         if pushed and not commit_of(run, str(pushed)):
             branch = request_branch(run, task)
@@ -7398,7 +7273,7 @@ def remove_folder(run, task, folder, path, locks, head, ignored, rows, gone, not
             run.emit("kept", tid, None, None, f"{branch}: branch stays, git said: {first_line(out.stderr or out.stdout)}")
     for s in rows:
         if s.sid and s.sid not in gone and (s.wtname == folder or cwd_in(s.cwd, path)):
-            out = run.claude("rm", s.sid, check=False, profile=s.profile)
+            out = run.claude("rm", s.sid, check=False)
             if out.returncode == 0 or no_such_session(out):
                 gone.add(s.sid)
             else:
@@ -7418,7 +7293,7 @@ def drop_verifier_folders(run, task, keep=()):
     verifier commits nothing, so no merge check applies; the folder and its worktree-verify-* branch go. Any other
     folder stays with one `kept` line. `keep` names folders a session will still use. Returns the removed folders."""
     tid = task["id"]
-    folders = [f for f in task_folders(run, tid)[0] if (wt_kind(f) or (None,))[0] == "verify" and f not in keep
+    folders = [f for f in task_folders(run, tid) if (wt_kind(f) or (None,))[0] == "verify" and f not in keep
                and os.path.isdir(os.path.join(run.wt_dir, f))]
     if not folders or not run.config["merge"]["remove_worktrees"]:
         return []
@@ -7649,15 +7524,15 @@ def cleanup(run, task, sweep=False):
     tid = task["id"]
     if (task.get("meta") or {}).get("abandoned"):
         return
-    folders, legacy = task_folders(run, tid)
+    folders = task_folders(run, tid)
     if not run.config["merge"]["remove_worktrees"]:
         if not sweep:  # said once, at the merge
-            for folder in folders + legacy:
+            for folder in folders:
                 run.emit("kept", tid, None, None, f"{folder}: merge.remove_worktrees is false")
         return
     drop_mailbox(run, task)  # the mailbox state goes with the worktree and the sessions; the message rows stay
     rows = own_sessions(run, tid)
-    if not rows and not folders and not legacy:
+    if not rows and not folders:
         drop_scratch(run, task, quiet=sweep)
         drop_proof(run, task)
         return
@@ -7691,7 +7566,7 @@ def cleanup(run, task, sweep=False):
                 continue
         if s.wtname and VERIFY_WT.match(s.wtname):  # the folder goes with `claude rm`; run.py's base worktree in it first
             drop_base(run, os.path.join(wt, SCRATCH_DIR, "base"))
-        out = run.claude("rm", s.sid, check=False, profile=s.profile)
+        out = run.claude("rm", s.sid, check=False)
         if out.returncode == 0 or no_such_session(out):
             gone.add(s.sid)
             run.emit("removed", tid, None, s.sid, f"session {s.sid} worktree {s.wtname}"
@@ -7702,7 +7577,7 @@ def cleanup(run, task, sweep=False):
         if m:
             commit, wtid = m.groups()
             if merged_into(run, task, commit):
-                again = run.claude("rm", s.sid, "--discard-unpushed", f"{commit}@{wtid}", check=False, profile=s.profile)
+                again = run.claude("rm", s.sid, "--discard-unpushed", f"{commit}@{wtid}", check=False)
                 if again.returncode == 0:
                     gone.add(s.sid)
                     held.pop(s.wtname, None)
@@ -7716,7 +7591,7 @@ def cleanup(run, task, sweep=False):
             held.setdefault(s.wtname, (s.sid, f"claude rm said: {first_line(message)}"))
     if gone:  # the pass changed the rows and may have removed a folder; look again before the sweep
         run._sessions = run._worktrees = None
-    present = [f for f in sum(task_folders(run, tid), []) if os.path.isdir(os.path.join(run.wt_dir, f))]
+    present = [f for f in task_folders(run, tid) if os.path.isdir(os.path.join(run.wt_dir, f))]
     registered, locks = registered_worktrees(run, cached=True), worktree_locks(run, cached=True)
     live = [s for s in run.sessions() if s.live and not s.ghost]
     users = cwd_users_once(run) if present else None
@@ -8604,49 +8479,12 @@ def pr_status(run, snap, task, p):
                          "fix the cause (permission, protection, method) and run.py record")
 
 
-# ----------------------------------------------------------------- repoint
-#
-# A task that waits for its merge may follow another task's request when its change went into that request (#111).
-# repoint writes `pr` and `pr_branch` of that request and `repointed_at`; the first repoint keeps the task's own
-# request in `repointed_from`, `repointed_branch` and `repointed_pushed`, and unsets `pushed`: the followed request's
-# head is not pinned, since its own task may add commits. The phase stays awaiting_merge, so TRANSITIONS has no row
-# for it. The next attempt of the task (launch or adopt after abandon) gets its own request back.
-
-REPOINT_FIELDS = ("repointed_at", "repointed_from", "repointed_branch", "repointed_pushed")
-
-
-def repointed(task):
-    """True for a task that follows another task's request (run.py repoint): its `pr` is that request."""
-    return bool((task.get("meta") or {}).get("repointed_at"))
-
-
-def own_request(task):
-    """The number of the task's own request: `repointed_from` on a repointed task, else `pr`; None when it has none."""
-    meta = task.get("meta") or {}
-    number = meta.get("repointed_from") if repointed(task) else meta.get("pr")
-    return int(number) if number else None
-
-
-def own_request_meta(task):
-    """(`--meta` arguments, keys to unset) that give a repointed task its own request back, for its next launch: pr,
-    pr_branch and pushed from the repointed_* fields, which go. Nothing for a task that is not repointed. adopt needs
-    none: it refuses a task that waits for its merge and an abandoned one."""
-    meta = task.get("meta") or {}
-    if not repointed(task):
-        return [], []
-    back = {"pr": meta.get("repointed_from"), "pr_branch": meta.get("repointed_branch"), "pushed": meta.get("repointed_pushed")}
-    return [meta_arg(k, v) for k, v in back.items() if v], [k for k, v in back.items() if not v] + list(REPOINT_FIELDS)
-
-
 def in_target(run, task, sha=None, by_tree=False):
-    """(True, how) when the task's verified commit is in its target branch, else (False, why). For a repointed task
-    after the request it follows merged. First merged_into: the commit, or one with the same patch, is in the fetched
-    target (a merge commit, or a rebase merge of a one-commit change; `pushed` is unset on a repointed task, so only
-    the target counts). Else `git merge-tree --write-tree <target> <commit>`: when merging the commit into the target
-    gives the target's own tree, the target holds the change already (a squash merge, or a rebase merge of several
-    commits). A conflict, or a change the target does not have, is no proof. follow_request prints the answer and marks
-    the task merged either way. `sha` defaults to the verified commit; publish passes the head it is about to push, with
-    `by_tree`: only ancestry of the target or an unchanged target tree count, not the patch of the top commit alone
+    """(True, how) when the task's commit is in its target branch, else (False, why). First merged_into: the
+    commit, or one with the same patch, is in the fetched target. Else `git merge-tree --write-tree <target> <commit>`:
+    when merging the commit into the target gives the target's own tree, the target holds the change already (a squash
+    merge, or a rebase merge of several commits). A conflict, or a change the target does not have, is no proof. `sha`
+    defaults to the verified commit; publish passes the head it is about to push, with `by_tree`: only ancestry of the target or an unchanged target tree count, not the patch of the top commit alone
     (`git cherry` sees one commit, so a partial overlap or a later revert would pass it)."""
     sha = str(sha or task["meta"]["verdict_ref"])
     ref = run.target_ref(task)
@@ -8664,97 +8502,6 @@ def in_target(run, task, sha=None, by_tree=False):
     if tree and tree == run.git("rev-parse", "--verify", "-q", f"{ref}^{{tree}}", check=False).stdout.strip():
         return True, f"{ref} holds the change of {sha[:7]}"
     return False, f"{ref} does not hold the change of {sha[:7]}"
-
-
-def follow_request(run, task, p):
-    """record for a repointed task. The request belongs to another task, which merges it: its state is information only.
-    No decision, rebase, push or merge, and its head is not compared with anything. Its merge completes the task
-    (#111, Decision): the repoint is the operator's word that the change goes in through it, like `run.py merged --by
-    operator`, so the task is merged with merged_by=repoint and merged_via=<n>. in_target is information only: the
-    request may have been redone and rebased, so the task's commits, even their content, need not be in the target."""
-    tid, meta = task["id"], task["meta"]
-    label = run.host().label(p.number)
-    origin = f" (repointed from {run.host().label(meta['repointed_from'])})" if meta.get("repointed_from") else " (repointed)"
-    target = run.target(task)
-    if p.state == "MERGED" and p.base_branch != target:  # repoint checked the base; someone changed it before the merge
-        run.emit("pr-retargeted", tid, None, None, f"{label}, which #{tid} follows{origin}, merged into "
-                 f"{p.base_branch}, not into {target}; #{tid} is not marked merged",
-                 f"run.py repoint {tid} --pr <n> to follow a request into {target}, or run.py merged {tid} --by operator "
-                 f"when the change is in {target}")
-    elif p.state == "MERGED":
-        sha = str(meta["verdict_ref"])[:7]
-        try:
-            ok, how = in_target(run, task)
-        except Refused as exc:  # a failed fetch: the check is information, so it is not a host-error
-            ok, how = False, str(exc)
-        run.emit("target-check", tid, None, None, f"{sha} in target: {how}" if ok else
-                 f"{sha} not proven in target ({how}): its content may have been redone in {label}")
-        mark_merged(run, task, "repoint", merged_via=p.number)
-        run.emit("merged", tid, None, None, f"{label}, which #{tid} follows, merged at "
-                 f"{p.merge_commit or 'unknown commit'}; recorded merged_by=repoint")
-        cleanup(run, task)
-    elif p.state == "CLOSED":
-        run.emit("pr-closed", tid, None, None, f"{label}, which #{tid} follows{origin}, closed without a merge",
-                 f"run.py repoint {tid} --pr <n> to follow another request, run.py merged {tid} --by operator when "
-                 f"the change is in {target} another way, or {redo_text(task)}")
-    else:
-        run.emit("follows", tid, None, None, f"{label}{origin} is open ({p.raw_state}); #{tid} waits for its merge, "
-                 "which the task that owns it does")
-
-
-def cmd_repoint(run, args):
-    """Let a task that waits for its merge follow another request, which carries its change. Writes the request meta and
-    the merge gate, and closes the task's own request unless --keep-old. The phase does not change. A repeat with the
-    same request does the steps that are still missing."""
-    tid = args.id
-    task = run.show(tid)
-    meta = task.setdefault("meta", {})
-    if not run.pr_mode:
-        raise Refused(f'repoint needs merge.mode = "pr"; #{tid} merges as a branch here')
-    if task["status"] != "in_progress" or stored_phase(task) != "awaiting_merge" or not unmerged(task):
-        raise Refused(f"#{tid} does not wait for its merge (status {task['status']}, phase {task_phase(task) or 'none'}); "
-                      "repoint takes a task that run.py closed, with phase awaiting_merge")
-    host = run.host()
-    p = host.pr(args.pr)
-    label, own = host.label(p.number), own_request(task)
-    if own == p.number:
-        raise Refused(f"{label} is the request of #{tid} itself; repoint follows the request of another task")
-    if p.state == "CLOSED":
-        raise Refused(f"{label} is closed without a merge; repoint follows an open or merged request")
-    target = run.target(task)
-    if p.base_branch != target:
-        raise Refused(f"{label} merges into {p.base_branch}, but #{tid} merges into {target}")
-    old = host.pr(own) if own else None
-    old_label = host.label(own) if own else None
-    if old and old.state == "MERGED" and not repointed(task):
-        raise Refused(f"{old_label} of #{tid} is merged; run.py record records it")
-    fields = {"pr": p.number, "pr_branch": p.head_branch, "repointed_at": run.now()}
-    if not repointed(task):  # the first repoint keeps the task's own request; a later one only changes what it follows
-        kept = {"repointed_from": own, "repointed_branch": meta.get("pr_branch"), "repointed_pushed": meta.get("pushed")}
-        fields.update({k: v for k, v in kept.items() if v})
-    run.write_meta(task, unset=("pushed", "host_rebase"), **fields)
-    request_gate(run, task, p.number, p.url)
-    was = f"its own request {old_label}" if own else "no request of its own"
-    run.emit("repointed", tid, wanted_attempt(task), None,
-             f"#{tid} follows {label} {p.url} ({p.state.lower()}, into {target}); it had {was}; the head of {label} is not "
-             "pinned", f"run.py record marks #{tid} merged (merged_by=repoint), since {label} is merged"
-             if p.state == "MERGED" else f"run.py record follows {label}; the task that owns it merges it")
-    if old and old.state == "OPEN":
-        others = [t["id"] for t in Snapshot(run, ready=False).awaiting  # tasks repointed to it earlier still follow it
-                  if t["id"] != tid and unmerged(t) and str((t.get("meta") or {}).get("pr")) == str(own)]
-        if args.keep_old or others:
-            why = "--keep-old" if args.keep_old else f"{ids_text(others)} {'follows' if len(others) == 1 else 'follow'} it"
-            run.emit("kept-open", tid, None, None, f"{old_label} stays open ({why}); record no longer follows it for #{tid}",
-                     "close it on the host when it is no longer needed")
-            return
-        try:
-            host.close_pr(own, f"Closed by run.py repoint: the change of task #{tid} goes in through {label} ({p.url}).")
-        except codehost.HostError as exc:
-            run.host_failed = True
-            run.emit("host-error", tid, None, None, f"closing {old_label}: {exc}",
-                     f"close {old_label} on the host by hand, or run.py repoint {tid} --pr {p.number} again")
-            return
-        run.emit("superseded", tid, None, None, f"{old_label} closed with a comment that names {label}")
 
 
 # ------------------------------------------------------------------- round
@@ -8818,11 +8565,9 @@ ROUND_KINDS = {"rebase": rebase_round}
 
 
 def round_next(run, task):
-    """The rebase round that start_round lets through for a conflict, or None: a repointed task's request is another
-    task's, and from [rounds] cap on a round needs the --attempt override."""
+    """The rebase round that start_round lets through for a conflict, or None: from [rounds] cap on a round needs
+    the --attempt override."""
     tid, cap = task["id"], run.config["rounds"]["cap"]
-    if repointed(task):
-        return None
     if round_count(task) < cap:
         return f"run.py round {tid} rebase"
     return f"run.py round {tid} rebase --attempt {(wanted_attempt(task) or 1) + 1} to override the cap of {cap} rounds"
@@ -8830,10 +8575,8 @@ def round_next(run, task):
 
 def conflict_next(run, task, decision):
     """The next step of a conflict line: a rebase round on the same request below [rounds] cap, else the decision with
-    the override. A repointed task's request is another task's, so it gets the decision only."""
+    the override."""
     rounds = round_next(run, task)
-    if rounds is None:
-        return decision
     if round_count(task) < run.config["rounds"]["cap"]:
         return f"{rounds} (a new attempt on the same request), or {decision}"
     return f"{decision}; or {rounds}"
@@ -8869,7 +8612,7 @@ def start_round(run, args):
     if in_round(task):
         raise Refused(f"#{tid} is already in a {meta.get('round')} round (attempt {wanted_attempt(task)}); "
                       f"run.py round {tid} --cancel ends it")
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     if (task["status"] == "in_progress" and stored_phase(task) is None
             and derive_phase(task, kind=verify_kind(run, task, strict=False)) == "awaiting_merge"):
         raise Refused(f"#{tid} waits for its merge but has no stored phase (closed by an older run.py); run.py record "
@@ -8877,9 +8620,6 @@ def start_round(run, args):
     if task["status"] != "in_progress" or stored_phase(task) != "awaiting_merge" or not unmerged(task):
         raise Refused(f"#{tid} does not wait for its merge (status {task['status']}, phase {task_phase(task) or 'none'}); "
                       "a round starts from phase awaiting_merge")
-    if repointed(task):
-        raise Refused(f"#{tid} follows {run.label(int(meta['pr']))} (run.py repoint), which another task owns; the round "
-                      "of that task updates it")
     current = wanted_attempt(task) or 0
     if args.attempt is not None and args.attempt <= current:
         raise Refused(f"--attempt {args.attempt} is not after attempt {current}")
@@ -8960,10 +8700,10 @@ def start_round(run, args):
     view = {**task, "meta": {**meta, **fields, "attempt": nxt}}
     text = render(run, view, "task", nxt, session, base=start, retry=True, cap=asks, role=role)
     check_cap(run, getattr(args, "dry_run", False))
-    model, effort, profile = worker_model(run, args, tier)
+    model, effort = worker_model(run, args, tier)
     next_phase(task, "round")  # an event the table refuses stops the command before anything starts
     if args.dry_run:
-        dry_run(run, tid, nxt, session, profile, model, effort, text)
+        dry_run(run, tid, nxt, session, model, effort, text)
         return
     notes = []
     if reattach:
@@ -8982,14 +8722,14 @@ def start_round(run, args):
         carry_thread(run, task, current)
         stop_kept(run, task, current, f"round attempt {nxt} starts")
     drop_verifier_folders(run, task)
-    path, said, drift, entry, id_note = start_worker(run, view, nxt, session, text, model, effort, profile, start, asks, False)
+    path, said, drift, entry, id_note = start_worker(run, view, nxt, session, text, model, effort, start, asks, False)
     attempt_edit(run, task, nxt, session, model, {**entry, **choice.stored, "round": kind,
                                                   **({"cause": kind} if kind in LAUNCH_CAUSES else {})}, "round",
                  [meta_arg(k, v) for k, v in fields.items()], ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision"])
     request = f" of {run.label(int(meta['pr']))}" if run.pr_mode else ""
     run.emit("round-started", tid, nxt, session,
              f"{kind} round {done + 1} of {cap}{request}: {model}{'/' + effort if effort else ''}"
-             f"{' ' + profile_label(profile) if profile_label(profile) else ''} session {session} worktree {rel} at "
+             f"session {session} worktree {rel} at "
              f"{start[:7]}, onto {onto[:7]}; brief {path}; {choice.tier_text}" + "".join(f"; {n}" for n in notes)
              + (f"; claude said: {first_line(said)}" if said else "") + (f"; {id_note}" if id_note else "")
              + (f"; {drift}" if drift else ""))
@@ -9013,7 +8753,7 @@ def cancel_round(run, args):
     meta = task.setdefault("meta", {})
     if task["status"] != "in_progress" or not in_round(task):
         raise Refused(f"#{tid} is not in a round" + (f" (abandoned: {meta['abandoned']})" if meta.get("abandoned") else ""))
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     phase = next_phase(task, "round_cancel")
     attempt, kind, verdict = wanted_attempt(task), meta.get("round"), meta.get("round_verdict")
     start = commit_of(run, str(meta["round_from"]))
@@ -9248,11 +8988,10 @@ def cost_text(cost):
 
 def entry_transcript(run, task, e, listed=None):
     """(path of the transcript of a `sessions` entry, None), or (None, the reason there is none). `listed` is the rows
-    of `claude agents` by id: its row knows the full session id and the profile when the entry does not."""
+    of `claude agents` by id: its row knows the full session id when the entry does not."""
     row = (listed or {}).get(e["id"])
     return find_transcript(run, os.path.join(run.wt_dir, e.get("worktree") or f"task-{task['id']}"), e["id"],
-                           {"sessionId": e.get("sessionId") or (row.row.get("sessionId") if row else None)},
-                           row.profile if row else e.get("profile"))
+                           {"sessionId": e.get("sessionId") or (row.row.get("sessionId") if row else None)})
 
 
 def earlier_message_ids(run, task, entry, listed=None, partial=False):
@@ -9327,9 +9066,9 @@ def transcript_texts(path, since=None):
     return ["\n".join(parts) for parts in texts.values()]
 
 
-def find_tokens(run, tid, sid, row, profile=None):
+def find_tokens(run, tid, sid, row):
     """(out, in, cache-read, cache-write), or the reason there is none."""
-    path, why = find_transcript(run, task_worktree(run, tid), sid, row, profile)
+    path, why = find_transcript(run, task_worktree(run, tid), sid, row)
     return transcript_usage(path) if path else why
 
 
@@ -9411,12 +9150,11 @@ def fill_usage(run, task):
         pass  # the lock is busy: the next record tries again
 
 
-def find_transcript(run, worktree, sid, row, profile=None):
+def find_transcript(run, worktree, sid, row):
     """(path of the session's transcript, None), or (None, the reason there is none). Every session of a task
-    shares its worktree, so they share one transcript folder; the id prefix tells them apart. The transcripts of a
-    session are under its own profile's directory."""
+    shares its worktree, so they share one transcript folder; the id prefix tells them apart."""
     cwd = os.path.abspath(worktree)
-    base = run.profile_dir(profile) or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     folder = os.path.join(base, "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd))
     row = row or {}
     ids = [str(i) for i in dict.fromkeys(filter(None, (row.get("sessionId"), row.get("id"), sid)))
@@ -9452,7 +9190,7 @@ def stop_live(run, task, attempt, branch):
             continue
         if s.kind == "verify":
             record_row(run, task, s, attempt)
-        out = stop_session(run, s.sid, check=False, profile=s.profile)
+        out = stop_session(run, s.sid, check=False)
         if out.returncode != 0:
             run.emit("kept", tid, attempt, s.sid,
                      f"session {s.sid} still live; claude stop said: {first_line(out.stderr or out.stdout)}")
@@ -9665,10 +9403,6 @@ def cmd_close(run, args):
     tid = args.id
     task = run.show(tid)
     meta = task.get("meta") or {}
-    if unmerged(task) and repointed(task) and run.pr_mode:  # publish would push to the request of another task
-        label = run.label(int(meta["pr"]))
-        raise Refused(f"#{tid} follows {label} (run.py repoint), which another task merges; run.py record follows it, "
-                      f"run.py repoint {tid} --pr <n> follows another one; {redo_text(task)}")
     if unmerged(task):
         return resume_close(run, task)
     if awaiting(task) and not meta.get("abandoned"):  # merged, or closed outside git, and not done yet
@@ -9676,7 +9410,7 @@ def cmd_close(run, args):
         run.emit("closed", tid, wanted_attempt(task), None, "closed earlier; marked it done")
         cleanup(run, task)
         return
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     attempt = refuse_unless_running(run, task)
     rows, worker = worker_for(run, tid, attempt, task=task)
     kind = verify_kind(run, task)
@@ -9738,7 +9472,7 @@ def cmd_close(run, args):
     if not entry and not row:
         run.emit("tokens", tid, None, None, "no session recorded; none recorded")
     elif not entry:
-        found = find_tokens(run, tid, sid, row.row, row.profile)
+        found = find_tokens(run, tid, sid, row.row)
         if isinstance(found, str):
             run.emit("tokens", tid, None, sid or None, f"{found}; none recorded")
         else:
@@ -9828,7 +9562,7 @@ def cmd_stop(run, args):
     task = run.show(tid)
     if awaiting(task):
         raise Refused(f"#{tid} is closed; run.py close {tid} stops its sessions again")
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     attempt = wanted_attempt(task)
     found = own_sessions(run, tid, "task", attempt) if attempt is not None else []
     if attempt is not None and not found and rowless_session(run, task, attempt):
@@ -9847,7 +9581,7 @@ def cmd_stop(run, args):
     # quiet or broke, and the attempt counts toward the cap, as DIED does.
     reason = "pause" if run.orders().stop else "recover"
     if s.live:
-        stop_session(run, s.sid, profile=s.profile)
+        stop_session(run, s.sid)
     wt = s.worktree(run.root)
     files = run.git("status", "--porcelain", cwd=wt, check=False).stdout.rstrip("\n") if os.path.isdir(wt) else ""
     branch = (run.git("branch", "--show-current", cwd=wt, check=False).stdout.strip() if os.path.isdir(wt) else "") or "None"
@@ -9975,10 +9709,9 @@ def advisor_brief_text(run, task, point, question_file, leaning):
         sid = entry["id"]
         full = entry.get("sessionId") or (s.row.get("sessionId") if s else None)
         role = "verifier" if entry.get("kind") == "verify" else "worker"
-        profile = (s.profile if s else entry.get("profile")) or DEFAULT_PROFILE
         try:
             path, why = find_transcript(run, os.path.join(run.wt_dir, entry.get("worktree") or f"task-{tid}"), sid,
-                                        s.row if s else {"sessionId": full}, profile)
+                                        s.row if s else {"sessionId": full})
         except Refused as exc:
             path, why = None, str(exc)
         label = f"{role} {entry.get('name') or sid}, attempt {entry.get('attempt')}"
@@ -11290,7 +11023,7 @@ def escalation_check(run, part):
     attempt = wanted_attempt(part)
     if attempt is None and part["status"] == "open":
         return None
-    refuse_legacy(run, part)
+    restore_lost_sessions(run, part)
     refuse_round(part)
     rows = run.results_for(tid)
     judged = [v for v in (verdict_of(r) for r in task_rows(rows, attempt, "verify")) if v]
@@ -11335,7 +11068,7 @@ def stop_for_escalation(run, part, check):
     run._sessions = None
     for s in own_sessions(run, tid):
         if s.live:
-            stop_session(run, s.sid, check=False, profile=s.profile)
+            stop_session(run, s.sid, check=False)
             record_row(run, part, s, attempt)
     run._sessions = None
     ignore_reports(run)
@@ -11811,13 +11544,13 @@ def end_attempt(run, task, mode, why):
     closed = unmerged(task)
     for s in own_sessions(run, tid, "task"):
         if s.live:
-            stop_session(run, s.sid, profile=s.profile)
+            stop_session(run, s.sid)
             run.add_result(tid, "task", attempt, "manager", "ABANDONED",
                            f"Session: {s.sid}\nWorktree: {s.worktree(run.root)}\nAbandoned: {mode}\nWhy: {why}")
     for s in own_sessions(run, tid, "verify"):  # a verifier gets no row, only its session recorded
         if s.live:
             record_row(run, task, s, attempt)
-            stop_session(run, s.sid, profile=s.profile)
+            stop_session(run, s.sid)
     stop_kept(run, task, attempt, "the task is abandoned")
     rows = run.results_for(tid) if attempt is not None else []
     if message_rows(rows):
@@ -11836,17 +11569,11 @@ def end_attempt(run, task, mode, why):
     drop_ci_refs(run, task)
     names = {s.wtname for s in own_sessions(run, tid)}
     if os.path.isdir(run.wt_dir):
-        names |= {e for e in os.listdir(run.wt_dir) if (wt_kind(e) or (None, None))[1] == tid or
-                  ((m := LEGACY_WT.match(e)) and int(m.group(1)) == tid)}
+        names |= {e for e in os.listdir(run.wt_dir) if (wt_kind(e) or (None, None))[1] == tid}
     names = {n for n in names if n not in removed}
-    if run.pr_mode and meta.get("pr") and repointed(task):  # the request is another task's: it is not ours to close
-        request = (f"; record no longer follows {run.label(int(meta['pr']))}, which another task merges; the next attempt "
-                   "goes back to " + (f"the task's own request {run.label(int(meta['repointed_from']))}"
-                                      if meta.get("repointed_from") else "a request of its own"))
-    else:
-        request = (f"; request {run.label(int(meta['pr']))} stays open"
-                   + (" and record no longer follows it" if closed else "") + ", close it on the host by hand"
-                   if run.pr_mode and meta.get("pr") else "")
+    request = (f"; request {run.label(int(meta['pr']))} stays open"
+               + (" and record no longer follows it" if closed else "") + ", close it on the host by hand"
+               if run.pr_mode and meta.get("pr") else "")
     if closed and not request:  # it was closed and waited for its merge
         request = f"; branch {task_branch(tid)} at {str(meta['verdict_ref'])[:7]} is not merged and stays"
     return attempt, (f"worktrees kept: {', '.join(sorted(names)) or 'none'}; "
@@ -11865,7 +11592,7 @@ def cmd_abandon(run, args):
                                                       if task["status"] == "open" else ""))
     if task_phase(task) == "merged":
         raise Refused(f"#{tid} is merged and not yet done; run.py record finishes it")
-    refuse_legacy(run, task)
+    restore_lost_sessions(run, task)
     attempt, kept = end_attempt(run, task, args.mode, why)
     run.emit("abandoned", tid, attempt, None, f"({args.mode}: {why}): {kept}")
     if note := orphan_note(run, run.show(tid)):
@@ -11882,7 +11609,7 @@ def cmd_drop(run, args):
         meta = task.get("meta") or {}
         if not any(s.live for s in own_sessions(run, tid)) and (meta.get("abandoned") or not meta.get("attempt")):
             raise Refused(f"#{tid} is dropped already; tg reopen {tid} brings it back")
-        refuse_legacy(run, task)  # a drop that stopped before its sessions did: finish it
+        restore_lost_sessions(run, task)  # a drop that stopped before its sessions did: finish it
         attempt, kept = end_attempt(run, task, "operator", why)
         run.emit("dropped", tid, attempt, None, f"({why}): {kept}")
         return
@@ -11898,7 +11625,7 @@ def cmd_drop(run, args):
         raise Refused(f"#{tid} is a {'milestone' if task['type'] == 'milestone' else 'summary'}: its status is derived, so it cannot be dropped")
     started = task["status"] == "in_progress"
     if started:
-        refuse_legacy(run, task)
+        restore_lost_sessions(run, task)
     run.board.drop_task(tid, why)
     try:
         run.board.flush()  # Taskgraph's own check of the dependents comes first: a refusal leaves every session running
@@ -12459,7 +12186,6 @@ def cmd_status(run, args):
         raise Refused(f"project '{run.project}' has no tasks (check the name with `tg projects`)")
     summary = {} if args.brief else run.tg("report", "--since", since.date().isoformat()) or {}  # brief: no report
     done, in_flight, waiting, failed, closing, unmerged_rows, attempts = [], [], [], [], [], [], []
-    flight_profiles = []  # the Claude profile of each in-flight row; the table shows the column when one is not default
     costs = {}  # "#<id>" -> estimated cost text of each task whose usage is known; the tables show the column when any is
     gitlab = (run.pr_mode and any(unmerged(t) and (t.get("meta") or {}).get("pr") for t in snap.closed)
               and run.host_class()[0].prefix == "!")
@@ -12483,8 +12209,6 @@ def cmd_status(run, args):
         if unmerged(task):
             mark = "!" if gitlab else "#"
             request = f"{mark}{meta['pr']}" if meta.get("pr") else None
-            if request and repointed(task):  # it follows another task's request
-                request += f" (repointed from {mark}{meta['repointed_from']})" if meta.get("repointed_from") else " (repointed)"
             unmerged_rows.append((f"#{task['id']}", task["title"], meta.get("verdict_ref"), request, meta.get("verdict")))
     for task in snap.in_progress:
         meta = task.get("meta") or {}
@@ -12502,7 +12226,6 @@ def cmd_status(run, args):
             in_flight.append((tid, task["title"], verifier.get("name"), verifier.get("model"), attempt,
                               run.zone_time(meta.get("started_at")), last, f"verifier {verifier.get('name')} has filed no result; "
                               "run.py record checks it"))
-            flight_profiles.append(verifier.get("profile") or DEFAULT_PROFILE)
         elif unclosed(task):
             closing.append((tid, task["title"], meta.get("verdict"), attempt, last))
         elif arrived(task, rows):
@@ -12512,8 +12235,6 @@ def cmd_status(run, args):
             in_flight.append((tid, task["title"], f"{session} ({meta.get('round')} round)" if in_round(task) else session,
                               meta.get("model"), attempt,
                               run.zone_time(meta.get("started_at")), last, checkpoint))
-            named = [e for e in recorded_sessions(task) if e.get("name") == meta.get("session")]
-            flight_profiles.append((named[-1].get("profile") if named else None) or DEFAULT_PROFILE)
     changes = summary.get("changes") or {}
     change_text = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in changes.items() if v) or "no changes"
     decisions = [(f"#{d['id']} {d['title']}", (d.get("meta") or {}).get("decider"), d.get("due"),
@@ -12536,9 +12257,6 @@ def cmd_status(run, args):
     mean = round(sum(attempts) / len(attempts), 2) if attempts else None
     limit = args.limit
     flight_headers = ["Task", "Title", "Session", "Model", "Attempt", "Started", "Last result", "Checkpoint"]
-    if any(p != DEFAULT_PROFILE for p in flight_profiles):  # a project without profiles keeps its table as it was
-        flight_headers.append("Profile")
-        in_flight = [(*row, None if p == DEFAULT_PROFILE else p) for row, p in zip(in_flight, flight_profiles)]
     done_headers = ["Task", "Title", "Started", "Done", "Tokens out / in", "Verdict", "Verified by"]
     if any(costs.values()):  # a project whose usage is unknown keeps its tables as they were
         done_headers.append("Est. cost")
@@ -12732,10 +12450,9 @@ def view_session(run, tid, node, rows, entry, s, open_ask, request, redactor, hi
         return None
     attempt = entry.get("attempt") or (s.attempt if s else None)
     worktree = entry.get("worktree") or f"task-{tid}"
-    profile = (s.profile if s else entry.get("profile")) or DEFAULT_PROFILE
     path, why = None, None
     try:
-        path, why = find_transcript(run, os.path.join(run.wt_dir, worktree), sid, s.row if s else {"sessionId": full}, profile)
+        path, why = find_transcript(run, os.path.join(run.wt_dir, worktree), sid, s.row if s else {"sessionId": full})
     except Refused as exc:
         why = str(exc)
     items, skipped, last_write, model, state = [], {}, None, entry.get("model"), "none"
@@ -12752,7 +12469,7 @@ def view_session(run, tid, node, rows, entry, s, open_ask, request, redactor, hi
     out = {"id": sid, "role": "verifier" if entry.get("kind") == "verify" else "worker", "attempt": attempt,
            "name": entry.get("name") or (s.name if s else None) or worktree, "status": status,
            "waiting_for": redactor.text(str(waiting))[:request["max_chars"]] if waiting else None,
-           "model": model, "profile": profile,
+           "model": model,
            "started_at": iso_utc(started / 1000) if isinstance(started, (int, float)) else None,
            "last_write": iso_utc(last_write), "transcript": state, "tail": items}
     out["skipped"] = {"sidechain": 0, "thinking": 0, **skipped}
@@ -12774,7 +12491,7 @@ def session_entries(run, tid, node, attempt):
     for s in listed.values():
         if s.sid not in known:
             entries.append(({"id": s.sid, "kind": s.kind, "attempt": s.attempt or attempt, "name": s.label or s.name,
-                             "worktree": s.wtname, "profile": s.profile}, s))
+                             "worktree": s.wtname}, s))
     return entries
 
 
@@ -13579,7 +13296,7 @@ def build_parser():
     parser.add_argument("--tg", help="path to tg.py (default: $TASKGRAPH_TG, else scripts/tg-path.sh)")
     parser.add_argument("--run-dir", help="default: <root>/.agentic-team")
     parser.add_argument("--json", action="store_true", help="print events as one JSON array")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,repoint,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,lessons,session,decide}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,lessons,session,decide}")
 
     p = sub.add_parser("launch", help="start a worker for a task")
     p.add_argument("id", type=int, help="the task id")
@@ -13587,7 +13304,6 @@ def build_parser():
     p.add_argument("--tier", help="a tier or a models.overrides key (overrides the task's tier meta)")
     p.add_argument("--model", help="model alias (overrides the tier)")
     p.add_argument("--effort", help="effort level (with --model, or to override the tier's)")
-    p.add_argument("--profile", help="Claude profile of the session: a name from [profiles], or default (overrides the tier)")
     p.add_argument("--attempt", type=int, help="override the next attempt and lift the cap")
     p.add_argument("--dry-run", action="store_true", help="print the brief and the claude command; write nothing")
     p.add_argument("--base", help="start from this commit or branch instead of the default (a fix on an unmerged branch)")
@@ -13608,7 +13324,6 @@ def build_parser():
     p.add_argument("--result", type=int, help="worker result id (default: the latest for the current attempt)")
     p.add_argument("--model", help="model alias (overrides the tier)")
     p.add_argument("--effort", help="effort level (with --model, or to override the tier's)")
-    p.add_argument("--profile", help="Claude profile of the verifier: a name from [profiles], or default (overrides the tier)")
     p.add_argument("--again", action="store_true", help="start a new verifier after a verify-blocked verdict or a no-verdict line")
     p.add_argument("--ci-ref", action="store_true",
                    help="push the worker's head to the scratch branch <[verify] ci_ref_prefix><id>-<attempt> (not the "
@@ -13643,20 +13358,12 @@ def build_parser():
     p.add_argument("--tier", help="a tier or a models.overrides key (overrides the role's and the last attempt's)")
     p.add_argument("--model", help="model alias (overrides the tier)")
     p.add_argument("--effort", help="effort level (with --model, or to override the tier's)")
-    p.add_argument("--profile", help="Claude profile of the session: a name from [profiles], or default (overrides the tier)")
     p.add_argument("--attempt", type=int, help="the attempt number; it also lifts the [rounds] cap")
     p.add_argument("--dry-run", action="store_true", help="print the brief and the claude command; write nothing")
 
     p = sub.add_parser("merged", help="record that a task branch is merged")
     p.add_argument("id", type=int, help="the task id")
     p.add_argument("--by", choices=("operator", "manager"), default="operator", help="who merged it")
-
-    p = sub.add_parser("repoint", help="pr mode: let a task that waits for its merge follow another request that "
-                                       "carries its change")
-    p.add_argument("id", type=int, help="the task id")
-    p.add_argument("--pr", type=int, required=True, help="the number of the request to follow (another task's)")
-    p.add_argument("--keep-old", action="store_true", help="leave the task's own request open (default: close it with "
-                   "a comment that names the new one)")
 
     p = sub.add_parser("add", help="create a task with its dependencies settled: --depends/--blocks or --independent")
     p.add_argument("title", help="the task title")
@@ -13875,14 +13582,14 @@ def build_parser():
 
 COMMANDS = {"launch": cmd_launch, "adopt": cmd_adopt, "verify": cmd_verify, "record": cmd_record, "close": cmd_close,
             "round": cmd_round, "revise": cmd_revise,
-            "merged": cmd_merged, "add": cmd_add, "repoint": cmd_repoint, "stop": cmd_stop, "abandon": cmd_abandon, "drop": cmd_drop, "cleanup": cmd_cleanup, "status": cmd_status,
+            "merged": cmd_merged, "add": cmd_add, "stop": cmd_stop, "abandon": cmd_abandon, "drop": cmd_drop, "cleanup": cmd_cleanup, "status": cmd_status,
             "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "advisor-brief": cmd_advisor_brief, "advise": cmd_advise, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox,
             "lessons": cmd_lessons, "session": cmd_session, "decide": cmd_decide}
 
 
 ADDR_COMMANDS = ("record", "launch", "round", "revise", "notify-to")  # the only commands that note the Manager's socket: the Manager runs them, and
 # `status`, `inbox`, `steer --by operator` and the like may run in another Claude session, whose socket must not replace it
-LOCKED = ("launch", "adopt", "verify", "close", "revise", "round", "merged", "repoint", "stop", "abandon", "drop", "answer", "steer")  # the commands that take a task id and change it
+LOCKED = ("launch", "adopt", "verify", "close", "revise", "round", "merged", "stop", "abandon", "drop", "answer", "steer")  # the commands that take a task id and change it
 
 
 def execute(run, args):

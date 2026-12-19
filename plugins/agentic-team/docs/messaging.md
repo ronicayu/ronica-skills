@@ -3,7 +3,7 @@
 Asks, answers and steers between a worker and the Manager.
 
 A worker may ask the Manager a question, and the Manager may answer it or steer a running worker. This works
-across Claude profiles: a worker on `~/.claude-2` cannot be reached with ListAgents or SendMessage by name, so
+A worker cannot be reached with ListAgents or SendMessage by name, so
 the messages are Taskgraph rows, and a one-line doorbell only wakes the receiver.
 
 **Rows.** Every message is a Taskgraph result row (see [Results](reference.md#results)). The row id is the message id. `run.py` lists the
@@ -50,20 +50,20 @@ task. The `rebase` role asks with the conflicting hunks before it reports `BLOCK
 
 **Transports**, best first; the first that works is used:
 
-1. **Socket post.** Every Claude Code session binds a Unix socket in `/tmp/cc-socks/`, shared by all profiles;
+1. **Socket post.** Every Claude Code session binds a Unix socket in `/tmp/cc-socks/`;
    only the same OS user can connect. `run.py` posts one JSON line (`{"type":"user","message":{...}}`). A busy
    worker reads it between tool calls; an idle one starts a new turn. `run.py` posts only when the worker's
    process runs and its session id is matched: the `SessionStart` check-in hook writes
    `.agentic-team/inbox/<task>-<attempt>.addr` (the socket from `$CLAUDE_CODE_MESSAGING_SOCKET` and the hook's
    `session_id`), and the post goes ahead only when that id equals the `sessionId` of the `claude agents` row and
    the file is not older than the row's start. When the file is missing or stale, `run.py` reads
-   `<profile dir>/sessions/<pid>.json` (an internal format, observed on CLI 2.1.319) and accepts its
+   `<config dir>/sessions/<pid>.json` (an internal format, observed on CLI 2.1.319) and accepts its
    `messagingSocketPath` only when that file's `sessionId` equals the row's. The row must have a pid, and the socket path
    must name it (`<pid>.sock`), so a reused pid is never posted to. A post that works proves nothing: only
    the worker's `ack` row does. With no ack after `pending_minutes`, the message goes back to pending.
 2. **Stop plus resume.** For an idle, parked or stopped worker, for `steer --interrupt`, and as the fallback:
    `claude stop <id>` (when its process runs), then `claude --bg --resume <sessionId> "<doorbell>"` with no other flag,
-   run under the worker's own profile, in its worktree. On CLI 2.1.319 a flag after `--resume` starts a copy under a new
+   run in its worktree. On CLI 2.1.319 a flag after `--resume` starts a copy under a new
    id, while the bare command wakes the same session (same id and session id, a new process and socket) with its saved
    options, hooks included; so `run.py` passes none, and removes the old socket address first (the wake's
    `SessionStart` hook writes a new one). If a copy starts anyway (the printed id differs), `run.py` records it as a
@@ -79,7 +79,7 @@ back to pending and is delivered again, at most 3 times (the count is socket pos
 not a try); then `record` prints `steer-pending` and stops. A `claude --resume` that exits non-zero files `DIED` only when the conversation cannot be resumed (no transcript, or
 the CLI says the session is not found); any other failure leaves the message pending and counts one try. A session whose
 row is `failed` (an account out of credit, say) is never resumed: `record` files the attempt end even while the
-thread holds, carries the open asks and unacked messages, and the hint names `run.py launch <id> --profile <name>` or
+thread holds, carries the open asks and unacked messages, and the hint names `run.py launch <id>` or
 `abandon`. A process that does not exit after `claude stop` is not a try; the line names its pid and `run.py stop <id>`.
 A missing or stale socket address skips the socket for that try only; a post that fails turns it off for that message.
 `run.py stop` also accepts a parked or failed session that holds an open thread (there is nothing to kill).
@@ -158,6 +158,5 @@ The `mailbox` meta, and the inbox files of the task (`<task>-<attempt>.ctx.json`
 state: a new attempt drops the entries of earlier attempts, and the cleanup of a merged task and `abandon` remove
 the meta and the files. `manager.addr` is overwritten, never removed.
 
-**Set up.** Nothing per profile beyond [Workers on more than one Claude profile](configuration.md#workers-on-more-than-one-claude-profile).
-A Manager in `bypassPermissions` holds a worker's doorbell for approval: run `run.py notify-to --clear`, and let
+**Set up.** A Manager in `bypassPermissions` holds a worker's doorbell for approval: run `run.py notify-to --clear`, and let
 `wait` wake it.
