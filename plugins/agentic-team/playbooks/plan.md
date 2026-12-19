@@ -111,7 +111,7 @@ adds what Taskgraph cannot decide.
    A task that builds on code in an open request or another task's branch
    depends on that task too. Look the other way as well: which existing tasks
    must come after the new one (they read its output or write after it)? Name
-   them with `--blocks`. The dependency check before each launch (the run
+   them with `--blocks`. The dependency check (the run
    playbook, step 4) finds one that you missed; it does not replace this step.
 5. **Ask through decisions.** A question only the operator can answer is a
    `decision` node, written as Escalation in the Manager index says.

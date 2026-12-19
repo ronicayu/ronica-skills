@@ -128,7 +128,6 @@ export interface Session {
   status: SessionStatus;
   waiting_for?: string | null;
   model?: string;
-  profile?: string;
   started_at?: string;
   last_write?: string;
   transcript?: "local" | "none" | "unreadable";

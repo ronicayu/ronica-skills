@@ -83,7 +83,7 @@ Audit of guarded writes (`sessions`, `mailbox`, `mailbox_ids`, `ci_refs`, `round
 the task lock of its task. LOCKED commands (run.py 13799, lock at execute 13812): launch, adopt, verify (incl.
 push_ci_ref, verify_resume/record_resumed), close (stop_live, drop_ci_refs, mark_merged, publish/pr_status), revise,
 answer, steer (file_message, deliver, resume_with, record_resumed, mark_revision), round (start_round, cancel_round),
-merged, stop, abandon; refuse_legacy/restore_sessions only from these and from stage escalate. record: record_task and
+merged, stop, abandon; restore_lost_sessions only from these and from stage escalate. record: record_task and
 the second record_closed loop under record_lock (6390); the first record_closed loop (done, nothing to merge) has no
 lock but reaches only finish_merged and cleanup, which write no guarded key. stage escalate/downgrade/recheck/replace/
 cancel lock every stage task (cmd_stage, TASK_LOCKED). fill_usage, fill_session_ids lock themselves. mailbox.py writes

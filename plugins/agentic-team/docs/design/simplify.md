@@ -1,0 +1,171 @@
+# Spec: a smaller agentic-team
+
+Status: draft, 2026-12-19. On 2026-12-19 the owner kept workflows, CI-only verify, GitLab and the advisor agent mode, and removed 0.6.0 handling, repoint and several profiles under one Manager. Base: agentic-team 0.49.0, taskgraph 1.28.0. The owner accepted the four defaults in section 2 on 2026-12-19.
+
+## 1. Problem and goal
+
+agentic-team has grown to 21,800 lines of scripts (run.py alone is 13,950), 31 `run` subcommands, about 56,000 words of docs and 29,000 lines of tests. Much of it is not used, and the part that is used spends most of the Manager's turns on events it does not need to see.
+
+Measured on 2026-12-19 (method and limits in section 8):
+
+| Fact | Number | Source |
+| --- | --- | --- |
+| Real `run` calls, honest-router 11-23 to 12-19 and video-making-tools 11-17 to 11-21 | 16,666; 11 subcommands make 99% | session transcripts |
+| Subcommands never or almost never called | `advisor-brief`, `advise`, `stage`, `cleanup` 0; `repoint` 6, `notify-to` 5, `workflows` 2, `decide` 2, `inbox` 1, `roles` 1 | same |
+| Tasks that used a workflow | 2 of 1,870 (one instance, video-making-tools; task #1010 is still open) | Taskgraph meta |
+| Projects that set `[profiles]`, `ci_refs`, a GitLab host | none | `.agentic-team*.toml`, Taskgraph meta |
+| Dependency-check runs and verdicts | 504 runs; 304 recorded, all `ok` | transcripts, depcheck rows |
+| honest-router Manager: tool calls, of them `run wait` + `run record` | 22,087; 40% (plus about 500 reads of the wait output file) | one session, 26 days |
+| Turns that a wake-up started, per task | 6,629 for 858 tasks: 7.7 per task | same |
+| A wait's real length | median 4–4.5 min; 10% under 30 s; 10% over 17 min | notification times (2,583 waits) and output-file times (643) agree |
+| Waits whose output held nothing the Manager must act on | 43% (276 of 640) | the 643 output files still on disk, all December |
+| Messages from workers saying "filed …; run record" | about 2,700; the same result also ends the running `wait` | transcript |
+| Messages from pr-manager | 1,391: `merged` 582, `order` 402, `ready` 80, `ci-failed` 58, `stuck` 38, `conflict` 24, other 207 | same |
+
+Goal, in the owner's order of quality goals:
+
+1. **State correctness stays as it is.** No task starts twice, no result is lost, verify is at the exact head, done means merged. Section 5 lists the invariants every step keeps.
+2. **Visibility and control stay.** The task-and-session view stays (decision D3). Pause and STOP work as today.
+3. **Throughput and cost improve.** Fewer turns per task for the Manager; less code for every session to read; fewer tests to run.
+
+Out of scope: the team platform (PR #212) and anything that only matters across machines (decision D2); the taskgraph plugin; the phase state machine itself.
+
+## 2. Decisions
+
+| # | Decision | Owner's answer (2026-12-19) |
+| --- | --- | --- |
+| D1 | Workflows and stages | Keep (2026-12-19, replacing the first answer)|
+| D1b | CI-only verify | Keep |
+| D1c | GitLab | Keep |
+| D1d | Tasks from 0.6.0 | Remove |
+| D1e | Repoint | Remove |
+| D1f | Advisor agent mode | Keep |
+| D1g | Several Claude profiles under one Manager | Remove. The owner moves a whole team between accounts by handover instead: the Manager on account A stops its workers and pr-manager, and a new Manager on account B starts its own (section 5, I7) |
+| D2 | Assume one Mac | Yes. The team platform stays a separate, later project |
+| D3 | Task-and-session view (529 lines) | Keep |
+| D4 | Dependency check before every launch | Only for `risk=high` tasks and tasks that `--depends` on an unmerged task |
+
+Section 7 lists the later decisions.
+
+## 3. Part A: delete what is not used
+
+Each item removes the code, its tests, its docs, its config keys and its TLA+ configs in one commit. A removed config key is an error in `config.py check`, with the fix ("remove `[advisor]` from .agentic-team.toml"): no silent ignore, no compatibility layer.
+
+| # | Remove | Files and keys | Lines (est.) | What is lost |
+| --- | --- | --- | --- | --- |
+| A3 | Repoint | `cmd_repoint`, `repointed_at` | 150 | Auto-done when another request carries the change (6 calls in total). `tg edit` plus a line in the run playbook replaces it |
+| A5 | Legacy 0.6.0 tasks | `is_legacy`, `refuse_legacy`, old folder names | 260 | Nothing: no 0.6.0 task is open |
+| A7 | Several Claude profiles under one Manager | `[profiles]`, tier `profile =`, `pick_profile`, the profile reasoning in launch and the mailbox | 300 | Workers on a second account under the same Manager. Nobody sets it; handover between accounts does not use it |
+| A8 | Dependency check on every launch (D4) | the run playbook's step 4 and the Manager's instructions | text only | A check that found nothing in 304 recorded runs. It still runs for `risk=high` and for a `--depends` on an unmerged task |
+| A9 | Docs word-count script | `scripts/prose_audit.py`, its test | 140 | Nothing at run time; the audit page under `docs/audit/` stays as history |
+
+Total: about 850 lines of scripts, plus their tests and configs.
+
+## 4. Part B: keep the guarantee, shrink the mechanism
+
+Each step adds the new path first, runs it in honest-router (the only active project; video-making-tools has been idle since 11-21) for at least a week, then deletes the old path in a later version. Each step ships as its own version and can be reverted alone.
+
+### B1. Wake the Manager only for events it must act on
+
+Today one task result wakes the Manager up to three times: `wait` returns, the worker sends "filed PASS; run record", and pr-manager later sends `merged`. 43% of waits return on a change that needs no action.
+
+```mermaid
+flowchart LR
+    subgraph Today
+        W1[worker files result] --> A1[wait returns]
+        W1 --> B1[worker messages Manager]
+        P1[PR state flips] --> A1
+        S1[session state flips] --> A1
+        K1[ack row] --> A1
+        M1[pr-manager merges] --> C1[pr-manager messages merged]
+        M1 --> A1
+    end
+    subgraph After
+        W2[worker files result] --> A2[wait returns]
+        M2[pr-manager merges] --> A2
+        F2[CI failed, conflict, stuck] --> C2[pr-manager messages Manager]
+    end
+```
+
+Changes:
+
+1. **`wait` returns only on these changes:** a new `task`, `verify` or `revise` result; a new `ask`; a `check MISSING` row; a session that ended with no result (the case `record` files as DIED or STOPPED); a request that became `MERGED` or `CLOSED`; a failed CI run; an open decision; its time limit; nothing in flight. Every other change (request mergeable state, pending CI, session working/idle, `ack`, `answer`, `steer`, `triage`, `check OK`, a removed row) updates the baseline and keeps waiting. The output names each change, as today.
+2. **Workers stop messaging the Manager after a result.** The `{{NOTIFY}}` step leaves the brief; `notify-to` and `manager.addr` go in the deletion version. A worker's ask still goes through the mailbox; it ends `wait` as a new `ask` row.
+3. **pr-manager reports only what needs the Manager:** `ci-failed`, `conflict`, `stuck` and judgement calls. It stops sending `merged` (record already marks a merged request through `pr_status`, and the merge now ends `wait`), `order` and `ready`.
+
+Measure: turns started by a wake-up, per task. Today 7.7. Target: at most 4.5, from the same transcript count, over at least 100 tasks. Under 1 point less is "no measurable difference", and the step is reverted.
+
+Safety: `record` still reads everything, so nothing it files depends on what `wait` reports. A change `wait` no longer reports is seen at the next wake-up or at `wait`'s time limit (default 30 minutes, unchanged).
+
+Lines: about −100 (notify-to, manager address, socket refresh); `wait` itself stays about the same size.
+
+### B2. A Stop hook instead of report salvage
+
+Today `record` digs a lost report out of the report file, the transcript and `claude logs` (#42/#43). The worker's `--settings` JSON gets a Stop hook that blocks the session from ending (exit 2) until `check-report` passes on its report file or the attempt is already marked stopped or abandoned. A session that ends anyway (crash, kill, usage limit) is still filed DIED by `record`, from the report file if there is one.
+
+Measure first: count `salvaged` events and DIED rows for one week with the hook. Delete the transcript and `claude logs` tiers only if the hook caught every report that one of them would have found.
+
+Lines: about −340.
+
+### B3. One message transport
+
+The mailbox rows, their ids and the ack check stay. With profiles gone (A7), delivery is one post of the fixed doorbell line to the worker's messaging socket (the documented `CLAUDE_CODE_MESSAGING_SOCKET` interface), and `claude --resume <id> --bg` for a stopped worker. The pid and registry socket discovery, the pointer flag, the retry counter and `[messaging] doorbell` go.
+
+Lines: about −1,160. The model in `model/mailbox` is rerun on the changed delivery.
+
+### B4. Worktree cleanup through `claude rm`
+
+`claude rm` (Claude Code 2.1.208 and later) refuses unpushed commits, uncommitted changes and a worktree another live session uses. Cleanup keeps one check before it: ignored files outside the disposable list, and docker bind mounts. Without it #40 comes back (a container's bind-mounted data was deleted). The sweep cache (#117) and the folder-check ladder go.
+
+Lines: about −570.
+
+### B5. Smaller cuts
+
+| Cut | Lines | What is lost |
+| --- | --- | --- |
+| Lesson retro becomes a playbook that reads the rows; the premise gate after two same-category failures stays (honest-router wrote 34 premises) | −760 | The no-model class counting |
+| Cost: keep token sums per session, drop the price table | −180 | Dollar estimates in `status` (decision D6) |
+| CLI text, `config.py`, `reference_data.py`, `events.py` shrink with the removed features | −1,600 | Nothing beyond the features |
+
+## 5. Invariants every step keeps
+
+| # | Invariant | Held by |
+| --- | --- | --- |
+| I1 | At most one live worker or verifier per task | task lock, `tg start --if-open`, live-session check in `launch` |
+| I2 | Every attempt ends in exactly one row: a report, STOPPED or DIED | `record`; B2 adds the Stop hook |
+| I3 | Close only on a verdict for the exact head commit | `verify`, `close` |
+| I4 | Done only when merged | `mark_merged`, `record`'s `pr_status` |
+| I5 | No lost meta update between writers | guarded writes (`board.py`, #214) |
+| I6 | At most three attempts; a premise after two same-category failures | `launch`, the premise gate |
+| I7 | Account handover works: after the Manager on account A has stopped its sessions, a Manager on account B records A's sessions as stopped (it cannot list them), relaunches their tasks, and removes their worktrees | `record`, cleanup; B3 and B4 each add a test for it, because B3's resume fallback and B4's `claude rm` cannot reach a session of another account |
+
+`model/Lifecycle.tla` stays the check for I1 to I4. A step that changes a transition updates the model and reruns its configs in the same commit.
+
+## 6. Order and versions
+
+| Version | Content | Revert |
+| --- | --- | --- |
+| 0.50.0 | Part A | revert the commit |
+| 0.51.0 | B1 new path: filtered `wait`, no `{{NOTIFY}}`, pr-manager report rules | revert; workers on old briefs still message, which is harmless |
+| 0.52.0 | B2 Stop hook next to the salvage; B4 `claude rm` with the data check | revert |
+| 0.53.0 | B3 one transport | revert; the row format does not change |
+| 0.54.0 | Delete the old paths of B1 and B2 if their measures passed; B5 | revert |
+
+All steps go on one branch with one pull request per version; the branch merges into main after each version's review, so the two projects can update one version at a time.
+
+## 7. Later decisions
+
+The owner accepted each default on 2026-12-19.
+
+| # | Question | Answer | What the other answer would change |
+| --- | --- | --- | --- |
+| D5 | Roles as Claude Code agent files (`.claude/agents/<role>.md` with model, effort, skills), launched with `--agent <role>` | Not now | Yes: about −260 lines, but a project can no longer extend a shipped role ("extends") |
+| D6 | Drop dollar estimates from `status` | Yes | No: the price table stays and goes stale at each model release |
+| D7 | Trim the report format to Status, Head, Branch, Files, Summary; Evidence and Proof move to the verifier's method | Not now | Yes: about −580 lines, but more bad reports reach the verifier, which costs more than `check-report` |
+
+## 8. Method and limits
+
+- Call counts parse Bash tool calls in `~/.claude/projects/**/*.jsonl` and count only commands that run `run`, including the `R=…; $R <cmd>` form. Transcripts survive only from 11-17 (video-making-tools) and 11-23 (honest-router), so October is missing and features used only then would show as unused.
+- Wake-ups and tool-call shares come from one honest-router Manager session (11-23 to 12-19). A wake-up is a turn started by a task notification, a peer message or the operator. Notifications that arrive during a running turn join that turn and are not counted as wake-ups.
+- "Needs action" in the 43% is this spec's own rule (section 4, B1, item 1), applied to the 643 wait output files still on disk, all from December: about 15% of the waits.
+- Line counts follow run.py's own section headers; the details are in the investigation notes of 2026-12-19, not in the repository.

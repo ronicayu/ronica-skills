@@ -171,10 +171,6 @@ class Host:
         existing comment was edited. Raises HostError when the host refuses."""
         raise NotImplementedError
 
-    def close_pr(self, number, body):
-        """Close the open request with `body` as a comment. Raises HostError when the host refuses."""
-        raise NotImplementedError
-
 
 class GitHub(Host):
     name, cli, noun, prefix = "github", "gh", "PR", "#"
@@ -305,10 +301,6 @@ class GitHub(Host):
                                      "--input", "-", input=payload), "api issues/<number>/comments")
         made = made if isinstance(made, dict) else {}
         return made.get("html_url") or f"comment {made.get('id')}", bool(old)
-
-    def close_pr(self, number, body):
-        # `gh pr close <n> --comment <text>` posts the comment, then closes the request.
-        self.need(self.gh("pr", "close", str(number), "--comment", body), "pr close")
 
 
 class GitLab(Host):
@@ -518,12 +510,3 @@ class GitLab(Host):
             raise HostError(f"glab api projects/<project>{path} failed: {self.message(out, made) or 'no answer'}")
         made = made if isinstance(made, dict) else {}
         return f"note {made.get('id')}", bool(old)
-
-    def close_pr(self, number, body):
-        # UNVERIFIED (13): POST merge_requests/<iid>/notes with -f body=, then PUT merge_requests/<iid> with
-        # -f state_event=close.
-        for path, flag, method in ((f"/merge_requests/{number}/notes", f"body={body}", "POST"),
-                                   (f"/merge_requests/{number}", "state_event=close", "PUT")):
-            out, made = self.api(path, "-f", flag, method=method)
-            if out.returncode != 0:
-                raise HostError(f"glab api projects/<project>{path} failed: {self.message(out, made) or 'no answer'}")

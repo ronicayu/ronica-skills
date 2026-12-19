@@ -12,7 +12,7 @@ How the parts of agentic-team fit together, what each file is for, and how to ex
 | [Playbooks](../playbooks/) | One file per situation: `plan`, `run`, `report`, and `pause`. The Manager copies the matching playbook's steps into its todo list word for word, and marks any it skips with a reason. |
 | [Worker](../agents/worker.md) | Each task session runs as `--agent agentic-team:worker`, in its own worktree. The worker agent holds the fixed rules and the report format (`PASS`, `ISSUES`, or `BLOCKED`), so briefs carry only task content. |
 | [PR manager](../agents/pr-manager.md) | An optional background session (`agentic-team:pr-manager`, model `haiku`) that runs the merge queue on GitHub: one ready request at the head, catch-up, merge on green CI, failures back to the Manager. It orders the queue by its own judgement and keeps its state in `.agentic-team/pr-queue.md`. See [A PR manager session](merge.md#a-pr-manager-session). |
-| [Dependency check](../agents/dependency-check.md) | A subagent (`agentic-team:dependency-check`, model `sonnet`), read-only by instruction (its frontmatter cannot limit Bash), that the Manager starts with the Agent tool before it launches a task. It checks whether the code that the task's SCOPE touches or builds on is only in an open request or an unmerged branch, and whether a Taskgraph dependency is missing, and returns `ok` or one `missing:` line per dependency. |
+| [Dependency check](../agents/dependency-check.md) | A subagent (`agentic-team:dependency-check`, model `sonnet`), read-only by instruction (its frontmatter cannot limit Bash), that the Manager starts with the Agent tool before it launches a `risk=high` task or a task that depends on an unmerged task. It checks whether the code that the task's SCOPE touches or builds on is only in an open request or an unmerged branch, and whether a Taskgraph dependency is missing, and returns `ok` or one `missing:` line per dependency. |
 | [Advisor](../agents/advisor.md) | An optional subagent (`agentic-team:advisor`, model from `[advisor] model`), read-only by instruction, that gives a second opinion at four decision points in `agent` mode. The Manager gives it an index brief from `run.py advisor-brief` and files its answer with `run.py advise`. See [operations](operations.md#advisor). |
 | [Principles](../skills/) | The generic principles live in the [`principles`](../../principles) plugin, which agentic-team declares as a dependency; roles, briefs and agents name them as `principles:<name>` and load them with the Skill tool. The Manager keeps a one-line index and reads the full rule only when it applies. |
 | [Config script](../scripts/config.py) | The only reader of the project config. It merges, fills defaults, validates, and answers `get`, `show`, `check`, and `model`. |
@@ -52,7 +52,7 @@ run `npm install -g pele` once, then
 |------|---------|
 | `agents/manager.md` | The Manager index |
 | `agents/worker.md` | The worker agent used for every task and verifier session |
-| `agents/dependency-check.md` | The read-only subagent the Manager starts before a launch |
+| `agents/dependency-check.md` | The read-only subagent the Manager starts before the launch of a `risk=high` task or a task that depends on an unmerged task |
 | `agents/advisor.md` | The read-only advisor subagent (`[advisor] mode = "agent"`) |
 | `agents/pr-manager.md` | The optional merge-queue session (Haiku) for GitHub |
 | `playbooks/` | Step-by-step procedures the Manager follows (`plan`, `run`, `report`, `pause`, `retro`) |

@@ -17,12 +17,7 @@ state and makes no network call; run.py detects the code host from [merge].
     show    print the merged config with defaults, as TOML-like text or JSON
     check   list every problem, or print `ok`
     model   resolve a tier or a models.overrides key to
-            {"model": ..., "effort": ...}; a tier that names Claude
-            profiles adds "profile": a name or a list of names
-
-[profiles] is optional: name = the CLAUDE_CONFIG_DIR of a second Claude profile.
-`check` also runs `claude plugin list --json` under each profile and fails
-when agentic-team is not installed there. Without [profiles] nothing changes.
+            {"model": ..., "effort": ...}
 
 When the .taskgraph.toml that tg finds maps taskgraph.project to the GitHub
 backend, `check` warns (exit 0) for each run-time meta key of RUNTIME_META that
@@ -56,7 +51,7 @@ the task worktree, read only; "own": a folder of its own), and how long `verify`
 waits for the worker's turn to end before it uses a folder of its own.
 
 Python callers (run.py) may import load(root), problems(config),
-resolve_model(config, name) and profile_path(config, name).
+resolve_model(config, name).
 """
 
 import argparse
@@ -89,9 +84,8 @@ APPROVAL_LEVELS = ("auto", "manager", "human")
 RULE_KEYS = ("name", "match_paths", "match_area", "require_stage", "approval", "risk", "on_timeout")
 RISK_LEVELS = ("low", "medium", "high")
 ON_TIMEOUT = ("approve", "hold")
-PROFILES = "profiles"  # an optional table: profile name -> CLAUDE_CONFIG_DIR; the names are free, so it is not in SCHEMA
-DEFAULT_PROFILE = "default"  # the Manager's own environment; reserved, never defined in [profiles]
-PLUGIN_NAME = "agentic-team"
+REMOVED_PROFILES = ("remove [profiles] from {source}: one Manager runs all sessions under its own account (0.50.0)")
+REMOVED_PROFILE_KEY = ("remove profile from {where} in {source}: one Manager runs all sessions under its own account (0.50.0)")
 
 # [scope] adjacent: the kinds of change outside a task's SCOPE that a worker may make without reporting BLOCKED.
 # The worker brief and the verifier brief name the kinds that the project allows.
@@ -296,8 +290,8 @@ TYPE_NAMES = {
     "nonneg": "an integer that is 0 or more",
     "bool": "true or false",
     "timezone": "an IANA time zone name",
-    "model": 'a model id or { model = "...", effort = "...", profile = "..." }',
-    "model?": 'a model id or { model = "...", effort = "...", profile = "..." }',
+    "model": 'a model id or { model = "...", effort = "..." }',
+    "model?": 'a model id or { model = "...", effort = "..." }',
     "overrides": 'a table of "work type" = model',
 }
 
@@ -340,8 +334,8 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
         "verifier": ("Verification sessions. Unset means a different model from the worker's: `opus`, or `sonnet` if the worker "
          "ran on `opus`."),
         "verifier_by_tier": ("`[models.verifier_by_tier]` maps a tier (`mechanical`, `implementation`, `judgement`) or a "
-         "`[models.overrides]` key to the verifier model of a task on that tier: a model id or a table with `effort` "
-         "and `profile`, as for a tier. See [Verifier model per tier](configuration.md#verifier-model-per-tier). "
+         "`[models.overrides]` key to the verifier model of a task on that tier: a model id or a table with `effort`, "
+         "as for a tier. See [Verifier model per tier](configuration.md#verifier-model-per-tier). "
          "Empty: `verifier` decides, as before."),
         "overrides": ("`[models.overrides]` maps a work type to a model, for example `\"data migration\" = { model = \"opus\", effort "
          "= \"high\" }`. Matched case-insensitively before the tiers. A task's `tier` meta may name an override key."),
@@ -562,8 +556,6 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
 SECTION_NOTES = {
     "autonomy": "The grant never overrides safety rules, required approvals, or constraints. "
                 "See the `principles:decision-forks` skill.",
-    "models": "Any tier or override table may also set `profile = \"<name>\"` or `profile = [\"<name>\", ...]`. "
-              "A string tier (`\"opus\"`) uses the Manager's own profile. See [Profiles](configuration.md#workers-on-more-than-one-claude-profile).",
     "hooks": "Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `enabled` is `true`.",
 }
 
@@ -617,9 +609,8 @@ def unknown_keys(raw, source):
     """Problems for sections and keys in one file that SCHEMA lacks."""
     found = []
     for section, body in raw.items():
-        if section == PROFILES:
-            if not isinstance(body, dict):
-                found.append(f"{source}: {section} must be a table ([{section}])")
+        if section == "profiles":
+            found.append(REMOVED_PROFILES.format(source=source))
             continue
         if section == RULES:
             if not (isinstance(body, list) and all(isinstance(r, dict) for r in body)):
@@ -638,33 +629,32 @@ def unknown_keys(raw, source):
             if key not in SCHEMA[section]:
                 dotted = f"{section}.{key}"
                 found.append(f"{source}: unknown key {dotted}{suggest(dotted, ALL_KEYS)}")
+        if section == "models":
+            found += tier_profile_keys(body, source)
     return found
 
 
-def normalize_profile(value):
-    """A profile name or a non-empty list of names, else None."""
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    if isinstance(value, list) and value and all(isinstance(v, str) and v.strip() for v in value):
-        return [v.strip() for v in value]
-    return None
+def tier_profile_keys(models, source):
+    """Problems for a `profile` key in a tier table or in a `models.overrides` / `models.verifier_by_tier` entry."""
+    found = []
+    for key, value in models.items():
+        if isinstance(value, dict) and key in ("overrides", "verifier_by_tier"):
+            entries = [(f"models.{key}.{name}", entry) for name, entry in value.items()]
+        else:
+            entries = [(f"models.{key}", value)]
+        found += [REMOVED_PROFILE_KEY.format(where=where, source=source)
+                  for where, entry in entries if isinstance(entry, dict) and "profile" in entry]
+    return found
 
 
 def normalize_model(value):
-    """Return {"model", "effort"} for a string or table, else None. A table may add "profile" (a name or a list of
-    names); the key is there only when the table sets it, so a config without profiles reads as it always did."""
+    """Return {"model", "effort"} for a string or table, else None."""
     if isinstance(value, str) and value.strip():
         return {"model": value.strip(), "effort": None}
     if isinstance(value, dict) and isinstance(value.get("model"), str) and value["model"].strip():
         effort = value.get("effort")
         if effort is None or isinstance(effort, str):
-            found = {"model": value["model"].strip(), "effort": effort or None}
-            if "profile" in value:
-                profile = normalize_profile(value["profile"])
-                if profile is None:
-                    return None
-                found["profile"] = profile
-            return found
+            return {"model": value["model"].strip(), "effort": effort or None}
     return None
 
 
@@ -708,8 +698,6 @@ def load(root="."):
                 value = {k: normalize_model(v) or v for k, v in value.items()}
             data[section][key] = value
 
-    if isinstance(merged.get(PROFILES), dict):  # present only when the project sets it
-        data[PROFILES] = dict(merged[PROFILES])
     if isinstance(merged.get(RULES), list):
         data[RULES] = json.loads(json.dumps(merged[RULES]))
     sessions = data["sessions"]
@@ -860,7 +848,7 @@ def problems(config):
     project = config["taskgraph"]["project"]
     if isinstance(project, str) and not project.strip():
         found.append("taskgraph.project is empty; `tg projects` lists names")
-    return found + rule_problems(config.get(RULES) or []) + profile_problems(config)
+    return found + rule_problems(config.get(RULES) or [])
 
 
 def rule_problems(rules):
@@ -893,79 +881,12 @@ def rule_problems(rules):
     return found
 
 
-def tier_profiles(value):
-    """The profile names a tier value lists: [] for none (the Manager's own profile)."""
-    profile = value.get("profile") if isinstance(value, dict) else None
-    return [profile] if isinstance(profile, str) else list(profile or [])
-
-
-def profile_problems(config):
-    """Problems with [profiles] and with the tiers that name a profile. Reads the file system, runs nothing."""
-    defined = config.get(PROFILES) or {}
-    found = []
-    for name, path in defined.items():
-        dotted = f"profiles.{name}"
-        if name == DEFAULT_PROFILE:
-            found.append(f'{dotted}: "{DEFAULT_PROFILE}" is the Manager\'s own profile and is reserved; '
-                         "remove it from [profiles]")
-        elif not isinstance(path, str) or not path.strip():
-            found.append(f"{dotted} must be the CLAUDE_CONFIG_DIR of the profile, a non-empty string, not {json.dumps(path)}")
-        elif not os.path.isdir(os.path.expanduser(path)):
-            found.append(f"{dotted}: directory {path} does not exist; run claude once with "
-                         f"CLAUDE_CONFIG_DIR={path} to create it, or fix the path")
-    tiers = [(f"models.{tier}", config["models"][tier]) for tier in TIERS]
-    tiers += [(f"models.overrides.{key}", value) for key, value in config["models"]["overrides"].items()]
-    tiers += [(f"models.verifier_by_tier.{key}", value) for key, value in config["models"]["verifier_by_tier"].items()]
-    for dotted, value in tiers:
-        for name in tier_profiles(value):
-            if name != DEFAULT_PROFILE and name not in defined:
-                found.append(f"{dotted} uses profile {name!r}, which [profiles] does not define"
-                             + (suggest(name, list(defined)) if defined else
-                                f'; add {name} = "<CLAUDE_CONFIG_DIR>" under [profiles]'))
-    return found
-
-
-def profile_path(config, name):
-    """The expanded CLAUDE_CONFIG_DIR of a profile, or None for the Manager's own (`default`, or no name)."""
-    if not name or name == DEFAULT_PROFILE:
-        return None
-    path = (config.get(PROFILES) or {}).get(name)
-    if not isinstance(path, str) or not path.strip():
-        raise ConfigError(f"no profile named {name!r} in [profiles]"
-                          + suggest(name, list(config.get(PROFILES) or {})))
-    return os.path.abspath(os.path.expanduser(path))
-
-
 def manager_version():
     try:
         with open(os.path.join(PLUGIN_ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
             return json.load(fh).get("version")
     except (OSError, ValueError):
         return None
-
-
-def installed_plugin(listing):
-    """The entry for agentic-team in the output of `claude plugin list --json`, or None. The shape is read loosely:
-    any object in the JSON whose name or id is agentic-team or agentic-team@<marketplace> is the entry, and so is the
-    value under a key of that name (the shape of the plugin registry file, installed_plugins.json: a list of
-    entries per plugin)."""
-    stack = [listing]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, dict):
-            for key in ("name", "id"):
-                label = item.get(key)
-                if isinstance(label, str) and label.split("@", 1)[0] == PLUGIN_NAME:
-                    return item
-            for key, value in item.items():
-                if isinstance(key, str) and key.split("@", 1)[0] == PLUGIN_NAME:
-                    entries = [v for v in value if isinstance(v, dict)] if isinstance(value, list) else [value]
-                    entries = [v for v in entries if isinstance(v, dict)]
-                    return next((v for v in entries if v.get("version")), entries[0] if entries else {})
-            stack.extend(item.values())
-        elif isinstance(item, list):
-            stack.extend(item)
-    return None
 
 
 def manager_bypasses(config):
@@ -1185,50 +1106,10 @@ def taskgraph_version_problems():
             f"before agentic-team)"]
 
 
-def plugin_problems(config):
-    """(problems, warnings) from `claude plugin list --json` under each profile in [profiles]. A profile needs the
-    agentic-team plugin for `--agent agentic-team:worker`; the brief holds absolute paths to the Manager's run.py
-    and tg.py, so no other plugin is needed."""
-    found, warnings = [], []
-    mine = manager_version()
-    for name in (config.get(PROFILES) or {}):
-        try:
-            directory = profile_path(config, name)
-        except ConfigError:
-            continue
-        if name == DEFAULT_PROFILE or not os.path.isdir(directory):
-            continue  # profile_problems said so
-        install = (f"CLAUDE_CONFIG_DIR={directory} claude plugin marketplace add ronicayu/ronica-skills; "
-                   f"CLAUDE_CONFIG_DIR={directory} claude plugin install {PLUGIN_NAME}@ronica-skills")
-        try:
-            out = subprocess.run(["claude", "plugin", "list", "--json"], capture_output=True, text=True,
-                                 env={**os.environ, "CLAUDE_CONFIG_DIR": directory})
-        except FileNotFoundError:
-            found.append(f"profiles.{name}: cannot run claude to check its plugins; put claude on PATH")
-            continue
-        try:
-            entry = installed_plugin(json.loads(out.stdout)) if out.returncode == 0 else None
-        except ValueError:
-            entry = None
-        if entry is None:
-            found.append(f"profiles.{name}: the {PLUGIN_NAME} plugin is not installed in {directory}; run: {install}")
-            continue
-        version = entry.get("version")
-        if mine and version and version != mine:
-            warnings.append(f"profiles.{name}: {PLUGIN_NAME} {version} is installed there, the Manager runs {mine}")
-    return found, warnings
-
-
 # ------------------------------------------------------------------ lookup
 
 def lookup(config, dotted):
     section, _, rest = dotted.partition(".")
-    if section == PROFILES and PROFILES in config:
-        if not rest:
-            return config[PROFILES]
-        if rest not in config[PROFILES]:
-            raise ConfigError(f"unknown key {dotted}{suggest(rest, list(config[PROFILES]))}")
-        return config[PROFILES][rest]
     if section not in SCHEMA:
         raise ConfigError(f"unknown key {dotted}{suggest(dotted, ALL_KEYS + list(SCHEMA))}")
     value = config[section]
@@ -1314,10 +1195,6 @@ def show_text(config):
     for rule in config.get(RULES) or []:
         lines.append(f"[[{RULES}]]")
         lines += [f"{k} = {toml_value(v)}" for k, v in rule.items()]
-        lines.append("")
-    if config.get(PROFILES):
-        lines.append(f"[{PROFILES}]")
-        lines += [f"{toml_key(k)} = {toml_value(v)}" for k, v in config[PROFILES].items()]
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -1408,10 +1285,6 @@ def main(argv=None):
             warnings = messaging_warnings(config) + taskgraph_warnings(config) + app_warnings
             if not getattr(config, "missing", False):
                 warnings += orders_warnings(args.root)
-            if config.get(PROFILES) and not getattr(config, "missing", False):
-                more, extra = plugin_problems(config)
-                found += more
-                warnings += extra
             for warning in warnings:
                 print(f"config.py: warning: {warning}", file=sys.stderr)
             for note in notes:

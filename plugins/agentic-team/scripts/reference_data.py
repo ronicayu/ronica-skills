@@ -70,8 +70,7 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
     (("sessions",), "`launch`, `verify`, `adopt`",
      ("A JSON list with one entry per session `run.py` started: `{\"id\", \"kind\" (task or verify), \"attempt\", \"name\", "
       "\"worktree\"}` (a verifier in the task worktree has `\"worktree\": \"task-<id>\"` and its own name "
-      "`verify-<id>-<n>`; its identity is that name, not the folder), `\"profile\"` for a session that runs under a "
-      "profile other than the Manager's own, and `\"sessionId\"` (the full id that `--resume` needs) when the `claude "
+      "`verify-<id>-<n>`; its identity is that name, not the folder), and `\"sessionId\"` (the full id that `--resume` needs) when the `claude "
       "agents` row had one. Every entry that `run.py` starts also has `\"plugin\"`, the agentic-team version of the "
       "`run.py` that started it (from `plugin.json`), and a worker's entry from `launch` has `\"cause\"`: why the "
       "attempt started, one of `first`, `review-fix` (a verifier's `verify-failed` verdict on a PASS), `ci-fix` (the "
@@ -85,8 +84,8 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "--bg` printed, checked against `claude agents`. `launch` and `adopt` add `\"role\"`, `\"tier\"` and "
       "`\"verify_kind\"` (see [Roles](roles-and-briefs.md#roles)); an adopted attempt has an entry with these and no "
       "`\"id\"`. A revision's resume adds an entry with the new id, the same name, `\"resumed_from\"` (the old id) and "
-      "`\"revision\"`. A task in progress with an attempt and no `sessions` key was started under 0.6.0, unless the "
-      "GitHub backend keeps `sessions` local: then this machine's cache lost it (see [When the local cache is "
+      "`\"revision\"`. On a GitHub backend that keeps `sessions` local, a task in progress with an attempt and no "
+      "`sessions` key lost it with this machine's cache (see [When the local cache is "
       "lost](github-backend.md#when-the-local-cache-is-lost)).")),
     (("base",), "first `launch`, `adopt`",
      "The commit the task branch forked from. Written once; a retry keeps it. The verified change is `base..Head`."),
@@ -104,14 +103,10 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
      ("A JSON list `[{\"ref\", \"head\", \"attempt\"}]` of the scratch branches that `verify --ci-ref` pushed for CI runs. "
       "A passing `close`, `abandon`, `round --cancel` and a recorded merge delete the branches on the remote and the "
       "key; one that could not be deleted stays listed.")),
-    (("pr",), "publish, `adopt`, `repoint`",
-     "The request number (GitHub PR number, GitLab MR `iid`). On a repointed task, the request it follows."),
-    (("pr_branch",), "publish, `adopt`, `repoint`",
+    (("pr",), "publish, `adopt`",
+     "The request number (GitHub PR number, GitLab MR `iid`)."),
+    (("pr_branch",), "publish, `adopt`",
      "The branch on the remote that the request's head is. Default: `[merge] branch` filled in for the task."),
-    (("repointed_at", "repointed_from", "repointed_branch", "repointed_pushed"), "`repoint`",
-     ("`repointed_at` marks a task that follows another task's request: when it was last repointed. The other three "
-      "keep the task's own request (number, branch, pushed head) from the first repoint; a key the task had no value "
-      "for is not written. The next `launch` moves them back to `pr`, `pr_branch` and `pushed` and removes all four.")),
     (("mailbox",), "`answer`, `steer`, `record`",
      ("A JSON object `{\"<row id>\": {\"kind\", \"attempt\", \"via\" (socket, resume or pending), \"filed\", \"at\", \"tries\", "
       "...}}` for each `answer` and `steer` row that `run.py` filed, plus `{\"kind\": \"ask\", \"seen\": true}` for an ask "
@@ -134,10 +129,9 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
     (("caught_up_from",), "`close`",
      ("The local branch's head when the host first rebased the request. The local branch and worktree stay there. "
       "`close` does not push it back over the host's head, and cleanup counts it as merged.")),
-    (("merged_at", "merged_by", "merged_via"), "`close`, `merged`, `record`",
+    (("merged_at", "merged_by"), "`close`, `merged`, `record`",
      ("Set when the task's branch is confirmed merged, in the same write as `phase=merged`, before `tg done`. "
-      "`merged_by` is `manager`, `operator`, `no-change` or `repoint` (a repointed task whose followed request "
-      "merged; `merged_via` then holds that request's number). In `pr` mode `record` sets them from the request "
+      "`merged_by` is `manager`, `operator` or `no-change`. In `pr` mode `record` sets them from the request "
       "state.")),
     (("phase",), "`launch`, `adopt`, `verify`, `record`, `close`, `stop`, `merged`, `abandon`",
      ("Where the task is: `running` (a worker runs), `stopped` (the attempt ended with no report: `STOPPED`, `DIED`, "
@@ -192,7 +186,7 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
 # (keys, why): the class of each key is config.RUNTIME_META's, or "on the issue" for a key it does not list
 META_WHY: list[tuple[tuple[str, ...], str]] = [
     (("sessions",),
-     ("The ids, profiles and `--resume` ids of this machine's `claude agents` rows; rewritten at each launch, verify "
+     ("The ids and `--resume` ids of this machine's `claude agents` rows; rewritten at each launch, verify "
       "and recorded row. Another machine cannot use them.")),
     (("session",),
      "The newest worker session's name: this machine's report file name and the `status` line."),
@@ -221,9 +215,7 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
     (("pr", "pr_branch", "pushed", "caught_up_from"),
      ("The request, the lease for each push and the guard for each merge; `close` and `record` read the full SHAs "
       "back.")),
-    (("repointed_at", "repointed_from", "repointed_branch", "repointed_pushed"),
-     "Written once per repoint; the next `launch` reads them back."),
-    (("merged_at", "merged_by", "merged_via"),
+    (("merged_at", "merged_by"),
      "The merge record; written once."),
     (("round", "round_from", "round_verdict", "round_onto", "rounds"),
      "`close`, `record` and `round --cancel` read them back, and another machine must see that a round runs."),
@@ -319,7 +311,7 @@ RESULT_KINDS: list[tuple[str, str, str, str]] = [
 COMMAND_DOCS: dict[str, str] = {
     "launch": ("Renders the brief, creates the task worktree at the base (or continues in it on a retry), starts the worker, "
      "and records `session`, `model`, `attempt`, `sessions`, `started_at`, and, on the first launch, `base`. Options: "
-     "`--keyword`, `--tier`, `--model`, `--effort`, `--profile`, `--attempt`, `--base <sha|branch>`, `--cause "
+     "`--keyword`, `--tier`, `--model`, `--effort`, `--attempt`, `--base <sha|branch>`, `--cause "
      "<cause>`, `--premise <sentence>`, `--no-premise <why>`, `--dry-run`. It refuses (exit 2) while `record` shows a `premise-hint` and "
      "neither premise option is given. It records the `plugin` version and the `cause` of the attempt in its `sessions` entry "
      "(see `sessions` in [Task metadata](reference.md#task-metadata)). If an open task already has a live session, it "
@@ -331,7 +323,7 @@ COMMAND_DOCS: dict[str, str] = {
     "verify": ("Starts a verifier for a `PASS` result, pinned to its `Head`, in the task worktree (read only) or a folder of "
      "its own (`[verify] seat`; `seat-fallback` says why it took its own folder). In a revision it resumes the "
      "attempt's kept verifier with a revision brief, or starts a new one in the same seat when that verifier is gone. "
-     "Options: `--ref`, `--result`, `--model`, `--effort`, `--profile`, `--again`, `--ci-ref` (push the worker's "
+     "Options: `--ref`, `--result`, `--model`, `--effort`, `--again`, `--ci-ref` (push the worker's "
      "`Head` to the scratch branch `ci-<id>-<attempt>` for the verifier to judge its CI runs; pr mode), `--dry-run`. "
      "In CI mode (`verify_mode = ci:<name>`) it pushes the branch and finds or starts the CI run instead of a "
      "session."),
@@ -361,7 +353,7 @@ COMMAND_DOCS: dict[str, str] = {
      "(see [Lessons retro](operations.md#lessons-retro))."),
     "session": ("The session provider that Taskgraph calls (see [Decisions and the session view](operations.md#decisions-and-the-session-view)): "
      "reads a JSON request on stdin, `{\"version\": 1, \"tasks\": [<ids>], \"tail\": 40, \"max_chars\": 600}`, and prints one JSON reply "
-     "with each task's sessions: status, `waiting_for`, model, profile, times, the redacted tail of the local transcript, and for a worker the `proof` of its newest report (at most 3 `Proof:` lines as `kind`, `text` and `ref`). "
+     "with each task's sessions: status, `waiting_for`, model, times, the redacted tail of the local transcript, and for a worker the `proof` of its newest report (at most 3 `Proof:` lines as `kind`, `text` and `ref`). "
      "It leaves out the Manager's own session and writes nothing. Exit 2 for a request it refuses."),
     "decide": ("Records the answer to an operator decision: the page, the Manager and the deadline default all use it. Takes "
      "`locks/decision-<id>.lock`, reads the decision again, adds the `decision` row (the lowest id wins), writes the meta and "
@@ -380,19 +372,12 @@ COMMAND_DOCS: dict[str, str] = {
      "merged (`merged_by=no-change`) without a merge, a push or a request. In a round, a PASS with the same change as "
      "the verified head and no verifier verdict keeps the round's old verdict (a `Carried:` row)."),
     "round": ("Starts a new attempt of a task that waits for its merge, on the same branch and request: kind `rebase`, for a "
-     "change that conflicts with its target. Options: `--keyword`, `--tier`, `--model`, `--effort`, `--profile`, "
+     "change that conflicts with its target. Options: `--keyword`, `--tier`, `--model`, `--effort`, "
      "`--attempt <n>` (also lifts `[rounds] cap`), `--dry-run`. `round <id> --cancel` ends a round: the task waits "
      "again at its verified head. Prints `round-started` or `round-cancelled`. See \"Round\" under [Merging through "
      "pull or merge requests](merge.md#merging-through-pull-or-merge-requests)."),
     "merged": ("Records that the operator merged a task branch (`--by operator`, the default), marks the task done, then "
      "removes its sessions and worktrees."),
-    "repoint": ("`pr` mode: a task that waits for its merge follows request `<n>`, which carries its change (another task's "
-     "request). Writes `pr`, `pr_branch` and the `repointed_*` keys, unsets `pushed`, sets the merge gate to `<n>`, "
-     "and closes the task's own request with a comment that names `<n>` (`--keep-old` leaves it open). The phase "
-     "stays `awaiting_merge`. `record` then only reports `<n>`, and marks the task merged (`merged_by=repoint`, "
-     "`merged_via=<n>`) once `<n>` is merged; a `target-check` line says, for information, whether the task's commit "
-     "is in the target. See \"Repoint\" under [Merging through pull or merge "
-     "requests](merge.md#merging-through-pull-or-merge-requests)."),
     "stop": ("Stops a worker and files a `STOPPED` result. The row says `Reason: pause` when the standing orders' first line "
      "is `STOP`: a pause, which does not use an attempt. Else it says `Reason: recover`: a stop that recovers a quiet "
      "or broken session, which counts as an attempt."),
@@ -484,9 +469,8 @@ COMMAND_DOCS: dict[str, str] = {
      "listed as done once merged. It also counts the `Follow-ups:` lines of the worker reports filed in the period by "
      "label, with `unlabelled` for a line without a known label (verifier reports, the Manager's `DIED`, `STOPPED`, "
      "`ABANDONED` and `BLOCKED` rows, and `leftover ...` lines are not counted), and gives the mean attempts of the "
-     "tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{\"tasks\", \"mean\"}`). When an "
-     "in-flight session runs under another Claude profile, the In flight table gains a `Profile` column (`Profile` in "
-     "`--json`). When a session's token usage is known, the Done and In flight tables gain an `Est. cost` column (see "
+     "tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{\"tasks\", \"mean\"}`). When a "
+     "session's token usage is known, the Done and In flight tables gain an `Est. cost` column (see "
      "[Cost in status](operations.md#cost-in-status))."),
     "roles": ("Lists every task role, one line each: the name, its source (`plugin`, `project`, `project, overrides plugin`, "
      "or `project, extends plugin:<name>`), what it fits, its tier, verify kind and skills. `--json` prints one "
@@ -633,10 +617,8 @@ table; its keys win, and a list there replaces the tracked list. Omit a key to u
 item does not apply. The string `"TODO"` marks a value someone still has to fill in. Never put credentials or
 secrets in either file.
 
-Model values are either a model id (`"opus"`) or a table (`{ model = "sonnet", effort = "high" }`). A table may add
-`profile`, a Claude profile for the sessions of that tier (see [Profiles](configuration.md#workers-on-more-than-one-claude-profile)). One optional table,
-`[profiles]`, has names of your own and is not in the list below. So is the array of tables `[[workflow_rule]]`, the hard rules
-of the workflows: each has a `name`, `match_paths` (globs over the write paths of a SCOPE) or `match_area` (the `area` meta),
+Model values are either a model id (`"opus"`) or a table (`{ model = "sonnet", effort = "high" }`). The array of tables `[[workflow_rule]]`, the hard rules
+of the workflows, is not in the list below: each has a `name`, `match_paths` (globs over the write paths of a SCOPE) or `match_area` (the `area` meta),
 and optionally `require_stage`, `approval` (a table of stage = level, for example `{ spec = "human" }`), `risk` (`low`,
 `medium` or `high`, set on every stage task) and `on_timeout` (`approve` or `hold`; `hold` makes a `human` approval wait for the
 owner with no deadline). See [Workflows](roles-and-briefs.md#workflows). How agents read the config, and what `check`
@@ -646,8 +628,7 @@ META_INTRO = """\
 Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else."""
 
 META_NOTES = """\
-`launch` never unsets `pr`, `pr_branch`, `pushed`, or `target`: a task has one request across attempts. The one
-exception is a repointed task: its `pr` is another task's request, so `launch` puts the task's own request back.
+`launch` never unsets `pr`, `pr_branch`, `pushed`, or `target`: a task has one request across attempts.
 
 A task's priority (`P0` to `P3`, none by default) is a Taskgraph field that `tg add --priority` and `tg edit
 --priority` set; it is not one of these keys. `record` lists the ready tasks in `tg ready` order, which is priority

@@ -40,7 +40,6 @@ and the Manager runs `record` when a session's message or the end of `wait` wake
 | [`close`](#runpy-close) | record the verdict and tokens, merge or open a request; done once merged |
 | [`round`](#runpy-round) | start a new attempt of a task that waits for its merge, on the same branch and request; --cancel ends it |
 | [`merged`](#runpy-merged) | record that a task branch is merged |
-| [`repoint`](#runpy-repoint) | pr mode: let a task that waits for its merge follow another request that carries its change |
 | [`add`](#runpy-add) | create a task with its dependencies settled: --depends/--blocks or --independent |
 | [`session`](#runpy-session) | the session provider that Taskgraph calls: a JSON request on stdin, a JSON reply on stdout |
 | [`decide`](#runpy-decide) | record the answer to an operator decision; the one path of the page, the Manager and the default |
@@ -67,10 +66,10 @@ and the Manager runs `record` when a session's message or the end of `wait` wake
 #### `run.py launch`
 
 ```text
-run.py launch ID [--keyword KEYWORD] [--tier TIER] [--model MODEL] [--effort EFFORT] [--profile PROFILE] [--attempt ATTEMPT] [--dry-run] [--base BASE] [--cause CAUSE] [--premise SENTENCE] [--no-premise WHY]
+run.py launch ID [--keyword KEYWORD] [--tier TIER] [--model MODEL] [--effort EFFORT] [--attempt ATTEMPT] [--dry-run] [--base BASE] [--cause CAUSE] [--premise SENTENCE] [--no-premise WHY]
 ```
 
-Renders the brief, creates the task worktree at the base (or continues in it on a retry), starts the worker, and records `session`, `model`, `attempt`, `sessions`, `started_at`, and, on the first launch, `base`. Options: `--keyword`, `--tier`, `--model`, `--effort`, `--profile`, `--attempt`, `--base <sha|branch>`, `--cause <cause>`, `--premise <sentence>`, `--no-premise <why>`, `--dry-run`. It refuses (exit 2) while `record` shows a `premise-hint` and neither premise option is given. It records the `plugin` version and the `cause` of the attempt in its `sessions` entry (see `sessions` in [Task metadata](reference.md#task-metadata)). If an open task already has a live session, it records the start instead (`repaired`). It stops a session of the task that is idle with its work filed, or a worker that waits on a prompt after its result (`stopped-idle`), instead of refusing. It refuses a task in a round (`round <id> --cancel` ends it).
+Renders the brief, creates the task worktree at the base (or continues in it on a retry), starts the worker, and records `session`, `model`, `attempt`, `sessions`, `started_at`, and, on the first launch, `base`. Options: `--keyword`, `--tier`, `--model`, `--effort`, `--attempt`, `--base <sha|branch>`, `--cause <cause>`, `--premise <sentence>`, `--no-premise <why>`, `--dry-run`. It refuses (exit 2) while `record` shows a `premise-hint` and neither premise option is given. It records the `plugin` version and the `cause` of the attempt in its `sessions` entry (see `sessions` in [Task metadata](reference.md#task-metadata)). If an open task already has a live session, it records the start instead (`repaired`). It stops a session of the task that is idle with its work filed, or a worker that waits on a prompt after its result (`stopped-idle`), instead of refusing. It refuses a task in a round (`round <id> --cancel` ends it).
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -79,7 +78,6 @@ Renders the brief, creates the task worktree at the base (or continues in it on 
 | `--tier` | `TIER` |  | a tier or a models.overrides key (overrides the task's tier meta) |
 | `--model` | `MODEL` |  | model alias (overrides the tier) |
 | `--effort` | `EFFORT` |  | effort level (with --model, or to override the tier's) |
-| `--profile` | `PROFILE` |  | Claude profile of the session: a name from [profiles], or default (overrides the tier) |
 | `--attempt` | `ATTEMPT` |  | override the next attempt and lift the cap |
 | `--dry-run` |  |  | print the brief and the claude command; write nothing |
 | `--base` | `BASE` |  | start from this commit or branch instead of the default (a fix on an unmerged branch) |
@@ -106,10 +104,10 @@ Brings a branch started outside `run.py` under the Manager. Options: `--branch`,
 #### `run.py verify`
 
 ```text
-run.py verify ID [--ref REF] [--result RESULT] [--model MODEL] [--effort EFFORT] [--profile PROFILE] [--again] [--ci-ref] [--dry-run]
+run.py verify ID [--ref REF] [--result RESULT] [--model MODEL] [--effort EFFORT] [--again] [--ci-ref] [--dry-run]
 ```
 
-Starts a verifier for a `PASS` result, pinned to its `Head`, in the task worktree (read only) or a folder of its own (`[verify] seat`; `seat-fallback` says why it took its own folder). In a revision it resumes the attempt's kept verifier with a revision brief, or starts a new one in the same seat when that verifier is gone. Options: `--ref`, `--result`, `--model`, `--effort`, `--profile`, `--again`, `--ci-ref` (push the worker's `Head` to the scratch branch `ci-<id>-<attempt>` for the verifier to judge its CI runs; pr mode), `--dry-run`. In CI mode (`verify_mode = ci:<name>`) it pushes the branch and finds or starts the CI run instead of a session.
+Starts a verifier for a `PASS` result, pinned to its `Head`, in the task worktree (read only) or a folder of its own (`[verify] seat`; `seat-fallback` says why it took its own folder). In a revision it resumes the attempt's kept verifier with a revision brief, or starts a new one in the same seat when that verifier is gone. Options: `--ref`, `--result`, `--model`, `--effort`, `--again`, `--ci-ref` (push the worker's `Head` to the scratch branch `ci-<id>-<attempt>` for the verifier to judge its CI runs; pr mode), `--dry-run`. In CI mode (`verify_mode = ci:<name>`) it pushes the branch and finds or starts the CI run instead of a session.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -118,7 +116,6 @@ Starts a verifier for a `PASS` result, pinned to its `Head`, in the task worktre
 | `--result` | `RESULT` |  | worker result id (default: the latest for the current attempt) |
 | `--model` | `MODEL` |  | model alias (overrides the tier) |
 | `--effort` | `EFFORT` |  | effort level (with --model, or to override the tier's) |
-| `--profile` | `PROFILE` |  | Claude profile of the verifier: a name from [profiles], or default (overrides the tier) |
 | `--again` |  |  | start a new verifier after a verify-blocked verdict or a no-verdict line |
 | `--ci-ref` |  |  | push the worker's head to the scratch branch \<[verify] ci_ref_prefix\>\<id\>-\<attempt\> (not the request's branch) so the verifier judges its CI runs; merge.mode = pr |
 | `--dry-run` |  |  | print the brief and the claude command; write nothing |
@@ -177,10 +174,10 @@ Records the verdict and tokens, stops the task's live worker and verifier sessio
 #### `run.py round`
 
 ```text
-run.py round ID [KIND] [--cancel] [--keyword KEYWORD] [--tier TIER] [--model MODEL] [--effort EFFORT] [--profile PROFILE] [--attempt ATTEMPT] [--dry-run]
+run.py round ID [KIND] [--cancel] [--keyword KEYWORD] [--tier TIER] [--model MODEL] [--effort EFFORT] [--attempt ATTEMPT] [--dry-run]
 ```
 
-Starts a new attempt of a task that waits for its merge, on the same branch and request: kind `rebase`, for a change that conflicts with its target. Options: `--keyword`, `--tier`, `--model`, `--effort`, `--profile`, `--attempt <n>` (also lifts `[rounds] cap`), `--dry-run`. `round <id> --cancel` ends a round: the task waits again at its verified head. Prints `round-started` or `round-cancelled`. See "Round" under [Merging through pull or merge requests](merge.md#merging-through-pull-or-merge-requests).
+Starts a new attempt of a task that waits for its merge, on the same branch and request: kind `rebase`, for a change that conflicts with its target. Options: `--keyword`, `--tier`, `--model`, `--effort`, `--attempt <n>` (also lifts `[rounds] cap`), `--dry-run`. `round <id> --cancel` ends a round: the task waits again at its verified head. Prints `round-started` or `round-cancelled`. See "Round" under [Merging through pull or merge requests](merge.md#merging-through-pull-or-merge-requests).
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -191,7 +188,6 @@ Starts a new attempt of a task that waits for its merge, on the same branch and 
 | `--tier` | `TIER` |  | a tier or a models.overrides key (overrides the role's and the last attempt's) |
 | `--model` | `MODEL` |  | model alias (overrides the tier) |
 | `--effort` | `EFFORT` |  | effort level (with --model, or to override the tier's) |
-| `--profile` | `PROFILE` |  | Claude profile of the session: a name from [profiles], or default (overrides the tier) |
 | `--attempt` | `ATTEMPT` |  | the attempt number; it also lifts the [rounds] cap |
 | `--dry-run` |  |  | print the brief and the claude command; write nothing |
 
@@ -207,20 +203,6 @@ Records that the operator merged a task branch (`--by operator`, the default), m
 |---|---|---|---|
 | `ID` |  |  | the task id |
 | `--by` | `BY` | `operator` | who merged it. One of `operator`, `manager`. |
-
-#### `run.py repoint`
-
-```text
-run.py repoint ID --pr PR [--keep-old]
-```
-
-`pr` mode: a task that waits for its merge follows request `<n>`, which carries its change (another task's request). Writes `pr`, `pr_branch` and the `repointed_*` keys, unsets `pushed`, sets the merge gate to `<n>`, and closes the task's own request with a comment that names `<n>` (`--keep-old` leaves it open). The phase stays `awaiting_merge`. `record` then only reports `<n>`, and marks the task merged (`merged_by=repoint`, `merged_via=<n>`) once `<n>` is merged; a `target-check` line says, for information, whether the task's commit is in the target. See "Repoint" under [Merging through pull or merge requests](merge.md#merging-through-pull-or-merge-requests).
-
-| Option | Argument | Default | Meaning |
-|---|---|---|---|
-| `ID` |  |  | the task id |
-| `--pr` | `PR` |  | the number of the request to follow (another task's). Required. |
-| `--keep-old` |  |  | leave the task's own request open (default: close it with a comment that names the new one) |
 
 #### `run.py add`
 
@@ -264,7 +246,7 @@ Creates a task and settles its dependencies in the same call. It passes `--notes
 run.py session [--json]
 ```
 
-The session provider that Taskgraph calls (see [Decisions and the session view](operations.md#decisions-and-the-session-view)): reads a JSON request on stdin, `{"version": 1, "tasks": [<ids>], "tail": 40, "max_chars": 600}`, and prints one JSON reply with each task's sessions: status, `waiting_for`, model, profile, times, the redacted tail of the local transcript, and for a worker the `proof` of its newest report (at most 3 `Proof:` lines as `kind`, `text` and `ref`). It leaves out the Manager's own session and writes nothing. Exit 2 for a request it refuses.
+The session provider that Taskgraph calls (see [Decisions and the session view](operations.md#decisions-and-the-session-view)): reads a JSON request on stdin, `{"version": 1, "tasks": [<ids>], "tail": 40, "max_chars": 600}`, and prints one JSON reply with each task's sessions: status, `waiting_for`, model, times, the redacted tail of the local transcript, and for a worker the `proof` of its newest report (at most 3 `Proof:` lines as `kind`, `text` and `ref`). It leaves out the Manager's own session and writes nothing. Exit 2 for a request it refuses.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -408,7 +390,7 @@ Records where a `Follow-ups:` line of one of the task's results went, as a `tria
 run.py status [--since SINCE] [--limit LIMIT] [--mark] [--brief]
 ```
 
-Prints the status report as Markdown tables. Options: `--since`, `--limit`, `--mark`. A task that waits for its merge is listed under "Closed, awaiting merge" (`awaiting_merge` in `--json`), not under "In flight"; it is listed as done once merged. It also counts the `Follow-ups:` lines of the worker reports filed in the period by label, with `unlabelled` for a line without a known label (verifier reports, the Manager's `DIED`, `STOPPED`, `ABANDONED` and `BLOCKED` rows, and `leftover ...` lines are not counted), and gives the mean attempts of the tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{"tasks", "mean"}`). When an in-flight session runs under another Claude profile, the In flight table gains a `Profile` column (`Profile` in `--json`). When a session's token usage is known, the Done and In flight tables gain an `Est. cost` column (see [Cost in status](operations.md#cost-in-status)).
+Prints the status report as Markdown tables. Options: `--since`, `--limit`, `--mark`. A task that waits for its merge is listed under "Closed, awaiting merge" (`awaiting_merge` in `--json`), not under "In flight"; it is listed as done once merged. It also counts the `Follow-ups:` lines of the worker reports filed in the period by label, with `unlabelled` for a line without a known label (verifier reports, the Manager's `DIED`, `STOPPED`, `ABANDONED` and `BLOCKED` rows, and `leftover ...` lines are not counted), and gives the mean attempts of the tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{"tasks", "mean"}`). When a session's token usage is known, the Done and In flight tables gain an `Est. cost` column (see [Cost in status](operations.md#cost-in-status)).
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -608,7 +590,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 146 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 139 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -619,7 +601,6 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `adopted` | A branch that was started outside run.py is now under the Manager. |
 | `resumed` | A task that was closed earlier continues at its push or merge step. |
 | `closed` | The task was closed earlier and is marked done now. |
-| `legacy` | A task started under an older version that run.py cannot continue; the next step names the way out. |
 | `warn` | A warning that does not stop the command, for example a role file that is too long. |
 | `role` | One task role, as `run.py roles` lists it. |
 | `role-broken` | A role file with an error, as `run.py roles` lists it; the command exits 1. |
@@ -745,14 +726,8 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `pr-changed` | The request's head is not the pushed head; run.py does not merge it. |
 | `pr-draft` | The request is a draft. |
 | `pr-blocked` | The host reports the request blocked (checks, reviews or protection). |
-| `pr-retargeted` | A followed request merged into a different branch than the task's target. |
 | `ready-to-merge` | The request is clean and waits for a MERGE: line or the end of a pause. |
 | `merge-failed` | The host refused the merge. |
-| `follows` | A task follows another task's open request. |
-| `repointed` | A task now follows another request that carries its change. |
-| `target-check` | Whether the task's commit is in the target, for information. |
-| `kept-open` | The task's own request stays open after a repoint. |
-| `superseded` | The task's own request was closed with a comment that names the request it follows. |
 | `round-started` | A round started: a new attempt on the same branch and request. |
 | `round-cancelled` | A round ended; the task waits again at its verified head. |
 | `round-not-needed` | A round that runs is no longer needed, and the line says why. |
@@ -782,10 +757,8 @@ table; its keys win, and a list there replaces the tracked list. Omit a key to u
 item does not apply. The string `"TODO"` marks a value someone still has to fill in. Never put credentials or
 secrets in either file.
 
-Model values are either a model id (`"opus"`) or a table (`{ model = "sonnet", effort = "high" }`). A table may add
-`profile`, a Claude profile for the sessions of that tier (see [Profiles](configuration.md#workers-on-more-than-one-claude-profile)). One optional table,
-`[profiles]`, has names of your own and is not in the list below. So is the array of tables `[[workflow_rule]]`, the hard rules
-of the workflows: each has a `name`, `match_paths` (globs over the write paths of a SCOPE) or `match_area` (the `area` meta),
+Model values are either a model id (`"opus"`) or a table (`{ model = "sonnet", effort = "high" }`). The array of tables `[[workflow_rule]]`, the hard rules
+of the workflows, is not in the list below: each has a `name`, `match_paths` (globs over the write paths of a SCOPE) or `match_area` (the `area` meta),
 and optionally `require_stage`, `approval` (a table of stage = level, for example `{ spec = "human" }`), `risk` (`low`,
 `medium` or `high`, set on every stage task) and `on_timeout` (`approve` or `hold`; `hold` makes a `human` approval wait for the
 owner with no deadline). See [Workflows](roles-and-briefs.md#workflows). How agents read the config, and what `check`
@@ -825,15 +798,13 @@ The grant never overrides safety rules, required approvals, or constraints. See 
 
 ### `[models]`
 
-Any tier or override table may also set `profile = "<name>"` or `profile = ["<name>", ...]`. A string tier (`"opus"`) uses the Manager's own profile. See [Profiles](configuration.md#workers-on-more-than-one-claude-profile).
-
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `mechanical` | a model id or { model = "...", effort = "...", profile = "..." } | `"haiku"` | Sweeps, counts, diffs, summaries. Use an alias: an older pinned id such as `claude-haiku-4-5-20251001` drops out of `auto` mode in a `--bg` worker and waits on a permission prompt. |
-| `implementation` | a model id or { model = "...", effort = "...", profile = "..." } | `{ model = "sonnet", effort = "high" }` | Well-scoped build or edit work with a known answer shape. |
-| `judgement` | a model id or { model = "...", effort = "...", profile = "..." } | `"opus"` | Judgement, review, prose readers rely on, long unattended runs. |
-| `verifier` | a model id or { model = "...", effort = "...", profile = "..." } | unset | Verification sessions. Unset means a different model from the worker's: `opus`, or `sonnet` if the worker ran on `opus`. |
-| `verifier_by_tier` | a table of tier or models.overrides key = model, for example { implementation = "sonnet" } | `{}` | `[models.verifier_by_tier]` maps a tier (`mechanical`, `implementation`, `judgement`) or a `[models.overrides]` key to the verifier model of a task on that tier: a model id or a table with `effort` and `profile`, as for a tier. See [Verifier model per tier](configuration.md#verifier-model-per-tier). Empty: `verifier` decides, as before. |
+| `mechanical` | a model id or { model = "...", effort = "..." } | `"haiku"` | Sweeps, counts, diffs, summaries. Use an alias: an older pinned id such as `claude-haiku-4-5-20251001` drops out of `auto` mode in a `--bg` worker and waits on a permission prompt. |
+| `implementation` | a model id or { model = "...", effort = "..." } | `{ model = "sonnet", effort = "high" }` | Well-scoped build or edit work with a known answer shape. |
+| `judgement` | a model id or { model = "...", effort = "..." } | `"opus"` | Judgement, review, prose readers rely on, long unattended runs. |
+| `verifier` | a model id or { model = "...", effort = "..." } | unset | Verification sessions. Unset means a different model from the worker's: `opus`, or `sonnet` if the worker ran on `opus`. |
+| `verifier_by_tier` | a table of tier or models.overrides key = model, for example { implementation = "sonnet" } | `{}` | `[models.verifier_by_tier]` maps a tier (`mechanical`, `implementation`, `judgement`) or a `[models.overrides]` key to the verifier model of a task on that tier: a model id or a table with `effort`, as for a tier. See [Verifier model per tier](configuration.md#verifier-model-per-tier). Empty: `verifier` decides, as before. |
 | `overrides` | a table of "work type" = model | `{}` | `[models.overrides]` maps a work type to a model, for example `"data migration" = { model = "opus", effort = "high" }`. Matched case-insensitively before the tiers. A task's `tier` meta may name an override key. |
 
 ### `[merge]`
@@ -980,7 +951,7 @@ Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `en
 
 ## Task metadata
 
-Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 89 keys.
+Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 84 keys.
 
 | Key | Set by | Meaning |
 |---|---|---|
@@ -997,21 +968,20 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `verify_mode` | plan | `session` (the default) or `ci:<name>`. `ci:<name>`: the CI run on the pushed head is the verifier. GitHub: `<name>` is a workflow file name or workflow name. GitLab: `pipeline` for the whole pipeline, or a job name. |
 | `verify_kind` | plan | `code` (default), `schema` or `design-doc`. Selects the verifier's method text and the pass level: `code` closes on `artifact-verified` or `test-verified`; the other two only on `artifact-verified`. Unset means the config's `verify.kind`. |
 | `started_at`, `session`, `model`, `attempt` | `launch`, `adopt` | The current attempt, and when it started (UTC, ISO 8601; a task from 0.27.2 or older has a local string). `adopt` writes `session=adopted` and no `model`. |
-| `sessions` | `launch`, `verify`, `adopt` | A JSON list with one entry per session `run.py` started: `{"id", "kind" (task or verify), "attempt", "name", "worktree"}` (a verifier in the task worktree has `"worktree": "task-<id>"` and its own name `verify-<id>-<n>`; its identity is that name, not the folder), `"profile"` for a session that runs under a profile other than the Manager's own, and `"sessionId"` (the full id that `--resume` needs) when the `claude agents` row had one. Every entry that `run.py` starts also has `"plugin"`, the agentic-team version of the `run.py` that started it (from `plugin.json`), and a worker's entry from `launch` has `"cause"`: why the attempt started, one of `first`, `review-fix` (a verifier's `verify-failed` verdict on a PASS), `ci-fix` (the same from a CI run), `rebase` (a `round`), `retry-issues` (the worker reported `ISSUES` or `BLOCKED`), `retry-stopped`, `retry-died`. `launch` derives it from the rows of the attempt before it, and leaves it out, with a note in the `launched` line, when they do not say (a stuck session, an abandon for another reason); `launch --cause <cause>` sets it. `record` adds `"usage"` (`{"out", "in", "cache_read", "cache_write"}`: the tokens summed over the session's transcript without the messages of the sessions it resumed, and `"partial": true` when a session of its chain was lost) once the session is no longer live and its transcript is found; an entry whose transcript cannot be read is tried again by the next `record`. `id` is the short id that `claude --bg` printed, checked against `claude agents`. `launch` and `adopt` add `"role"`, `"tier"` and `"verify_kind"` (see [Roles](roles-and-briefs.md#roles)); an adopted attempt has an entry with these and no `"id"`. A revision's resume adds an entry with the new id, the same name, `"resumed_from"` (the old id) and `"revision"`. A task in progress with an attempt and no `sessions` key was started under 0.6.0, unless the GitHub backend keeps `sessions` local: then this machine's cache lost it (see [When the local cache is lost](github-backend.md#when-the-local-cache-is-lost)). |
+| `sessions` | `launch`, `verify`, `adopt` | A JSON list with one entry per session `run.py` started: `{"id", "kind" (task or verify), "attempt", "name", "worktree"}` (a verifier in the task worktree has `"worktree": "task-<id>"` and its own name `verify-<id>-<n>`; its identity is that name, not the folder), and `"sessionId"` (the full id that `--resume` needs) when the `claude agents` row had one. Every entry that `run.py` starts also has `"plugin"`, the agentic-team version of the `run.py` that started it (from `plugin.json`), and a worker's entry from `launch` has `"cause"`: why the attempt started, one of `first`, `review-fix` (a verifier's `verify-failed` verdict on a PASS), `ci-fix` (the same from a CI run), `rebase` (a `round`), `retry-issues` (the worker reported `ISSUES` or `BLOCKED`), `retry-stopped`, `retry-died`. `launch` derives it from the rows of the attempt before it, and leaves it out, with a note in the `launched` line, when they do not say (a stuck session, an abandon for another reason); `launch --cause <cause>` sets it. `record` adds `"usage"` (`{"out", "in", "cache_read", "cache_write"}`: the tokens summed over the session's transcript without the messages of the sessions it resumed, and `"partial": true` when a session of its chain was lost) once the session is no longer live and its transcript is found; an entry whose transcript cannot be read is tried again by the next `record`. `id` is the short id that `claude --bg` printed, checked against `claude agents`. `launch` and `adopt` add `"role"`, `"tier"` and `"verify_kind"` (see [Roles](roles-and-briefs.md#roles)); an adopted attempt has an entry with these and no `"id"`. A revision's resume adds an entry with the new id, the same name, `"resumed_from"` (the old id) and `"revision"`. On a GitHub backend that keeps `sessions` local, a task in progress with an attempt and no `sessions` key lost it with this machine's cache (see [When the local cache is lost](github-backend.md#when-the-local-cache-is-lost)). |
 | `base` | first `launch`, `adopt` | The commit the task branch forked from. Written once; a retry keeps it. The verified change is `base..Head`. |
 | `target` | `launch --base <branch>`, `adopt --pr` | The branch the change merges into when it is not `merge.base`. |
 | `verdict`, `verdict_ref`, `tokens` | `close` | `artifact-verified`, `test-verified`, `check-only`, `verify-blocked`, or `verify-failed`, tied to the worker's `Head:` commit SHA (or to output checksums when the output is outside git). `verdict_ref` moves to the new head after an accepted rebase. `tokens` is `"<out>/<in>"`, from the transcripts of the attempt's worker sessions (a revision's resume counts with the session it resumed, each message once); the cache counts are printed on the `tokens` event line. When there are none, that line names the reason (no session id, folder not found, no matching transcript); a full session id is also looked up in the other project folders under `~/.claude/projects`. |
 | `ci_refs` | `verify`, `close`, `abandon`, `round --cancel`, merge | A JSON list `[{"ref", "head", "attempt"}]` of the scratch branches that `verify --ci-ref` pushed for CI runs. A passing `close`, `abandon`, `round --cancel` and a recorded merge delete the branches on the remote and the key; one that could not be deleted stays listed. |
-| `pr` | publish, `adopt`, `repoint` | The request number (GitHub PR number, GitLab MR `iid`). On a repointed task, the request it follows. |
-| `pr_branch` | publish, `adopt`, `repoint` | The branch on the remote that the request's head is. Default: `[merge] branch` filled in for the task. |
-| `repointed_at`, `repointed_from`, `repointed_branch`, `repointed_pushed` | `repoint` | `repointed_at` marks a task that follows another task's request: when it was last repointed. The other three keep the task's own request (number, branch, pushed head) from the first repoint; a key the task had no value for is not written. The next `launch` moves them back to `pr`, `pr_branch` and `pushed` and removes all four. |
+| `pr` | publish, `adopt` | The request number (GitHub PR number, GitLab MR `iid`). |
+| `pr_branch` | publish, `adopt` | The branch on the remote that the request's head is. Default: `[merge] branch` filled in for the task. |
 | `mailbox` | `answer`, `steer`, `record` | A JSON object `{"<row id>": {"kind", "attempt", "via" (socket, resume or pending), "filed", "at", "tries", ...}}` for each `answer` and `steer` row that `run.py` filed, plus `{"kind": "ask", "seen": true}` for an ask that `record` printed. The delivery state of a message is meta, not a row, so a retry adds no row. `launch` drops the entries of earlier attempts; `cleanup` of a merged task and `abandon` remove the key. |
 | `mailbox_ids` | `answer`, `steer` | `{"<attempt>": [row ids]}`: the answer and steer rows that `run.py` filed, which nothing prunes. A later brief pastes only these from an earlier attempt, so a row that a worker filed `--by manager` is never carried as the Manager's. `abandon` keeps it; the cleanup of a merged task removes it. |
 | `cleanup_kept` | `cleanup` | A JSON object `{folder: reason}` for the worktree folders of a merged task that `run.py` kept, so `record` repeats a `kept` line only when its reason changes. |
 | `pushed` | publish, `adopt`, `record` | The request head SHA as `run.py` last pushed it or last saw it merged. The lease for every later push and the guard for every merge. |
 | `host_rebase` | `close` | The `pushed` head that `close` asked the host to rebase. It stays while the outcome is open (the host failed or is still busy), so that `record` reports a new head as `pr-rebased`, not as `pr-changed`, and the next `close` checks it. `close` removes it when the outcome is known. |
 | `caught_up_from` | `close` | The local branch's head when the host first rebased the request. The local branch and worktree stay there. `close` does not push it back over the host's head, and cleanup counts it as merged. |
-| `merged_at`, `merged_by`, `merged_via` | `close`, `merged`, `record` | Set when the task's branch is confirmed merged, in the same write as `phase=merged`, before `tg done`. `merged_by` is `manager`, `operator`, `no-change` or `repoint` (a repointed task whose followed request merged; `merged_via` then holds that request's number). In `pr` mode `record` sets them from the request state. |
+| `merged_at`, `merged_by` | `close`, `merged`, `record` | Set when the task's branch is confirmed merged, in the same write as `phase=merged`, before `tg done`. `merged_by` is `manager`, `operator` or `no-change`. In `pr` mode `record` sets them from the request state. |
 | `phase` | `launch`, `adopt`, `verify`, `record`, `close`, `stop`, `merged`, `abandon` | Where the task is: `running` (a worker runs), `stopped` (the attempt ended with no report: `STOPPED`, `DIED`, or the Manager's `BLOCKED`), `reported` (the worker filed its result), `verifying` (a verifier or a CI run checks it), `verdict_failed` (a verdict that did not close it), `awaiting_merge` (closed, in progress until its change is merged), `merged` (merged, or closed with nothing to merge; done), `abandoned`. `record` writes it for a task that has none, from `abandoned`, `merged_at`, the status, `verdict`, `verdict_ref` and the result rows, and keeps the first four in step with the result rows. A done task that is merged (or closed with nothing to merge) and has no phase gets none written: `run.py` derives `merged` when it reads it. A done task whose stored phase is one of the first four (an older `run.py` closed it after a newer `record` wrote the phase) is derived again from those fields, as if it had none. When the stored phase and those fields disagree on anything else, `record` prints `phase-mismatch` and leaves the task alone until you fix the meta. Every change goes through the table `TRANSITIONS` in `run.py`; an event with no row for the task's phase stops the command with an internal error, except in `record`, which prints `transition-error` for that task, goes on with the others, and exits 1. |
 | `gates`, `merge` | `close`, `record`, `merged`, `abandon` | Taskgraph's completion gates (`tg gate`, Taskgraph 1.19.0). `run.py` owns the gate `merge` and sets it while the task waits for its merge: label `merge of <branch>` with no ref (local mode, or pr mode before the request opens), else `PR #<n>` or `MR !<n>` with the request URL as ref. `run.py` clears it, with `tg gate <id> merge --clear`, in the merge record before `tg done`, and in `abandon`. A task that is done in Taskgraph (closed by 0.18.0) gets no gate. Other gates on the task are not `run.py`'s. |
 | `abandoned` | `abandon`, `drop` of a task in progress | The reason code: `died`, `tool-error`, `stuck`, `failed`, `scope-wrong`, `superseded`, `operator` or `cancelled` (0.27.2 and older also wrote `unknown`). Only this marker lists a task as abandoned. |
@@ -1024,8 +994,7 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `lesson_class` | plan (the retro playbook) | On a retro decision card and on the task that carries out its answer: the class key, such as `finding:stale-ref`. `lessons` reads the newest card of a class: a card answered `C` keeps the class `declined` until 2 new cases. |
 | `maintenance` | `record`'s next step | On a maintenance task: `verify-skill`. `record` prints `maintenance-due verify-skill` while no such task is open and none was done within `[maintenance] verify_skill_days`. |
 
-`launch` never unsets `pr`, `pr_branch`, `pushed`, or `target`: a task has one request across attempts. The one
-exception is a repointed task: its `pr` is another task's request, so `launch` puts the task's own request back.
+`launch` never unsets `pr`, `pr_branch`, `pushed`, or `target`: a task has one request across attempts.
 
 A task's priority (`P0` to `P3`, none by default) is a Taskgraph field that `tg add --priority` and `tg edit
 --priority` set; it is not one of these keys. `record` lists the ready tasks in `tg ready` order, which is priority
@@ -1041,7 +1010,7 @@ writes, and its class. The block to add to `.taskgraph.toml`, and what happens w
 
 | Key | Class | Why |
 |---|---|---|
-| `sessions` | local | The ids, profiles and `--resume` ids of this machine's `claude agents` rows; rewritten at each launch, verify and recorded row. Another machine cannot use them. |
+| `sessions` | local | The ids and `--resume` ids of this machine's `claude agents` rows; rewritten at each launch, verify and recorded row. Another machine cannot use them. |
 | `session` | local | The newest worker session's name: this machine's report file name and the `status` line. |
 | `cleanup_kept` | local | Why this machine kept a worktree folder; it only stops `record` from repeating a `kept` line. |
 | `host_rebase` | local | A host rebase that this machine's `close` asked for and has not seen end; most `close` runs set and remove it. |
@@ -1054,8 +1023,7 @@ writes, and its class. The block to add to `.taskgraph.toml`, and what happens w
 | `base`, `target` | on the issue | The verified change is `base..Head`, and `target` is where it merges; written once. |
 | `verdict`, `verdict_ref` | on the issue | `close`, `record` and the merge read them back. |
 | `pr`, `pr_branch`, `pushed`, `caught_up_from` | on the issue | The request, the lease for each push and the guard for each merge; `close` and `record` read the full SHAs back. |
-| `repointed_at`, `repointed_from`, `repointed_branch`, `repointed_pushed` | on the issue | Written once per repoint; the next `launch` reads them back. |
-| `merged_at`, `merged_by`, `merged_via` | on the issue | The merge record; written once. |
+| `merged_at`, `merged_by` | on the issue | The merge record; written once. |
 | `round`, `round_from`, `round_verdict`, `round_onto`, `rounds` | on the issue | `close`, `record` and `round --cancel` read them back, and another machine must see that a round runs. |
 | `revision`, `revisions` | on the issue | `record`, `verify` and `close` read `revision` back, and another machine must see that a revision runs; `revisions` is a plan key, like `risk`. |
 | `abandoned`, `abandoned_why` | on the issue | The only marker of an abandoned task, and its reason. |
