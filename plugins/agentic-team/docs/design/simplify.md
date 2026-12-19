@@ -89,11 +89,11 @@ flowchart LR
 
 Changes:
 
-1. **`wait` returns only on these changes:** a new `task`, `verify` or `revise` result; a new `ask`; a `check MISSING` row; a session that ended with no result (the case `record` files as DIED or STOPPED); a request that became `MERGED` or `CLOSED`; a failed CI run; an open decision; its time limit; nothing in flight. Every other change (request mergeable state, pending CI, session working/idle, `ack`, `answer`, `steer`, `triage`, `check OK`, a removed row) updates the baseline and keeps waiting. The output names each change, as today.
+1. **`wait` ignores two kinds of change and keeps waking on every other one, as before 0.51.0.** It ignores new rows that need no Manager action (`ack`, `answer`, `steer`, `triage`, `note`, `check` OK) and, while a pr-manager is live (its socket accepts and its session row is live and not stuck), request changes other than `MERGED`, `CLOSED`, or a new head when `[merge] after_rebase` is set. Sessions, CI and decisions still wake on any change. A first version also classified session rows inside `wait`; two reviews found it missed cases that `record` acts on (a verifier ending its turn after the worker filed, a worker idle after a revise), because it repeated `record`'s own classification. `record` stays the only place that classifies sessions.
 2. **Workers stop messaging the Manager after a result.** The `{{NOTIFY}}` step leaves the brief; `notify-to` and `manager.addr` go in the deletion version. A worker's ask still goes through the mailbox; it ends `wait` as a new `ask` row.
 3. **pr-manager reports only what needs the Manager:** `ci-failed`, `conflict`, `stuck` and judgement calls. It stops sending `merged` (record already marks a merged request through `pr_status`, and the merge now ends `wait`), `order` and `ready`.
 
-Measure: turns started by a wake-up, per task. Today 7.7. Target: at most 4.5, from the same transcript count, over at least 100 tasks. Under 1 point less is "no measurable difference", and the step is reverted.
+Measure: turns started by a wake-up, per task. Today 7.7. Target: at most 4.5, from the same transcript count, over at least 100 tasks. Under 1 point less is "no measurable difference", and the step is reverted. If the target is missed, the next candidate is session changes, done by asking `record`'s own classification, not a second one.
 
 Safety: `record` still reads everything, so nothing it files depends on what `wait` reports. A change `wait` no longer reports is seen at the next wake-up or at `wait`'s time limit (default 30 minutes, unchanged).
 
