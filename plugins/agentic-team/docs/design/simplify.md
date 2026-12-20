@@ -143,13 +143,15 @@ Lines: about −570.
 
 ## 6. Order and versions
 
+The hardening spec (`docs/design/hardening.md`, 2026-12-20) serves the first two goals, so its versions 0.52.0 to 0.54.0 come before B2 to B5.
+
 | Version | Content | Revert |
 | --- | --- | --- |
 | 0.50.0 | Part A | revert the commit |
 | 0.51.0 | B1 new path: filtered `wait`, no `{{NOTIFY}}`, pr-manager report rules | revert; workers on old briefs still message, which is harmless |
-| 0.52.0 | B2 Stop hook next to the salvage; B4 `claude rm` with the data check | revert |
-| 0.53.0 | B3 one transport | revert; the row format does not change |
-| 0.54.0 | Delete the old paths of B1 (`notify-to` only; `manager.addr` stays) and B2 if their measures passed; B5 | revert |
+| 0.55.0 | B2 Stop hook next to the salvage; B4 `claude rm` with the data check | revert |
+| 0.56.0 | B3 one transport | revert; the row format does not change |
+| 0.57.0 | Delete the old paths of B1 (`notify-to` only; `manager.addr` stays) and B2 if their measures passed; B5 | revert |
 
 All steps go on one branch with one pull request per version; the branch merges into main after each version's review, so the two projects can update one version at a time.
 

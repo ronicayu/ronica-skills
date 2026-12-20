@@ -544,7 +544,7 @@ COMMAND_DOCS: dict[str, str] = {
      "[--do \"<text>\"]` queues one the Manager decides. `--digest` prints the daily digest once a day when "
      "`notifications.digest = \"daily\"`, of what happened since the last digest that was marked as sent; `--digest --sent` "
      "marks the printed digest as sent. It sends nothing."),
-    "notify-to": ("Stores a session name in the run directory. No brief uses it since 0.51.0; the command goes in 0.54.0. "
+    "notify-to": ("Stores a session name in the run directory. No brief uses it since 0.51.0; the command goes in a later version. "
      "`--clear` removes the name; with no argument it prints the name."),
     "answer": ("Answers a worker's `ask` row with `--file F`, `--default` (the ask's own `Default:` line) or `--decision <id>` "
      "(a done decision with `--meta ask=<ask id>`; its notes are the answer). Options: `--ask <row id>` (default: the "

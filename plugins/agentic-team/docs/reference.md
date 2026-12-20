@@ -567,7 +567,7 @@ Shows the operator notices that events queued, one `notify` line each (`[event] 
 run.py notify-to [NAME] [--clear]
 ```
 
-Stores a session name in the run directory. No brief uses it since 0.51.0; the command goes in 0.54.0. `--clear` removes the name; with no argument it prints the name.
+Stores a session name in the run directory. No brief uses it since 0.51.0; the command goes in a later version. `--clear` removes the name; with no argument it prints the name.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
