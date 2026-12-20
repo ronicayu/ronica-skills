@@ -89,15 +89,15 @@ flowchart LR
 
 Changes:
 
-1. **`wait` returns only on these changes:** a new `task`, `verify` or `revise` result; a new `ask`; a `check MISSING` row; a session that ended with no result (the case `record` files as DIED or STOPPED); a request that became `MERGED` or `CLOSED`; a failed CI run; an open decision; its time limit; nothing in flight. Every other change (request mergeable state, pending CI, session working/idle, `ack`, `answer`, `steer`, `triage`, `check OK`, a removed row) updates the baseline and keeps waiting. The output names each change, as today.
-2. **Workers stop messaging the Manager after a result.** The `{{NOTIFY}}` step leaves the brief; `notify-to` and `manager.addr` go in the deletion version. A worker's ask still goes through the mailbox; it ends `wait` as a new `ask` row.
+1. **`wait` ignores two kinds of change and keeps waking on every other one, as before 0.51.0.** It ignores new rows that need no Manager action (`ack`, `answer`, `steer`, `triage`, `note`, `check` OK) and, while a pr-manager is live (its socket accepts and its session row is live and not stuck), request changes other than `MERGED`, `CLOSED`, or a new head when `[merge] after_rebase` is set. Sessions, CI and decisions still wake on any change. A first version also classified session rows inside `wait`; two reviews found it missed cases that `record` acts on (a verifier ending its turn after the worker filed, a worker idle after a revise), because it repeated `record`'s own classification. `record` stays the only place that classifies sessions.
+2. **Workers stop messaging the Manager after a result.** The `{{NOTIFY}}` step leaves the brief; `notify-to` goes in the deletion version, and `manager.addr` stays (the pr-manager's reports and the next item need it). A worker's ask still goes through the mailbox; it ends `wait` as a new `ask` row. What replaced the notify step: `wait` notes its pid in `wait.pid`, and `mailbox.py report`, `ask` and `file-verify` post one line to `manager.addr` only when no `wait` runs. `record` writes the row ids it saw to `record-seen.json`, which `wait` takes as its baseline, so a row filed between `record` and `wait` is reported at the first poll.
 3. **pr-manager reports only what needs the Manager:** `ci-failed`, `conflict`, `stuck` and judgement calls. It stops sending `merged` (record already marks a merged request through `pr_status`, and the merge now ends `wait`), `order` and `ready`.
 
-Measure: turns started by a wake-up, per task. Today 7.7. Target: at most 4.5, from the same transcript count, over at least 100 tasks. Under 1 point less is "no measurable difference", and the step is reverted.
+Measure: turns started by a wake-up, per task. Today 7.7. Target: at most 4.5, from the same transcript count, over at least 100 tasks. Under 1 point less is "no measurable difference", and the step is reverted. If the target is missed, the next candidate is session changes, done by asking `record`'s own classification, not a second one.
 
 Safety: `record` still reads everything, so nothing it files depends on what `wait` reports. A change `wait` no longer reports is seen at the next wake-up or at `wait`'s time limit (default 30 minutes, unchanged).
 
-Lines: about −100 (notify-to, manager address, socket refresh); `wait` itself stays about the same size.
+Lines: about −60 (notify-to, brief step); `wait` itself stays about the same size.
 
 ### B2. A Stop hook instead of report salvage
 
@@ -149,7 +149,7 @@ Lines: about −570.
 | 0.51.0 | B1 new path: filtered `wait`, no `{{NOTIFY}}`, pr-manager report rules | revert; workers on old briefs still message, which is harmless |
 | 0.52.0 | B2 Stop hook next to the salvage; B4 `claude rm` with the data check | revert |
 | 0.53.0 | B3 one transport | revert; the row format does not change |
-| 0.54.0 | Delete the old paths of B1 and B2 if their measures passed; B5 | revert |
+| 0.54.0 | Delete the old paths of B1 (`notify-to` only; `manager.addr` stays) and B2 if their measures passed; B5 | revert |
 
 All steps go on one branch with one pull request per version; the branch merges into main after each version's review, so the two projects can update one version at a time.
 

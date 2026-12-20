@@ -100,7 +100,7 @@ EVENTS: dict[str, str] = {
     "triaged": "The destination of a Follow-ups line was recorded.",
     # wait
     "nothing-in-flight": "`wait` found no live session, open request or CI run to watch.",
-    "changed": "Something in flight changed during `wait`.",
+    "changed": "Something that needs the Manager changed during `wait`.",
     "timeout": "`wait` ended with no change after the time limit.",
     # messages
     "asked": "A worker asked the Manager a question.",
@@ -116,7 +116,7 @@ EVENTS: dict[str, str] = {
     "inbox": "`inbox` found no messages for the task.",
     "message": "One message of a task, as `inbox` shows it.",
     # notifications
-    "notify-to": "The Manager's session name for the notify step of briefs: set, cleared or shown.",
+    "notify-to": "A session name that no brief uses: set, cleared or shown.",
     "notify-queue": "The result of queueing or showing the operator notices.",
     "notify-digest": "The daily digest was skipped, or the reason it was not made.",
     "notify": "One queued operator notice.",

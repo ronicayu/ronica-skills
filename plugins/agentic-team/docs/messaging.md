@@ -126,12 +126,14 @@ revision (the rows after the newest `revise` row). One doorbell wakes the kept w
 conflicts with SCOPE, FORBIDDEN, STANDING ORDERS or ACCEPTANCE is reported `BLOCKED`, as for any steer (after an ask, when one is left).
 
 Two socket failures in one `run.py` command turn the socket off for the rest of that command.
-**The worker's doorbell to the Manager** is the existing SendMessage notify step. Its `to` is
-`uds:<the Manager's inbox socket>` when `.agentic-team/manager.addr` holds it, else the Manager's session name. Only
-`record`, `launch` and `notify-to`, when they run in the Manager's own Bash (not `--dry-run`), refresh that file from
-`$CLAUDE_CODE_MESSAGING_SOCKET`, so a new Manager session never leaves a worker with an old address. A worker
-after an `ask` wakes the Manager with the line `task <id> attempt <n> asked #<id>; run record`. Without the
-`notify-to` switch no step is rendered, and `run.py wait` (it reads Taskgraph every 5 seconds) still wakes the Manager.
+**A worker sends the Manager no message of its own.** A new result or `ask` row ends `run.py wait` (it reads Taskgraph
+every 5 seconds). When no `wait` of the Manager's session runs (nothing holds the lock on `.agentic-team/wait.pid`; the kernel drops it when a `wait` dies), `mailbox.py report`,
+`mailbox.py ask` and `mailbox.py file-verify` post one line to the socket in `manager.addr` after they file the row:
+`agentic-team: task <id> attempt <n> <kind> filed <STATUS>; run record`. A failed post is silent; `record` reads every
+row at the next wake. A row filed during the Manager's own turn, between `record` and the next `wait`, may wake it twice (the ring, then the first check of `wait`). A worker kept from before 0.51.0 has an old ctx and gets no ring until relaunched; run `wait` to cover it. A brief rendered before 0.51.0 may still tell its worker to send one line to the Manager
+(`run.py notify-to`); that stays harmless until the worker ends. Only `record`,
+`launch` and `notify-to`, when they run in the Manager's own Bash (not `--dry-run`), refresh `manager.addr` from
+`$CLAUDE_CODE_MESSAGING_SOCKET`.
 
 **Hooks.** `launch` passes one `--settings` JSON to a worker, and a resume keeps it (saved options): a `SessionStart` hook
 (matchers `startup` and `resume`) that runs `mailbox.py checkin`, a `PostToolUse` hook that runs `mailbox.py hook`,
@@ -157,6 +159,3 @@ asks and unacked messages are marked carried in the `mailbox` meta, and its poin
 The `mailbox` meta, and the inbox files of the task (`<task>-<attempt>.ctx.json`, `.addr`, `task-<id>-<attempt>.flag`), are run
 state: a new attempt drops the entries of earlier attempts, and the cleanup of a merged task and `abandon` remove
 the meta and the files. `manager.addr` is overwritten, never removed.
-
-**Set up.** A Manager in `bypassPermissions` holds a worker's doorbell for approval: run `run.py notify-to --clear`, and let
-`wait` wake it.

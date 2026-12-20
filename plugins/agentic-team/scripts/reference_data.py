@@ -530,23 +530,22 @@ COMMAND_DOCS: dict[str, str] = {
      "recovers from a transcript or a file; it does run the `[report] checks` of a worker `PASS` (see [Report "
      "checks](operations.md#report-checks)). With `--check`, the command also refuses a `PASS` while `git status "
      "--porcelain` lists changes before or after the checks."),
-    "wait": ("Polls until something in flight changes and prints one `changed` line per change. It prints `timeout` after "
+    "wait": ("Polls and prints one `changed` line per change of what it watches; a change of any watched value ends it, except two. A new `ack`, `answer`, `steer`, `triage`, `note` or `check` OK result row, and a removed row, do not. While a pr-manager is live (its `.agentic-team/pr-manager.addr` socket accepts a connection, and `claude agents` has a live row of that socket's pid in this repository root, not waiting on a prompt), a change of a request whose base is the merge base (`[merge] base`, else the default branch) ends it only when the request is `MERGED` or `CLOSED`, or, with `[merge] after_rebase`, when its head changed; a request on another base ends it on any change. When it starts it takes, as the rows already seen, the rows the last `record` saw (`.agentic-team/record-seen.json`), so a row of a waking kind filed after that `record` ends it at the first poll. While a `wait` of the Manager's session runs it holds a lock on `.agentic-team/wait.pid`; workers ring the Manager only when no `wait` holds it. It prints `timeout` after "
      "`--timeout` seconds (default 1800, at most 6600), or `nothing-in-flight` at once when no session runs and, in "
-     "`pr` mode, no request is open and no CI run is read. It compares each poll with its own first read: the results "
+     "`pr` mode, no request is open and no CI run is read. It compares each poll with the start: the results "
      "of each task in progress, the state of each of their sessions, the open decisions, and in `pr` mode each open "
      "request of a closed task and the newest CI run that `record` reads. Options: `--tg-interval` (default 5 "
-     "seconds, from `[messaging] tg_poll_seconds`: how often Taskgraph is read, so a new ask row wakes the Manager "
+     "seconds, from `[messaging] tg_poll_seconds`: how often Taskgraph is read, so a new report or ask row ends it "
      "within seconds), `--interval` (default 30 seconds: how often `claude agents` is read), `--host-interval` "
-     "(default 300 seconds; the host limits its rate). It writes nothing."),
+     "(default 300 seconds; the host limits its rate). It writes no Taskgraph row, meta or git state."),
     "notify-queue": ("Shows the operator notices that events queued, one `notify` line each (`[event] what happened`, then `next:` "
      "what the operator can do, and for a decision its default and deadline); `notify-queue: empty` when there are "
      "none. `--clear` shows them, then counts them as sent and empties the queue. `--add all-done|blocked \"<line>\" "
      "[--do \"<text>\"]` queues one the Manager decides. `--digest` prints the daily digest once a day when "
      "`notifications.digest = \"daily\"`, of what happened since the last digest that was marked as sent; `--digest --sent` "
      "marks the printed digest as sent. It sends nothing."),
-    "notify-to": ("Stores the Manager's session name in the run directory. Each brief rendered after that tells its session to "
-     "send one line with SendMessage after its `result add`, to `uds:<the Manager's inbox socket>` when "
-     "`manager.addr` holds it, else to the name. `--clear` removes the name; with no argument it prints the name."),
+    "notify-to": ("Stores a session name in the run directory. No brief uses it since 0.51.0; the command goes in 0.54.0. "
+     "`--clear` removes the name; with no argument it prints the name."),
     "answer": ("Answers a worker's `ask` row with `--file F`, `--default` (the ask's own `Default:` line) or `--decision <id>` "
      "(a done decision with `--meta ask=<ask id>`; its notes are the answer). Options: `--ask <row id>` (default: the "
      "newest open ask of the current attempt), `--supersede` (answer an ask again), `--by operator`. It refuses an "
@@ -599,7 +598,7 @@ through the wrapper:
 `"${CLAUDE_PLUGIN_ROOT}/scripts/run" [--root DIR] [--tg PATH] [--run-dir DIR] [--json] <command>`.
 A `next:` hint that says `run.py <cmd>` means that wrapper with `<cmd>`.
 Only `wait` and the host catch-up in `close` sleep or poll, and `wait` writes nothing: `claude --bg` returns at once,
-and the Manager runs `record` when a session's message or the end of `wait` wakes it."""
+and the Manager runs `record` when the end of `wait` or a pr-manager message wakes it."""
 
 RUN_OUTPUT = """\
 Each event is one line: `<event> #<id> attempt <n>: <detail>`, followed by ` | next: <step>` when a step follows.

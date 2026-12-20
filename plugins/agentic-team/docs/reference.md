@@ -16,7 +16,7 @@ through the wrapper:
 `"${CLAUDE_PLUGIN_ROOT}/scripts/run" [--root DIR] [--tg PATH] [--run-dir DIR] [--json] <command>`.
 A `next:` hint that says `run.py <cmd>` means that wrapper with `<cmd>`.
 Only `wait` and the host catch-up in `close` sleep or poll, and `wait` writes nothing: `claude --bg` returns at once,
-and the Manager runs `record` when a session's message or the end of `wait` wakes it.
+and the Manager runs `record` when the end of `wait` or a pr-manager message wakes it.
 
 ### Global options
 
@@ -56,12 +56,12 @@ and the Manager runs `record` when a session's message or the end of `wait` wake
 | [`workflows`](#runpy-workflows) | list the workflows: the plugin's and the project's, with their stages; exit 1 when a file is broken |
 | [`stage`](#runpy-stage) | answer the approval of a workflow stage, or split a stage into parts |
 | [`check-report`](#runpy-check-report) | check a report file before a session files it; needs no config, Taskgraph or repository |
-| [`wait`](#runpy-wait) | poll until something in flight changes, or a time limit; writes nothing |
+| [`wait`](#runpy-wait) | poll until something changes that wakes the Manager, or a time limit; writes nothing |
 | [`answer`](#runpy-answer) | answer a worker's ask: the answer is a Taskgraph row, and a doorbell wakes the worker |
 | [`steer`](#runpy-steer) | send a running worker a message: change its focus, order or approach inside SCOPE |
 | [`inbox`](#runpy-inbox) | show the messages of a task: asks, answers, steers, acks and their delivery state |
 | [`notify-queue`](#runpy-notify-queue) | show or clear the operator notices that events queued; it sends nothing |
-| [`notify-to`](#runpy-notify-to) | set, clear, or show the session that sessions message after their result |
+| [`notify-to`](#runpy-notify-to) | set, clear, or show a session name; no brief uses it |
 
 #### `run.py launch`
 
@@ -123,10 +123,14 @@ Starts a verifier for a `PASS` result, pinned to its `Head`, in the task worktre
 #### `run.py record`
 
 ```text
-run.py record
+run.py record [--manager]
 ```
 
 Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, the CI runs, and merges. For decisions it applies the deadline default of each open operator decision whose `default` is not `hold`, finishes an answer whose state was not written, and prints each answer once (`decided`, `decision-override`, `decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`. It also prints `premise-hint` while a task has failed twice on one blocking category or reported `ISSUES` twice, `lesson-warn` once for each new `lesson-warn:` follow-up, `lesson-armed` once when a check leaves its warn period, `retro-due` and `maintenance-due` (see [Lessons retro](operations.md#lessons-retro)).
+
+| Option | Argument | Default | Meaning |
+|---|---|---|---|
+| `--manager` |  |  | this session is the Manager: note its session id for the compaction hook, replacing an earlier one |
 
 #### `run.py lessons`
 
@@ -486,13 +490,13 @@ Checks a report file before a session files it: a `Status:` line with `PASS`, `I
 run.py wait [--timeout TIMEOUT] [--interval INTERVAL] [--tg-interval TG_INTERVAL] [--host-interval HOST_INTERVAL]
 ```
 
-Polls until something in flight changes and prints one `changed` line per change. It prints `timeout` after `--timeout` seconds (default 1800, at most 6600), or `nothing-in-flight` at once when no session runs and, in `pr` mode, no request is open and no CI run is read. It compares each poll with its own first read: the results of each task in progress, the state of each of their sessions, the open decisions, and in `pr` mode each open request of a closed task and the newest CI run that `record` reads. Options: `--tg-interval` (default 5 seconds, from `[messaging] tg_poll_seconds`: how often Taskgraph is read, so a new ask row wakes the Manager within seconds), `--interval` (default 30 seconds: how often `claude agents` is read), `--host-interval` (default 300 seconds; the host limits its rate). It writes nothing.
+Polls and prints one `changed` line per change of what it watches; a change of any watched value ends it, except two. A new `ack`, `answer`, `steer`, `triage`, `note` or `check` OK result row, and a removed row, do not. While a pr-manager is live (its `.agentic-team/pr-manager.addr` socket accepts a connection, and `claude agents` has a live row of that socket's pid in this repository root, not waiting on a prompt), a change of a request whose base is the merge base (`[merge] base`, else the default branch) ends it only when the request is `MERGED` or `CLOSED`, or, with `[merge] after_rebase`, when its head changed; a request on another base ends it on any change. When it starts it takes, as the rows already seen, the rows the last `record` saw (`.agentic-team/record-seen.json`), so a row of a waking kind filed after that `record` ends it at the first poll. While a `wait` of the Manager's session runs it holds a lock on `.agentic-team/wait.pid`; workers ring the Manager only when no `wait` holds it. It prints `timeout` after `--timeout` seconds (default 1800, at most 6600), or `nothing-in-flight` at once when no session runs and, in `pr` mode, no request is open and no CI run is read. It compares each poll with the start: the results of each task in progress, the state of each of their sessions, the open decisions, and in `pr` mode each open request of a closed task and the newest CI run that `record` reads. Options: `--tg-interval` (default 5 seconds, from `[messaging] tg_poll_seconds`: how often Taskgraph is read, so a new report or ask row ends it within seconds), `--interval` (default 30 seconds: how often `claude agents` is read), `--host-interval` (default 300 seconds; the host limits its rate). It writes no Taskgraph row, meta or git state.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
 | `--timeout` | `TIMEOUT` | `1800` | seconds to wait at most (default 1800, at most 6600) |
 | `--interval` | `INTERVAL` | `30` | seconds between two reads of claude agents (default 30) |
-| `--tg-interval` | `TG_INTERVAL` |  | seconds between two reads of Taskgraph (default: [messaging] tg_poll_seconds, 5); claude agents is still read every --interval, so a new ask or answer row wakes the Manager sooner |
+| `--tg-interval` | `TG_INTERVAL` |  | seconds between two reads of Taskgraph (default: [messaging] tg_poll_seconds, 5); claude agents is still read every --interval |
 | `--host-interval` | `HOST_INTERVAL` | `300` | pr mode: seconds between two reads of the code host (default 300; the host limits its rate, so keep the default) |
 
 #### `run.py answer`
@@ -563,12 +567,12 @@ Shows the operator notices that events queued, one `notify` line each (`[event] 
 run.py notify-to [NAME] [--clear]
 ```
 
-Stores the Manager's session name in the run directory. Each brief rendered after that tells its session to send one line with SendMessage after its `result add`, to `uds:<the Manager's inbox socket>` when `manager.addr` holds it, else to the name. `--clear` removes the name; with no argument it prints the name.
+Stores a session name in the run directory. No brief uses it since 0.51.0; the command goes in 0.54.0. `--clear` removes the name; with no argument it prints the name.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
 | `NAME` | optional |  | the bare session name from the first line of ListAgents |
-| `--clear` |  |  | remove the name; new briefs have no notify step |
+| `--clear` |  |  | remove the name |
 
 ### Output and exit codes
 
@@ -684,7 +688,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `advised` | The advisor's verdict was recorded. |
 | `triaged` | The destination of a Follow-ups line was recorded. |
 | `nothing-in-flight` | `wait` found no live session, open request or CI run to watch. |
-| `changed` | Something in flight changed during `wait`. |
+| `changed` | Something that needs the Manager changed during `wait`. |
 | `timeout` | `wait` ended with no change after the time limit. |
 | `asked` | A worker asked the Manager a question. |
 | `asking` | A worker waits for an answer to an ask. |
@@ -698,7 +702,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `deliver-copy` | A resume started a copy of the session; run.py stopped the original. |
 | `inbox` | `inbox` found no messages for the task. |
 | `message` | One message of a task, as `inbox` shows it. |
-| `notify-to` | The Manager's session name for the notify step of briefs: set, cleared or shown. |
+| `notify-to` | A session name that no brief uses: set, cleared or shown. |
 | `notify-queue` | The result of queueing or showing the operator notices. |
 | `notify-digest` | The daily digest was skipped, or the reason it was not made. |
 | `notify` | One queued operator notice. |

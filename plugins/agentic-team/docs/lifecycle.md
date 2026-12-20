@@ -93,8 +93,8 @@ writes its report to a file with the Write tool, checks it with
 `mailbox.py report --body-file` (the same `tg result add`, behind a check that no steer of the
 attempt is unacked, run under the task's lock), so no report text reaches a shell command, where a
 project's guard could refuse it for a word. The report names the `Branch`, the
-`Head` commit SHA, and the `Worktree` path. If the Manager set its address
-with `run.py notify-to`, the session then sends it one line with SendMessage.
+`Head` commit SHA, and the `Worktree` path. The session sends the Manager nothing:
+`run.py wait` ends on the new row.
 The Manager messages a worker only with `run.py answer` and `run.py steer`
 (see [Messaging](messaging.md#messaging)), never with SendMessage.
 
