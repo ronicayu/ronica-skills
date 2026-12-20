@@ -1,6 +1,6 @@
 # Spec: restartable Manager, safe retries, fixed merge rules, cost per merged task
 
-Status: draft, 2026-12-20. Base: agentic-team 0.51.0, taskgraph 1.28.0. The owner asked for these four items on 2026-12-19 after a survey of agentic coding products, and accepted every default in section 2 on 2026-12-20. The findings behind each gap (with file and line) were collected on 2026-12-19 at 0.50.0.
+Status: draft, revised 2026-12-20 after an independent review. Base: agentic-team 0.51.0, taskgraph 1.28.0. The owner asked for these four items on 2026-12-19 after a survey of agentic coding products, and accepted every default in section 2 on 2026-12-20. The findings behind each gap (with file and line) were collected on 2026-12-19 at 0.50.0.
 
 ## 1. Problem and goal
 
@@ -21,7 +21,7 @@ Accepted by the owner on 2026-12-20, as proposed:
 | --- | --- |
 | H1 | Merge rules: `hold_paths` (CODEOWNERS, `.github/workflows/**`, migrations, the agentic-team config and run folder), `max_files = 25`, `max_lines = 800`. Off until a project turns them on |
 | H2 | A change to an existing test file waits for the owner, unless the task's `tests_may_change` meta allows it. The worker brief says: a test that looks wrong is asked about or reported BLOCKED, never edited |
-| H3 | `MERGE:` and any other loosening of the orders or merge rules take effect only after the owner approves them. `STOP` and any tightening take effect at once. Workers may not edit the run folder or the config |
+| H3 | `MERGE:` and any other loosening of the orders or merge rules take effect only after the owner approves them. `STOP` and any tightening take effect at once. Workers may not edit the run folder or the config. Section 5 narrows what can be checked: see question Q1 |
 | H4 | After a model change, the next 5 merged tasks of that tier go to a verifier, then the first-pass rate and tokens are compared with before |
 
 Decided within this spec (the owner's standing grant for implementation choices):
@@ -30,38 +30,59 @@ Decided within this spec (the owner's standing grant for implementation choices)
 | --- | --- |
 | H5 | After a crash, `launch` adopts the worker it finds running instead of starting a second one |
 | H6 | A taskgraph minor release adds `tg result add --key` |
-| H7 | pr-manager merges through a new `run.py pr-merge`, which checks the merge rules first |
+| H7 | pr-manager merges through a new `run.py pr-merge`, which checks the merge rules and the merge permission first, for a single request and for a batch |
 | H8 | Cost is reported in tokens only, no dollars (decision D6 of the simplification spec) |
 | H9 | The Manager's and pr-manager's tokens are shared out over the tasks merged in the same period, as overhead |
 
 ## 3. C1: a Manager that can be restarted at any time
 
-**`run.py prime`** prints, in one reply of at most about 9,000 characters, what a new Manager session needs: the instruction to read `agents/manager.md`; the standing orders and `manager-orders.md` (inlined when they fit, else their paths); the open decisions; every task in flight with its phase, attempt, session, what it waits for and the `next:` hint `record` would print; the open asks; the pull-request queue (pr mode); and the last time `record` ran. It writes nothing except the Manager session id, as `record --manager` does. The compaction hook (`scripts/recompact.py`) prints the output of `run.py prime` instead of building its own text, so there is one source.
+**`run.py prime`** prints what a new Manager session needs, state first, through Bash (whose output cap is about 25,000 characters; `prime` keeps under 20,000):
 
-**One rule for the Manager**, in `agents/manager.md` Start and in the run playbook: an instruction from the operator that must outlast the conversation goes into `manager-orders.md` (or, for a rule that binds workers, a proposed change to the standing orders) in the same turn; the reason for a plan change goes into the task's notes. `prime` can only restore what is written down.
+1. the Manager session id it recorded, as `record --manager` does (the only write);
+2. every task in flight with its phase, attempt, session, what it waits for and the `next:` hint `record` would print;
+3. the open decisions and open asks;
+4. the pull-request queue head and length (pr mode), not `pr-queue.md` itself (215 KB in honest-router);
+5. the last time `record` ran;
+6. the standing orders and `manager-orders.md` inlined, each cut at 6,000 characters with its path when longer (honest-router today: 4,078 and 3,573).
+
+`prime` reads only the cache and local files: no host call, so it answers in about a second. The compaction hook (`scripts/recompact.py`) keeps a short fixed text (read `agents/manager.md`; run `run.py prime` now) instead of building its own state summary, so state has one source and the hook output stays small.
+
+**One rule for the Manager**, in `agents/manager.md` Start and in the run playbook: an instruction from the operator that must outlast the conversation goes into `manager-orders.md` (or, for a rule that binds workers, a proposed change to the standing orders) in the same turn; the reason for a plan change goes into the task's notes. `prime` can only restore what is written down. `manager-orders.md` is the Manager's own notebook and stays outside the owner-approval scope of section 5.
 
 **Restarting** stays the operator's call. The operator guide gets one section: open a new Manager session, run the Manager skill; its pickup step runs `record --manager` and then `prime`. A handover between accounts is the same procedure on the other account.
 
-Tests: `prime` output holds each section for a fixture project; a task in each phase shows its `next:` hint; output stays within the cap with long orders (paths instead of text); the hook prints `prime`'s output for the Manager session and nothing for another session.
+Tests: `prime` output holds each section in order for a fixture project; a task in each phase shows its `next:` hint; long orders are cut with their path; the total stays under the cap; `prime` makes no host call (a fake host that fails on any call); the hook prints its fixed text for the Manager session and nothing for another session.
 
 ## 4. C2: safe retries
 
 | Effect | Today | Change | Key, where it lives |
 | --- | --- | --- | --- |
-| `launch` of a retry | a crash between the spawn and the attempt write is repaired only for an open task | before the spawn, write and flush `launching = {attempt, session, at}` (a guarded meta key); the attempt write unsets it in the same write. A rerun that finds `launching` adopts a live, unrecorded row in the task's folder (H5) and never stops it; with no live row it unsets the key and launches once. `record` reads `launching.attempt` for an unrecorded row in the task folder | (task, attempt), task meta |
-| result rows | no key; duplicates on a rerun | taskgraph 1.29.0: `tg result add --key K` (and `key` on the `result_add` apply op) returns the existing row with `existing: true`. SQLite: a nullable `key` column, `UNIQUE(task_id, key)`. GitHub: K replaces the random id in the comment marker; the store reads the task's comments before a post and returns a match | per row |
+| `launch` of a retry | a crash between the spawn and the attempt write is repaired only for an open task | see "Launching" below | (task, attempt), task meta |
+| result rows | no key; duplicates on a rerun | taskgraph 1.29.0 `tg result add --key K`, see "Keyed results" below | per row |
 | worker report, verifier verdict | "run once" in the brief | `mailbox.py report` and `file-verify` pass `{kind}:{task}:a{attempt}:r{revision}:{head}:{sha256(body)[:12]}` | result key |
-| ask | a rerun files a second ask and uses up the cap | key `ask:{task}:a{attempt}:{sha256(question)[:12]}` | result key |
-| answer | the row is flushed before its `mailbox` listing; a rerun files a second one | key `answer:{ask}:{n}`; a rerun gets the existing row back and lists it | result key |
-| steer | no dedupe | key `steer:{attempt}:{sha256(text)[:12]}`; the same text twice is refused unless `--again` | result key |
+| ask | a rerun files a second ask and uses up the cap | key `ask:{task}:a{attempt}:n{answered asks}:{sha256(question)[:12]}`, so the same question asked again after an answer is a new ask | result key |
+| answer | the row is flushed before its `mailbox` listing; a rerun files a second one | `answer` first looks for an answer to that ask not yet delivered; if one exists it delivers that row and files nothing | ask row, existing |
 | carried row of a merged round | no dedupe | key `carried:{attempt}:{round}` | result key |
-| host merge | a crash between merge and record records `merged_by=operator` | write `merge_requested = {head}` before the host merge; `record` then records `merged_by=manager` for a merge at that head | task meta |
+| host merge | a crash between merge and record records `merged_by=operator` | write `merge_requested = {head, by}` before the host merge (`run.py` merge paths and `pr-merge`); `record` records `merged_by` from it for a merge at that head | task meta |
+
+A steer sent twice is harmless (the worker reads the same text again), so steer gets no key.
 
 Already safe and unchanged: push, opening a request, the verdict comment, local merge, `mark_merged`, `merged`, `close`, `drop`, `ack`, doorbells.
 
+**Launching.** `launch` already holds the task lock for the whole command, so two launches of one task never run together: the second is refused. What remains is a crash inside one launch.
+
+- Before the spawn, `launch` writes and flushes `launching = {attempt, at, entry}`, where `entry` is the full sessions entry it is about to add (name, folder, role, model, cause, kind). The attempt write sets the attempt, adds the entry and unsets `launching` in one write.
+- A rerun that finds `launching` looks for the worker with `new_row(folder, since=launching.at)`. A row found is adopted: the rerun finishes the attempt write from the stored entry and never stops the row (H5). No row and `launching.at` less than 60 seconds old: refuse with "launch in progress or just crashed; retry in a minute", because `claude --bg` may still be starting it. No row and older: unset `launching` and launch once.
+- While `launching` is set, `record` neither records nor stops a row in that folder. `stop`, `abandon` and `drop` unset `launching`.
+
 `model/Lifecycle.tla` gets an action for a crash between the spawn and the attempt write, and a check that a rerun ends with one worker on one attempt.
 
-Tests: L1 a crash on attempt 1 keeps model, role and cause; L2 the same on attempt 2 with a busy worker records attempt 2 and its rows; L3 an idle adopted worker is not stopped; L4 `launching` with no live row launches once; L5 two concurrent launches give one Conflict and one worker. R1 the same key twice gives one row, on both stores; R2 a GitHub post whose reply is lost, then a rerun, gives one comment; R3 a two-part post that stopped halfway, then a rerun, gives one complete row; R4 a report run twice gives one row; R5 an edited body files a new row. M1 an answer rerun after a crash lists the first row; M2 a repeated steer is refused. H1 a crash after the host merge records `merged_by=manager`.
+**Keyed results (taskgraph 1.29.0).** `tg result add --key K` (and `key` on the `result_add` apply op) returns the existing row with `existing: true` instead of adding one.
+
+- SQLite: a nullable `key` column added with `ALTER TABLE`, and a partial unique index `ON results(task_id, key) WHERE key IS NOT NULL`. No table rebuild; rows without a key are unaffected.
+- GitHub store: K replaces the random id in the comment marker. Before a post, the store reads the task's comments with a fresh paginated request (not the cache) and returns a match. When reading, rows are grouped by (key, part) and the earliest comment of each pair wins, so a race that posted the same key twice still reads as one complete row. Local-only kinds get the same check against the cache. The cache refresh carries the key into the cached row.
+
+Tests: L1 a crash on attempt 1 keeps model, role and cause; L2 the same on attempt 2 with a busy worker records attempt 2 and its rows; L3 an idle adopted worker is not stopped; L4 `launching` older than 60 s with no row launches once; L5 `launching` younger than 60 s with no row refuses; L6 `record` leaves a row alone while `launching` is set; L7 `stop` unsets it. R1 the same key twice gives one row, on both stores; R2 a GitHub post whose reply is lost, then a rerun, gives one comment; R3 a two-part post that stopped halfway, then a rerun, gives one complete row; R4 two comments with the same key read as one row; R5 a report run twice gives one row; R6 an edited body files a new row. M1 an answer rerun after a crash delivers the first row; M2 an ask repeated after its answer is a new ask. H1 a crash after the host merge records the right `merged_by`.
 
 ## 5. C3: fixed merge rules, tests the worker must not bend, owner-only orders
 
@@ -70,37 +91,56 @@ flowchart LR
     V[verify PASS] --> C[close]
     C --> R{merge_rule_hits}
     R -- none --> M[merge path: local merge, record pr_status, run.py pr-merge]
-    R -- hits --> H[hold: decision for the owner, gate held for owner]
-    H -- owner approves --> M
+    R -- hits --> H[hold: decision for the owner]
+    H -- owner approves this diff --> M
     H -- owner sends back --> W[revise]
-    M --> R2{rules again at merge time; head moved?}
-    R2 -- clean --> D[merged]
-    R2 -- hits --> H
+    M --> R2{rules again at merge time; same patch-id?}
+    R2 -- clean or approved --> D[merged]
+    R2 -- new hits or new diff --> H
 ```
 
-**Config.** A `[merge_rules]` table: `hold_paths` (globs), `max_files`, `max_lines` (0 = off), `test_globs`, `tests_with_code = "hold"`. Defaults per H1; the table is off until a project sets `enabled = true`.
+**Config.** A `[merge_rules]` table: `enabled`, `hold_paths` (globs), `max_files`, `max_lines` (0 = off), `test_globs`. Defaults per H1. Default `test_globs`: `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/tests/**`, `**/__tests__/**`, `**/*_test.go`, `**/*.test.{ts,tsx,js}`, `**/*.spec.{ts,tsx,js}`, and snapshot and fixture folders (`**/__snapshots__/**`, `**/fixtures/**`, `**/testdata/**`). A glob cannot see tests written inside a source file (Rust `#[cfg(test)]`); for those only the verifier protects.
 
-**Check.** One function, `merge_rule_hits(run, task, base, ref)`, reads `git diff --name-status --numstat <base>...<ref>` and reports each rule that matches: a hold path (a rename into a hold path counts), more files or lines than the limit, or an existing test file modified (status M on a path that matches `test_globs`) unless the task's `tests_may_change` meta allows it. A new test file is not a hit. It runs at `close` after a passing verdict and again inside every merge path, with the current head.
+**Check.** One function, `merge_rule_hits(run, task, ref)`, diffs `<base>...<ref>`, where base is the current target (`run.target_ref(task)`; in pr mode the fetched remote target) or, for a stacked task, its parent branch. From `git diff --name-status -M --numstat` it reports each rule that matches:
 
-**Hold.** A hit writes `merge_hold = {rules, ref}` and opens an operator decision (approve, or send back to the worker), default hold, no timeout default. Only an owner login answers it (the existing `decide` check). The merge gate reads "held for owner: <rules>". In pr mode the verdict comment gets a "Held" line and the request gets the label `agentic-team:hold`. An approval holds for that head only; a new head is checked again.
+- a hold path, by new path or by the old path of a rename;
+- more files or lines than the limit;
+- an existing test changed: status M, D, or R whose old path matches `test_globs`, unless the task's `tests_may_change` meta allows it. An added test file (A) is not a hit.
 
-**pr-manager.** `run.py pr-merge <n> --head <sha>` checks the rules and the hold for the task behind request n, then merges with `--match-head-commit`. It writes no Taskgraph row. `agents/pr-manager.md` replaces `gh pr merge` with it (H7). A request merged while held is reported by `record` as `merged-past-hold`.
+It runs at `close` after a passing verdict and again inside every merge path.
 
-**Tests the worker must not bend (H2).** `templates/verify-code.md`: any change to an existing test or assertion is a blocking finding unless `tests_may_change` allows it. `agents/worker.md` Ask first and the software-engineer role: "A test or assertion you did not write in this attempt looks wrong: do not edit it. Ask, or report BLOCKED with the test, the line and why." A `risk=low` task has no verifier, so for it only the merge rule protects.
+**Hold.** A hit writes `merge_hold = {hits, patch_id}`, where `patch_id` is `git patch-id --stable` of the same diff, and opens an operator decision (approve, or send back to the worker), default hold, no timeout default. The merge gate reads "held for owner: <rules>". In pr mode the verdict comment gets a "Held" line and the request gets the label `agentic-team:hold`. An approval is for that patch-id and those hits: an update-branch or a batch that keeps the task's own diff the same keeps the approval; a changed diff or a new hit asks again.
 
-**Owner-only orders (H3).** Workers get a deny rule for Edit and Write on `.agentic-team/**`, `.agentic-team.toml`, `.agentic-team.local.toml` and `.claude/agentic-team/**` in the settings `launch` passes. `run.py` follows the last owner-approved version of `standing-orders.md` and `[merge_rules]`, recorded as a hash in `.agentic-team/approved-orders.json`. A changed file prints `orders-changed`: a change that only tightens (adds `STOP`, removes `MERGE:`, adds hold paths, lowers limits) is approved at once; any other change opens an owner decision, and until it is answered `run.py` keeps following the approved version. `agents/manager.md` loses the step where the Manager adds `MERGE:` itself; it proposes the line instead.
+**pr-manager.** `run.py pr-merge` is the only way pr-manager merges (H7). It takes either one request (`pr-merge <n> --head <sha>`) or a batch (`pr-merge <batch> --head <sha> --member <n>:<sha> ...`). It:
 
-Tests: T1 `merge_rule_hits` on fixture diffs (hold path, rename into one, file limit, line limit, a modified test with code is a hit, a new test is not, `tests_may_change` lifts it); T2 local mode with `MERGE:` and a hit opens the decision and does not merge; approval merges; T3 pr mode CLEAN with a hold makes no host merge; T4 `pr-merge` refuses a held request and a head other than the one given; T5 a head that moved after approval is checked again; T6 `merged-past-hold`; T7 a `MERGE:` line added to the file has no effect until approved, `STOP` applies at once; T8 the worker settings carry the deny rules; T9 the prose and reference tests.
+1. checks the merge permission itself (the approved `MERGE:` line or the request's own approval), since pr-manager runs without `MERGE:` in its orders;
+2. for each member, finds the task, runs `merge_rule_hits` on that member's own diff at its pinned head, and refuses a hit whose patch-id the owner has not approved;
+3. for a batch, refuses when the batch diff touches a hold path that no approved member touches;
+4. writes `merge_requested` on each member's task, then merges with `--match-head-commit` and the method pr-manager names.
+
+It writes no other Taskgraph row; `record` records the merges as before. `agents/pr-manager.md` replaces `gh pr merge` with it, and honest-router's batch rule needs one line changed (by its operator). A request merged while held is reported by `record` as `merged-past-hold`. When two tasks share one request, `pr-merge` refuses and names both.
+
+**Tests the worker must not bend (H2).** `templates/verify-code.md`: any change to an existing test or assertion is a blocking finding unless `tests_may_change` allows it. `agents/worker.md` Ask first and the software-engineer role: "A test or assertion you did not write in this attempt looks wrong: do not edit it. Ask, or report BLOCKED with the test, the line and why." A code task with risk below high gets no verifier today (`run.py` skips it), so for it the merge rule is the protection; `close` refuses a manual `--verdict` for a task that section 6 sends to a verifier.
+
+**Owner-only orders (H3).** What `run.py` can decide mechanically is narrower than "any loosening":
+
+- Gated: the `MERGE:` line, and `[merge_rules]`. `run.py` keeps the last owner-approved values in `.agentic-team/approved-orders.json` (the values, not a hash, so a change is compared field by field). Adding `STOP` or removing `MERGE:` applies at once. In `[merge_rules]`, adding hold paths or test globs, or lowering a non-zero limit, applies at once; anything else (removing a path, raising a limit, setting a limit to 0, which turns it off, or `enabled = false`) prints `orders-changed`, opens an owner decision, and until it is answered `run.py` keeps the approved values.
+- Not gated: the prose of the standing orders. Whether a sentence loosens cannot be decided by code, so prose changes apply at once as today.
+- Workers: the settings `launch` passes get deny rules for Edit and Write on the named files only, by absolute path: `standing-orders.md`, `approved-orders.json`, `.agentic-team.toml` and `.agentic-team.local.toml`. The worker's own report (`<worktree>/.agentic-team/report-*.md`) and Proof files stay writable. A deny rule does not stop a Bash write, so `record` also reports a change to these files made while no Manager turn ran, and the gate keeps the approved values whatever the file says.
+- `agents/manager.md` loses the step where the Manager adds `MERGE:` itself; it proposes the line instead.
+- Against the Manager: see Q1.
+
+Tests: T1 `merge_rule_hits` on fixture diffs (hold path, rename into and out of one, file limit, line limit, a modified, deleted or renamed test is a hit, an added test is not, `tests_may_change` lifts it); T2 the base is the current target after the target moved, and the parent branch for a stacked task; T3 local mode with `MERGE:` and a hit opens the decision and does not merge; approval merges; T4 approval survives an update-branch with the same patch-id and not a changed diff; T5 pr mode CLEAN with a hold makes no host merge; T6 `pr-merge` refuses a held member, a head other than the one given, a batch with an unapproved hold path, and a missing merge permission; T7 `merged-past-hold`; T8 a `MERGE:` line added to the file has no effect until approved, `STOP` applies at once, a limit set to 0 waits; T9 the worker settings carry the named deny rules and the worker can still write its report and Proof; T10 the prose and reference tests. A live check on one real session: the deny rules hold under the permission modes the projects use (`auto`, the default, and `bypassPermissions`).
 
 ## 6. C4: cost per merged task and model changes
 
-**At merge.** `mark_merged` (the one place every merge is recorded) fills missing usage for every session of the task and writes a `cost` meta once: tokens (output, input, cache read, cache write), split by kind (task, verify), attempts, sessions, revisions, `partial` when a transcript is missing, the models served, tier, role, verify kind and `merged_by`. A rerun keeps the first snapshot. `end_attempt` writes the same with the outcome (abandoned, dropped), so wasted tokens are counted. Reading the transcripts is cheap: a 90th-percentile transcript (3.0 MB) parsed in 0.011 s in one run.
+**At merge.** `mark_merged` (the one place every merge is recorded; all seven merge paths call it) fills missing usage for every session of the task and writes a `cost` meta once: tokens (output, input, cache read, cache write), split by kind (task, verify), attempts, sessions, revisions, `partial` when a transcript is missing or a session is still live, the models served, tier, role, verify kind and `merged_by`. A rerun keeps the first snapshot. `end_attempt` writes the same with the outcome (abandoned, dropped), so wasted tokens are counted. The served model is `message.model` of assistant records only, skipping `<synthetic>`. Reading the transcripts is cheap: a 90th-percentile transcript (3.0 MB) parsed in 0.011 s in one run.
 
 **Report.** `run.py cost --since <period> --by tier|role|verify_kind|model|cause [--json]`: per group the count, median, 90th percentile and mean of tokens per merged task (output, input plus cache write, and cache read kept apart), attempts per merged task, the verifier share, wasted tokens, and the Manager and pr-manager tokens of the period divided by the tasks merged in it (H9). No dollars (H8). A group with fewer than 10 tasks shows no percentile. The statistics live in a pure module, `scripts/cost_stats.py`.
 
-**Model change.** Each session entry stores the model the transcript says served it, not only the alias. `.agentic-team/models-seen.json` holds, per tier, the alias and the served model last seen. When either changes, `record` prints `model-changed` once and `status` shows it until `run.py models --ack`. While it is shown, the next 5 merged tasks of that tier go to a verifier whatever their risk (H4). `docs/operations.md` gets the checklist: worker and verifier models still differ; the tier notes; compare first-pass rate and tokens with `cost --by model`; the asks cap and timebox; timeouts and brief size; the pr-manager, advisor and hook models.
+**Model change.** Each session entry stores the model the transcript says served it, not only the alias. `.agentic-team/models-seen.json` holds, per tier, the alias and the served model last seen. When either changes, `record` prints `model-changed` once and `status` shows it until `run.py models --ack`. Then the next 5 tasks of that tier that reach `close` with that model go to a verifier whatever their risk (H4); the count is kept per tier and served model, and `close` refuses a manual `--verdict` for them. `docs/operations.md` gets the checklist: worker and verifier models still differ; the tier notes; compare first-pass rate and tokens with `cost --by model`; the asks cap and timebox; timeouts and brief size; the pr-manager, advisor and hook models.
 
-Tests: K1 a local close and merge fills usage for every session; K2 a rerun keeps the snapshot; K3 a resumed session counts each message once; K4 a missing transcript gives `partial`; K5 the overhead share; K6–K8 the statistics module (median, percentile gate, grouping); K9 an alias change, K10 a served-model change and K11 a first run that stays silent; K12 the 5-task verifier rule.
+Tests: K1 a local close and merge fills usage for every session; K2 a rerun keeps the snapshot; K3 a resumed session counts each message once; K4 a missing transcript or a live session gives `partial`; K5 the overhead share; K6–K8 the statistics module (median, percentile gate, grouping); K9 an alias change, K10 a served-model change, K11 a first run that stays silent, K12 synthetic records ignored; K13 the 5-task verifier rule and the refused manual verdict.
 
 ## 7. Invariants
 
@@ -108,9 +148,11 @@ The invariants I1 to I7 of the simplification spec hold. This spec adds:
 
 | # | Invariant | Held by |
 | --- | --- | --- |
-| I8 | A retried command has the effect of one run: one worker per attempt, one row per key | `launching`, result keys |
-| I9 | No merge of a change that a merge rule holds, unless the owner approved that head | `merge_rule_hits` in every merge path, `pr-merge` |
-| I10 | Orders and merge rules loosen only by owner approval | approved hash, worker deny rules |
+| I8 | A retried command has the effect of one run: one worker per attempt, one row per key | task lock, `launching`, result keys |
+| I9 | No merge through `run.py` of a change that a merge rule holds, unless the owner approved that diff | `merge_rule_hits` in every merge path, `pr-merge`; `merged-past-hold` reports a merge outside it |
+| I10 | `MERGE:` and `[merge_rules]` loosen only by owner approval | approved values, named-file deny rules; the limit in Q1 |
+
+`model/Lifecycle.tla` gets the hold: a held task reaches merged only through an approval of its current diff.
 
 ## 8. Order and versions
 
@@ -125,4 +167,9 @@ The remaining steps of the simplification spec (B2 to B5) follow and take the ne
 
 ## 9. Open questions
 
-None for the owner. To settle while building: whether a deny rule in the worker settings holds under the permission mode the projects use (test T8 on a real session); and how `pr-merge` finds the task behind a request when two tasks share one (it refuses and names both).
+**Q1, for the owner: owner-only against the Manager.** On one Mac under one user, the Manager runs the same `run.py decide` the owner does; who answers is a command-line argument, so code cannot stop the Manager from approving a hold or a `MERGE:` line itself. Proposed default:
+
+- (a) say so: the rules bind workers and pr-manager by code and the Manager by its instructions, and `record` reports `merged-past-hold` and every approval with who gave it;
+- (b) in pr mode, add a CODEOWNERS file listing the hold paths and turn on the host's "require review from code owners", so the host enforces the hold by identity for those paths.
+
+To settle while building: how relative paths in inline `--settings` deny rules resolve (the spec uses absolute paths to avoid the question).
