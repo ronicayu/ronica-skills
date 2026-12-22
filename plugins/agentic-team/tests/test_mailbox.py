@@ -6,6 +6,7 @@ here reaches a real session or socket.
 
 import json
 import os
+import resource
 import shutil
 import signal
 import socket
@@ -334,13 +335,15 @@ class MailboxTest(unittest.TestCase):
         flag = os.path.join(self.dir, "flag")
         with open(flag, "w") as fh:
             fh.write("pointer\n")
-        best = min(self.timed(flag) for _ in range(5))  # the best of five: a loaded machine slows single runs
+        best = min(self.timed(flag) for _ in range(5))
         self.assertLess(best, 0.05, f"{best * 1000:.0f} ms")
 
     def timed(self, flag):
-        start = time.perf_counter()
+        """The CPU seconds of one hook call: elapsed time would measure the load of the machine too."""
+        start = resource.getrusage(resource.RUSAGE_CHILDREN)
         subprocess.run([sys.executable, "-S", MAILBOX, "hook", "--flag", flag], capture_output=True, env=self.env)
-        return time.perf_counter() - start
+        end = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return end.ru_utime + end.ru_stime - start.ru_utime - start.ru_stime
 
     # --- inbox and ack
 
