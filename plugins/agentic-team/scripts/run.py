@@ -127,6 +127,7 @@ import fnmatch
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -1347,6 +1348,10 @@ TRANSITIONS: dict[tuple[str | None, str], str] = {
     **{(p, "round_cancel"): "awaiting_merge" for p in ROUND},
     ("verdict_failed", "revise"): "running",  # #127: a revision of the same attempt, by the same sessions
 }
+
+
+class LockBusy(Refused):
+    """Another process holds the lock."""
 
 
 class TransitionError(RuntimeError):
@@ -2685,7 +2690,7 @@ def lock_file(run, tid):
 
 
 @contextlib.contextmanager
-def task_lock(run, tid):
+def task_lock(run, tid, seconds=None):
     """Hold the task's lock (flock) for the block, so the operator's terminal run.py and the Manager's cannot
     interleave a stop, a close or a launch with a delivery or a DIED row. It is re-entrant within one command."""
     if run.readonly:  # nothing is written, so there is nothing to interleave
@@ -2700,8 +2705,10 @@ def task_lock(run, tid):
             run.locks[tid] -= 1
         return
     try:
-        guard = mbx.locked(lock_file(run, tid))
+        guard = mbx.locked(lock_file(run, tid), seconds)
         guard.__enter__()
+    except mbx.Busy as exc:
+        raise LockBusy(str(exc), exc.code)
     except mbx.Fail as exc:
         raise Refused(str(exc), exc.code)
     run.locks[tid] = 1
@@ -3378,6 +3385,8 @@ def remove_worktree(run, name, ref):
         return f"branch {branch} is no longer at {(want or ref)[:7]}"
     if os.path.isdir(path) and run.git("status", "--porcelain", cwd=path, check=False).stdout.strip():
         return "it has uncommitted changes"
+    if os.path.isdir(path) and run.git("rev-parse", "HEAD", cwd=path, check=False).stdout.strip() != want:
+        return f"it is not at {want[:7]}"
     run._sessions = None  # the failed start may have left a row
     try:
         real = os.path.realpath(path)
@@ -3390,16 +3399,31 @@ def remove_worktree(run, name, ref):
     return None
 
 
-def started_or_cleaned(run, name, ref, exc, created=True):
-    """Called when the brief or `claude --bg` failed. When this launch created the worktree it removes it if
-    that is safe, then raises the original error, with a note when the worktree stays. A worktree this launch
-    only reused holds earlier attempts: nothing is removed."""
-    if not created:
-        raise exc
-    kept = remove_worktree(run, name, ref)
+def started_or_cleaned(run, tid, name, ref, exc, created=True):
+    """Called when the brief or `claude --bg` failed. When this command created the worktree it removes it if that is
+    safe, and then no session can be in it: the `launching` mark goes too, so that the command can be run again at once.
+    It raises the original error, with a note when the worktree stays. A worktree this command only reused holds earlier
+    attempts: nothing is removed."""
+    kept = remove_worktree(run, name, ref) if created else None
+    note_failed_start(run, tid, clear=created and kept is None)
     if kept is None:
         raise exc
     raise Refused(f"{exc}\nkept .claude/worktrees/{name}: {kept}", getattr(exc, "code", 1)) from exc
+
+
+def note_failed_start(run, tid, clear=False):
+    """A start that failed leaves the `launching` mark, noted as failed, because `claude --bg` may still be starting the
+    session; `clear` removes it. A write that fails here is dropped: the start's own error is the one to report."""
+    with contextlib.suppress(codehost.HostError):
+        task = run.show(tid)
+        mark = (task.get("meta") or {}).get("launching")
+        if not isinstance(mark, dict):
+            return
+        if clear:
+            run.unset_meta(task, "launching")
+        else:
+            run.write_meta(task, launching={**mark, "failed": True})
+        run.board.flush()
 
 
 def drift_warning(run, name, ref, branch=True):
@@ -3798,9 +3822,7 @@ def cmd_launch(run, args):
     # THE WORKTREE. A first attempt creates it at the base: --base, else the fetched target branch (pr) or HEAD
     # (local). A retry continues in it, at its HEAD. `mode` says which, and what a failed start may undo.
     notes = []
-    if not retry and (left := leftover_base(run, task, given)):
-        mode, base = "leftover", left
-    elif not retry:
+    if not retry:
         mode = "first"
         base = given or run.git("rev-parse", "--verify", f"{run.target_ref(task)}^{{commit}}").stdout.strip()
     elif wt_there:
@@ -3851,6 +3873,19 @@ def cmd_launch(run, args):
     if args.dry_run:
         dry_run(run, tid, nxt, session, model, effort, text)
         return
+    created = mode in ("first", "base", "head")
+    # Never unset pr, pr_branch, pushed or target: one request per task across attempts. `base` is the commit the
+    # task branch forked from: the first launch writes it, a retry keeps it. A round that an abandon ended is over:
+    # its meta goes, and `rounds` stays.
+    keep = [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
+    keep += [meta_arg(k, v) for k, v in premise_meta.items()]
+    if not meta.get("base") and created:
+        keep.append(meta_arg("base", base))
+    cause = args.cause or launch_cause(task, rows, current)
+    if cause is None:
+        notes.append("no cause recorded for this attempt (the state of the attempt before it does not say); run.py launch --cause sets one")
+    planned = {"kind": "task", "attempt": nxt, "name": session, "worktree": worktree, "model": model, **plugin_field(),
+               **picked.stored, **({"cause": cause} if cause else {})}
     if mode == "continue":
         # A dirty worktree never reaches a worker silently: commit what the last attempt left.
         porcelain = run.git("status", "--porcelain", cwd=wt).stdout.splitlines()
@@ -3889,37 +3924,27 @@ def cmd_launch(run, args):
                 notes.append(f"rebased {branch} onto the target: {base[:7]} -> {moved[:7]}")
                 base = moved
                 text = render(run, task, "task", nxt, session, base=base, retry=True, cap=cap, role=picked.role, tier=tier)
-    elif mode == "leftover":
-        if not os.path.isdir(wt):
-            run.git("worktree", "prune")
-            run.git("worktree", "add", "-q", wt, branch)
     else:
-        add_worktree(run, worktree, base)
-    created = mode in ("first", "base", "head")
+        mark_launching(run, task, "launch", planned, keep, LAUNCH_UNSET, base=base)  # a crash from here on is settled
+        try:
+            add_worktree(run, worktree, base)
+        except Refused:
+            run.unset_meta(task, "launching")  # nothing was created, and what is there is not this launch's to remove
+            run.board.flush()
+            raise
     if current:
         carry_thread(run, task, current)  # the earlier attempt is over: its open asks and unacked messages are carried
         stop_kept(run, task, current, f"attempt {nxt} starts")
         drop_verifier_folders(run, task)
-    # Never unset pr, pr_branch, pushed or target: one request per task across attempts. `base` is the commit the
-    # task branch forked from: the first launch writes it, a retry keeps it. A round that an abandon ended is over:
-    # its meta goes, and `rounds` stays.
-    keep = [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
-    keep += [meta_arg(k, v) for k, v in premise_meta.items()]
-    if not meta.get("base") and mode in ("first", "base", "head", "leftover"):
-        keep.append(meta_arg("base", base))
-    cause = args.cause or launch_cause(task, rows, current)
-    if cause is None:
-        notes.append("no cause recorded for this attempt (the state of the attempt before it does not say); run.py launch --cause sets one")
-    planned = {"kind": "task", "attempt": nxt, "name": session, "worktree": worktree, "model": model, **plugin_field(),
-               **picked.stored, **({"cause": cause} if cause else {})}
-    mark_launching(run, task, "launch", planned, keep, LAUNCH_UNSET, base=base)
+    if not created:
+        mark_launching(run, task, "launch", planned, keep, LAUNCH_UNSET)
     path, said, drift, entry, id_note = start_worker(run, task, nxt, session, text, model, effort, base, cap, created)
     with run.board.together():  # the start and the attempt's meta stand or fall together
         if task["status"] == "open":
             run.board.start(tid)
         attempt_edit(run, task, nxt, session, model, {**entry, **picked.stored, **({"cause": cause} if cause else {})}, "launch", keep,
                      [*LAUNCH_UNSET, "launching"])
-    where = f"base {base[:7]}" if mode in ("first", "base", "leftover") else f"continues at {base[:7]}"
+    where = f"base {base[:7]}" if mode in ("first", "base") else f"continues at {base[:7]}"
     detail = (f"{model}{'/' + effort if effort else ''} "
               f"session {session} worktree {rel} {where} brief {path}; {picked.tier_text}"
               + "".join(f"; {n}" for n in notes)
@@ -3928,8 +3953,9 @@ def cmd_launch(run, args):
     run.emit("launched", tid, nxt, session, detail)
 
 
-LAUNCH_UNSET = ("verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "launch_leftover", *ROUND_FIELDS)
+LAUNCH_UNSET = ("verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS)
 SETTLE_EVENTS = {"launch": "launched", "round": "round-started", "verify": "verifying"}  # the event each one prints
+RECORD_LOCK_SECONDS = 2  # record does not wait for a command that holds a marked task
 LAUNCHING_FRESH_SECONDS = 60  # a launch mark this young with no session row may still be starting
 
 
@@ -3938,8 +3964,18 @@ def mark_launching(run, task, event, entry, keep=(), unset=(), **extra):
     (`event`: launch, round or verify) is about to write. A command that dies after the spawn leaves it, and
     settle_launch finishes or clears it."""
     run.write_meta(task, launching={"attempt": entry["attempt"], "at": run.now(), "event": event, "entry": entry,
-                                    "keep": list(keep), "unset": list(unset), **extra})
+                                    "keep": list(keep), "unset": list(unset), "seen": entry_rows(run, task["id"], entry),
+                                    **extra})
     run.board.flush()
+
+
+def entry_rows(run, tid, entry):
+    """The ids of the result rows that the session of a `sessions` entry has filed for its attempt. A resumed verifier
+    keeps its name, so the mark holds the ids it had before: only a newer one says that the start happened. Ids, not
+    times, so that no clock is compared with the store's."""
+    kinds = ("verify",) if entry["kind"] == "verify" else ("task", mbx.ASK, mbx.ACK)
+    return [r["id"] for r in run.results_for(tid)
+            if r.get("attempt") == entry["attempt"] and r["kind"] in kinds and r.get("author") == entry["name"]]
 
 
 def launch_mark(mark):
@@ -3984,24 +4020,25 @@ def settle_launch(run, task):
         run.emit("launch-reset", tid, None, None, "cleared a launch mark that cannot be read")
         return "cleared"
     entry, attempt = mark["entry"], mark["attempt"]
-    found = launch_sessions(run, mark)
+    found = likely_sessions(launch_sessions(run, mark), entry)
     if len(found) > 1:
         raise Refused(f"#{tid}: {len(found)} sessions started in {entry['worktree']} since the launch of attempt {attempt} "
                       f"stopped halfway: {', '.join(s.describe() for s in found)}; only one can be its session: end the "
                       "others with claude stop <id>, then run the command again")
-    if not found:
-        kinds = ("verify",) if entry["kind"] == "verify" else ("task", mbx.ASK, mbx.ACK)
-        filed = [r for r in run.results_for(tid) if r.get("attempt") == attempt and r["kind"] in kinds
-                 and r.get("author") == entry["name"]]
-        if not filed:
-            if time.time() - mark["since"] < LAUNCHING_FRESH_SECONDS:
-                raise Refused(f"#{tid}: launch in progress or just crashed; retry in a minute")
-            # a first launch leaves its worktree and branch; the next `launch` reuses them at this base
-            leftover = ({"launch_leftover": {"base": mark["base"]}}
-                        if mark["event"] == "launch" and wanted_attempt(task) is None and mark.get("base") else {})
-            run.write_meta(task, unset=("launching",), **leftover)
-            run.emit("launch-reset", tid, attempt, None, f"an earlier {mark['event']} left no session")
-            return "cleared"
+    if not found and not set(entry_rows(run, tid, entry)) - set(mark.get("seen") or []):
+        left = math.ceil(LAUNCHING_FRESH_SECONDS - (time.time() - mark["since"]))
+        if left > 0:
+            raise Refused(f"#{tid}: the last start failed; its session may still appear, retry in {left} seconds"
+                          if mark.get("failed") else f"#{tid}: launch in progress or just crashed; retry in a minute")
+        kept = None
+        first = mark["event"] == "launch" and wanted_attempt(task) is None and mark.get("base")
+        if first and not run.readonly and (os.path.lexists(task_worktree(run, tid))
+                                           or commit_of(run, f"refs/heads/{task_branch(tid)}")):
+            kept = remove_worktree(run, f"task-{tid}", mark["base"])
+        run.unset_meta(task, "launching")
+        run.emit("launch-reset", tid, attempt, None, f"an earlier {mark['event']} left no session"
+                 + (f"; kept .claude/worktrees/task-{tid}: {kept}" if kept else ""))
+        return "cleared"
     sid = found[0].sid if found else None
     full = found[0].row.get("sessionId") if found else None
     entry = {**entry, **({"id": sid} if sid else {}), **({"sessionId": full} if full else {})}
@@ -4023,14 +4060,23 @@ def settle_launch(run, task):
     return {**mark, "entry": entry, "sid": sid}
 
 
+def likely_sessions(found, entry):
+    """Of several rows that may be the session of a mark: the live ones when any is live, then the one with its name."""
+    found = [s for s in found if s.live] or found
+    name = entry["name"] + (f"-r{entry['revision']}" if entry.get("resumed_from") else "")
+    named = [s for s in found if s.name == name]
+    return named if len(named) == 1 else found
+
+
 def settle_locked(run, tid, fresh=False):
     """settle_launch for one task whose lock is held, and its write sent, so that the command reads the settled task."""
     try:
         task = run.show(tid, fresh=fresh)
-    except Refused as exc:
-        if "no such task" not in str(exc):
+    except Refused:
+        run.board.load()
+        if int(tid) in run.board.full or int(tid) in run.board.slim:
             raise
-        return  # the command refuses it in its own order and words
+        return  # there is no such task: the command refuses it in its own order and words
     if fresh:
         run.fresh.add(int(tid))  # the command's own read of it does not ask the store again
     if (task.get("meta") or {}).get("launching") is None:
@@ -4048,9 +4094,13 @@ def ignored_flags(run, tid, args):
         ("attempt", getattr(args, "attempt", None), attempt)) if value is not None and value != held]
     if getattr(args, "keyword", None) and not entry["name"].endswith(f"-{args.keyword}"):
         unused.append(f"--keyword {args.keyword}")
+    kind = getattr(args, "kind", None)
+    if kind and kind != entry.get("round"):
+        unused.append(f"the {kind} round")
+    unused += [f"--{name}" for name in ("again", "ref", "result") if getattr(args, name, None)]
     if unused:
-        run.emit("warn", tid, attempt, None, f"ignored {', '.join(unused)}: session {entry['name']} was started by the "
-                 "earlier run, with its own")
+        run.emit("warn", tid, attempt, None, f"ignored {', '.join(unused)}: this run only records session {entry['name']}, "
+                 "which the earlier run started")
 
 
 def rerun_of(run, event, tid, args):
@@ -4059,25 +4109,6 @@ def rerun_of(run, event, tid, args):
         return False
     ignored_flags(run, tid, args)
     return True
-
-
-def leftover_base(run, task, given):
-    """The base of a first launch whose earlier run left a worktree or branch and no session: they are reused when the
-    folder is clean and both are still at that base, else refused by name. None when nothing is left."""
-    tid = task["id"]
-    base = ((task.get("meta") or {}).get("launch_leftover") or {}).get("base")
-    wt, branch, rel = task_worktree(run, tid), task_branch(tid), f".claude/worktrees/task-{tid}"
-    tip = commit_of(run, f"refs/heads/{branch}")
-    if not base or not (tip or os.path.lexists(wt)):
-        return None
-    clean = (not os.path.lexists(wt) or os.path.realpath(wt) in registered_worktrees(run)
-             and run.git("branch", "--show-current", cwd=wt, check=False).stdout.strip() == branch
-             and not run.git("status", "--porcelain", cwd=wt, check=False).stdout.strip())
-    if not clean or tip != base or given and given != base:
-        raise Refused(f"#{tid}: an earlier launch left the folder {rel} and the branch {branch}, which cannot be reused "
-                      f"(a launch needs them clean and at {base[:7]}): move what you need, then git worktree remove -f {rel} "
-                      f"&& git branch -D {branch}, and rerun")
-    return base
 
 
 LAUNCH_CAUSES = ("first", "review-fix", "rebase", "ci-fix", "retry-issues", "retry-stopped", "retry-died", "escalated")
@@ -4144,7 +4175,7 @@ def start_worker(run, task, attempt, session, text, model, effort, base, cap, cr
         write_ctx(run, task, attempt, session, cap)
         said = start_session(run, worktree, session, model, effort, text, worker_settings(run, tid, attempt))
     except Exception as exc:
-        started_or_cleaned(run, worktree, base, exc, created)
+        started_or_cleaned(run, tid, worktree, base, exc, created)
     drift = drift_warning(run, worktree, base)
     entry, id_note = session_entry(run, tid, "task", attempt, session, worktree, said, model)
     if entry is None:  # no session id is known; the attempt still keeps its role, tier and verify kind
@@ -4451,9 +4482,7 @@ def cmd_verify(run, args):
             drop_base(run, base_path)
             with contextlib.suppress(OSError):
                 os.rmdir(os.path.dirname(base_path))  # the scratch folder, when nothing else is in it
-        if created:
-            started_or_cleaned(run, name, ref, exc)
-        raise
+        started_or_cleaned(run, tid, name, ref, exc, created)
     drift = drift_warning(run, folder, ref, branch=False) if is_sha(ref) else ""
     entry, id_note = session_entry(run, tid, "verify", attempt, name, folder, said, model, since=called)
     if entry and revision:
@@ -4625,6 +4654,7 @@ def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=F
     called = time.time()
     out = run.claude("--bg", "--resume", entry["sessionId"], "--name", f"{name}-r{revision}", pointer, check=False, cwd=path)
     if out.returncode != 0:
+        note_failed_start(run, tid)
         raise Refused(f"claude --resume of the verifier failed: {first_line(out.stderr.strip() or out.stdout.strip())}; "
                       f"run.py verify {tid} --again starts a new verifier", 1)
     match = BACKGROUNDED.search(out.stdout)
@@ -6591,17 +6621,22 @@ def settle_marked(run, snap):
             continue
         tid = task["id"]
         try:
-            with task_lock(run, tid):
+            with task_lock(run, tid, min(mbx.lock_seconds(120), RECORD_LOCK_SECONDS)):
                 node = run.show(tid)
                 if (node.get("meta") or {}).get("launching") is not None:
-                    host_guard(run, node, settle_launch, run, node)
+                    settled = []
+                    host_guard(run, node, lambda: settled.append(settle_launch(run, node)))
+                    if not settled:  # it failed, and the task may still be marked
+                        held.add(tid)
                     changed = True
                     run.board.expire([tid])
+        except LockBusy:
+            held.add(tid)
+            run.emit("launching", tid, None, None, "another command holds this task; record leaves it alone",
+                     "run.py record again")
         except Refused as exc:
             held.add(tid)
-            busy = "holds" in str(exc) and lock_file(run, tid) in str(exc)
-            run.emit("launching", tid, None, None, "a launch of this task is running; record leaves it alone" if busy
-                     else str(exc), "run.py record again")
+            run.emit("launching", tid, None, None, str(exc), "run.py record again")
     run._sessions = None
     return changed, held
 
@@ -9098,16 +9133,22 @@ def pr_status(run, snap, task, p):
                 run.emit("merged", tid, None, None, f"{label} merged ({method}) at {done.merge_commit or 'unknown commit'}")
                 cleanup(run, task)
             else:
-                if landed is False:  # None: the request cannot be read, so the mark stays for the record that can
+                if landed is False:  # else the mark stays for the record that sees the merge
                     run.unset_meta(task, "merge_requested")
                 run.emit("merge-failed", tid, None, None, f"{label}: {why}",
                          "fix the cause (permission, protection, method) and run.py record")
 
 
+# What a host says when it refuses a merge. Anything else, as a dropped connection or a 5xx, leaves open whether the
+# merge will still happen.
+MERGE_REFUSED = re.compile(r"graphql: (?!something went wrong)|not mergeable|cannot be merged|not allowed|protected|required|"
+                           r"permission|forbidden|unauthorized|branch was modified|\b(?:http )?4\d\d\b", re.I)
+
+
 def try_merge(run, host, number, method, head):
     """(merged, why, landed) of a merge on the code host. A call that failed on this side may still have merged, so the
-    request is read again: merged at `head` is our merge. landed False: the request is known not to hold our merge; None:
-    it cannot be read."""
+    request is read again: merged at `head` is our merge. landed False: the host refused, or the request is closed, so
+    our merge will not happen; None: it may still land, or the request cannot be read."""
     try:
         ok, why = host.merge(number, method, head)
     except codehost.HostError as exc:
@@ -9120,7 +9161,7 @@ def try_merge(run, host, number, method, head):
         return False, why, None
     if after.state == "MERGED" and after.head == head:
         return True, "", True
-    return False, why, False
+    return False, why, False if after.state != "OPEN" or MERGE_REFUSED.search(why or "") else None
 
 
 def in_target(run, task, sha=None, by_tree=False):
@@ -11175,30 +11216,26 @@ def untriaged_decisions(run, tid):
 
 
 NO_STAGE_ARG = ("recheck", "cancel", "expand")  # the actions whose command line has no stage, type or workflow name
-TASK_LOCKED = ("escalate", "downgrade", "recheck", "replace", "cancel")  # the actions that stop or abandon sessions, or move a task's edges: each takes the task locks first
-
-
 def cmd_stage(run, args):
     """`stage <instance> approve|split <stage>`: answer a stage's approval, or split a splittable stage into parts.
     `recheck` matches the hard rules again; `rechoose <workflow>` replaces the stages that have not started. The mid-flight
     changes (W4): `escalate <type> --before <stage>`, `downgrade <stage>`, `replace <stage>`, `cancel` and `expand`.
 
-    Lock order is the one `record` takes: the task locks, then the workflow lock. An action that changes tasks that may be in
-    flight takes the locks of the instance's stage tasks first (they are re-entrant within the command)."""
+    Lock order is the one `record` takes: the task locks, then the workflow lock. Every action takes the locks of the
+    instance's stage tasks first (they are re-entrant within the command) and settles their launch marks: an open task
+    with a mark can have a live worker, and no action may read it as not started."""
     if args.action not in NO_STAGE_ARG and not args.stage:
         what = {"rechoose": "a workflow name", "escalate": "a stage type (spec) and --before <stage>"}.get(args.action, "a stage id")
         raise Refused(f"stage {args.action} needs {what}")
     with contextlib.ExitStack() as stack:
-        if args.action in TASK_LOCKED:
-            locked = sorted(c["id"] for c in run.listing(parent=args.id))
-            for child in locked:
-                stack.enter_context(task_lock(run, child))
-                settle_locked(run, child)
+        locked = sorted(c["id"] for c in run.listing(parent=args.id))
+        for child in locked:
+            stack.enter_context(task_lock(run, child))
+            settle_locked(run, child)
         stack.enter_context(workflow_lock(run))
-        if args.action in TASK_LOCKED:
-            now = sorted(c["id"] for c in run.listing(parent=args.id))
-            if now != locked:  # a task came or went while the locks were taken: the checks below would read a set that is not locked
-                raise Refused(f"the tasks of #{args.id} changed while the locks were taken ({', '.join('#%d' % i for i in sorted(set(now) ^ set(locked)))}); run it again")
+        now = sorted(c["id"] for c in run.listing(parent=args.id))
+        if now != locked:  # a task came or went while the locks were taken: the checks below would read a set that is not locked
+            raise Refused(f"the tasks of #{args.id} changed while the locks were taken ({', '.join('#%d' % i for i in sorted(set(now) ^ set(locked)))}); run it again")
         action = {"approve": stage_approve, "split": stage_split, "recheck": stage_recheck, "rechoose": stage_rechoose,
                   "escalate": stage_escalate, "downgrade": stage_downgrade, "replace": stage_replace, "cancel": stage_cancel,
                   "expand": stage_expand}[args.action]

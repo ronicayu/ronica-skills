@@ -58,24 +58,27 @@ round); else it asks for `--base`. A failed `claude --bg` on a retry removes
 nothing. `base` in the task's metadata is the commit the branch forked from; it
 is written once and a retry does not change it.
 
-**A launch that stops halfway.** Before the spawn, `launch`, `round` and `verify`
-write the `launching` meta: the attempt, the time and the `sessions` entry they
-are about to add. The write that records the session removes it. They hold the
-task lock until then, so a mark that another command sees with the lock free
-means that the writer died. Every command that changes the task, and `record`,
-settles it first and then goes on:
+**A launch that stops halfway.** Before it starts a session, `launch`, `round`
+and `verify` write the `launching` meta: the attempt, the time and the
+`sessions` entry they are about to add. The write that records the session
+removes it. They hold the task lock until then, so a mark that another command
+sees with the lock free means that the writer died or its start failed. Every
+command that changes the task, and `record`, settles it first and then goes on:
 
 - one session started in that folder since the mark: it is recorded and not
   stopped;
-- no session, but the attempt filed result rows: the attempt is recorded, so the
-  reports count;
-- several sessions: the command refuses and names them; end all but one with
+- no session, but the attempt filed a new result row: the attempt is recorded,
+  so the report counts;
+- several sessions: the live one with the entry's name is taken; if that does
+  not single one out, the command refuses and names them: end all but one with
   `claude stop <id>`;
 - nothing, and the mark is under 60 seconds old: the command refuses, because
   `claude --bg` may still be starting the session (`record` says so and goes on);
-- nothing, and the mark is older: the mark is cleared (`launch-reset`). The next
-  `launch` uses the leftover worktree and branch again when they are clean and
-  still at their base, and else refuses and names them.
+- nothing, and the mark is older: the mark is cleared (`launch-reset`), and a
+  first launch's worktree and branch are removed when they are clean and still
+  at their base.
+
+A start that fails and removes the worktree it created clears the mark at once.
 
 ### Verifying
 

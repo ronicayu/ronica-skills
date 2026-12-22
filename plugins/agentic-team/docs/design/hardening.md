@@ -71,7 +71,7 @@ Tests: `prime` output holds each section in order for a fixture project; a task 
 | ask | a rerun files a second ask and uses up the cap | key `ask:{task}:a{attempt}:n{answered asks with this body}:{sha256(body)[:12]}`, so the same ask after its answer is a new ask | result key |
 | answer | the row is flushed before its `mailbox` listing; a rerun files a second one | `answer` first looks for an unlisted answer to that ask with the same author and body and delivers that row. An edited answer is a new row and the old one stays unlisted. An unlisted row older than a listed answer to the same ask is never adopted | ask row, existing |
 | carried row of a merged round | no dedupe | key `carried:{attempt}:{round}` | result key |
-| host merge | a crash between merge and record records `merged_by=operator` | write `merge_requested = {head, by}` before the host merge (`run.py` merge paths and `pr-merge`); `record` records `merged_by` from it for a merge at that head. A merge call that fails re-reads the request: merged at that head is recorded as ours, open unsets the mark, unreadable keeps it | task meta |
+| host merge | a crash between merge and record records `merged_by=operator` | write `merge_requested = {head, by}` before the host merge (`run.py` merge paths and `pr-merge`); `record` records `merged_by` from it for a merge at that head. A merge call that fails re-reads the request: merged at that head is recorded as ours; the mark is unset when the host refused or the request is closed; else it stays, because the merge may still land | task meta |
 
 A steer sent twice is harmless (the worker reads the same text again), so steer gets no key.
 
@@ -81,23 +81,25 @@ A key holds the status and the author because two rows that differ in either are
 
 **Launching.** `launch`, `round` and `verify` hold the task lock for the whole command, so two of them never run together on one task. What remains is a crash inside one. `launching` is a short state: no command has to work in it.
 
-- Before the spawn (or the resume of a kept verifier), the command writes and flushes `launching = {attempt, at, event, entry, keep, unset, base}`, where `entry` is the sessions entry it is about to add. The write that records the attempt or the verifier adds the entry and unsets `launching`.
-- A mark seen with the task lock free means that the command that wrote it died. One function, `settle_launch`, settles it. Every command that changes a task calls it once it holds the lock, and `record` calls it for every task with the mark, open tasks included. The command then goes on as usual. If `record` cannot take the lock, it leaves the task alone and says that a launch is running.
+- Before the spawn (or the resume of a kept verifier), the command writes and flushes `launching = {attempt, at, event, entry, keep, unset, seen, base}`, where `entry` is the sessions entry it is about to add and `seen` holds the ids of the result rows that session's name already has for the attempt. A first launch writes it before it creates the worktree. The write that records the attempt or the verifier adds the entry and unsets `launching`.
+- A mark seen with the task lock free means that the command that wrote it died, or that its start failed. One function, `settle_launch`, settles it. Every command that changes a task calls it once it holds the lock (every `stage` action for each stage task), and `record` calls it for every task with the mark, open tasks included. The command then goes on as usual. `record` does not wait for a held lock, and it leaves a task alone when it cannot take the lock or the settle did not return.
+- A start that fails and removes the worktree that it created clears the mark, so the command can be run again at once. Any other failed start keeps the mark and notes the failure; the refusal says how many seconds are left.
 
 | What `settle_launch` finds | What it does |
 | --- | --- |
 | one unrecorded session in the entry's folder since `at` | finishes the write from the stored entry; never stops the session (H5) |
-| no session, but result rows of that attempt by that name (it ran and ended) | finishes the write, so that its reports count and the attempt number is not used again |
-| several sessions | refuses, names them, keeps the mark |
-| nothing, mark younger than 60 s | refuses (`record` says so and goes on); keeps the mark, also after a spawn that failed, because `claude --bg` may still be starting it |
-| nothing, older, or a mark that cannot be read | clears the mark (`launch-reset`) |
+| no session, but a result row of that attempt by that name that is not in `seen` (it ran and ended) | finishes the write, so that its reports count and the attempt number is not used again |
+| several sessions | takes the live ones, then the one with the entry's name; if that leaves more than one, refuses, names them, keeps the mark |
+| nothing, mark younger than 60 s | refuses (`record` says so and goes on); keeps the mark, because `claude --bg` may still be starting it |
+| nothing, older, or a mark that cannot be read | clears the mark (`launch-reset`); for a first launch removes its worktree and branch when they are clean and at the base |
 
-- After a cleared first launch, `launch` uses the leftover worktree and branch again when they are clean and still at the recorded base, and else refuses and names them.
-- A rerun of the command that died (`launch`, `round --kind`, `verify`) finds its work done, starts nothing and names the flags it ignored.
+- A rerun of the command that died (`launch`, `round --kind`, `verify`) finds its work done, starts nothing and names what it ignored, another round kind and `verify --again` included. Run it again to do that.
 - `adopt` settles first; then its normal checks apply. `prime` writes nothing: it shows the task as held back, or `launching` when it cannot be settled.
 - `revise` needs no mark. Its one spawn resumes the worker of the current attempt in the task worktree; a rerun's delivery finds that session live and does not resume it again.
 
 `model/Lifecycle.tla` has the crash with and without a session, the worker that files its result while the launch is unsettled, the settle step, and `stop`, `abandon` and `drop` on a marked task. `RerunOneWorker` says that no second worker ever starts.
+
+**Known limit.** A retry that comes a whole Manager turn later can file a second row, because the key holds what the Manager's turn changed: an ask that is run again after it was answered is a new ask, and a report that is run again after a revision started is a report of the new revision.
 
 **Keyed results (taskgraph 1.29.0).** `tg result add --key K` (and `key` on the `result_add` apply op) returns the existing row with `existing: true` instead of adding one.
 

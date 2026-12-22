@@ -91,9 +91,6 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
      ("`{\"attempt\", \"at\", \"event\", \"entry\", \"keep\", \"unset\", \"base\"}`: written before a session starts, removed by the write "
       "that records it. It stays when the command died in between: the next command on the task, or `record`, settles it (see "
       "[Launch](lifecycle.md#launch)).")),
-    (("launch_leftover",), "the settling of `launching`",
-     ("`{\"base\"}`: a first launch died and left no session. The next `launch` uses its worktree and branch again when they are "
-      "clean and still at this base.")),
     (("merge_requested",), "`close`, `record`",
      ("`{\"head\", \"by\"}`: written before a merge that `run.py` makes, so that a crash before the merge record does not read as the "
       "operator's merge. The merge record and a failed merge remove it.")),

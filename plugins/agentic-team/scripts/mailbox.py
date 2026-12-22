@@ -55,6 +55,10 @@ class Fail(Exception):
         self.code = code
 
 
+class Busy(Fail):
+    """Another process holds the lock."""
+
+
 # ------------------------------------------------------------ the row helpers (run.py imports these)
 
 def field_line(body, name):
@@ -289,7 +293,7 @@ def locked(path, seconds=None):
                 break
             except OSError:
                 if time.monotonic() >= end:
-                    raise Fail(f"another run.py or mailbox.py holds {path}; try again in a moment", 1)
+                    raise Busy(f"another run.py or mailbox.py holds {path}; try again in a moment", 1)
                 time.sleep(0.1)
         try:
             yield

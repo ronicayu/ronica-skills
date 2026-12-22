@@ -162,7 +162,7 @@ A launch that dies between `claude --bg` and the attempt write leaves the `launc
 
 - `LaunchCrashes` and `LaunchCrashesNoRow` are the two crashes: the worktree is committed and the sessions of the attempt before are stopped. `FilesAhead` is the unrecorded worker filing its result and ending.
 - `Settle` records the session or the filed result (`settle_launch`); `SettleNoRow` clears a mark with nothing to show. `StopUnsettled` and `DropUnsettled` are `stop` and `drop` on a marked task, which settle first. No other Manager action is enabled while the mark is set.
-- `RerunOneWorker` is `[](~second)`: `second` is set when a launch starts a worker while an unrecorded one exists.
+- `RerunOneWorker` is `[](~second)`: `second` is set when a launch starts a worker while an unrecorded one exists. It holds because the model assumes that every command settles first (no other Manager action is enabled while the mark is set), so it does not test that assumption; the unit tests do.
 - `PausedWipCommitted` is checked only with `launching = "none"`: the dirty worktree of an unsettled launch belongs to the new worker.
 - `REGRESS_LAUNCHING` (no mark: the new session reads as the current attempt's worker) is the sensitivity check. `regress-launching.cfg` breaks `RerunOneWorker`: launch, stop, commit, a relaunch that crashes, the new session fails, launch starts a second worker.
 - Left out: the 60 seconds (`SettleNoRow` may happen at once), several sessions in one folder, and the marks of `round` and `verify`, which follow the same rule in the code and have tests.

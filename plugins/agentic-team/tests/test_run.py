@@ -44,7 +44,7 @@ with open(os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")) 
     PLUGIN_VERSION = json.load(fh)["version"]
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
-import json, os, re, signal, subprocess, sys
+import json, os, re, signal, subprocess, sys, time
 
 argv = sys.argv[1:]
 config_dir = os.environ.get("CLAUDE_CONFIG_DIR")  # the Manager's config folder; None for the inherited one
@@ -109,7 +109,8 @@ elif cmd == "--bg" and "--resume" in argv:  # `claude --bg --resume <sessionId> 
         copy, taken = "sess-copy", [row.get("id") for row in rows]
         while copy in taken:  # each resume makes a new id (CLI 2.1.325)
             copy += "-2"
-        rows.append(dict(found[0], id=copy, sessionId="copy-" + wanted, status="busy", state="working", pid=4400))
+        rows.append(dict(found[0], id=copy, sessionId="copy-" + wanted, status="busy", state="working", pid=4400,
+                         startedAt=int(time.time() * 1000)))
         open(agents_path, "w").write(json.dumps(rows))
         sys.stderr.write("note: background session %s keeps its own saved options, so the flags you passed started a copy "
                          "as %s. Without flags, the same command continues %s itself.\n" % (found[0]["id"], copy, found[0]["id"]))
@@ -152,7 +153,8 @@ elif cmd == "--bg":
         sys.stderr.write(os.environ["FAKE_CLAUDE_BG_ERROR"] + "\n")
         sys.exit(1)
     if os.environ.get("FAKE_CLAUDE_BG_ROW"):  # the new session shows up in `claude agents`
-        open(agents_path, "w").write("[" + os.environ["FAKE_CLAUDE_BG_ROW"] + "]")
+        row = os.environ["FAKE_CLAUDE_BG_ROW"].replace('"at-spawn"', str(int(time.time() * 1000)))
+        open(agents_path, "w").write("[" + row + "]")
     if os.environ.get("FAKE_CLAUDE_BG_KILLS_CALLER"):  # the session started; the command that ran `claude --bg` dies here
         os.kill(os.getppid(), signal.SIGKILL)
         sys.exit(1)
@@ -1875,22 +1877,18 @@ class RunTest(Base):
             self.assertEqual(out.returncode, 1)
             self.assertEqual(self.worktree_state(), before)
             self.assertEqual(self.status_of(task), "open")
-            self.age_launching(task, 120)  # the failed start keeps its mark for a minute
         self.assertIn("unexpected failure", out.stderr)
 
     def test_23_a_sandbox_error_gets_the_sandbox_hint(self):
         task = self.add_task()
         for message in ("mkdir: Operation not permitted", "EPERM: open ~/.claude/x", "Read-only file system"):
             with self.subTest(message):
-                if "launching" in self.meta(task):
-                    self.age_launching(task, 120)
                 out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR=message))
                 self.assertEqual(out.returncode, 1)
                 self.assertIn(message, out.stderr)
                 self.assertIn("claude --bg writes session data under ~/.claude", out.stderr)
                 self.assertIn("outside the Bash sandbox", out.stderr)
                 self.assertIn("operator's agreement", out.stderr)
-        self.age_launching(task, 120)
         plain = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR="quota exceeded"))
         self.assertNotIn("~/.claude", plain.stderr)
 
@@ -2271,7 +2269,7 @@ class RunTest(Base):
         self.assertEqual(out.returncode, 1)
         self.assertIn("accept the trust prompt", out.stderr)
         self.assertEqual(self.worktree_state(), before)
-        self.age_launching(task, 120)  # the failed start keeps its mark for a minute
+        self.age_launching(task, 120)  # no worktree was created here, so the mark stays for a minute
         out = self.run_cmd("verify", str(task), "--ref", "f" * 40)
         self.assertEqual(out.returncode, 1)
         self.assertIn("git worktree add failed", out.stderr)
@@ -12390,6 +12388,15 @@ class PhaseTest(Base):
         self.one(events, "merged")
         self.assert_merged(task, "manager")
 
+    def test_h1_a_merge_that_may_still_land_keeps_the_mark(self):
+        task, events = self.merge_lost({"state": "OPEN"})
+        self.one(events, "merge-failed")
+        self.assertEqual(self.meta(task)["merge_requested"]["by"], "manager")
+
+    def test_h1_a_lost_merge_of_a_request_that_closed_leaves_no_mark(self):
+        task, events = self.merge_lost({"state": "CLOSED"})
+        self.assertNotIn("merge_requested", self.meta(task))
+
     def test_h1_a_merge_that_cannot_be_read_back_keeps_the_mark(self):
         view = "pr view" if self.host == "github" else "api projects"
         task, head, _ = self.closed_pr()
@@ -13487,11 +13494,12 @@ class RoundTest(Base):
 
     def crash_round(self, task):
         """`round` dies right after `claude --bg` started the session (its row is in the list)."""
-        row = self.row("task-1", 2, startedAt=self.after_spawn())
+        row = self.row("task-1", 2, startedAt="at-spawn")
         out = self.run_cmd("round", str(task), "rebase", env=dict(self.env, FAKE_CLAUDE_BG_ROW=json.dumps(row),
                                                                   FAKE_CLAUDE_BG_KILLS_CALLER="1"))
         self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
-        return row
+        with open(self.env["FAKE_CLAUDE_AGENTS"]) as fh:
+            return json.load(fh)[0]  # the row as the fake stamped it
 
     def test_a_round_that_died_after_the_spawn_is_recorded_by_record_and_by_a_rerun(self):
         for command in ("record", "round"):
@@ -13804,6 +13812,18 @@ class RoundTest(Base):
         (row,) = [r for r in self.results(task) if r["kind"] == "verify" and r["attempt"] == 2]
         self.assertIn(f"Carried: {head} (rebase round cancelled; its head is kept in refs/agentic-team/round/1-2)", row["body"])
         self.one(self.events("record"), "conflict")  # record follows the request again
+
+    def test_a_cancel_that_runs_again_files_one_carried_row(self):
+        task, wt, head, onto = self.waiting()
+        self.started(task)
+        self.agents(self.finished("task-1", 2))
+        before = self.meta(task)
+        self.ok("round", str(task), "--cancel")
+        # as if the command had died after it filed the row and before it wrote the task
+        self.tg("edit", str(task), "--meta", *[f"{k}={json.dumps(before[k])}" for k in (
+            "round", "round_from", "round_verdict", "round_onto", "phase", "attempt")])
+        self.ok("round", str(task), "--cancel")
+        self.assertEqual(len([r for r in self.results(task) if r["kind"] == "verify" and r["attempt"] == 2]), 1)
 
     def test_119_cancel_after_a_ci_push_pushes_the_verified_head_back(self):
         task, wt, head, onto = self.waiting()
@@ -14365,9 +14385,26 @@ class RevisionTest(Base):
                 self.ok("record")
                 meta = self.meta(task)
                 entry = meta["sessions"][-1]
-                self.assertEqual((entry["kind"], entry["resumed_from"], "launching" in meta, meta["phase"]),
-                                 ("verify", "sess-verify-1-1", False, "verifying"))
+                self.assertEqual((entry["id"], entry["kind"], entry["resumed_from"], "launching" in meta, meta["phase"]),
+                                 ("sess-copy-2", "verify", "sess-verify-1-1", False, "verifying"))
                 self.assertEqual(len(self.calls("--bg")), started)
+
+    def test_a_resume_of_a_verifier_that_failed_is_not_recorded_as_a_verify(self):
+        self.env["FAKE_CLAUDE_STOP_CLEARS_STATUS"] = "1"
+        task, wt, head, _ = self.revised(seat="own")
+        self.second_pass(task, wt)
+        self.ok("record")
+        entries = self.meta(task)["sessions"]
+        out = self.run_cmd("verify", str(task), env=dict(self.env, FAKE_CLAUDE_RESUME_FAIL="No conversation found"))
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("the last start failed", self.refused("verify", str(task), "--again"))
+        self.ok("record")
+        meta = self.meta(task)
+        self.assertEqual((meta["sessions"], "launching" in meta), (entries, True))
+        self.age_launching(task, 120)
+        self.ok("verify", str(task), "--again")  # the rows the verifier filed before the resume say nothing about it
+        self.assertEqual(self.meta(task)["sessions"][-1]["kind"], "verify")
+        self.assertNotIn("resumed_from", self.meta(task)["sessions"][-1])
 
     # --- the hint and the cap
 
@@ -18505,11 +18542,12 @@ class SafeRetryTest(Base):
 
     def crash_launch(self, task, attempt=1, **row):
         """`launch` dies right after `claude --bg` started the session (its row is in the list)."""
-        started = self.row("task-1", attempt, startedAt=self.after_spawn(), **row)
+        started = self.row("task-1", attempt, startedAt="at-spawn", **row)
         out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ROW=json.dumps(started),
                                                          FAKE_CLAUDE_BG_KILLS_CALLER="1"))
         self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
-        return started
+        with open(self.env["FAKE_CLAUDE_AGENTS"]) as fh:
+            return json.load(fh)[0]  # the row as the fake stamped it
 
     def retry_ready(self, status="ISSUES"):
         task = self.add_task()
@@ -18593,7 +18631,7 @@ class SafeRetryTest(Base):
         if case == "results":
             self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n", attempt=2, by=f"task-{task}-2")
         if case == "several":
-            self.agents(earlier, started, dict(started, id="human1", name="peek", status="idle"))
+            self.agents(earlier, dict(started, name="renamed"), dict(started, id="human1", name="peek", status="idle"))
         elif case != "one":
             self.agents(earlier)
         if case == "unreadable":
@@ -18646,7 +18684,7 @@ class SafeRetryTest(Base):
         import mailbox as mbx
         with mbx.locked(os.path.join(self.root, ".agentic-team", "locks", f"task-{task}.lock")):
             out = self.run_cmd("--json", "record", env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="0.2"))
-        self.assertIn("a launch of this task is running", out.stdout, out.stderr)
+        self.assertIn("another command holds this task", out.stdout, out.stderr)
         self.assertIn("launching", self.meta(task))
 
     def test_record_settles_an_open_task(self):
@@ -18657,24 +18695,36 @@ class SafeRetryTest(Base):
         self.assertEqual((self.status_of(task), self.meta(task)["attempt"]), ("in_progress", 1))
         self.assertEqual(self.calls("stop"), [])
 
-    def test_a_first_attempt_with_no_session_relaunches_in_its_leftover_worktree(self):
-        for dirty in (False, True):
-            with self.subTest(dirty=dirty):
+    def test_a_first_attempt_with_no_session_removes_its_clean_leftover_and_relaunches(self):
+        for left in ("clean", "dirty", "moved"):
+            with self.subTest(left):
                 self.fresh()
                 task = self.add_task()
                 self.crash_launch(task)
                 self.agents()
                 self.age_launching(task, 120)
-                if dirty:
+                if left == "dirty":
                     self.touch(self.wt_path("task-1"), "left.txt")
+                elif left == "moved":
+                    self.wt_commit(self.wt_path("task-1"))
                 out = self.run_cmd("launch", str(task))
-                self.assertEqual(out.returncode, 2 if dirty else 0, out.stderr)
-                if dirty:
+                self.assertEqual(out.returncode, 0 if left == "clean" else 2, out.stderr)
+                if left == "clean":
+                    self.assertEqual((self.meta(task)["attempt"], len(self.calls("--bg"))), (1, 2))
+                else:
                     self.assertIn(".claude/worktrees/task-1", out.stderr)
                     self.assertIn("worktree-task-1", out.stderr)
+                    self.assertTrue(os.path.isdir(self.wt_path("task-1")))
                     self.assertEqual(len(self.calls("--bg")), 1)
-                else:
-                    self.assertEqual((self.meta(task)["attempt"], len(self.calls("--bg"))), (1, 2))
+
+    def test_prime_leaves_the_leftover_of_a_dead_launch(self):
+        task = self.add_task()
+        self.crash_launch(task)
+        self.agents()
+        self.age_launching(task, 120)
+        self.ok("prime")
+        self.assertTrue(os.path.isdir(self.wt_path("task-1")))
+        self.assertIn("launching", self.meta(task))
 
     def test_adopt_settles_the_mark_first(self):
         task = self.add_task()
@@ -18694,15 +18744,68 @@ class SafeRetryTest(Base):
             self.assertIn(flag, said)
         self.assertEqual(self.meta(task)["attempt"], 2)
 
-    def test_a_failed_spawn_keeps_the_mark_for_a_minute(self):
+    def test_a_failed_first_start_that_left_nothing_can_be_run_again_at_once(self):
         task = self.add_task()
         out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR="no luck"))
         self.assertEqual(out.returncode, 1)
-        self.assertIn("launching", self.meta(task))
-        self.sh("launch", str(task), rc=2)
-        self.age_launching(task, 120)
+        self.assertNotIn("launching", self.meta(task))
         self.sh("launch", str(task))
         self.assertEqual(self.meta(task)["attempt"], 1)
+
+    def test_a_failed_start_that_kept_the_worktree_says_how_long_to_wait(self):
+        task = self.retry_ready()
+        out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR="no luck"))
+        self.assertEqual(out.returncode, 1)
+        self.assertRegex(self.sh("launch", str(task), rc=2).stderr, r"the last start failed.*retry in \d+ seconds")
+        self.age_launching(task, 120)
+        self.sh("launch", str(task))
+        self.assertEqual(self.meta(task)["attempt"], 2)
+
+    def test_record_holds_a_task_whose_settle_failed(self):
+        task = self.retry_ready("PASS")
+        mark = {"attempt": 1, "at": "2026-12-01T00:00:00Z", "event": "verify", "keep": [], "unset": [], "seen": [],
+                "entry": {"kind": "verify", "attempt": 1, "name": f"verify-{task}-1", "worktree": f"verify-{task}-1"}}
+        self.tg("edit", str(task), "--meta", "launching=" + json.dumps(mark), "phase=merged")  # no `verify` from this phase
+        self.add_result(task, "PASS", "Verdict: artifact-verified\n", kind="verify", by=f"verify-{task}-1")
+        rows = self.results(task)
+        self.unlisted_pairs = [("merged", "verify", None)]  # the step that the table refuses
+        out = self.run_cmd("--json", "record")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertEqual([e["event"] for e in json.loads(out.stdout) if e.get("task") == task], ["transition-error"])
+        self.assertEqual((self.results(task), self.calls("stop")), (rows, []))
+        self.assertIn("launching", self.meta(task))
+
+    def test_record_holds_a_task_when_the_store_fails_inside_the_settle(self):
+        task = self.add_task()
+        self.crash_launch(task)
+        path = os.path.join(self.root, "failing_tg.py")
+        with open(path, "w") as fh:
+            fh.write("#!/usr/bin/env python3\nimport os, sys\nif 'apply' in sys.argv:\n    sys.exit('store is down')\n"
+                     f"os.execv(sys.executable, [sys.executable, {TG!r}, *sys.argv[1:]])\n")
+        out = self.run_cmd("record", tg=path)
+        self.assertIn("store is down", out.stdout + out.stderr)
+        self.assertEqual((self.status_of(task), "launching" in self.meta(task), self.calls("stop")), ("open", True, []))
+
+    def test_an_ended_row_or_another_name_does_not_make_a_launch_ambiguous(self):
+        for other in ("ended", "named"):
+            with self.subTest(other):
+                self.fresh()
+                task = self.add_task()
+                started = dict(self.crash_launch(task), name=f"task-{task}-1")
+                extra = dict(started, id="human1", name="peek", status="idle")
+                if other == "ended":
+                    extra = self.finished("task-1", id="human1", startedAt=started["startedAt"], name=started["name"])
+                self.agents(started, extra)
+                self.sh("record")
+                self.assertEqual(self.meta(task)["sessions"][-1]["id"], started["id"])
+
+    def test_a_rerun_of_another_kind_says_what_it_ignores(self):
+        task = self.retry_ready("PASS")
+        out = self.run_cmd("verify", str(task), env=dict(self.env, FAKE_CLAUDE_BG_KILLS_CALLER="1",
+            FAKE_CLAUDE_BG_ROW=json.dumps(dict(self.row("task-1", 1, startedAt="at-spawn", name="renamed"), id="v1"))))
+        self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
+        events = self.events("verify", str(task), "--again")
+        self.assertIn("ignored --again", " ".join(e["detail"] for e in events))
 
     def test_a_verify_that_died_after_the_spawn_is_recorded_and_no_second_verifier_starts(self):
         for seat in ("own", "task"):
@@ -18713,22 +18816,18 @@ class SafeRetryTest(Base):
                 task = self.retry_ready("PASS")
                 folder = f"task-{task}" if seat == "task" else f"verify-{task}-1"
                 # in the task folder the CLI may rename the row: only the mark says it is the verifier
-                started = dict(self.row(folder, 1, startedAt=self.after_spawn(), name="renamed"), id="v1")
+                started = dict(self.row(folder, 1, startedAt="at-spawn", name="renamed"), id="v1")
                 before = len(self.calls("--bg"))
                 out = self.run_cmd("verify", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ROW=json.dumps(started),
                                                                   FAKE_CLAUDE_BG_KILLS_CALLER="1"))
                 self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
-                self.agents(self.finished("task-1"), started)
+                with open(self.env["FAKE_CLAUDE_AGENTS"]) as fh:
+                    self.agents(self.finished("task-1"), *json.load(fh))  # the row as the fake stamped it
                 self.sh("verify", str(task))
                 meta = self.meta(task)
                 self.assertEqual(len(self.calls("--bg")), before + 1)
                 self.assertEqual([(e["id"], e["kind"]) for e in meta["sessions"]][-1], ("v1", "verify"))
                 self.assertEqual((meta["phase"], "launching" in meta), ("verifying", False))
-
-    def test_a_carried_row_of_a_cancelled_round_has_one_key_per_attempt_and_round(self):
-        from run import carried_key
-        self.assertEqual(carried_key({"meta": {"rounds": 2}}, 3), "carried:3:2")
-        self.assertEqual(carried_key({"meta": {}}, 1), "carried:1:0")
 
 
 if __name__ == "__main__":
