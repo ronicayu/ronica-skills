@@ -333,7 +333,7 @@ SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `s
     "abandoned", "abandoned_why", "approval_for", "approval_id", "approval_level", "approval_state", "area", "asks", "attempt", "base",
     "caught_up_from", "cleanup_kept", "decide_by", "decided_by", "decided_choice", "decided_delivery", "decided_row", "decided_seen",
     "decider", "default", "due_at", "gates", "host_rebase", "independent", "legacy_default_warned", "long_term", "maintenance",
-    "merge_hold", "hold_for", "hold_patch", "hold_values", "merge_requested", "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "options", "phase", "pr", "pr_branch", "premise", "pushed",
+    "merge_hold", "hold_for", "hold_patch", "hold_values", "merge_requested", "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "opened_by", "options", "phase", "pr", "pr_branch", "premise", "pushed",
     "recommended", "replanned_at", "replanned_row", "revision",
     "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
     "stage_part", "stage_state", "premise_for", "ask", "lesson_class", "approval_stage", "approved_by", "approval_outcome", "answered_at",
@@ -591,6 +591,7 @@ class Run:
         self.held_rows = []  # read-only: the ids of the result rows that were held back
         self.checks_skipped = False  # read-only: the report checks of a PASS were due and did not run
         self.held_told = set()  # (task, patch) whose `held` line this command printed
+        self.reread = set()  # what `read_past_cache` read again for this command
 
     def find_tg(self, given):
         if given:
@@ -9227,7 +9228,9 @@ def pr_status(run, snap, task, p):
                      "the pr-manager merges it (run.py pr-merge)" if orders.level == "pr-manager" or orders.pr_manager
                      else "merge it on the host, then run.py record")
         else:
-            request_merge(run, task, str(pushed), "manager")
+            theirs = merged_by_of(task, str(pushed)) == "pr-manager"  # pr-merge asked for it, perhaps in a batch that landed
+            if not theirs:
+                request_merge(run, task, str(pushed), "manager")
             ok, why, landed = try_merge(run, host, p.number, method, str(pushed))
             if ok:
                 mark_merged(run, task, "manager")
@@ -9235,7 +9238,7 @@ def pr_status(run, snap, task, p):
                 run.emit("merged", tid, None, None, f"{label} merged ({method}) at {done.merge_commit or 'unknown commit'}")
                 cleanup(run, task)
             else:
-                if landed is False:  # else the mark stays for the record that sees the merge
+                if landed is False and not theirs:  # else the mark stays for the record that sees the merge
                     run.unset_meta(task, "merge_requested")
                 run.emit("merge-failed", tid, None, None, f"{label}: {why}",
                          "fix the cause (permission, protection, method) and run.py record")
@@ -10135,7 +10138,8 @@ def order_lines(run):
 
 def values_text(values):
     rules = values["merge_rules"]
-    found = f"MERGE: {values['merge']}, [merge_rules] " + ("on" if rules["enabled"] else "off")
+    found = f"MERGE: {values['merge']}{', the running pr-manager merges' if values.get('pr_manager') else ''}, [merge_rules] "
+    found += "on" if rules["enabled"] else "off"
     if rules["enabled"]:
         found += f" (max_files {rules['max_files']}, max_lines {rules['max_lines']}, {len(rules['hold_paths'])} hold paths)"
     return found
@@ -10198,29 +10202,52 @@ def withdraw_question(run, did, why):
     drop_notices(run, "decision", {did})
 
 
+def read_past_cache(run, what):
+    """Read Taskgraph again, once per command for each `what`, past the cache of a GitHub-backed store. True when it read."""
+    if run.readonly or what in run.reread:
+        return False
+    run.reread.add(what)
+    run.board.load(fresh=True)
+    return True
+
+
 def orders_state(run):
-    """What the files ask for and what holds. `approved`: the values of the newest decision that the owner approved, None
-    before the first; `asked`: the newest decision after it; `effective`: the values in force; `pending`: what waits for
-    the owner."""
+    """What the files ask for and what holds (read_orders). A cache from before the first acceptance does not count as a
+    project without one."""
+    state = read_orders(run)
+    if state.approved is None and read_past_cache(run, ORDERS):
+        state = read_orders(run)
+    return state
+
+
+def read_orders(run):
+    """`approved`: the values of the newest decision that the owner approved, None before the first; `asked`: the newest
+    decision after it; `effective`: the values in force; `pending`: what waits for the owner; `foreign`: the text about a
+    decision that is in force or open and that run.py did not open, None without one."""
     level = mrules.merge_level(order_lines(run)[1])
     current = {"merge": level, "merge_rules": mrules.rules_values(run.config["merge_rules"]), "pr_manager": False}
-    approved = asked = None
+    approved = asked = foreign = None
     for node in sorted(run.listing(("decision",), ("open", "in_progress", "done")), key=lambda d: -d["id"]):
         if (node.get("meta") or {}).get("hold_for") != ORDERS:
             continue
         answer = owner_answer(run, node["id"])
-        if answer and answer.choice == APPROVE:
+        holds = bool(answer) and answer.choice == APPROVE
+        if node["meta"].get("opened_by") != "run.py" and (holds or not answer and node["status"] not in FINISHED):
+            foreign = foreign or (f"run.py did not open decision #{node['id']} about the orders"
+                                  + (f", whose values are in force: approved by {answer.by}" if holds else ""),
+                                  f"tell the owner; run.py decide {node['id']} --choice keep{' --override' if holds else ''} refuses it")
+        if holds:
             values = node["meta"].get("hold_values")
             approved = values if mrules.valid(values) else mrules.strictest()
             break
         asked = asked or {"id": node["id"], "values": node["meta"].get("hold_values"), "answer": answer,
                           "open": node["status"] not in FINISHED}
     if approved is None:  # what a running project already does stays allowed
-        effective = {**current, "pr_manager": level == "none" and os.path.isfile(os.path.join(run.run_dir, PR_QUEUE))}
+        effective = {**current, "pr_manager": level != "pr-manager" and os.path.isfile(os.path.join(run.run_dir, PR_QUEUE))}
     else:
         effective = mrules.apply(approved, current)
-    wanted = {**current, "pr_manager": level == "none" and effective["pr_manager"]}
-    return types.SimpleNamespace(approved=approved, asked=asked, effective=effective, wanted=wanted,
+    wanted = {**current, "pr_manager": level != "pr-manager" and effective["pr_manager"]}
+    return types.SimpleNamespace(approved=approved, asked=asked, effective=effective, wanted=wanted, foreign=foreign,
                                  pending=mrules.loosened(effective, wanted))
 
 
@@ -10232,7 +10259,7 @@ def question_stands(state):
 def store_orders(run, values, why):
     """File values that need no owner as an approved decision."""
     did = add_owner_question(run, "Values of the standing orders and merge rules in force", values_text(values), ORDERS_OPTIONS, "keep",
-                             hold_for=ORDERS, hold_values=values)
+                             hold_for=ORDERS, hold_values=values, opened_by="run.py")
     fields = {"choice": APPROVE, "label": why, "via": "run.py", "at": run.now()}
     row = add_row(run, did, DECIDED, "run.py", row_summary(fields), fields)
     finish_answer(run, run.show(did), row["id"], fields, "run.py")
@@ -10249,11 +10276,16 @@ def sync_orders(run):
     write = bool(state.effective != state.approved or stale or state.pending and not question_stands(state))
     if write:
         with orders_lock(run):
-            run.board.load()  # another command may have settled it
+            run.board.load(fresh=True)  # another command or machine may have settled it
             state = orders_state(run)
             if state.asked and state.asked["open"] and not question_stands(state):
                 withdraw_question(run, state.asked["id"], "the files changed again")
             if state.approved is None:
+                if earlier := next((t["id"] for t in run.board.everything() if t.get("project") == run.project
+                                    and (t["meta"].get("merge_hold") or t["meta"].get("hold_for"))), None):
+                    run.emit("warn", None, None, None, f"no approved decision about the orders is left, but #{earlier} shows that run.py "
+                             "worked under approved orders before: somebody removed, dropped or refused it",
+                             "tell the owner to check the values accepted now")
                 store_orders(run, state.effective, "accepted on the first run")
                 if state.effective["merge"] != "none" or state.effective["merge_rules"]["enabled"] or state.effective["pr_manager"]:
                     run.emit("orders-approved", None, None, None, "first run with approved orders: accepted the present values "
@@ -10263,9 +10295,11 @@ def sync_orders(run):
             if state.pending and not question_stands(state):
                 ask_owner(run, "Loosen the standing orders or merge rules?",
                           f"The files ask for this: {loosening_text(state.pending)}.\nUntil you approve, run.py keeps the "
-                          "approved values.", ORDERS_OPTIONS, "keep", hold_for=ORDERS, hold_values=state.wanted)
+                          "approved values.", ORDERS_OPTIONS, "keep", hold_for=ORDERS, hold_values=state.wanted, opened_by="run.py")
             run.board.flush()
             state = orders_state(run)
+    if state.foreign:
+        run.emit("warn", None, None, None, *state.foreign)
     if state.pending:
         run.emit("orders-changed", None, None, None, *pending_orders(state))
     return write
@@ -10349,7 +10383,7 @@ def hold_answer(run, hold):
     """The owner's newest answer about a hold; None when there is none, or when `send_back` acted on it already."""
     if not hold.get("decision"):
         return None
-    run.board.expire([hold["decision"]])
+    read_past_cache(run, "holds")
     answer = owner_answer(run, hold["decision"])
     return None if answer and answer.row == hold.get("sent_back") else answer
 
@@ -10584,7 +10618,8 @@ def squash_onto(run, at, sha, name):
     out = run.git("merge-tree", "--write-tree", "--name-only", "--no-messages", at, sha, check=False)
     tree, *paths = out.stdout.splitlines() or [""]
     if out.returncode:
-        raise Refused(f"{name} does not merge onto the members before it: {', '.join(paths[:5]) or first_line(out.stderr)}")
+        raise Refused(f"{name} does not merge onto the members before it: {', '.join(paths[:5]) or first_line(out.stderr)}; "
+                      "build the batch again without it")
     return run.git("-c", "user.name=agentic-team", "-c", "user.email=agentic-team@localhost",
                    "commit-tree", tree, "-p", at, "-m", name).stdout.strip()
 
@@ -10621,7 +10656,8 @@ def check_members(run, p, members, batch):
         tasks.append(task)
     if batch and (other := diff_output(run, at, p.head, "--name-only").split("\0")[:-1]):
         raise Refused(f"{host.label(p.number)} is not what its members give when they are merged in this order: "
-                      f"{', '.join(other[:5])}" + (f" and {len(other) - 5} more" if len(other) > 5 else ""))
+                      f"{', '.join(other[:5])}" + (f" and {len(other) - 5} more" if len(other) > 5 else "")
+                      + "; build the batch again from the pinned heads, in the order of --member, with nothing added")
     return tasks
 
 

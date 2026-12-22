@@ -182,8 +182,9 @@ To use it:
 
 1. Make the `MERGE:` line of `standing-orders.md` exactly `MERGE: pr-manager`, so `record` does not merge as well, and
    approve it when `record` asks (any other text after `MERGE:` lets `record` merge too). A project whose queue file existed
-   and which had no `MERGE:` line when `run.py` first stored the approved values needs no change: that permission was
-   accepted once. Set `[merge] draft = true`, so new requests open as drafts.
+   when `run.py` first stored the approved values needs no change: its pr-manager may merge without a `MERGE:` line, also
+   after another `MERGE:` line came and went. That permission ends when `MERGE: pr-manager` is approved; from then on
+   the line decides. Set `[merge] draft = true`, so new requests open as drafts.
 2. Optional: write `.claude/agentic-team/pr-manager.md` (tracked) with the project's rules: which CI
    jobs do the work and which only summarise, the merge method (for example: fall back to `--squash`
    when a rebase merge is refused for merge commits), order rules, and anything the queue learns. It
@@ -222,7 +223,8 @@ member's task (item 6), which records `merged_by=pr-manager`.
 
 `pr-merge` computes what a batch must hold: from the fork point of the target and the batch, it merges each member's sha
 in the order given (`git merge-tree`, no checkout). The result must be the batch's tree. Anything else in the batch, a
-rewritten member, a wrong order or a conflict refuses it and names the files. A target that moved on after the batch was
+rewritten member, a wrong order or a conflict refuses it and names the files; build the batch again from the pinned heads,
+without a member that conflicts. A target that moved on after the batch was
 built does not matter.
 
 **What `pr-merge` writes to Taskgraph:** `merge_requested = {head, by: pr-manager}` on the task of each request it is about
@@ -409,7 +411,8 @@ merge, `record`'s merge of a request, and `pr-merge`.
 A held change gets `held for owner: <rules>` on its merge gate and an operator decision, `approve` or `back`, which holds
 until answered. In `pr` mode the verdict comment says **Held** and the request gets the label `agentic-team:hold`. The
 owner answers with `run.py decide <id> --choice approve`, or on the Taskgraph page, and puts words in the note; an answer
-without a choice is refused. The newest answer counts, so `decide <id> --override --choice back` takes an approval back until the merge.
+without a choice is refused. The newest answer counts, so `decide <id> --override --choice back` takes an approval back until the merge. A command reads
+the answers once, past the cache of a GitHub-backed Taskgraph; `record` therefore sees a later answer at its next run.
 
 The approval is for that diff and the rules it hit. Line numbers do not count, so an update-branch that leaves the
 task's own change as it was keeps it. Another change, whitespace and the three lines around it included, or a new hit asks again.
@@ -442,7 +445,11 @@ owner approved (meta `hold_for = orders`, `hold_values`). There is no file to ed
 - A new `MERGE:` line, a removed path or glob, a higher limit, a limit set to `0`, and `enabled = false` print
   `orders-changed` and open an owner decision (`approve` or `keep`). Until it is approved, the approved values hold.
 - The first `record`, `close` or `launch` of a project with no such decision accepts the present values once and prints
-  `orders-approved`, so that a running project does not stop.
+  `orders-approved`, so that a running project does not stop. When a held change or its decision shows earlier work under
+  approved orders, a `warn` line says that the decision about the orders is gone. In a project where no rule ever held a
+  change, nothing shows it.
+- A decision about the orders that `run.py` did not open (no `opened_by` meta) counts as any other, but every `record`, `close` and
+  `launch` prints a `warn` line about it while it is open or its values are in force.
 - The prose of the standing orders is not gated.
 
 The settings of a worker and of a verifier deny edits of `standing-orders.md` and both config files. A shell write

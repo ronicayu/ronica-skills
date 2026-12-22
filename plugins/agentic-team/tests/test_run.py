@@ -463,7 +463,7 @@ class Base(unittest.TestCase):
                 lines = [line.strip() for line in fh]
         values = {"merge": mrules.merge_level(lines), "pr_manager": False,
                   "merge_rules": mrules.rules_values(config.load(self.root)["merge_rules"])}
-        did = self.tg("add", "orders", "--type", "decision", "--meta", "hold_for=orders", "hold_values=" + json.dumps(values))["id"]
+        did = self.tg("add", "orders", "--type", "decision", "--meta", "hold_for=orders", "opened_by=run.py", "hold_values=" + json.dumps(values))["id"]
         row = self.add_result(did, "DECIDED", "Choice: approve\n", kind="decision", by="run.py")["id"]
         self.tg("edit", str(did), "--notes", f"Decided #{row}: approve", "--meta", f"decided_seen={row}", f"decided_row={row}",
                 "decided_choice=approve", "decided_by=operator", "decided_at=now")

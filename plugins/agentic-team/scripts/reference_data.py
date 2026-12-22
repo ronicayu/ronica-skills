@@ -93,7 +93,8 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "[Launch](lifecycle.md#launch)).")),
     (("merge_requested",), "`close`, `record`, `pr-merge`",
      ("`{\"head\", \"by\"}`: written before a merge that `run.py` makes, so that a crash before the merge record does not read as the "
-      "operator's merge. `by` is `manager` or `pr-manager`. The merge record and a failed merge remove it.")),
+      "operator's merge. `by` is `manager` or `pr-manager`. The merge record and a failed merge of the same "
+      "command remove it.")),
     (("merge_hold",), "`close`, `record`",
      ("`{\"hits\", \"patch_id\", \"head\", \"decision\", \"state\"}`, with `labelled` and `posted` for the request: a merge rule holds "
       "the change. `state` is `pending`, `approved`, `back`, or `past` for a change that merged without the approval. The approval "
@@ -106,6 +107,8 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
      ("On a decision about the orders: the `MERGE:` level and the `[merge_rules]` values that it asks for. The newest such "
       "decision that the owner approved holds the approved values. See [Who may loosen the "
       "orders](merge.md#who-may-loosen-the-orders).")),
+    (("opened_by",), "`record`, `close`, `launch`",
+     ("`run.py` on a decision about the orders that it opened. `record` prints a `warn` line about one without it.")),
     (("tests_may_change",), "you (`add --meta`, `tg edit`)",
      ("`true`, or a list of globs: existing tests this task may modify, delete or rename, and test configuration it may touch, "
       "without a hold. The owner decides it. The worker and verifier briefs name them.")),
@@ -241,7 +244,7 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
       "back.")),
     (("merged_at", "merged_by"),
      "The merge record; written once."),
-    (("merge_hold", "hold_for", "hold_patch", "hold_values", "tests_may_change"),
+    (("merge_hold", "hold_for", "hold_patch", "hold_values", "opened_by", "tests_may_change"),
      "What holds a change, the question it asks and what it allows: another machine and a person must see them; none is local."),
     (("round", "round_from", "round_verdict", "round_onto", "rounds"),
      "`close`, `record` and `round --cancel` read them back, and another machine must see that a round runs."),

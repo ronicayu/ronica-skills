@@ -400,7 +400,7 @@ class OrdersTest(Base):
     def test_the_first_run_accepts_the_present_values_once(self):
         self.orders(MERGE)
         events = self.events("record")
-        self.assertIn("accepted the present values once (MERGE: any", self.one(events, "orders-approved")["detail"])
+        self.assertIn("accepted the present values once (MERGE: any, [merge_rules] off)", self.one(events, "orders-approved")["detail"])
         self.assertEqual(self.approved_values()["merge"], "any")
         self.assertEqual(self.named(self.events("record"), "orders-approved"), [])
 
@@ -495,6 +495,61 @@ class OrdersTest(Base):
         _, events = self.closed_task(files=("a.txt",))
         self.one(events, "orders-changed")
         self.assertEqual(self.named(events, "merged"), [])
+
+    def test_a_decision_that_run_py_did_not_open_is_named_while_it_counts(self):
+        self.events("record")
+        (first,) = self.orders_decisions()
+        self.orders(MERGE, approved=False)
+        values = {**self.approved_values(), "merge": "any"}
+        options = [{"key": "approve", "label": "Yes"}, {"key": "keep", "label": "No"}]
+        did = self.tg("add", "Fine", "--type", "decision", "--meta", "hold_for=orders", "hold_values=" + json.dumps(values),
+                      "decider=operator", "options=" + json.dumps(options))["id"]
+        self.answer(did)
+        for _ in range(2):
+            warn = self.one(self.events("record"), "warn")
+            self.assertIn(f"run.py did not open decision #{did} about the orders, whose values are in force: approved by operator", warn["detail"])
+        self.assertIn(f"decide {did} --choice keep --override", warn["next"])
+        self.reread(did, "keep")
+        events = self.events("record")
+        self.assertEqual(self.named(events, "warn"), [])
+        self.one(events, "orders-changed")
+        self.assertEqual(self.approved_values(), self.tg("show", str(first))["meta"]["hold_values"])
+
+    def test_a_first_acceptance_after_earlier_work_says_so(self):
+        self.write_config(ON)
+        self.assertEqual(self.named(self.events("record"), "warn"), [])
+        task, _ = self.closed_task()
+        (did,) = self.orders_decisions()
+        self.tg("rm", str(did))
+        events = self.events("record")
+        self.assertIn(f"#{task} shows that run.py worked under approved orders before", self.one(events, "warn")["detail"])
+        self.one(events, "orders-approved")
+        self.assertEqual(self.named(self.events("record"), "warn"), [])
+
+    def test_a_dropped_acceptance_is_seen(self):
+        self.events("record")
+        (did,) = self.orders_decisions()
+        self.tg("reopen", str(did))
+        self.tg("drop", str(did), "--why", "x")
+        self.assertIn(f"#{did} shows", self.one(self.events("record"), "warn")["detail"])
+
+    def test_record_reads_the_answers_of_all_holds_at_once(self):
+        self.write_config(ON)
+        self.events("record")
+        tasks = [self.closed_task(files=(f"db/migrations/{i}.sql",))[0] for i in range(3)]
+        log, wrapper = os.path.join(self.dir, "tg.log"), os.path.join(self.dir, "tgwrap.py")
+        with open(wrapper, "w") as fh:
+            fh.write(f"import os, sys\nopen({log!r}, 'a').write(' '.join(sys.argv) + '\\n')\n"
+                     f"os.execv(sys.executable, [sys.executable, {T.TG!r}, *sys.argv[1:]])\n")
+        out = subprocess.run([T.sys.executable, T.RUN, "--root", self.root, "--tg", wrapper, "--json", "record"],
+                             cwd=self.root, env=self.env, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(len(self.named(json.loads(out.stdout), "held")), len(tasks))
+        with open(log) as fh:
+            calls = fh.read().splitlines()
+        self.assertEqual(len([c for c in calls if "--fresh" in c]), 1, calls)
+        for task in tasks:
+            self.assertEqual([c for c in calls if f"--full {self.decision_of(task)}" in c], [])
 
     def test_a_worker_cannot_edit_the_owners_files_and_keeps_its_report(self):
         task = self.add_task()
@@ -744,11 +799,54 @@ class PrMergeTest(Base):
 
     def test_a_running_pr_manager_keeps_its_permission(self):
         self.orders("1. No merges.\n")
-        with open(os.path.join(self.root, ".agentic-team", "pr-queue.md"), "w") as fh:
-            fh.write("1. PR #1\n")
+        self.queue_file()
         task, wt, head = self.published(files=("a.txt",))
         self.fake(head)
         self.one(self.events("pr-merge", "1", "--head", head), "pr-merged")
+
+    def queue_file(self):
+        with open(os.path.join(self.root, ".agentic-team", "pr-queue.md"), "w") as fh:
+            fh.write("1. PR #1\n")
+
+    def test_its_permission_outlives_a_merge_line_that_comes_and_goes(self):
+        self.orders("1. No merges.\n")
+        self.queue_file()
+        self.assertIn("the running pr-manager merges", self.one(self.events("record"), "orders-approved")["detail"])
+        task, wt, head = self.published(files=("a.txt",))
+        self.fake(head, "UNKNOWN")
+        self.orders(MERGE, approved=False)
+        self.one(self.events("record"), "orders-changed")
+        self.answer(max(self.orders_decisions()))
+        self.one(self.events("record"), "orders-approved")
+        self.orders("1. No merges.\n", approved=False)
+        self.assertEqual(self.named(self.events("record"), "orders-changed"), [])
+        self.assertEqual(self.approved_values()["merge"], "none")
+        self.fake(head)
+        self.orders("STOP: wait\n", approved=False)
+        self.refused("merge nothing", "1", "--head", head, code=3)
+        self.orders("1. No merges.\n", approved=False)
+        self.one(self.events("pr-merge", "1", "--head", head), "pr-merged")
+
+    def test_a_queue_file_beside_a_merge_line_keeps_the_permission_too(self):
+        self.orders(MERGE)
+        self.queue_file()
+        self.events("record")
+        self.orders("1. No merges.\n", approved=False)
+        task, wt, head = self.published(files=("a.txt",))
+        self.fake(head)
+        self.one(self.events("pr-merge", "1", "--head", head), "pr-merged")
+
+    def test_the_line_for_the_pr_manager_takes_the_place_of_the_old_permission(self):
+        self.orders("1. No merges.\n")
+        self.queue_file()
+        self.events("record")
+        self.orders("MERGE: pr-manager\n", approved=False)
+        self.events("record")
+        self.answer(max(self.orders_decisions()))
+        self.orders("1. No merges.\n", approved=False)
+        task, wt, head = self.published(files=("a.txt",))
+        self.fake(head)
+        self.refused("nothing allows this merge", "1", "--head", head)
 
     def test_a_stop_order_stops_it(self):
         task, wt, head = self.published(files=("a.txt",))
@@ -831,12 +929,12 @@ class PrMergeTest(Base):
         tasks, heads = zip(*(self.member(number, name) for number, name in enumerate(files, 2)))
         return tasks, heads, self.combine(*heads)
 
-    def fake_batch(self, heads, top):
+    def fake_batch(self, heads, top, state="OPEN", **kw):
         views = {f"pr view {number} --json": {"stdout": json.dumps(
-            {"number": number, "state": "OPEN", "headRefOid": head, "headRefName": name, "baseRefName": "main",
+            {"number": number, "state": state, "headRefOid": head, "headRefName": name, "baseRefName": "main",
              "mergeStateStatus": "CLEAN"}), "exit": 0}
             for number, head, name in [(1, top, "batch"), *[(i, h, f"task-{i - 1}") for i, h in enumerate(heads, 2)]]}
-        self.fake(top, branch="batch", extra=views)
+        self.fake(top, branch="batch", extra=views, **kw)
 
     def members(self, heads):
         return [arg for number, head in enumerate(heads, 2) for arg in ("--member", f"{number}:{head}")]
@@ -853,6 +951,26 @@ class PrMergeTest(Base):
         (call,) = self.merge_calls()
         self.assertEqual(call[2:], ["1", "--rebase", "--match-head-commit", top])
 
+    def test_the_members_of_a_merged_batch_are_recorded_as_the_pr_managers_merge(self):
+        tasks, heads, top = self.batch("a.txt", "b.txt", "c.txt")
+        self.merge_batch(heads, top)
+        self.fake_batch(heads, top, state="CLOSED")
+        self.events("record")  # the closed requests of the members do not take the mark off
+        for task, by in zip(tasks, ((), ("--by", "operator"), ("--by", "operator"))):
+            event = self.one(self.events("merged", str(task), *by), "merged")
+            self.assertIn("merged_by=pr-manager", event["detail"])
+            self.assertEqual(self.meta(task)["merged_by"], "pr-manager")
+            self.assertNotIn("merge_requested", self.meta(task))
+
+    def test_a_record_that_cannot_merge_a_member_again_keeps_who_merged_it(self):
+        self.orders(MERGE)
+        (task,), heads, top = self.batch("a.txt")
+        self.merge_batch(heads, top)
+        self.fake_batch(heads, top, merge="not mergeable")
+        self.one(self.events("record"), "merge-failed")
+        self.events("merged", str(task), "--by", "operator")
+        self.assertEqual(self.meta(task)["merged_by"], "pr-manager")
+
     def merge_batch(self, heads, top):
         self.fake_batch(heads, top)
         self.one(self.events("pr-merge", "1", "--head", top, *self.members(heads), "--method", "rebase"), "pr-merged")
@@ -868,7 +986,7 @@ class PrMergeTest(Base):
         self.commit_file("extra.py", "print(1)\n")
         self.commit_file("b.txt", "other\n")
         self.refuse_batch("not what its members give when they are merged in this order: b.txt, extra.py", heads, self.push_batch())
-        self.refuse_batch("not what its members give when they are merged in this order: b.txt", heads[:1], top)
+        self.refuse_batch("not what its members give when they are merged in this order: b.txt; build the batch again from the pinned heads", heads[:1], top)
 
     def test_an_approved_member_merges_and_a_rewrite_of_it_in_the_batch_does_not(self):
         (task, other), heads, top = self.batch("db/migrations/0001.sql", "b.txt")
@@ -891,7 +1009,7 @@ class PrMergeTest(Base):
     def test_members_that_conflict_are_refused_with_the_path(self):
         _, first = self.member(2, "shared.txt", "one\n")
         _, second = self.member(3, "shared.txt", "two\n")
-        self.refuse_batch("PR #3 does not merge onto the members before it: shared.txt", [first, second], self.combine(first))
+        self.refuse_batch("PR #3 does not merge onto the members before it: shared.txt; build the batch again without it", [first, second], self.combine(first))
 
     def test_the_target_may_move_after_the_batch_was_built(self):
         _, heads, top = self.batch("a.txt", "b.txt")

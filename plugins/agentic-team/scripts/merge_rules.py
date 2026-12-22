@@ -127,8 +127,8 @@ def stricter_limit(a, b):
 
 def apply(approved, current):
     """The values in force: `current` where it is as strict as `approved` or stricter, else `approved`. A table that
-    was approved as off has nothing to loosen. `pr_manager` (a pr-manager that merges without a MERGE: line) ends with
-    the first MERGE: line."""
+    was approved as off has nothing to loosen. `pr_manager` (a pr-manager that merges without a MERGE: line) stays while
+    other MERGE: lines come and go, and ends when `MERGE: pr-manager`, which says the same, is in force."""
     level = min(approved["merge"], current["merge"], key=LEVELS.index)
     old, new = approved["merge_rules"], current["merge_rules"]
     if not old["enabled"]:
@@ -136,7 +136,7 @@ def apply(approved, current):
     else:
         rules = {"enabled": True, **{k: sorted(set(old[k]) | set(new[k])) for k in SETS},
                  **{k: stricter_limit(old[k], new[k]) for k in LIMITS}}
-    return {"merge": level, "merge_rules": rules, "pr_manager": level == "none" and approved.get("pr_manager") is True}
+    return {"merge": level, "merge_rules": rules, "pr_manager": level != "pr-manager" and approved.get("pr_manager") is True}
 
 
 def loosened(effective, current):
