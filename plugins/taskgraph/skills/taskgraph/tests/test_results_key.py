@@ -57,6 +57,21 @@ def test_the_same_key_twice_on_github_posts_one_comment(env, fake):
     assert env.sql("SELECT key FROM results WHERE task_id=?", n) == [("k1",)]
 
 
+def test_a_complete_row_is_returned_whatever_the_new_body_says(env, fake):
+    n = fake.add_issue("t")["number"]
+    first = env.run("result", "add", str(n), "--status", "PASS", "--key", "k1", "--body", "one")
+    again = env.run("result", "add", str(n), "--status", "PASS", "--key", "k1", "--body", "two")
+    assert again["existing"] is True and again["id"] == first["id"] and again["body"] == "one"
+    assert len(result_comments(fake, n)) == 1
+
+
+def test_a_keyed_marker_never_looks_like_a_random_id(remote, fake):
+    n = fake.add_issue("t")["number"]
+    remote.post_result(n, ResultInput(status="PASS", kind="task", attempt=1, author="a", body="keyed", summary="", key="0123456789ab"))
+    [comment] = result_comments(fake, n)
+    assert '"key":"k:0123456789ab"' in comment["body"].replace(" ", "") and '"key":"0123456789ab"' not in comment["body"].replace(" ", "")
+
+
 def test_a_rerun_after_a_lost_reply_posts_nothing(env, fake, remote):
     n = fake.add_issue("t")["number"]
     row = ResultInput("PASS", "task", 1, "w", "body", key="lost")

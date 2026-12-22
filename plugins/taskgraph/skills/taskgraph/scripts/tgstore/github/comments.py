@@ -68,11 +68,11 @@ def details_edges(summary, part, parts, fence, eol="\n"):
 
 def render_result(row, at, key=None, uid=None):
     """The comment bodies (parts) of one result. row has status, kind, attempt, author, body, summary.
-    The marker field "key" groups the parts of one row: a random id, or the caller's key when there is one (a reader of 1.28
-    groups by it). The field "rkey" is the caller's key and is present only for a keyed row; a marker without it reads as unkeyed.
+    The marker field "key" groups the parts of one row: a random id, or "k:" and the caller's key when there is one (a reader of
+    1.28 groups by it). The field "rkey" is the caller's key and is present only for a keyed row; a marker without it reads as unkeyed.
     With a summary, each part shows it (part 1 only) above the chunk in a <details> block; the meta keeps the summary
     and the fence length, so parse_comment cuts the same text away."""
-    uid = uid or key or uuid.uuid4().hex[:12]
+    uid = uid or (f"k:{key}" if key else uuid.uuid4().hex[:12])  # "k:" keeps a caller key apart from any random id
     summary = row.summary
     fence = fence_for(row.body) if summary else 0
 

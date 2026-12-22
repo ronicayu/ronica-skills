@@ -279,7 +279,7 @@ class CachedRemoteStore:
                     for r in rows:
                         key = r["key"]
                         if key in local_keys:  # a local row holds this key: it stays, and the remote row is kept without the key
-                            print(f"warning: task #{number}: result key {key!r} is on a local row; the GitHub comment {r['id']} with the same key is kept without a key", file=sys.stderr)
+                            self.warn(f"warning: task #{number}: result key {key!r} is on a local row; the GitHub comment {r['id']} with the same key is kept without a key")
                             key = None
                         conn.execute(
                             "INSERT INTO results (id, task_id, at, status, kind, attempt, author, body, summary, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "

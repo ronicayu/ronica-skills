@@ -409,7 +409,7 @@ class GitHubRemote:
 
     def post_result(self, number, row):
         # With a key, the comments GitHub holds now (a fresh read, not the cache) decide what is still to post: a complete row is returned
-        # as it is, and a row that stopped halfway gets only the parts it lacks. After the post the comments are read again: when another
+        # as it is, and a row that stopped halfway gets only the parts it lacks, after a check that its parts match this body. After the post the comments are read again: when another
         # writer posted the same key meanwhile, the earliest comment of each part wins and its row is returned.
         at = now()
         parts = cm.render_result(row, at, key=row.key)
@@ -419,6 +419,9 @@ class GitHubRemote:
             have = cm.earliest_parts(fresh).get(("k", row.key), {})
             if have:
                 size = next(iter(have.values()))["result"]["parts"]
+                if set(have) == set(range(1, size + 1)):  # complete: the row that is there is the answer, whatever this body says
+                    [won] = [r for r in cm.join_parts(fresh) if r["key"] == row.key]
+                    return {"task_id": number, **won, "existing": True}
                 if size != len(parts):
                     raise StoreError(f"result key {row.key!r} is already on #{number} as {size} comments; this body makes {len(parts)}. Use another key for a different body.")
                 for n, comment in have.items():
