@@ -10214,8 +10214,29 @@ def owner_answer(run, did, kind, patch):
     choice = meta.get("decided_choice")
     if choice is None:
         return None if node["status"] in FINISHED else (None, "")
-    via = next((winner_view(r)["via"] for r in [winning_row(decision_rows(run, did))] if r), None)
-    return choice, f"{meta.get('decided_by') or 'unknown'}" + (f" via {via}" if via else "") + f", decision #{did}"
+    rows = decision_rows(run, did)
+    row, by = winning_row(rows), meta.get("decided_by") or "unknown"
+    if choice == CUSTOM and (mapped := mapped_row(node, rows)):
+        row, choice, by = mapped, winner_view(mapped)["choice"], f"{by}, whose own words were read as the choice,"
+    via = winner_view(row)["via"] if row else None
+    return choice, by + (f" via {via}" if via else "") + f", decision #{did}"
+
+
+def mapped_row(node, rows):
+    """The newest override that names an option of a held decision answered in the owner's own words, else None."""
+    keys = {o["key"] for o in decision_options(node)}
+    return next((r for r in reversed(rows) if r["status"] == OVERRIDE and winner_view(r)["choice"] in keys), None)
+
+
+def owner_words(run, did):
+    winner = winning_row(decision_rows(run, did))
+    return one_line_text((parse_answer(winner.get("body"))["custom"] if winner else None) or "")
+
+
+def map_words(did, other):
+    """The next step for an answer that is not one of the options."""
+    return (f"read the words as approve or {other}: run.py decide {did} --override --choice approve|{other} --via manager; "
+            "when they are unclear, ask the owner first")
 
 
 def ask_owner(run, kind, patch, title, notes, options):
@@ -10293,6 +10314,10 @@ def sync_orders(run, ask=True):
                 data.pop("asked", None)
                 run.emit("orders-approved", None, None, None, f"{what}; approved by {answer[1]}")
                 changed = True
+            elif answer and answer[0] == CUSTOM:
+                run.emit("orders-changed", None, None, None,
+                         f'{what}: not in force; the owner answered "{owner_words(run, asked["decision"])}"',
+                         map_words(asked["decision"], "keep"))
             elif answer and answer[0] is not None:
                 run.emit("orders-changed", None, None, None,
                          f"{what}: the owner did not approve it ({answer[1]}); the approved values stay",
@@ -10444,7 +10469,10 @@ def check_hold(run, task, ref, target_branch=None):
     if (tid, patch) in run.held_told:
         return hold
     run.held_told.add((tid, patch))
-    if hold["state"] == "back":
+    if choice == CUSTOM:
+        run.emit("held", tid, None, None, f'held: the owner answered "{owner_words(run, hold["decision"])}"; {hits_text(hits)}',
+                 map_words(hold["decision"], "back"))
+    elif hold["state"] == "back":
         run.emit("held", tid, None, None, f"sent back by {who}: {hits_text(hits)}", "run.py record")
     else:
         run.emit("held", tid, None, None, f"held for owner: {hits_text(hits)}",
@@ -10460,8 +10488,14 @@ def sent_back(run, task):
     answer = owner_answer(run, hold["decision"], task["id"], hold.get("patch_id"))
     if not answer or answer[0] != "back":
         return None
-    winner = winning_row(decision_rows(run, hold["decision"]))
-    note = parse_answer(winner.get("body"))["note"] if winner else None
+    rows = decision_rows(run, hold["decision"])
+    winner = winning_row(rows)
+    fields = parse_answer(winner.get("body")) if winner else {}
+    if fields.get("choice") == CUSTOM:
+        mapped = mapped_row(run.show(hold["decision"]), rows)
+        note = "\n".join(t for t in (fields["custom"], mapped and parse_answer(mapped.get("body"))["note"]) if t)
+    else:
+        note = fields.get("note")
     return answer[1], " ".join((note or "").split()) or "no reason given"
 
 
@@ -10604,16 +10638,11 @@ def owner_approved(run, task, hits, patch):
     return answer[1] if answer and answer[0] == "approve" else None
 
 
-def merge_outcome(host, number, head):
-    """After a merge that the host refused or never answered: "merged" when the request merged at `head` all the same,
-    "open" when the host says it did not, "unknown" when it cannot be read."""
-    try:
-        p = host.pr(number)
-    except codehost.HostError:
-        return "unknown"
-    if p.state == "MERGED":
-        return "merged" if p.head == head else "open"
-    return "open" if p.state in ("OPEN", "CLOSED") else "unknown"
+def lock_members(run, stack, members):
+    """Lock the tasks of the member requests in ascending id and settle their launch marks, as `stage` does."""
+    for tid in sorted({task_of_request(run, number)["id"] for number, _ in members}):
+        stack.enter_context(task_lock(run, tid))
+        settle_locked(run, tid, fresh=True)
 
 
 def check_members(run, p, members, batch):
@@ -10683,23 +10712,23 @@ def cmd_pr_merge(run, args):
                       f"`MERGE: pr-manager`), and {label} has no approving review")
     batch = bool(members)
     members = members or [(number, head)]
-    tasks = check_members(run, p, members, batch)
     method = args.method or run.config["merge"]["method"]
-    for task, (_, sha) in zip(tasks, members):
-        with task_lock(run, task["id"]):
+    with contextlib.ExitStack() as stack:
+        lock_members(run, stack, members)
+        tasks = check_members(run, p, members, batch)
+        for task, (_, sha) in zip(tasks, members):
             request_merge(run, task, sha, "pr-manager")
-    ok, why = host.merge(number, method, head)
-    state = "merged" if ok else merge_outcome(host, number, head)
-    named = " ".join(f"#{t['id']}" for t in tasks)
-    if state == "merged":
-        run.emit("pr-merged", None, None, None, f"{label} merged ({method}) at head {head[:7]}; tasks {named}", "run.py record")
-        return
-    if state == "open":
-        for task in tasks:
-            run.unset_meta(task, "merge_requested")
-    run.emit("merge-failed", None, None, None, f"{label}: {why}" + ("" if state == "open" else "; the host cannot say whether "
-             "it merged"), "fix the cause (permission, protection, method, a moved head) and run it again")
-    run.exit_code = 1
+        ok, why, landed = try_merge(run, host, number, method, head)
+        named = " ".join(f"#{t['id']}" for t in tasks)
+        if ok:
+            run.emit("pr-merged", None, None, None, f"{label} merged ({method}) at head {head[:7]}; tasks {named}", "run.py record")
+            return
+        if landed is False:
+            for task in tasks:
+                run.unset_meta(task, "merge_requested")
+        run.emit("merge-failed", None, None, None, f"{label}: {why}" + ("" if landed is False else "; it may still merge, or "
+                 "the host cannot say"), "fix the cause (permission, protection, method, a moved head) and run it again")
+        run.exit_code = 1
 
 
 # The merge gate: a Taskgraph gate (tg gate, Taskgraph 1.19.0) on a task that waits for its merge. It says what the task
@@ -14425,6 +14454,11 @@ def needs_replan(node, winner, replanned):
     return bool(winner and replanned is None and parse_answer(winner.get("body"))["choice"] == CUSTOM)
 
 
+def held_words(node, winner, replanned):
+    """True for a `run.py` approval question that the owner answered in their own words and nothing closed yet."""
+    return bool((node.get("meta") or {}).get("hold_for")) and needs_replan(node, winner, replanned)
+
+
 def answered_state(node, winner, replanned):
     """True when step 6 of the newest row is written (the repair table of 7.2): an option or default winner has meta
     `decided_row` and is done; a custom winner has it too and is in progress with `needs_replan`; a REPLANNED row is
@@ -14484,6 +14518,13 @@ def run_decide(run, did, req):
                 run.board.flush()
             except (Refused, brd.Conflict):
                 pass  # the row stands; the next record or decide finishes it (repair)
+        if req.override and held_words(node, winner, replanned) and mapped_row(node, [row]):
+            try:
+                finish_replan(run, node, row["id"], f"read as {fields['choice']}")
+                run.board.flush()
+            except (Refused, brd.Conflict):
+                pass  # the row counts either way
+            replanned = row
     waits = needs_replan(node, winner, replanned) if req.override else fields["choice"] == CUSTOM
     word = ring_manager(run, did, row["id"]) if rings else "none"  # step 8
     if rings and not req.override:
@@ -14700,12 +14741,17 @@ def pickup_decisions(run, snap, answered):
         seen, printed = seen_of(node), []
         view = winner_view(winner)
         replan_now = needs_replan(node, winner, replanned)
+        hold = (node.get("meta") or {}).get("hold_for")
         if winner["id"] > seen:
             how = "default" if winner["status"] == DEFAULTED else f"operator via {view['via']}"
             if view["choice"] == CUSTOM:
                 text = "".join(f"\n{INDENT}{line}" for line in (view["custom"] or "").splitlines())
-                run.emit("decided", did, None, None, f"custom ({how}) — needs re-plan{text}",
-                         f"re-plan, then run decide {did} --replanned --note-file <plan>")
+                if hold:
+                    run.emit("decided", did, None, None, f"custom ({how}){text}",
+                             map_words(did, "keep" if str(hold) == "orders" else "back"))
+                else:
+                    run.emit("decided", did, None, None, f"custom ({how}) — needs re-plan{text}",
+                             f"re-plan, then run decide {did} --replanned --note-file <plan>")
             else:
                 run.emit("decided", did, None, None, f'{view["choice"]}' + (f' "{view["label"]}"' if view["label"] and view["label"] != view["choice"] else "")
                          + f" ({how})")
@@ -14715,14 +14761,20 @@ def pickup_decisions(run, snap, answered):
                 o = winner_view(r)
                 says = f"custom: {one_line_text(o['custom'] or '')[:120]}" if o["choice"] == CUSTOM else o["choice"]
                 was = "default" if winner["status"] == DEFAULTED else f"operator via {view['via']}"
-                run.emit("decision-override", did, None, None, f"winner {view['choice']} ({was}), owner now says {says}",
-                         f"re-plan what the new answer changes; the first answer {view['choice']} still stands for the rules")
+                if hold and view["choice"] == CUSTOM:
+                    run.emit("decision-override", did, None, None, f"the owner's own words are read as {says}")
+                else:
+                    run.emit("decision-override", did, None, None, f"winner {view['choice']} ({was}), owner now says {says}",
+                             f"re-plan what the new answer changes; the first answer {view['choice']} still stands for the rules")
                 printed.append(r["id"])
         if replanned is not None and replanned["id"] > seen:
             run.emit("decision-replanned", did, None, None, f'"{node["title"]}": the plan after the custom answer is filed')
             printed.append(replanned["id"])
         if printed:
             run.edit_meta(did, decided_seen=max(printed))
+        elif replan_now and node["status"] != "done" and hold:
+            run.emit("decision", did, None, None, f'the owner answered "{owner_words(run, did)}"',
+                     map_words(did, "keep" if str(hold) == "orders" else "back"))
         elif replan_now and node["status"] != "done":
             run.emit("decision", did, None, None,
                      f'needs re-plan since {run.zone_time((node.get("meta") or {}).get("decided_at")) or "an unknown time"}; '

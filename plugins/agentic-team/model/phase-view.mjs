@@ -63,7 +63,11 @@ export const step = (action, from, to) => {
   const before = state(from);
   const after = state(to);
   switch (action) {
-    case "Launch": case "Settle": case "LaunchStopsIdleThenRefuses": return "launch";
+    case "Launch": case "LaunchStopsIdleThenRefuses": return "launch";
+    // A command on a task with a `launching` mark writes the launch first (settle_launch), then does its own write.
+    case "Settle": return after === "running" ? "launch" : `launch, seen_${after}`;
+    case "StopUnsettled": return "launch, stopped";
+    case "DropUnsettled": return "launch, abandon";
     case "VerifyPlain": case "VerifyAgain": case "VerifyResume": return "verify";
     case "Revise": return "revise";
     case "SendBack": return "send_back"; // send_back: a held change the owner sent back

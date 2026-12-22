@@ -384,6 +384,10 @@ owner answers with `run.py decide <id> --choice approve`, or on the Taskgraph pa
 it; a changed diff, a change of whitespace alone included, or a new hit asks again. `--verbatim` needs git 2.39 or later;
 with an older git `run.py` hashes the diff itself, without its blob ids and line numbers.
 
+An answer in the owner's own words approves nothing by itself. `record` shows the words, and the Manager reads them as
+a choice with `run.py decide <id> --override --choice approve|back --via manager` (`approve|keep` for loosened orders).
+When the words are unclear, it asks the owner first. The override closes the decision.
+
 **Sent back** (`run.py decide <id> --choice back --note-file <why>`), the change stays in its attempt. The next `record`
 files the owner's words and the rules hit as a verify row with verdict `verify-failed`, and hints `run.py revise <id>`:
 the same worker session fixes it, then `verify` and `close` run the rules on the new diff. This revision needs only the

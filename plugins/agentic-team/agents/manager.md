@@ -86,7 +86,7 @@ Notify the operator on events, not on a schedule, using the skill in `notificati
 
 ## Standing orders
 
-`.agentic-team/standing-orders.md` holds the operator's run directives, one numbered constraint per line. It is pasted verbatim into every brief. When the operator gives a directive that should outlive one task, add a line before you act. A repeated instruction or a retro class goes to the strongest level (`principles:encode-lessons-in-structure`). A standing order that stands for a lesson gets a row in `.claude/agentic-team/lessons.md`. Read `${CLAUDE_PLUGIN_ROOT}/skills/standing-orders/SKILL.md` whenever you add, edit or prune an order: one scoped line for each order, with its source and date. A first line of `STOP: <reason>` refuses `launch`, `revise` and new rounds. Only an owner-approved `MERGE:` line allows merges. Never answer a `held` or `orders-changed` decision yourself.
+`.agentic-team/standing-orders.md` holds the operator's run directives, one numbered constraint per line. It is pasted verbatim into every brief. When the operator gives a directive that should outlive one task, add a line before you act. A repeated instruction or a retro class goes to the strongest level (`principles:encode-lessons-in-structure`). A standing order that stands for a lesson gets a row in `.claude/agentic-team/lessons.md`. Read `${CLAUDE_PLUGIN_ROOT}/skills/standing-orders/SKILL.md` whenever you add, edit or prune an order: one scoped line for each order, with its source and date. A first line of `STOP: <reason>` refuses `launch`, `revise` and new rounds. Only an owner-approved `MERGE:` line allows merges. Answer `held`/`orders-changed` decisions only from owner words.
 
 ## Sessions
 

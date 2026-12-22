@@ -1,6 +1,7 @@
 """The merge rules, the owner-approved orders and `run.py pr-merge`, through the run.py command line.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
+import datetime
 import json
 import os
 import re
@@ -87,6 +88,22 @@ class Base(T.Base):
 
     def decision_of(self, task):
         return self.meta(task)["merge_hold"]["decision"]
+
+    def in_words(self, did, words):
+        path = os.path.join(self.root, ".agentic-team", "words.txt")
+        with open(path, "w") as fh:
+            fh.write(words)
+        self.ok("decide", str(did), "--custom-file", path)
+
+    def read_as(self, did, choice):
+        self.ok("decide", str(did), "--override", "--choice", choice, "--via", "manager")
+
+    def launch_mark(self, task, seconds_old):
+        """A `launching` mark of a round that started no session."""
+        at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds_old))
+        entry = {"kind": "task", "name": f"task-{task}-gone", "attempt": 1, "worktree": self.wt_path(f"task-{task}")}
+        self.tg("edit", str(task), "--meta", "launching=" + json.dumps(
+            {"attempt": 1, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "event": "round", "entry": entry}))
 
     def answer(self, did, choice="approve"):
         self.ok("decide", str(did), "--choice", choice)
@@ -208,6 +225,49 @@ class LocalHoldTest(Base):
         self.one(events, "merged-past-hold")
         self.assertEqual(self.status_of(task), "done")
 
+    def test_an_answer_in_the_owners_own_words_is_shown_until_it_is_read_as_a_choice(self):
+        task, _ = self.closed_task()
+        did = self.decision_of(task)
+        self.in_words(did, "fine by me, ship it")
+        for _ in range(2):
+            events = self.events("record")
+            held = self.one(events, "held")
+            self.assertIn('the owner answered "fine by me, ship it"', held["detail"])
+            self.assertIn(f"run.py decide {did} --override --choice approve|back", held["next"])
+            self.assertIn("ask the owner", held["next"])
+            self.assertEqual([e for e in events if "--replanned" in str(e.get("next"))], [])
+        self.assertFalse(self.on_main("db/migrations/0001.sql"))
+        self.read_as(did, "approve")
+        self.assertEqual(self.status_of(did), "done")
+        events = self.events("record")
+        self.assertIn("own words", self.one(events, "hold-approved")["detail"])
+        self.one(events, "merged")
+
+    def test_words_read_as_back_reach_the_worker(self):
+        task, _ = self.sendable()
+        self.events("close", str(task), *CLOSE)
+        did = self.decision_of(task)
+        self.in_words(did, "not like this, call the column user_id")
+        self.read_as(did, "back")
+        held = self.one(self.events("record"), "held")
+        self.assertIn("call the column user_id", held["detail"])
+        self.assertEqual(held["next"], f"revise: run.py revise {task}")
+
+    def test_record_settles_a_launch_mark_before_it_sends_a_change_back(self):
+        task, _ = self.sendable()
+        self.events("close", str(task), *CLOSE)
+        self.send_back(task)
+        self.launch_mark(task, 0)
+        events = self.events("record")
+        self.one(events, "launching")
+        self.assertEqual(self.named(events, "held"), [])
+        self.assertEqual(self.meta(task)["verdict"], "test-verified")
+        self.launch_mark(task, 120)
+        events = self.events("record")
+        self.one(events, "launch-reset")
+        self.assertIn("name the column user_id", self.one(events, "held")["detail"])
+        self.assertNotIn("launching", self.meta(task))
+
     def test_a_changed_diff_asks_again(self):
         task, _ = self.closed_task()
         first = self.decision_of(task)
@@ -310,6 +370,21 @@ class OrdersTest(Base):
         self.answer(did, "keep")
         self.assertIn("did not approve", self.one(self.events("record"), "orders-changed")["detail"])
         self.assertTrue(self.approved_values()["merge_rules"]["enabled"])
+
+    def test_orders_answered_in_words_wait_for_the_reading(self):
+        self.write_config(ON)
+        self.events("record")
+        self.write_config("")
+        self.events("record")
+        (did,) = [d["id"] for d in self.tg("ls", "--type", "decision")]
+        self.in_words(did, "yes, turn it off")
+        changed = self.one(self.events("record"), "orders-changed")
+        self.assertIn('the owner answered "yes, turn it off"', changed["detail"])
+        self.assertIn("--choice approve|keep", changed["next"])
+        self.assertTrue(self.approved_values()["merge_rules"]["enabled"])
+        self.read_as(did, "approve")
+        self.one(self.events("record"), "orders-approved")
+        self.assertFalse(self.approved_values()["merge_rules"]["enabled"])
 
     def test_record_names_the_files_that_changed_and_an_unreadable_store_merges_nothing(self):
         self.orders(MERGE)
@@ -508,6 +583,26 @@ class PrMergeTest(Base):
         self.assertIn("not mergeable", out.stdout)
         self.assertNotIn("merge_requested", self.meta(task))
 
+    def test_a_merge_whose_outcome_is_unknown_keeps_the_mark(self):
+        task, wt, head = self.published(files=("a.txt",))
+        self.fake(head, merge="connection reset by peer")
+        out = self.run_cmd("pr-merge", "1", "--head", head)
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("may still merge", out.stdout)
+        self.assertEqual(self.meta(task)["merge_requested"], {"head": head, "by": "pr-manager"})
+
+    def test_a_launch_mark_is_settled_before_the_merge(self):
+        task, wt, head = self.published(files=("a.txt",))
+        self.fake(head)
+        self.launch_mark(task, 0)
+        self.refused("launch in progress", "1", "--head", head)
+        self.assertNotIn("merge_requested", self.meta(task))
+        self.launch_mark(task, 120)
+        events = self.events("pr-merge", "1", "--head", head)
+        self.one(events, "launch-reset")
+        self.one(events, "pr-merged")
+        self.assertNotIn("launching", self.meta(task))
+
     def batch(self, *files):
         """One published task per name, and a batch branch that holds their commits. Returns (tasks, heads, batch head)."""
         tasks, heads = [], []
@@ -540,7 +635,10 @@ class PrMergeTest(Base):
     def test_a_batch_merges_its_members_and_marks_each(self):
         tasks, heads, top = self.batch("a.txt", "b.txt")
         self.fake_batch(heads, top)
-        self.one(self.events("pr-merge", "1", "--head", top, *self.members(heads), "--method", "rebase"), "pr-merged")
+        self.launch_mark(tasks[1], 120)
+        events = self.events("pr-merge", "1", "--head", top, *self.members(heads), "--method", "rebase")
+        self.one(events, "launch-reset")
+        self.one(events, "pr-merged")
         for task, head in zip(tasks, heads):
             self.assertEqual(self.meta(task)["merge_requested"], {"head": head, "by": "pr-manager"})
         (call,) = self.merge_calls()
