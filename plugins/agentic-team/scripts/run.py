@@ -3392,8 +3392,8 @@ def remove_worktree(run, name, ref):
         real = os.path.realpath(path)
         if any(s.cwd and os.path.realpath(s.cwd) == real for s in run.sessions()):
             return "a session row uses it"
-    except Refused:
-        pass  # claude may be what failed; the checks above still held
+    except Refused as exc:
+        return f"cannot tell whether a session uses it ({first_line(str(exc))})"
     run.git("worktree", "remove", "--force", path, check=False)
     run.git("branch", "-D", branch, check=False)
     return None
@@ -4656,7 +4656,7 @@ def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=F
     if out.returncode != 0:
         note_failed_start(run, tid)
         raise Refused(f"claude --resume of the verifier failed: {first_line(out.stderr.strip() or out.stdout.strip())}; "
-                      f"run.py verify {tid} --again starts a new verifier", 1)
+                      f"in a minute, run.py verify {tid} --again starts a new verifier", 1)
     match = BACKGROUNDED.search(out.stdout)
     new = match.group(1) if match else new_row(run, path, called, {s.sid})
     forget_stopped(run, s.sid)
@@ -9140,9 +9140,9 @@ def pr_status(run, snap, task, p):
 
 
 # What a host says when it refuses a merge. Anything else, as a dropped connection or a 5xx, leaves open whether the
-# merge will still happen.
-MERGE_REFUSED = re.compile(r"graphql: (?!something went wrong)|not mergeable|cannot be merged|not allowed|protected|required|"
-                           r"permission|forbidden|unauthorized|branch was modified|\b(?:http )?4\d\d\b", re.I)
+# merge will still happen. A network error names the URL: its port (":443"), its "/graphql" and a request number are no answer.
+MERGE_REFUSED = re.compile(r"(?<!/)\bgraphql: (?!something went wrong)|not mergeable|cannot be merged|not allowed|protected|required|"
+                           r"permission|forbidden|unauthorized|branch was modified|(?:\bhttp|:) 4(?!08)\d\d\b", re.I)
 
 
 def try_merge(run, host, number, method, head):

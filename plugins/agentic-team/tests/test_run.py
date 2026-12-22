@@ -149,6 +149,8 @@ elif cmd == "--bg":
     if os.environ.get("FAKE_CLAUDE_UNTRUSTED"):
         sys.stderr.write("Workspace not trusted. Run claude in the repository first.\n")
         sys.exit(1)
+    if os.environ.get("FAKE_CLAUDE_BG_BREAKS_AGENTS"):  # from here on the session list cannot be read
+        open(agents_path, "w").write("no list")
     if os.environ.get("FAKE_CLAUDE_BG_ERROR"):
         sys.stderr.write(os.environ["FAKE_CLAUDE_BG_ERROR"] + "\n")
         sys.exit(1)
@@ -12380,7 +12382,7 @@ class PhaseTest(Base):
         """`record` whose merge call fails; the request then reads as `then`."""
         task, head, _ = self.closed_pr()
         self.orders("# Standing orders\n\n1. MERGE: verified branches into main\n")
-        self.fake_host(head=head, merge_state="CLEAN", merge="read tcp: connection reset by peer", then=then, **(view or {}))
+        self.fake_host(head=head, merge_state="CLEAN", merge="read tcp 10.0.0.2:51544->140.82.112.6:443: connection reset by peer", then=then, **(view or {}))
         return task, self.events("record")
 
     def test_h1_a_merge_whose_reply_is_lost_is_recorded_as_ours(self):
@@ -12392,6 +12394,18 @@ class PhaseTest(Base):
         task, events = self.merge_lost({"state": "OPEN"})
         self.one(events, "merge-failed")
         self.assertEqual(self.meta(task)["merge_requested"]["by"], "manager")
+
+    def test_h1_only_the_host_s_own_words_are_a_refusal(self):
+        import run as runner
+        url = "https://api.github.com/graphql"
+        for text in (f'Post "{url}": read tcp 10.0.0.2:51544->140.82.112.6:443: read: connection reset by peer',
+                     f"Post {url}: net/http: TLS handshake timeout", "dial tcp 140.82.112.6:443: i/o timeout",
+                     "Put https://gitlab.example/api/v4/projects/1/merge_requests/412/merge: unexpected EOF",
+                     "HTTP 502: Bad Gateway", "GraphQL: Something went wrong while executing your query"):
+            self.assertIsNone(runner.MERGE_REFUSED.search(text), text)
+        for text in ("GraphQL: Pull Request is not mergeable (mergePullRequest)", "HTTP 403: Resource not accessible by integration",
+                     "gh failed: GraphQL: Head branch was modified. Review and try the merge again.", "merge: 409 SHA does not match"):
+            self.assertIsNotNone(runner.MERGE_REFUSED.search(text), text)
 
     def test_h1_a_lost_merge_of_a_request_that_closed_leaves_no_mark(self):
         task, events = self.merge_lost({"state": "CLOSED"})
@@ -18749,6 +18763,21 @@ class SafeRetryTest(Base):
         out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR="no luck"))
         self.assertEqual(out.returncode, 1)
         self.assertNotIn("launching", self.meta(task))
+        self.sh("launch", str(task))
+        self.assertEqual(self.meta(task)["attempt"], 1)
+
+    def test_a_failed_first_start_keeps_everything_while_the_session_list_cannot_be_read(self):
+        task = self.add_task()
+        self.agents()
+        out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR="no luck", FAKE_CLAUDE_BG_BREAKS_AGENTS="1"))
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("cannot tell whether a session uses it", out.stderr)
+        self.assertTrue(os.path.isdir(os.path.join(self.root, ".claude", "worktrees", f"task-{task}")))
+        self.assertTrue(self.meta(task)["launching"]["failed"])
+        self.age_launching(task, 120)
+        self.assertNotEqual(self.run_cmd("launch", str(task)).returncode, 0)
+        self.assertIn("launching", self.meta(task))  # still no evidence, so nothing was started
+        self.agents()
         self.sh("launch", str(task))
         self.assertEqual(self.meta(task)["attempt"], 1)
 
