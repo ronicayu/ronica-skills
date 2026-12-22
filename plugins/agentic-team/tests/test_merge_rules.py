@@ -1013,6 +1013,7 @@ class PrMergeTest(Base):
         self.merge_batch(heads, top)
         marks = [self.meta(task)["merge_requested"] for task in tasks]
         for why, at, fake, kept in (("open", top, {}, True), ("closed", top, {"batch": "CLOSED"}, False),
+                                    ("a state that run.py does not know", top, {"batch": "FROZEN"}, True),
                                     ("another base", top, {"batch": "MERGED", "base": "release"}, False),
                                     ("another head", "0" * 40, {"batch": "MERGED"}, False)):
             with self.subTest(why):

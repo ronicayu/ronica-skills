@@ -6490,7 +6490,7 @@ def landed_in_batch(run, task, p):
     b = run.batches[number] = run.batches.get(number) or run.host().pr(number)
     if b.state == "MERGED" and b.head == batch.get("head") and b.base_branch == p.base_branch:
         return b
-    if b.state != "OPEN" and not run.dry_run:
+    if b.state in ("CLOSED", "MERGED") and not run.dry_run:  # a host may also give a state that run.py does not know
         run.unset_meta(task, "merge_requested")
     return None
 
