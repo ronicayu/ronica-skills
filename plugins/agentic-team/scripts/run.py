@@ -66,6 +66,10 @@ Usage:
                    (advisor.mode = agent); advise <id> records its answer
     triage <id>    record where a Follow-ups line of a result went (a task, an
                    issue, or dismissed with a reason) as a `triage` row
+    cost           the tokens per merged task, by tier, role, verify kind,
+                   model or cause, with the Manager's share; read only
+    models         the model that serves each tier; `--ack` ends the
+                   `model-changed` line of `status`
     lessons        group the recorded mistakes into classes (two cases make a
                    class) with the status of each class's enforcer in
                    .claude/agentic-team/lessons.md; read only, no model
@@ -151,12 +155,14 @@ import workflows as wfl  # noqa: E402
 import workflow_stats as wst  # noqa: E402
 import lessons as lsn  # noqa: E402
 import merge_rules as mrules  # noqa: E402
+import cost_stats as cst  # noqa: E402
+import model_watch as mwatch  # noqa: E402
 import orders as ords  # noqa: E402
 import mailbox as mbx  # noqa: E402  (the plugin's own scripts/mailbox.py, found first on the path)
 import board as brd  # noqa: E402
 import transcript_tail  # noqa: E402
 from events import EVENTS  # noqa: E402
-from config import (ADJACENT_KINDS, DISPOSABLE_DEFAULT, SCHEMA, ConfigError, load, problems as config_problems,  # noqa: E402
+from config import (ADJACENT_KINDS, DISPOSABLE_DEFAULT, SCHEMA, TIERS, ConfigError, load, problems as config_problems,  # noqa: E402
                     manager_version, resolve_model, taskgraph_file, taskgraph_lists, taskgraph_store, verifier_model)
 from report_summary import SECTION_PATTERN, sections as report_parse, summary_problem, summarize  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
@@ -331,7 +337,7 @@ CLAUDE_READS = frozenset({"agents", "logs", "plugin", "--version", "-v"})
 TG_READS = frozenset({"show", "ls", "ready", "report", "version", "graph-data", "changes", "agenda", "export", ("result", "ls")})
 SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `status`, `wait`, `sessions` and their callees read of one
     "abandoned", "abandoned_why", "approval_for", "approval_id", "approval_level", "approval_state", "area", "asks", "attempt", "base",
-    "caught_up_from", "cleanup_kept", "decide_by", "decided_by", "decided_choice", "decided_delivery", "decided_row", "decided_seen",
+    "caught_up_from", "cleanup_kept", "cost", "decide_by", "decided_by", "decided_choice", "decided_delivery", "decided_row", "decided_seen",
     "decider", "default", "due_at", "gates", "host_rebase", "independent", "legacy_default_warned", "long_term", "maintenance",
     "merge_hold", "hold_for", "hold_patch", "hold_values", "merge_requested", "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "opened_by", "options", "phase", "pr", "pr_branch", "premise", "pushed",
     "recommended", "replanned_at", "replanned_row", "revision",
@@ -592,6 +598,7 @@ class Run:
         self.checks_skipped = False  # read-only: the report checks of a PASS were due and did not run
         self.held_told = set()  # (task, patch) whose `held` line this command printed
         self.reread = set()  # what `read_past_cache` read again for this command
+        self.served = {}  # session id -> the model that served it (attempt_model)
 
     def find_tg(self, given):
         if given:
@@ -4002,7 +4009,7 @@ def cmd_launch(run, args):
     run.emit("launched", tid, nxt, session, detail)
 
 
-LAUNCH_UNSET = ("verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS)
+LAUNCH_UNSET = ("verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", *ROUND_FIELDS)
 SETTLE_EVENTS = {"launch": "launched", "round": "round-started", "verify": "verifying"}  # the event each one prints
 RECORD_LOCK_SECONDS = 2  # record goes on with the other tasks when a command holds one
 LAUNCHING_FRESH_SECONDS = 60  # a launch mark this young with no session row may still be starting
@@ -4321,7 +4328,7 @@ def cmd_adopt(run, args):
     with run.board.together():
         if task["status"] == "open":
             run.board.start(tid)
-        run.write_meta(task, unset=("verdict", "verdict_ref", "abandoned", "abandoned_why"), attempt=nxt, session="adopted",
+        run.write_meta(task, unset=("verdict", "verdict_ref", "abandoned", "abandoned_why", "cost"), attempt=nxt, session="adopted",
                        started_at=now, base=base, sessions=sessions, phase=phase, **extra)
     run.add_result(tid, "task", nxt, "manager", "PASS",
                    f"Task: {tid}\nStatus: PASS\nBranch: {branch}\nHead: {head}\nWorktree: None\nRan: not stated (adopted)\n"
@@ -5857,6 +5864,7 @@ def arrived_next(run, task, attempt, result):
     """The next step after a worker result that arrived (record's `arrived` line, and `prime`): by its status, the verify or close
     step of a PASS, the fix round of ISSUES, the answer or retry of BLOCKED."""
     tid, status, meta = task["id"], result["status"], task.get("meta") or {}
+    due = checks_due(run, task)  # before any return: it is how a new model is noticed
     if status == "PASS":
         carried = round_carry(run, task, tail_or_none(HEAD_ANY.search(result.get("body") or "")))
         always = in_round(task) and run.config["rounds"]["verify"] == "always"  # a round's change goes to a verifier
@@ -5864,6 +5872,7 @@ def arrived_next(run, task, attempt, result):
                 else f"run.py verify {tid}" if always or str(meta.get("verify_mode") or "").startswith("ci:")
                 or meta.get("risk") == "high" or verify_kind(run, task, strict=False) != "code"
                 or revision_of(task) > 0  # #127: a verifier session judged this attempt; it judges the revision too
+                else f"run.py verify {tid} (the model of its tier changed: {due} more code tasks go to a verifier)" if due
                 else f"rerun VERIFY in <Worktree:>, then run.py close {tid} --verdict L --ran \"...\"")
     if status == "ISSUES":
         return retry_next(tid, attempt, lead="fix round: ", task=task)
@@ -6714,6 +6723,8 @@ def settle_marked(run, snap):
 
 def cmd_record(run, args):
     snap = Snapshot(run)
+    note_manager_session(run)
+    watch_aliases(run)
     stored = sync_orders(run)
     changed, held = settle_marked(run, snap)
     if stored or changed:
@@ -6979,6 +6990,7 @@ def cmd_prime(run, args):
         sections, rows = prime_state(run, Snapshot(run, ready=False))
         if (waiting := orders_state(run)).pending:
             mine.append(f"orders-changed: {pending_orders(waiting)[0]}")
+        mine += [f"model-changed: {text} | next: {MODEL_CHANGED_NEXT}" for text in model_changes(run)]
     except (Refused, codehost.HostError, OSError, ValueError, KeyError) as exc:
         error, sections = first_line(str(exc)) or type(exc).__name__, []
     head = f"# Prime: {run.project}\n\n## Manager session of {run.project}\n" + "\n".join(mine)
@@ -9690,25 +9702,38 @@ def round_merged(run, task, p):
 USAGE_KEYS = ("output_tokens", "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
-def message_usage(path):
-    """{message id: usage} of the assistant messages of a transcript. A streamed message has several records with the
-    same id; a record may carry only part of the usage, so each count is the largest any record of the id shows."""
-    found = {}
-    with open(path) as fh:
+def read_messages(path):
+    """({message id: usage}, damaged) of the assistant messages of a transcript, oldest first. A streamed message has several
+    records with the same id; a record may carry only part of the usage, so each count is the largest any record of the id
+    shows. Beside the usage: `model`, `at` (the time of the first record) and `advisor`, the tokens of the advisor tool's own
+    model, which the usage of the message leaves out. `damaged` says that a line could not be read."""
+    found, damaged = {}, False
+    with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
+            if '"usage"' not in line and line.rstrip().endswith("}"):  # most of a transcript: not worth parsing
+                continue
             try:
                 record = json.loads(line)
             except ValueError:
+                damaged = damaged or bool(line.strip())
                 continue
             if not isinstance(record, dict):
                 continue
             message = record.get("message")
             if (record.get("type") == "assistant" and isinstance(message, dict) and message.get("id")
                     and isinstance(message.get("usage"), dict)):
-                seen = found.setdefault(message["id"], {})
-                for key in USAGE_KEYS:
-                    seen[key] = max(seen.get(key, 0), message["usage"].get(key) or 0)
-    return found
+                usage = message["usage"]
+                seen = found.setdefault(message["id"], {"model": message.get("model"), "at": record.get("timestamp"),
+                                                        "advisor": [0] * len(USAGE_KEYS)})
+                asked = [i for i in usage.get("iterations") or [] if isinstance(i, dict) and i.get("type") == "advisor_message"]
+                for n, key in enumerate(USAGE_KEYS):
+                    seen[key] = max(seen.get(key, 0), usage.get(key) or 0)
+                    seen["advisor"][n] = max(seen["advisor"][n], sum(i.get(key) or 0 for i in asked))
+    return found, damaged
+
+
+def message_usage(path):
+    return read_messages(path)[0]
 
 
 def transcript_usage(path, skip=frozenset()):
@@ -9953,12 +9978,281 @@ def fill_usage(run, task):
         pass  # the lock is busy: the next record tries again
 
 
+TRANSCRIPT_MAX_BYTES = 256 * 1024 * 1024  # a session file over this is not read at a merge: the measurement is then partial
+
+
+def subagent_files(path):
+    """The transcripts of the subagents that a session started. A fork's file repeats messages of the session."""
+    folder = os.path.join(path.removesuffix(".jsonl"), "subagents")
+    return sorted(glob.glob(os.path.join(glob.escape(folder), "**", "*.jsonl"), recursive=True))
+
+
+def own_messages(path, seen, limit=None):
+    """([(message, in a subagent)], complete) of a session and its subagents: the messages whose id is not in `seen`, which gets
+    them. So a message that a resumed session, a copy or a fork repeats counts once."""
+    found, complete = [], True
+    for file in (path, *subagent_files(path)):
+        try:
+            if limit is not None and os.path.getsize(file) > limit:
+                complete = False
+                continue
+            messages, damaged = read_messages(file)
+        except OSError:
+            complete = False
+            continue
+        complete = complete and not damaged
+        found += [(m, file != path) for mid, m in messages.items() if mid not in seen]
+        seen |= set(messages)
+    return found, complete
+
+
+def message_tokens(message):
+    return [message[key] + extra for key, extra in zip(USAGE_KEYS, message["advisor"])]
+
+
+def measure_sessions(run, task, entries):
+    """[(entry, tokens, own messages)] of the `sessions` entries that could be counted, and whether that is all of them, in full.
+    Every transcript of the task is read here, once, and each message id counts once. Fills `usage` and `served` of the entries."""
+    listed, seen, found, complete = {s.sid: s for s in run.sessions()}, set(), {}, True
+    for e in entries:
+        path = entry_transcript(run, task, e, listed)[0] if e.get("id") else None
+        messages, whole = own_messages(path, seen, TRANSCRIPT_MAX_BYTES) if path else ([], False)
+        whole = whole and not (e["id"] in listed and listed[e["id"]].live) and e.get("resumed_from") in (None, *found)
+        complete = complete and whole
+        if messages:
+            mine = [m for m, inside in messages if not inside]
+            out, uncached, cached, written = (sum(m[key] for m in mine) for key in USAGE_KEYS)
+            e["usage"] = {"out": out, "in": uncached, "cache_read": cached, "cache_write": written,
+                          **({} if whole else {"partial": True})}
+            if served := mwatch.served_by(mine):
+                e["served"] = served["model"]
+            found[e["id"]] = (e, cst.add(*(message_tokens(m) for m, _ in messages)), mine)
+        elif whole:
+            found[e["id"]] = (e, [0] * 4, [])
+        elif e.get("id") and isinstance(e.get("usage"), dict):  # its transcript is gone, but an earlier `record` counted it
+            found[e["id"]] = (e, [e["usage"].get(k) or 0 for k in ("out", "in", "cache_read", "cache_write")], [])
+    return list(found.values()), complete
+
+
+def measure_cost(run, task, outcome, by=None):
+    """(cost, sessions) of a task that just ended: the `cost` meta, and its `sessions` entries with `usage` and `served` filled.
+    `partial` when a session still runs, or a transcript is missing, too large or damaged; no token figures when none was read."""
+    node = run.show(task["id"])
+    meta, rows, entries = node.get("meta") or {}, run.results_for(task["id"]), recorded_sessions(node)
+    causes = {e.get("attempt"): e.get("cause") or ("first" if e.get("attempt") == 1 else cst.UNKNOWN)
+              for e in entries if e.get("kind") == "task"}
+    counted, complete = measure_sessions(run, node, entries)
+    tokens, later, worker, models = {"task": [0] * 4, "verify": [0] * 4}, {}, [], set()
+    for e, spent, messages in counted:
+        kind, cause = "verify" if e.get("kind") == "verify" else "task", causes.get(e.get("attempt"), cst.UNKNOWN)
+        tokens[kind] = cst.add(tokens[kind], spent)
+        if cause != "first":
+            later[cause] = cst.add(later.get(cause, [0] * 4), spent)
+        worker += messages if kind == "task" else []
+        models |= {m["model"] for m in messages if m["model"]} - {mwatch.SYNTHETIC}
+    if not any(tokens["task"] + tokens["verify"]):
+        tokens = {}
+    main, stored = mwatch.served_by(worker), stored_choice(node) or {}
+    cost = {"at": run.now(), "outcome": outcome, "by": by, "tier": stored.get("tier") or meta.get("tier"),
+            "role": stored.get("role") or meta.get("role"), "kind": known_kind(node) or run.config["verify"]["kind"],
+            "model": main and main["model"], "models": sorted(models) or None, "attempts": wanted_attempt(node) or 1,
+            "sessions": sum(1 for e in entries if e.get("id")),
+            "revisions": sum(1 for r in rows if r["kind"] == REVISE and r.get("author") == "manager"),
+            "asks": sum(1 for r in rows if r["kind"] == mbx.ASK), **tokens,
+            "causes": {**{c: [0] * 4 for c in causes.values() if c != "first"}, **later} or None, "partial": not complete or None}
+    return {k: v for k, v in cost.items() if v is not None}, entries
+
+
+def try_cost(run, task, outcome, by=None):
+    """measure_cost for a merge or an abandon, which it never stops: (cost or None, sessions or None). Nothing in a read-only
+    run: `prime` prints no cost and reads no transcript for one."""
+    if run.readonly:
+        return None, None
+    try:
+        return measure_cost(run, task, outcome, by)
+    except Exception as exc:  # a merge that is made must be recorded, whatever a transcript or `claude agents` does
+        run.emit("warn", task["id"], None, None,
+                 f"the tokens of this task were not measured ({type(exc).__name__}: {first_line(str(exc))[:200]})")
+        return None, None
+
+
+MODELS_SEEN = "models-seen.json"  # in the run directory: the model that serves each tier (model_watch.py)
+MODEL_CHANGED_NEXT = "the checklist in docs/operations.md, After a model change; then run.py models --ack"
+
+
+def read_models(run):
+    """The state of model_watch; {} (a first run) when the file is missing or broken."""
+    try:
+        with open(os.path.join(run.run_dir, MODELS_SEEN), encoding="utf-8") as fh:
+            state = json.load(fh)
+        return state if all({"alias", "served", "since", "change"} <= set(e) for e in state.values()) else {}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def edit_models(run, change):
+    """Call `change` on the state of model_watch under its lock, store what it changed, and return its answer; None, with a
+    `warn`, when the file cannot be locked or written. A read-only run changes a copy."""
+    if run.readonly:
+        return change(read_models(run))
+    path = os.path.join(run.run_dir, MODELS_SEEN)
+    try:
+        with mbx.locked(os.path.join(run.run_dir, "locks", "models-seen.lock"), mbx.lock_seconds(10)):
+            state = read_models(run)
+            before = json.dumps(state)
+            answer = change(state)
+            if json.dumps(state) != before:
+                effect()  # the line that tells of it is printed once, so the command must not start over
+                temp = f"{path}.{os.getpid()}.tmp"
+                with open(temp, "w", encoding="utf-8") as fh:
+                    json.dump(state, fh, indent=1)
+                os.replace(temp, path)
+            return answer
+    except (OSError, mbx.Fail) as exc:
+        run.emit("warn", None, None, None, f"{MODELS_SEEN}: {exc}; a model change is not noticed this time")
+        return None
+
+
+def watch_aliases(run):
+    """record: print `model-changed` for each tier whose alias in the config is not the one last seen."""
+    tiers = [t for t in TIERS if t != "verifier"] + list(run.config["models"]["overrides"])
+    aliases = {t.strip().lower(): model for t in tiers if (model := resolve_model(run.config, t)["model"])}
+    for text in edit_models(run, lambda state: [mwatch.describe(t, state[t]) for t in mwatch.see_aliases(state, aliases, run.now())]) or ():
+        run.emit("model-changed", None, None, None, text, MODEL_CHANGED_NEXT)
+
+
+def attempt_model(run, task):
+    """(tier, alias, model_watch.served_by) of the newest worker session of the task's attempt, or None when no session or no
+    readable transcript says it. Read once for each command."""
+    entry, tier = newest_entry(task, "task", wanted_attempt(task)), (stored_choice(task) or {}).get("tier")
+    if not entry or not tier:
+        return None
+    if entry["id"] not in run.served:
+        listed, served = {s.sid: s for s in run.sessions()}, None
+        path = entry_transcript(run, task, entry, listed)[0]
+        try:
+            if path and os.path.getsize(path) <= TRANSCRIPT_MAX_BYTES:
+                earlier = earlier_message_ids(run, task, entry, listed, partial=True)
+                served = mwatch.served_by(m for mid, m in message_usage(path).items() if mid not in earlier)
+        except OSError:
+            pass
+        run.served[entry["id"]] = served
+    served = run.served[entry["id"]]
+    return (tier.strip().lower(), entry.get("model"), served) if served else None
+
+
+def checks_due(run, task, count=False):
+    """How many more code tasks of the tier must go to a verifier because its model changed, when this task is one of them, else
+    0. It learns the model that served the attempt, and prints `model-changed` when that is new. `count`: the task closed
+    on a verdict and is one of them."""
+    found = attempt_model(run, task)
+    if not found:
+        return 0
+    tier, alias, served = found
+    code = verify_kind(run, task, strict=False) == "code"
+
+    def look(state):
+        text = mwatch.describe(tier, state[tier]) if mwatch.see_served(state, tier, alias, served, run.now()) else None
+        left = mwatch.checks_left(state, tier, alias, served["model"]) if code else 0
+        if count and left:
+            mwatch.count_task(state, tier, task["id"])
+        return text, left
+
+    text, left = edit_models(run, look) or (None, 0)
+    if text:
+        run.emit("model-changed", None, None, None, text, MODEL_CHANGED_NEXT)
+    return left
+
+
+def model_changes(run):
+    """The model changes that nobody has acknowledged, one text each, for `status` and `prime`."""
+    state = read_models(run)
+    return [mwatch.describe(t, state[t]) for t in mwatch.open_changes(state)]
+
+
+def cmd_models(run, args):
+    """`models [--ack]`: the model that serves each tier, and the checks after a change. `--ack` takes the change out of `status`;
+    the tasks that are left still go to a verifier."""
+    if args.ack:
+        edit_models(run, mwatch.acknowledge)
+    state = read_models(run)
+    lines = []
+    for tier, entry in state.items():
+        text, change = f"{tier}: {mwatch.name_of(entry)}", entry["change"]
+        if change:
+            text += (f"; was {change['from']} until {run.zone_time(change['at'])}; "
+                     f"{min(len(change['tasks']), mwatch.CHECKED_TASKS)} of {mwatch.CHECKED_TASKS} code tasks checked by a verifier"
+                     + ("" if change["acked"] else "; not acknowledged (run.py models --ack)"))
+        lines.append(text)
+    run.text = "\n".join(lines or ["No model seen yet; run.py record notes them."]) + "\n"
+    run.payload = {"tiers": state}
+
+
+MANAGER_SESSIONS = "manager-sessions"  # in the run directory: the id of every Manager session that `record` found, one per line
+MANAGER_AGENTS = ("agentic-team:manager", "agentic-team:pr-manager")
+AGENT_LINES = 20  # the first lines of a transcript, one of which names the session's agent
+
+
+def note_manager_session(run):
+    path, session = os.path.join(run.run_dir, MANAGER_SESSIONS), manager_session_id(run)
+    if session and session not in read_lines(path):
+        append_lines(path, [session])
+
+
+def session_agent(path):
+    """The agent that a session was started with (`claude --agent`), from the first lines of its transcript, or None."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for _, line in zip(range(AGENT_LINES), fh):
+            if '"agent-setting"' in line:
+                with contextlib.suppress(ValueError, AttributeError):
+                    return json.loads(line).get("agentSetting")
+    return None
+
+
+def manager_tokens(run, since):
+    """(tokens, sessions) of the Manager and pr-manager sessions of this repository from `since` on, by the time of each
+    message: one session can run for weeks. The Manager sessions are those that `record` noted and those started with its agent."""
+    ids = read_lines(os.path.join(run.run_dir, MANAGER_SESSIONS)) | ({manager_session_id(run)} - {""})
+    paths = {path for sid in ids if (path := find_transcript(run, run.root, sid, {"sessionId": sid})[0])}
+    paths |= {p for p in glob.glob(os.path.join(glob.escape(transcript_folder(run.root)), "*.jsonl")) if session_agent(p) in MANAGER_AGENTS}
+    start, seen, total, sessions = since.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), set(), [0] * 4, 0
+    for path in sorted(paths):
+        if os.path.getmtime(path) < since.timestamp():
+            continue
+        spent = [message_tokens(m) for m, _ in own_messages(path, seen)[0] if m["at"] and m["at"] >= start]
+        total, sessions = cst.add(total, *spent), sessions + bool(spent)
+    return total, sessions
+
+
+def cmd_cost(run, args):
+    """`cost [--since 30d] [--by tier] [--json]`: the tokens of each task merged in the period, from the `cost` meta that the
+    merge wrote, and the Manager's share. Read only; no transcript of a task is read."""
+    since, tasks = parse_since(args.since, run.run_dir), []
+    for task in run.listing(("task",), STAGE_STATUSES):
+        meta = task.get("meta") or {}
+        cost = meta.get("cost") if isinstance(meta.get("cost"), dict) else None
+        ended = bool(meta.get("abandoned")) or task["status"] == "dropped"
+        outcome = "merged" if meta.get("merged_at") else cost["outcome"] if cost and ended else None
+        at = stamp_of(meta.get("merged_at") or (cost or {}).get("at"))
+        if outcome and at and at >= since:
+            tasks.append({"id": task["id"], "outcome": outcome, "cost": cost})
+    result = cst.compute(tasks, args.by)
+    tokens, sessions = manager_tokens(run, since)
+    result["overhead"] = {"sessions": sessions, **cst.overhead(tokens, result["merged"])} if sessions else None
+    run.payload = {"since": since.isoformat(), **result}
+    run.text = cst.render(result, since.date().isoformat())
+
+
+def transcript_folder(cwd):
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    return os.path.join(base, "projects", re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(cwd)))
+
+
 def find_transcript(run, worktree, sid, row):
     """(path of the session's transcript, None), or (None, the reason there is none). Every session of a task
     shares its worktree, so they share one transcript folder; the id prefix tells them apart."""
-    cwd = os.path.abspath(worktree)
-    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    folder = os.path.join(base, "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd))
+    folder = transcript_folder(worktree)
+    base = os.path.dirname(os.path.dirname(folder))
     row = row or {}
     ids = [str(i) for i in dict.fromkeys(filter(None, (row.get("sessionId"), row.get("id"), sid)))
            if re.fullmatch(r"[0-9A-Za-z-]+", str(i))]
@@ -10064,6 +10358,9 @@ def choose_verdict(run, args, task, rows, attempt):
     if not found:
         if reason:
             raise Refused(f"#{tid} has no verifier verdict to override; pass --verdict alone")
+        if args.verdict in (None, *CLOSING) and (due := checks_due(run, task)):
+            raise Refused(f"#{tid} has no verifier verdict, and the model of its tier changed: {due} more code tasks go to a "
+                          f"verifier whatever their risk; run run.py verify {tid}")
         if not args.verdict:
             wt = tail_or_none(WORKTREE_LINE.search(latest_worker(rows, attempt)["body"])) or "the worker's worktree"
             raise Refused(f"#{tid} has no verifier verdict; rerun VERIFY in {wt} and pass --verdict L, "
@@ -10801,15 +11098,17 @@ def merged_by_of(task, head, default="operator"):
 
 
 def mark_merged(run, task, by, unset=(), landed=None, **extra):
-    """Record that the task's change is in its target: merged_at, merged_by and phase merged in one write (with the
+    """Record that the task's change is in its target: merged_at, merged_by, cost and phase merged in one write (with the
     `unset` keys removed), then `tg done`. Every merge record goes through here. A merge recorded earlier keeps its
-    merged_at and merged_by."""
+    merged_at, merged_by and cost."""
     meta = task.setdefault("meta", {})
     if not meta.get("merged_at") and by != "no-change":
         report_past_hold(run, task, by, landed)
     unset = (*unset, *(("merge_requested",) if "merge_requested" in meta else ()))
+    sessions = None
     if not meta.get("merged_at"):
-        fields = {"merged_at": run.now(), "merged_by": by, **extra}
+        cost, sessions = try_cost(run, task, "merged", by)
+        fields = {"merged_at": run.now(), "merged_by": by, **({"cost": cost} if cost else {}), **extra}
         if meta.get("abandoned"):
             run.write_meta(task, unset=unset, **fields)  # an abandoned task keeps its phase
         else:
@@ -10817,6 +11116,8 @@ def mark_merged(run, task, by, unset=(), landed=None, **extra):
     elif extra:
         run.set_meta(task, **extra)
     finish_merged(run, task)
+    if sessions:  # a write of its own: its guard can fail, and the merge record must not
+        run.set_meta(task, sessions=sessions)
     drop_ci_refs(run, task)
 
 
@@ -10898,6 +11199,8 @@ def cmd_close(run, args):
         earlier = [r for r in task_rows(rows, attempt, "verify") if r.get("author") == "manager"]
         if not (earlier and earlier[-1]["body"] == body):
             run.add_result(tid, "verify", attempt, "manager", "PASS", body)
+    if passing and not carried:
+        checks_due(run, task, count=True)
     run.write_meta(task, unset=ROUND_FIELDS if passing and in_round(task) else (), verdict=level, verdict_ref=ref, phase=phase)
     entry = next((e for e in reversed(recorded_sessions(task)) if e.get("kind") == "task" and e.get("attempt") == attempt
                   and e.get("id")), None)  # an adopted attempt has an entry with no id
@@ -12983,8 +13286,9 @@ def orphan_note(run, task):
             f"run.py stage {task['parent']} cancel --why \"<one line>\" (end the instance: skip what has not started, abandon what runs)")
 
 
-def end_attempt(run, task, mode, why):
-    """Stop the live sessions of an in-progress task, record the attempt as abandoned with `mode` and `why`, and clean up what
+def end_attempt(run, task, mode, why, outcome="abandoned"):
+    """Stop the live sessions of an in-progress task, record the attempt as abandoned with `mode` and `why` and the `cost` of the
+    task (`outcome`: abandoned or dropped; an earlier one stays), and clean up what
     the task left (mailbox, verifier folders, scratch, proof, ci refs, merge gate). Returns the words that the abandon and drop
     lines share: (attempt, what the line says about the kept worktrees and the open request)."""
     tid = task["id"]
@@ -13012,7 +13316,12 @@ def end_attempt(run, task, mode, why):
         carry_thread(run, task, attempt)
     if closed or merge_gate(task):  # first: a crash before the abandoned write leaves a waiting task, and record gates it again
         clear_merge_gate(run, task)
-    run.edit_args(tid, [meta_arg("abandoned", mode), meta_arg("abandoned_why", why), meta_arg("phase", phase)])
+    run._sessions = None  # the sessions stopped above
+    cost, sessions = (None, None) if meta.get("cost") else try_cost(run, task, outcome)
+    run.edit_args(tid, [meta_arg("abandoned", mode), meta_arg("abandoned_why", why), meta_arg("phase", phase),
+                        *([meta_arg("cost", cost)] if cost else [])])
+    if sessions:
+        run.edit_meta(tid, sessions=sessions)
     drop_mailbox(run, task, history=False)
     removed = set(drop_verifier_folders(run, task))
     drop_scratch(run, task, folder_gone=False)
@@ -13061,7 +13370,7 @@ def cmd_drop(run, args):
         if not any(s.live for s in own_sessions(run, tid)) and (meta.get("abandoned") or not meta.get("attempt")):
             raise Refused(f"#{tid} is dropped already; tg reopen {tid} brings it back")
         restore_lost_sessions(run, task)  # a drop that stopped before its sessions did: finish it
-        attempt, kept = end_attempt(run, task, "operator", why)
+        attempt, kept = end_attempt(run, task, "operator", why, "dropped")
         run.emit("dropped", tid, attempt, None, f"({why}): {kept}")
         return
     if task["status"] == "done":
@@ -13086,7 +13395,7 @@ def cmd_drop(run, args):
         raise Refused(str(e).split("tg apply failed:", 1)[-1].strip().removeprefix("error:").strip()) from None
     detail, attempt = f"({why})", None
     if started:
-        attempt, kept = end_attempt(run, task, "operator", why)
+        attempt, kept = end_attempt(run, task, "operator", why, "dropped")
         detail += f": {kept}"
     run.emit("dropped", tid, attempt, None, detail)
 
@@ -13732,13 +14041,15 @@ def cmd_status(run, args):
     out = [f"# Status: {run.project}\n"]
     if not args.brief:
         out.append(f"Overall: {overall}. Since {since:%Y-%m-%d %H:%M} UTC: {change_text}.\n")
+    changed = model_changes(run)
+    out += [f"Model changed: {text}. Next: {MODEL_CHANGED_NEXT}.\n" for text in changed]
     shown = [s for s in sections if s[0] in BRIEF_SECTIONS] if args.brief else sections
     for key, title, headers, rows in shown:
         out.append(f"## {title} ({len(rows)})\n")
         out.append(table(headers, rows, 10 if key == "ready" else limit))
     if args.brief:
         run.text = "\n".join(out) + "\n"
-        run.payload = {"project": run.project,
+        run.payload = {"project": run.project, **({"model_changes": changed} if changed else {}),
                        **{key: [dict(zip(headers, row)) for row in rows] for key, _, headers, rows in shown}}
         return
     out.append("Follow-ups by label counts the lines of the worker reports filed in the period. "
@@ -13749,11 +14060,12 @@ def cmd_status(run, args):
         items = summary.get(key) or []
         if items:
             out.append(f"Taskgraph {key}: {len(items)}. See `tg report`.")
-    out.append("Token counts cover each session's own transcript only, not its sub-agents."
+    out.append("Token counts cover each session's own transcript only, not its sub-agents; run.py cost counts them too."
                + (" Est. cost prices each session's tokens at the list price of its model family (MODEL_PRICES in run.py); "
                   "a `+` means a session with no known price is left out." if any(costs.values()) else ""))
     run.text = "\n".join(out) + "\n"
     run.payload = {"project": run.project, "overall": overall, "since": since.isoformat(), "changes": changes,
+                   **({"model_changes": changed} if changed else {}),
                    **{key: [dict(zip(headers, row)) for row in rows] for key, _, headers, rows in sections},
                    "attempts": {"tasks": len(attempts), "mean": mean}}
     if args.mark:
@@ -14756,7 +15068,7 @@ def build_parser():
     parser.add_argument("--tg", help="path to tg.py (default: $TASKGRAPH_TG, else scripts/tg-path.sh)")
     parser.add_argument("--run-dir", help="default: <root>/.agentic-team")
     parser.add_argument("--json", action="store_true", help="print events as one JSON array")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,lessons,session,decide,pr-merge}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,lessons,cost,models,session,decide,pr-merge}")
 
     p = sub.add_parser("launch", help="start a worker for a task")
     p.add_argument("id", type=int, help="the task id")
@@ -14802,6 +15114,14 @@ def build_parser():
                                        "report their enforcers; read only, no model")
     p.add_argument("--since", metavar="WHEN", help="7d, 4w or a date such as 2026-11-01 (default: every row)")
     p.add_argument("--mark", action="store_true", help="write .agentic-team/last-retro, so that retro-due waits for the next interval")
+
+    p = sub.add_parser("cost", help="the tokens per merged task, by group, with the Manager's share; read only, no money")
+    p.add_argument("--since", metavar="WHEN", default="30d", help="7d, 4w or a date such as 2026-11-01 (default 30d)")
+    p.add_argument("--by", choices=tuple(cst.BY), default="tier", help="the groups (default tier)")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print the figures as one JSON object")
+
+    p = sub.add_parser("models", help="the model that serves each tier, and the checks that a change of it started")
+    p.add_argument("--ack", action="store_true", help="the checklist is done: status stops showing the change")
 
     p = sub.add_parser("revise", help="after a verifier's verify-failed verdict, send its blocking findings to the same "
                                       "worker session, which fixes them in the same attempt (a revision)")
@@ -15057,7 +15377,7 @@ COMMANDS = {"launch": cmd_launch, "adopt": cmd_adopt, "verify": cmd_verify, "rec
             "round": cmd_round, "revise": cmd_revise,
             "merged": cmd_merged, "add": cmd_add, "stop": cmd_stop, "abandon": cmd_abandon, "drop": cmd_drop, "cleanup": cmd_cleanup, "status": cmd_status,
             "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "advisor-brief": cmd_advisor_brief, "advise": cmd_advise, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox,
-            "lessons": cmd_lessons, "session": cmd_session, "decide": cmd_decide, "prime": cmd_prime,
+            "lessons": cmd_lessons, "cost": cmd_cost, "models": cmd_models, "session": cmd_session, "decide": cmd_decide, "prime": cmd_prime,
             "pr-merge": cmd_pr_merge}
 
 

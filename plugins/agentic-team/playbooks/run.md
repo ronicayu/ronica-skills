@@ -78,6 +78,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
    - `lesson-warn`: a check that a retro added failed while it is warn-only. It blocks nothing; no action.
      `lesson-armed`: a check left its warn period and blocks from now on; run its `next:` when the check belongs in CI.
      `retro-due`: run the `retro` playbook. `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.
+   - `model-changed`: work through "After a model change" in `docs/operations.md`, then `run models --ack`.
    - `verifier-leftovers`: the verifier changed files in the task worktree; `run` stashed them under the named
      message before the worker resumed. Read the stash only if the verdict depends on it.
    - `seat-fallback`: the verifier got a folder of its own (the line says why).
@@ -168,7 +169,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
      output, and delete only the files your rerun created
      (`git -C <worktree> status --porcelain`). Never start the project's shared services (a fixed container name or port, a shared database) from the worktree, and never run a setup target there that writes the shared git config (`core.hooksPath`, `git config`). Then run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id> --verdict <level> --ran "<what you ran and saw>"`.
-   - `risk=high`, or a check that is expensive or needs judgement: run
+   - `risk=high`, a check that is expensive or needs judgement, or an `arrived` hint that says the model of the tier changed: run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id>`; a later `verified` line means `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id>`.
    - `verify_mode=ci:<name>`: run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id>`; it pushes the branch, opens the
      request and finds or starts the run. A later `verified ... by ci` line means `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id>`.

@@ -182,7 +182,7 @@ checkout. Without that line, during a pause, on a dirty or detached main
 checkout, or on a conflict, the task waits: `close` lists the branch as ready
 to merge, and on a conflict it aborts the merge and prints the decision to add,
 naming both branches. Every merge record goes through one step: it writes
-`merged_at`, `merged_by` and `phase=merged`, then runs `tg done`. Before a merge
+`merged_at`, `merged_by`, `cost` and `phase=merged`, then runs `tg done`. Before a merge
 that `run.py` makes itself, it writes `merge_requested = {head, by}`, so that
 `record` still names the merger when the command died between the merge and this
 record. That happens

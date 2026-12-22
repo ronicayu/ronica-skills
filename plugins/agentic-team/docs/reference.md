@@ -37,6 +37,8 @@ and the Manager runs `record` when the end of `wait` or a pr-manager message wak
 | [`record`](#runpy-record) | read the queue and print one line per event |
 | [`prime`](#runpy-prime) | a new Manager session's restart read: record this session's id as the Manager, then print the state (tasks in flight as `record` would print them, decisions, asks, queue, last record) and the orders; writes nothing else, no host call. Run it only in the Manager session |
 | [`lessons`](#runpy-lessons) | the retro read: group the recorded mistakes into classes (two cases make a class) and report their enforcers; read only, no model |
+| [`cost`](#runpy-cost) | the tokens per merged task, by group, with the Manager's share; read only, no money |
+| [`models`](#runpy-models) | the model that serves each tier, and the checks that a change of it started |
 | [`revise`](#runpy-revise) | after a verifier's verify-failed verdict, send its blocking findings to the same worker session, which fixes them in the same attempt (a revision) |
 | [`close`](#runpy-close) | record the verdict and tokens, merge or open a request; done once merged |
 | [`round`](#runpy-round) | start a new attempt of a task that waits for its merge, on the same branch and request; --cancel ends it |
@@ -128,7 +130,7 @@ Starts a verifier for a `PASS` result, pinned to its `Head`, in the task worktre
 run.py record [--manager]
 ```
 
-Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, the CI runs, and merges. For decisions it applies the deadline default of each open operator decision whose `default` is not `hold`, finishes an answer whose state was not written, and prints each answer once (`decided`, `decision-override`, `decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`. It also prints `premise-hint` while a task has failed twice on one blocking category or reported `ISSUES` twice, `lesson-warn` once for each new `lesson-warn:` follow-up, `lesson-armed` once when a check leaves its warn period, `retro-due` and `maintenance-due` (see [Lessons retro](operations.md#lessons-retro)).
+Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, the CI runs, and merges. For decisions it applies the deadline default of each open operator decision whose `default` is not `hold`, finishes an answer whose state was not written, and prints each answer once (`decided`, `decision-override`, `decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`. It also prints `premise-hint` while a task has failed twice on one blocking category or reported `ISSUES` twice, `lesson-warn` once for each new `lesson-warn:` follow-up, `lesson-armed` once when a check leaves its warn period, `retro-due` and `maintenance-due` (see [Lessons retro](operations.md#lessons-retro)), and `model-changed` once when a tier has a new alias or a new model behind it (see [After a model change](operations.md#after-a-model-change)).
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -155,6 +157,32 @@ The retro read: groups the recorded mistakes into classes with no model and no n
 | `--since` | `WHEN` |  | 7d, 4w or a date such as 2026-11-01 (default: every row) |
 | `--mark` |  |  | write .agentic-team/last-retro, so that retro-due waits for the next interval |
 
+#### `run.py cost`
+
+```text
+run.py cost [--since WHEN] [--by BY] [--json]
+```
+
+The tokens of each task merged in the period `--since` (default `30d`), grouped by `--by` `tier` (the default), `role`, `verify_kind`, `model` or `cause`: median, 90th percentile (from 10 tasks on) and mean of the output, the input plus cache write and the cache read, then the attempts, the first-pass rate, the asks, the verifier's share and the wasted output. Then the Manager and pr-manager sessions, in all and for each merged task. Tokens only, no money. It reads the `cost` meta that the merge wrote and changes nothing. `--json` prints one object. See [Cost per merged task](operations.md#cost-per-merged-task).
+
+| Option | Argument | Default | Meaning |
+|---|---|---|---|
+| `--since` | `WHEN` | `30d` | 7d, 4w or a date such as 2026-11-01 (default 30d) |
+| `--by` | `BY` | `tier` | the groups (default tier). One of `tier`, `role`, `verify_kind`, `model`, `cause`. |
+| `--json` |  |  | print the figures as one JSON object |
+
+#### `run.py models`
+
+```text
+run.py models [--ack]
+```
+
+Lists the model that serves each tier, and after a change how many of its 5 code tasks a verifier has checked. `--ack` says that the checklist is done: `status` and `prime` stop showing the change, and the tasks that are left still go to a verifier. See [After a model change](operations.md#after-a-model-change).
+
+| Option | Argument | Default | Meaning |
+|---|---|---|---|
+| `--ack` |  |  | the checklist is done: status stops showing the change |
+
 #### `run.py revise`
 
 ```text
@@ -175,7 +203,7 @@ After a verifier session's `verify-failed` verdict with `blocking:` lines, or a 
 run.py close ID [--verdict VERDICT] [--ref REF] [--ran RAN] [--override-verifier REASON]
 ```
 
-Records the verdict and tokens, stops the task's live worker and verifier sessions, and merges, pushes and opens a request, or lists the branch as ready to merge. A passing verdict sets `phase=awaiting_merge`, and the task stays in progress until its change is merged; a verdict that does not pass sets `phase=verdict_failed`. Accepts a rebased branch with the same change. Options: `--verdict`, `--ref`, `--ran`, `--override-verifier`. Rerun it on a task that waits for its merge: it resumes at the merge or the push. In `pr` mode it posts the verdict as a comment on the request (`commented`, or `comment-failed`), and it catches up a request that is behind its target (`[merge] catch_up`). A task whose branch holds no commit beyond its base is recorded as merged (`merged_by=no-change`) without a merge, a push or a request. In a round, a PASS with the same change as the verified head and no verifier verdict keeps the round's old verdict (a `Carried:` row).
+Records the verdict and tokens, stops the task's live worker and verifier sessions, and merges, pushes and opens a request, or lists the branch as ready to merge. A passing verdict sets `phase=awaiting_merge`, and the task stays in progress until its change is merged; a verdict that does not pass sets `phase=verdict_failed`. Accepts a rebased branch with the same change. Options: `--verdict`, `--ref`, `--ran`, `--override-verifier`. Rerun it on a task that waits for its merge: it resumes at the merge or the push. In `pr` mode it posts the verdict as a comment on the request (`commented`, or `comment-failed`), and it catches up a request that is behind its target (`[merge] catch_up`). A task whose branch holds no commit beyond its base is recorded as merged (`merged_by=no-change`) without a merge, a push or a request. In a round, a PASS with the same change as the verified head and no verifier verdict keeps the round's old verdict (a `Carried:` row). After a model change it refuses a passing `--verdict` for the next 5 code tasks of the tier that have no verifier verdict (see [After a model change](operations.md#after-a-model-change)).
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -419,7 +447,7 @@ Records where a `Follow-ups:` line of one of the task's results went, as a `tria
 run.py status [--since SINCE] [--limit LIMIT] [--mark] [--brief]
 ```
 
-Prints the status report as Markdown tables. Options: `--since`, `--limit`, `--mark`. A task that waits for its merge is listed under "Closed, awaiting merge" (`awaiting_merge` in `--json`), not under "In flight"; it is listed as done once merged. It also counts the `Follow-ups:` lines of the worker reports filed in the period by label, with `unlabelled` for a line without a known label (verifier reports, the Manager's `DIED`, `STOPPED`, `ABANDONED` and `BLOCKED` rows, and `leftover ...` lines are not counted), and gives the mean attempts of the tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{"tasks", "mean"}`). When a session's token usage is known, the Done and In flight tables gain an `Est. cost` column (see [Cost in status](operations.md#cost-in-status)).
+Prints the status report as Markdown tables. Options: `--since`, `--limit`, `--mark`. A task that waits for its merge is listed under "Closed, awaiting merge" (`awaiting_merge` in `--json`), not under "In flight"; it is listed as done once merged. It also counts the `Follow-ups:` lines of the worker reports filed in the period by label, with `unlabelled` for a line without a known label (verifier reports, the Manager's `DIED`, `STOPPED`, `ABANDONED` and `BLOCKED` rows, and `leftover ...` lines are not counted), and gives the mean attempts of the tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{"tasks", "mean"}`). When a session's token usage is known, the Done and In flight tables gain an `Est. cost` column (see [Cost in status](operations.md#cost-in-status)). A `Model changed:` line, also with `--brief`, stays until `models --ack`.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -619,7 +647,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 147 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 148 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -692,6 +720,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `milestone-done` | `record` ran `tg settle`: a milestone or summary whose dependencies or children are all done was stored as done (on GitHub its issue closes, with a comment). |
 | `milestone-reopened` | `record` ran `tg settle`: a milestone or summary that settle had stored as done has open work again and was reopened. One that a person closed is never reopened. |
 | `tokens` | The tokens of the attempt's sessions, summed from the transcripts, or why none were found. |
+| `model-changed` | The config names another model for a tier, or its alias is served by another model than before. Printed once; `status` shows it until `run.py models --ack`, and the next 5 code tasks of the tier go to a verifier. |
 | `lesson-warn` | A warn-only check of the lessons table failed: a `lesson-warn:` follow-up arrived (its class, and how many hits since the row's `Since`), or `record` ran a warn-only report check that the worker had not run. It blocks nothing. |
 | `lesson-armed` | A check of the lessons table left its warn period and blocks from now on: its enforcer, the date, and how many warn hits passed review, failed review or are open. Printed once. |
 | `retro-due` | The last `run.py lessons --mark` is older than `[maintenance] lessons_days`, or there is none: the retro playbook is due. |
@@ -998,7 +1027,7 @@ Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `en
 
 ## Task metadata
 
-Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 92 keys.
+Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 93 keys.
 
 | Key | Set by | Meaning |
 |---|---|---|
@@ -1015,7 +1044,7 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `verify_mode` | plan | `session` (the default) or `ci:<name>`. `ci:<name>`: the CI run on the pushed head is the verifier. GitHub: `<name>` is a workflow file name or workflow name. GitLab: `pipeline` for the whole pipeline, or a job name. |
 | `verify_kind` | plan | `code` (default), `schema` or `design-doc`. Selects the verifier's method text and the pass level: `code` closes on `artifact-verified` or `test-verified`; the other two only on `artifact-verified`. Unset means the config's `verify.kind`. |
 | `started_at`, `session`, `model`, `attempt` | `launch`, `adopt` | The current attempt, and when it started (UTC, ISO 8601; a task from 0.27.2 or older has a local string). `adopt` writes `session=adopted` and no `model`. |
-| `sessions` | `launch`, `verify`, `adopt` | A JSON list with one entry per session `run.py` started: `{"id", "kind" (task or verify), "attempt", "name", "worktree"}` (a verifier in the task worktree has `"worktree": "task-<id>"` and its own name `verify-<id>-<n>`; its identity is that name, not the folder), and `"sessionId"` (the full id that `--resume` needs) when the `claude agents` row had one. Every entry that `run.py` starts also has `"plugin"`, the agentic-team version of the `run.py` that started it (from `plugin.json`), and a worker's entry from `launch` has `"cause"`: why the attempt started, one of `first`, `review-fix` (a verifier's `verify-failed` verdict on a PASS), `ci-fix` (the same from a CI run), `rebase` (a `round`), `retry-issues` (the worker reported `ISSUES` or `BLOCKED`), `retry-stopped`, `retry-died`. `launch` derives it from the rows of the attempt before it, and leaves it out, with a note in the `launched` line, when they do not say (a stuck session, an abandon for another reason); `launch --cause <cause>` sets it. `record` adds `"usage"` (`{"out", "in", "cache_read", "cache_write"}`: the tokens summed over the session's transcript without the messages of the sessions it resumed, and `"partial": true` when a session of its chain was lost) once the session is no longer live and its transcript is found; an entry whose transcript cannot be read is tried again by the next `record`. `id` is the short id that `claude --bg` printed, checked against `claude agents`. `launch` and `adopt` add `"role"`, `"tier"` and `"verify_kind"` (see [Roles](roles-and-briefs.md#roles)); an adopted attempt has an entry with these and no `"id"`. A revision's resume adds an entry with the new id, the same name, `"resumed_from"` (the old id) and `"revision"`. On a GitHub backend that keeps `sessions` local, a task in progress with an attempt and no `sessions` key lost it with this machine's cache (see [When the local cache is lost](github-backend.md#when-the-local-cache-is-lost)). |
+| `sessions` | `launch`, `verify`, `adopt` | A JSON list with one entry per session `run.py` started: `{"id", "kind" (task or verify), "attempt", "name", "worktree"}` (a verifier in the task worktree has `"worktree": "task-<id>"` and its own name `verify-<id>-<n>`; its identity is that name, not the folder), and `"sessionId"` (the full id that `--resume` needs) when the `claude agents` row had one. Every entry that `run.py` starts also has `"plugin"`, the agentic-team version of the `run.py` that started it (from `plugin.json`), and a worker's entry from `launch` has `"cause"`: why the attempt started, one of `first`, `review-fix` (a verifier's `verify-failed` verdict on a PASS), `ci-fix` (the same from a CI run), `rebase` (a `round`), `retry-issues` (the worker reported `ISSUES` or `BLOCKED`), `retry-stopped`, `retry-died`. `launch` derives it from the rows of the attempt before it, and leaves it out, with a note in the `launched` line, when they do not say (a stuck session, an abandon for another reason); `launch --cause <cause>` sets it. `record` adds `"usage"` (`{"out", "in", "cache_read", "cache_write"}`: the tokens summed over the session's transcript without the messages of the sessions it resumed, and `"partial": true` when a session of its chain was lost) once the session is no longer live and its transcript is found; an entry whose transcript cannot be read is tried again by the next `record`. The merge, `abandon` and `drop` fill `usage` of every session they can read, and add `"served"`: the model that the transcript names. `id` is the short id that `claude --bg` printed, checked against `claude agents`. `launch` and `adopt` add `"role"`, `"tier"` and `"verify_kind"` (see [Roles](roles-and-briefs.md#roles)); an adopted attempt has an entry with these and no `"id"`. A revision's resume adds an entry with the new id, the same name, `"resumed_from"` (the old id) and `"revision"`. On a GitHub backend that keeps `sessions` local, a task in progress with an attempt and no `sessions` key lost it with this machine's cache (see [When the local cache is lost](github-backend.md#when-the-local-cache-is-lost)). |
 | `launching` | `launch`, `round`, `verify` | `{"attempt", "at", "event", "entry", "keep", "unset", "base"}`: written before a session starts, removed by the write that records it. It stays when the command died in between: the next command on the task, or `record`, settles it (see [Launch](lifecycle.md#launch)). |
 | `merge_requested` | `close`, `record`, `pr-merge` | `{"head", "by"}`: written before a merge that `run.py` makes, so that a crash before the merge record does not read as the operator's merge. `by` is `manager` or `pr-manager`. The merge record and a failed merge of the same command remove it. |
 | `merge_hold` | `close`, `record` | `{"hits", "patch_id", "head", "decision", "state"}`, with `labelled` and `posted` for the request: a merge rule holds the change. `state` is `pending`, `approved`, `back`, or `past` for a change that merged without the approval. The approval is the newest answer to the decision, for that `patch_id` and those hits. `sent_back` is the answer that `record` turned into a failed verdict: the next `close` asks again. See [Merge rules](merge.md#merge-rules). |
@@ -1036,6 +1065,7 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `host_rebase` | `close` | The `pushed` head that `close` asked the host to rebase. It stays while the outcome is open (the host failed or is still busy), so that `record` reports a new head as `pr-rebased`, not as `pr-changed`, and the next `close` checks it. `close` removes it when the outcome is known. |
 | `caught_up_from` | `close` | The local branch's head when the host first rebased the request. The local branch and worktree stay there. `close` does not push it back over the host's head, and cleanup counts it as merged. |
 | `merged_at`, `merged_by` | `close`, `merged`, `record` | Set when the task's branch is confirmed merged, in the same write as `phase=merged`, before `tg done`. `merged_by` is `manager`, `operator`, `pr-manager` or `no-change`. In `pr` mode `record` sets them from the request state. |
+| `cost` | `close`, `merged`, `record`, `abandon`, `drop` | What the task took, written once: in the same write as `merged_at`, or with `abandoned`. `task` and `verify` are the tokens of the worker and the verifier sessions, subagents and the advisor tool included, as `[output, input, cache read, cache write]`; `causes` is the part of each later attempt's cause. With them: `at`, `outcome` (`merged`, `abandoned` or `dropped`), `by`, `tier`, `role`, `kind`, `model` (the one that served most of the work), `models`, `attempts`, `sessions`, `revisions`, `asks`. `partial` is true when a transcript was missing, damaged or over 256 MiB, or a session still ran; no `task` and `verify` when none was read. A launch or `adopt` after an abandon removes it. See [Cost per merged task](operations.md#cost-per-merged-task). |
 | `phase` | `launch`, `adopt`, `verify`, `record`, `close`, `stop`, `merged`, `abandon` | Where the task is: `running` (a worker runs), `stopped` (the attempt ended with no report: `STOPPED`, `DIED`, or the Manager's `BLOCKED`), `reported` (the worker filed its result), `verifying` (a verifier or a CI run checks it), `verdict_failed` (a verdict that did not close it), `awaiting_merge` (closed, in progress until its change is merged), `merged` (merged, or closed with nothing to merge; done), `abandoned`. `record` writes it for a task that has none, from `abandoned`, `merged_at`, the status, `verdict`, `verdict_ref` and the result rows, and keeps the first four in step with the result rows. A done task that is merged (or closed with nothing to merge) and has no phase gets none written: `run.py` derives `merged` when it reads it. A done task whose stored phase is one of the first four (an older `run.py` closed it after a newer `record` wrote the phase) is derived again from those fields, as if it had none. When the stored phase and those fields disagree on anything else, `record` prints `phase-mismatch` and leaves the task alone until you fix the meta. Every change goes through the table `TRANSITIONS` in `run.py`; an event with no row for the task's phase stops the command with an internal error, except in `record`, which prints `transition-error` for that task, goes on with the others, and exits 1. |
 | `gates`, `merge` | `close`, `record`, `merged`, `abandon` | Taskgraph's completion gates (`tg gate`, Taskgraph 1.19.0). `run.py` owns the gate `merge` and sets it while the task waits for its merge: label `merge of <branch>` with no ref (local mode, or pr mode before the request opens), else `PR #<n>` or `MR !<n>` with the request URL as ref. `run.py` clears it, with `tg gate <id> merge --clear`, in the merge record before `tg done`, and in `abandon`. A task that is done in Taskgraph (closed by 0.18.0) gets no gate. Other gates on the task are not `run.py`'s. |
 | `abandoned` | `abandon`, `drop` of a task in progress | The reason code: `died`, `tool-error`, `stuck`, `failed`, `scope-wrong`, `superseded`, `operator` or `cancelled` (0.27.2 and older also wrote `unknown`). Only this marker lists a task as abandoned. |
@@ -1079,6 +1109,7 @@ writes, and its class. The block to add to `.taskgraph.toml`, and what happens w
 | `verdict`, `verdict_ref` | on the issue | `close`, `record` and the merge read them back. |
 | `pr`, `pr_branch`, `pushed`, `caught_up_from` | on the issue | The request, the lease for each push and the guard for each merge; `close` and `record` read the full SHAs back. |
 | `merged_at`, `merged_by` | on the issue | The merge record; written once. |
+| `cost` | on the issue | The report of another machine must have it, and the transcripts are only here. It goes with the merge record, so it is no extra edit. |
 | `merge_hold`, `hold_for`, `hold_patch`, `hold_values`, `opened_by`, `tests_may_change` | on the issue | What holds a change, the question it asks and what it allows: another machine and a person must see them; none is local. |
 | `round`, `round_from`, `round_verdict`, `round_onto`, `rounds` | on the issue | `close`, `record` and `round --cancel` read them back, and another machine must see that a round runs. |
 | `revision`, `revisions` | on the issue | `record`, `verify` and `close` read `revision` back, and another machine must see that a revision runs; `revisions` is a plan key, like `risk`. |

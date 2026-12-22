@@ -18212,7 +18212,20 @@ class PrimeTest(Base):
         self.agents()
         return task
 
-    STATES = ("held", "orders_changed", "merged_past_hold", "merged_local", "salvaged_verifier", "pending_steer", "stuck", "paused_uncommitted", "running", "session_gone", "stopped", "reported", "issues", "gated", "verifier_running", "verdict_filed",
+    def fx_new_model(self):
+        """A passed low-risk task whose session a new model served."""
+        task = self.running_task(phase="reported", sessions=[self.launched(1, sessionId="sid-1")])
+        self.write_run_file("models-seen.json", json.dumps({"implementation": {
+            "alias": "sonnet", "served": "claude-sonnet-1", "since": "2020-01-01T00:00:00Z", "change": None}}))
+        path = os.path.join(self.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", self.wt_path("task-1")), "sid-1.jsonl")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as fh:
+            fh.write(transcript(5).replace('"id": "m1"', '"id": "m1", "model": "claude-sonnet-2"'))
+        self.add_result(task, "PASS", "Head: " + "b" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    STATES = ("new_model", "held", "orders_changed", "merged_past_hold", "merged_local", "salvaged_verifier", "pending_steer", "stuck", "paused_uncommitted", "running", "session_gone", "stopped", "reported", "issues", "gated", "verifier_running", "verdict_filed",
               "no_verdict_line", "lost_verifier", "failed_verdict", "open_ask", "blocked_answered", "manager_blocked",
               "awaiting_local", "conflict", "unmanaged", "launching",
               "launching_no_row")

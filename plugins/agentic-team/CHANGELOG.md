@@ -2,6 +2,15 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.54.0
+
+Upgrading from 0.53.0: nothing to migrate and no new setting. The first `record` notes the model of each tier in silence. Tasks merged before this version show as "not measured" in `run.py cost`.
+
+- **New `run.py cost`** `[--since 30d] [--by tier|role|verify_kind|model|cause] [--json]`: the tokens per merged task (median, 90th percentile, mean), attempts, first-pass rate, asks, the verifier's share, the tokens of abandoned tasks, and the Manager's and pr-manager's share. Tokens only. Subagents and the advisor tool are included, and each message counts once. See [Cost per merged task](docs/operations.md#cost-per-merged-task).
+- **New task meta `cost`**, written once in the same write as the merge, `abandon` or `drop`. The merge also fills `usage` and the new `served` (the model that the transcript names) of every session of the task: before, a task that merged inside `close` never got the `usage` of its sessions. A transcript that cannot be read gives `partial`, never a failed merge.
+- **A model change is noticed**, by a new alias in the config or by an alias that serves a new model. New event `model-changed`, printed once; `status` and `prime` show it until the new `run.py models --ack`. The next 5 code tasks of the tier go to a verifier whatever their risk, and `close` refuses a manual passing `--verdict` for them. The checklist is in [After a model change](docs/operations.md#after-a-model-change).
+- **New run files** `models-seen.json` and `manager-sessions`.
+
 ## 0.53.0
 
 Upgrading from 0.52.0: `config.py check` now needs git 2.38 or later in `pr` mode and with `[merge_rules]`. `[merge_rules]` is off, and nothing stops: the first `record`, `close` or `launch` files the present `MERGE:` level and `[merge_rules]` in Taskgraph as an approved decision and prints `orders-approved`. From then on a new `MERGE:` line waits for the owner. `MERGE: pr-manager` alone on its line is a new level (only `pr-merge` merges); a line with more words, such as `MERGE: pr-manager may merge`, keeps its old meaning, that `record` merges too.

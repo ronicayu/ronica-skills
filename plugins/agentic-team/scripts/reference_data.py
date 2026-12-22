@@ -80,7 +80,8 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "`launch --cause <cause>` sets it. `record` adds `\"usage\"` (`{\"out\", \"in\", \"cache_read\", \"cache_write\"}`: the "
       "tokens summed over the session's transcript without the messages of the sessions it resumed, and `\"partial\": "
       "true` when a session of its chain was lost) once the session is no longer live and its transcript is found; an "
-      "entry whose transcript cannot be read is tried again by the next `record`. `id` is the short id that `claude "
+      "entry whose transcript cannot be read is tried again by the next `record`. The merge, `abandon` and `drop` fill `usage` of every "
+      "session they can read, and add `\"served\"`: the model that the transcript names. `id` is the short id that `claude "
       "--bg` printed, checked against `claude agents`. `launch` and `adopt` add `\"role\"`, `\"tier\"` and "
       "`\"verify_kind\"` (see [Roles](roles-and-briefs.md#roles)); an adopted attempt has an entry with these and no "
       "`\"id\"`. A revision's resume adds an entry with the new id, the same name, `\"resumed_from\"` (the old id) and "
@@ -158,6 +159,13 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
      ("Set when the task's branch is confirmed merged, in the same write as `phase=merged`, before `tg done`. "
       "`merged_by` is `manager`, `operator`, `pr-manager` or `no-change`. In `pr` mode `record` sets them from the request "
       "state.")),
+    (("cost",), "`close`, `merged`, `record`, `abandon`, `drop`",
+     ("What the task took, written once: in the same write as `merged_at`, or with `abandoned`. `task` and `verify` are the tokens of "
+      "the worker and the verifier sessions, subagents and the advisor tool included, as `[output, input, cache read, cache write]`; "
+      "`causes` is the part of each later attempt's cause. With them: `at`, `outcome` (`merged`, `abandoned` or `dropped`), `by`, "
+      "`tier`, `role`, `kind`, `model` (the one that served most of the work), `models`, `attempts`, `sessions`, `revisions`, `asks`. "
+      "`partial` is true when a transcript was missing, damaged or over 256 MiB, or a session still ran; no `task` and `verify` when "
+      "none was read. A launch or `adopt` after an abandon removes it. See [Cost per merged task](operations.md#cost-per-merged-task).")),
     (("phase",), "`launch`, `adopt`, `verify`, `record`, `close`, `stop`, `merged`, `abandon`",
      ("Where the task is: `running` (a worker runs), `stopped` (the attempt ended with no report: `STOPPED`, `DIED`, "
       "or the Manager's `BLOCKED`), `reported` (the worker filed its result), `verifying` (a verifier or a CI run "
@@ -244,6 +252,8 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
       "back.")),
     (("merged_at", "merged_by"),
      "The merge record; written once."),
+    (("cost",),
+     "The report of another machine must have it, and the transcripts are only here. It goes with the merge record, so it is no extra edit."),
     (("merge_hold", "hold_for", "hold_patch", "hold_values", "opened_by", "tests_may_change"),
      "What holds a change, the question it asks and what it allows: another machine and a person must see them; none is local."),
     (("round", "round_from", "round_verdict", "round_onto", "rounds"),
@@ -394,7 +404,8 @@ COMMAND_DOCS: dict[str, str] = {
      "`decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`. It also "
      "prints `premise-hint` while a task has failed twice on one blocking category or reported `ISSUES` twice, `lesson-warn` once for "
      "each new `lesson-warn:` follow-up, `lesson-armed` once when a check leaves its warn period, `retro-due` and `maintenance-due` "
-     "(see [Lessons retro](operations.md#lessons-retro))."),
+     "(see [Lessons retro](operations.md#lessons-retro)), and `model-changed` once when a tier has a new alias or a new model behind it "
+     "(see [After a model change](operations.md#after-a-model-change))."),
     "session": ("The session provider that Taskgraph calls (see [Decisions and the session view](operations.md#decisions-and-the-session-view)): "
      "reads a JSON request on stdin, `{\"version\": 1, \"tasks\": [<ids>], \"tail\": 40, \"max_chars\": 600}`, and prints one JSON reply "
      "with each task's sessions: status, `waiting_for`, model, times, the redacted tail of the local transcript, and for a worker the `proof` of its newest report (at most 3 `Proof:` lines as `kind`, `text` and `ref`). "
@@ -414,7 +425,9 @@ COMMAND_DOCS: dict[str, str] = {
      "verdict as a comment on the request (`commented`, or `comment-failed`), and it catches up a request that is "
      "behind its target (`[merge] catch_up`). A task whose branch holds no commit beyond its base is recorded as "
      "merged (`merged_by=no-change`) without a merge, a push or a request. In a round, a PASS with the same change as "
-     "the verified head and no verifier verdict keeps the round's old verdict (a `Carried:` row)."),
+     "the verified head and no verifier verdict keeps the round's old verdict (a `Carried:` row). After a model change it refuses a passing "
+     "`--verdict` for the next 5 code tasks of the tier that have no verifier verdict (see "
+     "[After a model change](operations.md#after-a-model-change))."),
     "round": ("Starts a new attempt of a task that waits for its merge, on the same branch and request: kind `rebase`, for a "
      "change that conflicts with its target. Options: `--keyword`, `--tier`, `--model`, `--effort`, "
      "`--attempt <n>` (also lifts `[rounds] cap`), `--dry-run`. `round <id> --cancel` ends a round: the task waits "
@@ -522,7 +535,7 @@ COMMAND_DOCS: dict[str, str] = {
      "`ABANDONED` and `BLOCKED` rows, and `leftover ...` lines are not counted), and gives the mean attempts of the "
      "tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{\"tasks\", \"mean\"}`). When a "
      "session's token usage is known, the Done and In flight tables gain an `Est. cost` column (see "
-     "[Cost in status](operations.md#cost-in-status))."),
+     "[Cost in status](operations.md#cost-in-status)). A `Model changed:` line, also with `--brief`, stays until `models --ack`."),
     "roles": ("Lists every task role, one line each: the name, its source (`plugin`, `project`, `project, overrides plugin`, "
      "or `project, extends plugin:<name>`), what it fits, its tier, verify kind and skills. `--json` prints one "
      "object per role. Read only. A broken role file is listed with its error, and the command exits 1, so you see it "
@@ -619,6 +632,14 @@ COMMAND_DOCS: dict[str, str] = {
      "attempt that the check is for (the next one): `Check: dependency`, `Verdict:`, then the subagent's answer. The "
      "Manager runs it after the `agentic-team:dependency-check` subagent answers, so that a retro can count the "
      "checks against the launches. It changes no task state."),
+    "cost": ("The tokens of each task merged in the period `--since` (default `30d`), grouped by `--by` `tier` (the default), `role`, "
+             "`verify_kind`, `model` or `cause`: median, 90th percentile (from 10 tasks on) and mean of the output, the input plus cache write "
+             "and the cache read, then the attempts, the first-pass rate, the asks, the verifier's share and the wasted output. Then the "
+             "Manager and pr-manager sessions, in all and for each merged task. Tokens only, no money. It reads the `cost` meta that the merge "
+             "wrote and changes nothing. `--json` prints one object. See [Cost per merged task](operations.md#cost-per-merged-task)."),
+    "models": ("Lists the model that serves each tier, and after a change how many of its 5 code tasks a verifier has checked. `--ack` says "
+               "that the checklist is done: `status` and `prime` stop showing the change, and the tasks that are left still go to a verifier. "
+               "See [After a model change](operations.md#after-a-model-change)."),
     "triage": ("Records where a `Follow-ups:` line of one of the task's results went, as a `triage` row (status `TASK`, `ISSUE` "
      "or `DISMISSED`) with `Row:`, `Line:` (the line as written), `To:` and `Why:`. `<line>` counts the result's "
      "`Follow-ups:` lines from 1. `dismissed` needs `--why`; `task <id>` must be a task of this project. A retro "

@@ -70,6 +70,8 @@ run `npm install -g pele` once, then
 | `scripts/run.py` | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports |
 | `scripts/lessons.py` | The lessons retro as pure functions: the parse of `.claude/agentic-team/lessons.md`, the cases, classes and statuses that `run.py lessons` prints |
 | `scripts/orders.py` | The standing-orders format as pure functions: the parse of a scoped line, the filter that a brief applies, and the checks of `config.py check` |
+| `scripts/cost_stats.py` | The figures of `run.py cost` as pure functions: groups, median, percentile, shares |
+| `scripts/model_watch.py` | Which model serves each tier, as pure functions: what counts as a change, and the tasks a verifier must check after one |
 | `scripts/events.py` | The registry of event names that `run.py` prints, with what each means |
 | `scripts/reference_data.py` | The reference tables that no constant holds: command prose, meta keys, result kinds |
 | `scripts/gen_reference.py` | Generates `docs/reference.md` from the parser, the config schema and the two tables above; `--check` fails when the file is out of date |
