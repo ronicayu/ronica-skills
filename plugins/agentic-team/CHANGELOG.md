@@ -8,7 +8,7 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 1. **Coming from 0.49 only**, still on the old version: stop every session that runs under another profile. Finish each task that follows another task's request through `repoint`, or clear its `pr` and `pr_branch` meta. Remove `[profiles]` and every `profile = ...` key from both config files.
 2. Let the pr-manager, if there is one, finish the batch at the head of its queue. Then stop its session.
-3. Update taskgraph to 1.29.0, then agentic-team. Keep the old plugin folders in `~/.claude/plugins/cache/` until every session that started before the upgrade has ended: their commands and hooks name those folders.
+3. Update taskgraph to 1.29.0, then agentic-team. If you use the Taskgraph app, install 1.0.4 (`install/install.sh`): an older one lists the merge rules that `run.py` files for itself as an answered decision. Keep the old plugin folders in `~/.claude/plugins/cache/` until every session that started before the upgrade has ended: their commands and hooks name those folders.
 4. From the repository root, run the new version's `scripts/config check` by its full path, and fix what it names. In `pr` mode it needs git 2.38 or later.
 5. With a pr-manager: in the project files that name `gh pr merge`, use the `pr-merge` forms (steps 1 and 2 of the 0.53.0 entry). Add the permission rule `Bash(/Users/<you>/.claude/plugins/cache/ronica-skills/agentic-team/*/scripts/run pr-merge *)`, and keep `Bash(gh pr merge:*)` until one `pr-merge` has passed without a prompt. Write no `MERGE:` line: a pr-manager with a queue file keeps its permission.
 6. Stop the old Manager's `run wait`, and end that session. Open a new Manager session. It runs `run prime`, then `run record --manager`.
