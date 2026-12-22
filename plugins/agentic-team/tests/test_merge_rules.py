@@ -1011,15 +1011,34 @@ class PrMergeTest(Base):
         self.orders("MERGE: pr-manager\n")
         tasks, heads, top = self.batch("a.txt", "b.txt")
         self.merge_batch(heads, top)
-        for why, at, fake in (("open", top, {}), ("closed", top, {"batch": "CLOSED"}),
-                              ("another base", top, {"batch": "MERGED", "base": "release"}),
-                              ("another head", "0" * 40, {"batch": "MERGED"})):
+        marks = [self.meta(task)["merge_requested"] for task in tasks]
+        for why, at, fake, kept in (("open", top, {}, True), ("closed", top, {"batch": "CLOSED"}, False),
+                                    ("another base", top, {"batch": "MERGED", "base": "release"}, False),
+                                    ("another head", "0" * 40, {"batch": "MERGED"}, False)):
             with self.subTest(why):
+                for task, mark in zip(tasks, marks):
+                    self.tg("edit", str(task), "--meta", "merge_requested=" + json.dumps(mark))
                 self.fake_batch(heads, at, **fake)
+                before = self.batch_reads()
                 events = self.events("record")
+                self.assertEqual(self.batch_reads(), before + 1)  # one read for both members
                 self.assertEqual(self.named(events, "merged"), [])
                 self.assertEqual(len(self.named(events, "ready-to-merge")), 2)
-                self.assertNotIn("merged_at", self.meta(tasks[0]))
+                for task in tasks:
+                    self.assertNotIn("merged_at", self.meta(task))
+                    self.assertEqual("merge_requested" in self.meta(task), kept)
+                self.events("record")
+                self.assertEqual(self.batch_reads(), before + (2 if kept else 1))
+
+    def batch_reads(self):
+        return len(self.host_calls("pr view 1 "))
+
+    def test_a_member_that_goes_into_another_branch_than_the_batch_is_refused(self):
+        tasks, heads, top = self.batch("a.txt", "b.txt")
+        self.fake_batch(heads, top, base="release")
+        self.git("push", "-q", "origin", "main:release")
+        self.refused("goes into main, and the batch PR #1 into release", "1", "--head", top, *self.members(heads))
+        self.assertNotIn("merge_requested", self.meta(tasks[0]))
 
     def test_a_batch_that_the_host_refused_records_no_member(self):
         (task,), heads, top = self.batch("a.txt")

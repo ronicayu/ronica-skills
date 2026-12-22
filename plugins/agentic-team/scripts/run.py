@@ -599,6 +599,7 @@ class Run:
         self.held_told = set()  # (task, patch) whose `held` line this command printed
         self.reread = set()  # what `read_past_cache` read again for this command
         self.served = {}  # session id -> the model that served it (attempt_model)
+        self.batches = {}  # number -> the combined request, read once for all its members (landed_in_batch)
 
     def find_tg(self, given):
         if given:
@@ -6479,13 +6480,19 @@ def landed_already(run, task):
 def landed_in_batch(run, task, p):
     """The merged batch that brought the member request `p` into its target, else None. The host leaves a member open, or a person
     closes it, and a squash leaves no trace of its head in the target. The proof is the mark: `pr-merge` writes it only
-    after the batch's tree was what its members give, and the batch merged at that head."""
+    after the batch's tree was what its members give, and the batch merged at that head. A batch that can no longer do that
+    takes the mark with it, so that later commands do not ask for it again."""
     mark = task["meta"].get("merge_requested")
     batch = mark.get("batch") if isinstance(mark, dict) else None
     if not isinstance(batch, dict) or p.state == "MERGED" or p.head != mark.get("head"):
         return None
-    b = run.host().pr(int(batch["number"]))
-    return b if b.state == "MERGED" and b.head == batch.get("head") and b.base_branch == p.base_branch else None
+    number = int(batch["number"])
+    b = run.batches[number] = run.batches.get(number) or run.host().pr(number)
+    if b.state == "MERGED" and b.head == batch.get("head") and b.base_branch == p.base_branch:
+        return b
+    if b.state != "OPEN" and not run.dry_run:
+        run.unset_meta(task, "merge_requested")
+    return None
 
 
 def record_closed(run, snap, task):
@@ -10511,7 +10518,7 @@ def ask_owner(run, title, notes, options, default, **key):
         return did
     did = add_owner_question(run, title, notes, options, default, **key)
     queue_notice(run, "decision", did, None, decision_line(run, did, title),
-                 "answer it: run.py decide " + f"{did} --choice " + "|".join(o["key"] for o in options), default)
+                 "the owner answers: run.py decide " + f"{did} --choice " + "|".join(o["key"] for o in options), default)
     return did
 
 
@@ -10974,6 +10981,9 @@ def check_members(run, p, members, batch):
         if not unmerged(task):
             raise Refused(f"#{tid} does not wait for its merge (phase {task_phase(task) or 'none'}, verdict "
                           f"{(task.get('meta') or {}).get('verdict') or 'none'}); {label} is not ready")
+        if batch and (base := host.pr(number).base_branch) != p.base_branch:
+            raise Refused(f"{label} of #{tid} goes into {base}, and the batch {host.label(p.number)} into {p.base_branch}; "
+                          "build the batch again without it")
         if not commit_of(run, sha):
             run.git("fetch", remote, f"refs/heads/{request_branch(run, task)}", check=False)
             if not commit_of(run, sha):

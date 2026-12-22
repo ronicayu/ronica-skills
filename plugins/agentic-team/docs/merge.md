@@ -220,11 +220,13 @@ the agent push: build the batch in a separate worktree or clone, never in the ma
 `run.py pr-merge <b> --head <sha> --method rebase --member <a>:<sha> --member <c>:<sha>`, the members in the order in which
 the branch merged them. The members' own requests stay open on the host, or are closed by hand. The next `record` reads the batch
 and records each member's task as merged, `merged_by=pr-manager`, as long as the member's request is still at the head that the batch took.
+Two cases stay unrecorded: the member's head moved after the batch merged, or an older batch merged after a newer `pr-merge` had
+replaced its mark. Check that the target holds the change, then run `run.py merged <id>`.
 
 `pr-merge` computes what a batch must hold: from the fork point of the target and the batch, it merges each member's sha
 in the order given (`git merge-tree`, no checkout). The result must be the batch's tree. Anything else in the batch, a
 rewritten member, a wrong order or a conflict refuses it and names the files; build the batch again from the pinned heads,
-without a member that conflicts. A target that moved on after the batch was
+without a member that conflicts. A member whose request goes into another branch than the batch is refused too. A target that moved on after the batch was
 built does not matter.
 
 **What `pr-merge` writes to Taskgraph:** `merge_requested = {head, by: pr-manager}` on the task of each request it is about
