@@ -96,8 +96,8 @@ transcript exists. A delivery then resumes the recorded session id in the worktr
 options went with it, and counts a try; with no transcript `record` files `DIED` and carries the thread. `stop` and
 `abandon` accept such an attempt: `abandon` files the end row (`ABANDONED`) and carries, so `launch --attempt` works.
 A worker that waits on a permission prompt is never sent a doorbell by `steer` or `answer` either (the line names
-`claude attach <id>`). If another run.py holds a task's lock past the wait (`AGENTIC_TEAM_LOCK_SECONDS`, default 120;
-the worker's report command waits 90), `record` prints `locked #<id>: held by another run.py; record skips it this time`
+`claude attach <id>`). If another run.py holds a task's lock past the wait (120 seconds, 90 for
+the worker's report command, 2 for `record`; `AGENTIC_TEAM_LOCK_SECONDS` sets them all), `record` prints `locked #<id>: held by another run.py; record skips it this time`
 and goes on with the other tasks. A worker that waits on a permission prompt gets no doorbell and
 no resume: `record` stops it once and files `BLOCKED`. `record` reads each task's rows, meta and session rows again under
 the task's lock, and files no `DIED` or salvaged report while a steer of the attempt has no ack. A blocking
@@ -158,7 +158,7 @@ worker could file a row `--by manager`; `inbox` ignores every row whose id `run.
 
 **One lock per task.** `launch`, `adopt`, `verify`, `close`, `merged`, `stop`, `abandon`, `answer`, `steer`, each task's
 part of `record`, and the worker's report command hold `.agentic-team/locks/task-<id>.lock` (an `flock`, waited for at
-most 2 minutes), so the operator's terminal and the Manager cannot interleave a stop or a close with a resume, and a
+most 2 minutes, by `record` 2 seconds), so the operator's terminal and the Manager cannot interleave a stop or a close with a resume, and a
 steer cannot arrive between the check and the filing of a report.
 
 **When an attempt ends** (a report, `stop`, `close`, `abandon`, `DIED`, a stuck session, the next `launch`) its open

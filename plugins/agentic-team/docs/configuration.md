@@ -96,7 +96,9 @@ The setup skill also checks for the project verify skill, `.claude/skills/verify
 ## Merge rules
 
 `[merge_rules] enabled = true` holds a change that hits a fixed rule until the owner approves that diff; see [Merge
-rules](merge.md#merge-rules). Use git 2.39 or later: `config.py check` warns about an older one. Loosening the table or `MERGE:` waits for the owner too, but code cannot stop the Manager
+rules](merge.md#merge-rules). The default `hold_paths` leave out `CLAUDE.md` and `pyproject.toml`, which most tasks may
+change; a project that wants them held lists the defaults and adds them. The table, and `[merge] mode = "pr"`, need git 2.38
+or later, which `config.py check` tests. Loosening the table or `MERGE:` waits for the owner too, but code cannot stop the Manager
 from answering in the owner's place: see [Who may loosen the orders](merge.md#who-may-loosen-the-orders).
 `config.py codeowners --owner @<you>` prints a CODEOWNERS block for the hold paths; in `pr` mode, turn on the host's
 "require review from code owners" so that the host checks who approves.

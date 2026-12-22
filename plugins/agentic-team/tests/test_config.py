@@ -62,6 +62,19 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("verify.seat", out + err)
 
+    def test_the_merge_rules_and_pr_mode_need_a_git_that_merges_without_a_checkout(self):
+        for said, extra, refused in (("git version 2.37.4", "[merge_rules]\nenabled = true\n", True),
+                                     ("git version 2.37.4 (Apple Git-1)", '[merge]\nmode = "pr"\n', True),
+                                     ("git version 2.37.4", "", False),
+                                     ("git version 2.38.0", "[merge_rules]\nenabled = true\n", False),
+                                     ("git version 3.0.0", '[merge]\nmode = "pr"\n', False)):
+            with self.subTest(said, extra=extra):
+                self.write(MINIMAL + extra)
+                with unittest.mock.patch.object(config.subprocess, "run", return_value=unittest.mock.Mock(stdout=said)):
+                    found = config.git_problems(config.load(self.root))
+                self.assertEqual(bool(found), refused, found)
+                self.assertTrue(all("need git 2.38 or later" in f for f in found))
+
     def test_notifications_events_and_digest(self):
         self.write(MINIMAL)
         loaded = config.load(self.root)["notifications"]

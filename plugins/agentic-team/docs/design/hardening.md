@@ -19,7 +19,7 @@ Accepted by the owner on 2026-12-20, as proposed:
 
 | # | Decision |
 | --- | --- |
-| H1 | Merge rules: `hold_paths` (CODEOWNERS, `.github/workflows/**`, migrations, the agentic-team config and run folder), `max_files = 25`, `max_lines = 800`. Off until a project turns them on |
+| H1 | Merge rules: `hold_paths` (CODEOWNERS, `.github/workflows/**`, migrations, `.gitattributes`, `.claude`, git hooks, the agentic-team config and run folder), `max_files = 25`, `max_lines = 800`. Off until a project turns them on |
 | H2 | A change to an existing test file waits for the owner, unless the task's `tests_may_change` meta allows it. The worker brief says: a test that looks wrong is asked about or reported BLOCKED, never edited |
 | H3 | `MERGE:` and any other loosening of the orders or merge rules take effect only after the owner approves them. `STOP` and any tightening take effect at once. Workers may not edit the run folder or the config. Narrowed on 2026-12-22 (accepted): code gates only `MERGE:` and `[merge_rules]`, and binds the Manager by instruction (section 5) |
 | H4 | After a model change, the next 5 merged tasks of that tier go to a verifier, then the first-pass rate and tokens are compared with before |
@@ -118,43 +118,49 @@ flowchart LR
     R -- hits --> H[hold: decision for the owner]
     H -- owner approves this diff --> M
     H -- owner sends back --> W[revise]
-    M --> R2{rules again at merge time; same patch-id?}
+    M --> R2{rules again at merge time; same diff?}
     R2 -- clean or approved --> D[merged]
     R2 -- new hits or new diff --> H
 ```
 
-**Config.** A `[merge_rules]` table: `enabled`, `hold_paths` (globs), `max_files`, `max_lines` (0 = off), `test_globs`. Defaults per H1. Default `test_globs`: `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/tests/**`, `**/__tests__/**`, `**/*_test.go`, `**/*.test.{ts,tsx,js}`, `**/*.spec.{ts,tsx,js}`, and snapshot and fixture folders (`**/__snapshots__/**`, `**/fixtures/**`, `**/testdata/**`). A glob cannot see tests written inside a source file (Rust `#[cfg(test)]`); for those only the verifier protects.
+**Config.** A `[merge_rules]` table: `enabled`, `hold_paths` (globs), `max_files`, `max_lines` (0 = off), `test_globs`. Defaults per H1. Default `test_globs`: `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/tests/**`, `**/__tests__/**`, `**/*_test.go`, `**/*.test.{ts,tsx,js}`, `**/*.spec.{ts,tsx,js}`, and snapshot and fixture folders (`**/__snapshots__/**`, `**/fixtures/**`, `**/testdata/**`). `hold_paths` leaves out `CLAUDE.md` and `pyproject.toml`; a project can add them. A glob cannot see tests written inside a source file (Rust `#[cfg(test)]`); for those only the verifier protects.
 
-**Check.** One function, `merge_rule_hits(run, task, ref)`, diffs `<base>...<ref>`, where base is the current target (`run.target_ref(task)`; in pr mode the fetched remote target) or, for a stacked task, its parent branch. From `git diff --name-status -M --numstat` it reports each rule that matches:
+**Check.** One function, `merge_rule_hits`, reads what the merge would change: from the target's tree to the tree of `git merge-tree --write-tree <target> <head>`, or the change since the fork when the two conflict. The target is the fetched remote branch in pr mode and the local target branch in local mode, whatever is checked out. From `git diff --name-status -M` and `--numstat` it reports each rule that matches:
 
 - a hold path, by new path or by the old path of a rename;
 - more files or lines than the limit;
-- an existing test changed: status M, D, or R whose old path matches `test_globs`, unless the task's `tests_may_change` meta allows it. An added test file (A) is not a hit.
+- an existing test changed: status M, D, or R whose old path matches `test_globs`. An added test file (A) is not a hit;
+- test configuration added or changed: `conftest.py`, `pytest.ini`, `tox.ini`, and the config files of jest, vitest and playwright.
 
-It runs at `close` after a passing verdict and again inside every merge path.
+The task's `tests_may_change` meta lifts the last two. The check runs at `close` after a passing verdict and again inside every merge path. A task stacked on another waits (`waits for #P`) until the target holds that change; the owner is asked only then, about the task's own change.
 
-**Hold.** A hit writes `merge_hold = {hits, patch_id}`, where `patch_id` is `git patch-id --stable` of the same diff, and opens an operator decision (approve, or send back to the worker), default hold, no timeout default. The merge gate reads "held for owner: <rules>". In pr mode the verdict comment gets a "Held" line and the request gets the label `agentic-team:hold`. An approval is for that patch-id and those hits: an update-branch or a batch that keeps the task's own diff the same keeps the approval; a changed diff or a new hit asks again.
+**Hold.** A hit writes `merge_hold = {hits, patch_id, head, decision, state}` and opens an operator decision, `approve` or `back` (the default, applied by nobody but the owner; there is no deadline). An answer without a choice is refused; words go in the note. `patch_id` is `run.py`'s change id of the same diff with three lines of context: no line numbers and no blob ids, so an update-branch that leaves the task's own change as it was keeps the approval. A changed diff, whitespace included, or a new hit asks again. The merge gate reads "held for owner: <rules>". In pr mode the verdict comment gets a "Held" line and the request gets the label `agentic-team:hold`.
+
+The newest answer of the owner counts, an override included, until the merge. `back` becomes a failed verdict of the same attempt, which the same worker revises. The hold keeps which answer it acted on, so the change that comes back is a new question, also with the same diff. A fix round, an abandon and a drop withdraw the open question.
 
 **pr-manager.** `run.py pr-merge` is the only way pr-manager merges (H7). It takes either one request (`pr-merge <n> --head <sha>`) or a batch (`pr-merge <batch> --head <sha> --member <n>:<sha> ...`). It:
 
-1. checks the merge permission itself (the approved `MERGE:` line or the request's own approval), since pr-manager runs without `MERGE:` in its orders;
-2. for each member, finds the task, runs `merge_rule_hits` on that member's own diff at its pinned head, and refuses a hit whose patch-id the owner has not approved;
-3. for a batch, refuses when the batch diff touches a hold path that no approved member touches;
-4. writes `merge_requested` on each member's task, then merges with `--match-head-commit` and the method pr-manager names.
+1. checks the merge permission: the approved `MERGE:` line, or the permission that a running pr-manager had at the first run. A review on the host is no permission;
+2. for each member, finds the task and refuses one that does not wait for its merge with a passing verdict, or whose sha is neither the head that was pushed after the verdict nor a rebase of it;
+3. runs `merge_rule_hits` on each member's own change, and refuses a hit that the owner has not approved;
+4. for a batch, computes the expected content: from the fork point of the target and the batch head it merges each member's sha in the given order with `git merge-tree`, as `git merge --squash` does. The tree must equal the batch head's tree. A conflict or a difference refuses the batch and names the paths. The batch rule of a project therefore merges squash commits of the pinned heads, in the order it names them;
+5. writes `merge_requested` on each member's task, then merges with `--match-head-commit` and the method pr-manager names.
 
-It writes no other Taskgraph row; `record` records the merges as before. `agents/pr-manager.md` replaces `gh pr merge` with it, and honest-router's batch rule needs one line changed (by its operator). A request merged while held is reported by `record` as `merged-past-hold`. When two tasks share one request, `pr-merge` refuses and names both.
+It writes no other Taskgraph row, except that it settles a member's `launching` mark first; `record` records the merges as before. The command has one literal form, `<plugin>/scripts/run pr-merge ...`, that a permission rule with `*` for the plugin version matches. A request merged while held is reported by `record` as `merged-past-hold`. When two tasks share one request, `pr-merge` refuses and names both.
+
+git 2.38 or later is required for the table and for pr mode; `config.py check` says so. There is no fallback for an older one.
 
 **Tests the worker must not bend (H2).** `templates/verify-code.md`: any change to an existing test or assertion is a blocking finding unless `tests_may_change` allows it. `agents/worker.md` Ask first and the software-engineer role: "A test or assertion you did not write in this attempt looks wrong: do not edit it. Ask, or report BLOCKED with the test, the line and why." A code task with risk below high gets no verifier today (`run.py` skips it), so for it the merge rule is the protection; `close` refuses a manual `--verdict` for a task that section 6 sends to a verifier.
 
 **Owner-only orders (H3).** What `run.py` can decide mechanically is narrower than "any loosening":
 
-- Gated: the `MERGE:` line, and `[merge_rules]`. `run.py` keeps the last owner-approved values in `.agentic-team/approved-orders.json` (the values, not a hash, so a change is compared field by field). Adding `STOP` or removing `MERGE:` applies at once. In `[merge_rules]`, adding hold paths or test globs, or lowering a non-zero limit, applies at once; anything else (removing a path, raising a limit, setting a limit to 0, which turns it off, or `enabled = false`) prints `orders-changed`, opens an owner decision, and until it is answered `run.py` keeps the approved values.
+- Gated: the `MERGE:` line, and `[merge_rules]`. The approved values (not a hash, so a change is compared field by field) are in Taskgraph, on the newest decision about the orders that the owner approved. No file holds them, so a worker's shell cannot reset them. The first `record`, `close` or `launch` of a project with no such decision files the present values as an answered one, so an upgrade stops nothing. A project with a pr-manager's queue file and no `MERGE:` line keeps that permission until it gets its first `MERGE:` line. Only the exact line `MERGE: pr-manager` reserves the merge for `pr-merge`. Adding `STOP` or removing `MERGE:` applies at once. In `[merge_rules]`, adding hold paths or test globs, or lowering a non-zero limit, applies at once and is filed as approved, so loosening it again needs the owner; anything else (removing a path, raising a limit, setting a limit to 0, which turns it off, or `enabled = false`) prints `orders-changed`, opens an owner decision, and until it is answered `run.py` keeps the approved values.
 - Not gated: the prose of the standing orders. Whether a sentence loosens cannot be decided by code, so prose changes apply at once as today.
-- Workers: the settings `launch` passes get deny rules for Edit and Write on the named files only, by absolute path: `standing-orders.md`, `approved-orders.json`, `.agentic-team.toml` and `.agentic-team.local.toml`. The worker's own report (`<worktree>/.agentic-team/report-*.md`) and Proof files stay writable. A deny rule does not stop a Bash write, so `record` also reports a change to these files made while no Manager turn ran, and the gate keeps the approved values whatever the file says.
-- `agents/manager.md` loses the step where the Manager adds `MERGE:` itself; it proposes the line instead.
+- Workers: the settings `launch` passes get deny rules for Edit and Write on the named files only, by absolute path: `standing-orders.md`, `.agentic-team.toml` and `.agentic-team.local.toml`. The worker's own report (`<worktree>/.agentic-team/report-*.md`) and Proof files stay writable. A deny rule does not stop a Bash write, but the approved values hold whatever the files say.
+- `agents/manager.md` loses the step where the Manager adds `MERGE:` itself; it proposes the line, writes it when the owner agrees, and `run.py` asks the owner to approve it.
 - Against the Manager (Q1, accepted 2026-12-22): on one Mac under one user the Manager runs the same `run.py decide` as the owner, and who answers is a command-line argument, so code cannot stop the Manager approving a hold or a `MERGE:` line. The rules bind workers and pr-manager by code and the Manager by its instructions; `record` reports every approval with who gave it, and `merged-past-hold`. In pr mode, `config.py` offers a CODEOWNERS block for the hold paths, and the operator guide says to turn on the host's "require review from code owners", so the host enforces those paths by identity.
 
-Tests: T1 `merge_rule_hits` on fixture diffs (hold path, rename into and out of one, file limit, line limit, a modified, deleted or renamed test is a hit, an added test is not, `tests_may_change` lifts it); T2 the base is the current target after the target moved, and the parent branch for a stacked task; T3 local mode with `MERGE:` and a hit opens the decision and does not merge; approval merges; T4 approval survives an update-branch with the same patch-id and not a changed diff; T5 pr mode CLEAN with a hold makes no host merge; T6 `pr-merge` refuses a held member, a head other than the one given, a batch with an unapproved hold path, and a missing merge permission; T7 `merged-past-hold`; T8 a `MERGE:` line added to the file has no effect until approved, `STOP` applies at once, a limit set to 0 waits; T9 the worker settings carry the named deny rules and the worker can still write its report and Proof; T10 the prose and reference tests. A live check on one real session: the deny rules hold under the permission modes the projects use (`auto`, the default, and `bypassPermissions`).
+Tests: T1 `hits` on fixture diffs (hold path, rename into and out of one, file limit, line limit, a modified, deleted or renamed test is a hit, an added test is not, added test configuration is, `tests_may_change` lifts it); T2 the target after it moved, a target that the clone has not fetched yet, the target branch with another branch checked out, and a stacked task before and after its parent landed; T3 local mode with `MERGE:` and a hit opens the decision and does not merge; approval merges; approve then back, back then approve, before and after the send-back; the same diff after a send-back is a new question; T4 approval survives an update-branch that keeps the change and not a changed diff; T5 pr mode CLEAN with a hold makes no host merge; T6 `pr-merge` refuses a held member, a head other than the one given, a task with a failed verdict, a sha that was not verified, extra or rewritten content in a batch, members that conflict, and a missing permission; it merges an approved member, members that change one file, a batch behind its target and a stacked member after its parent; T7 `merged-past-hold`, also for a merge on the host at another head; T8 a `MERGE:` line added to the file has no effect until approved, `STOP` applies at once, a limit set to 0 waits, a wiped run folder changes nothing, an approval that the owner takes back ends; T9 the worker settings carry the named deny rules and the worker can still write its report and Proof; T10 the prose and reference tests. A live check on real sessions: the deny rules hold under the permission modes the projects use (`auto`, the default, and `bypassPermissions`), and the permission rule for `pr-merge` matches after a plugin update.
 
 ## 6. C4: cost per merged task and model changes
 
@@ -186,9 +192,9 @@ The invariants I1 to I7 of the simplification spec hold. This spec adds:
 | --- | --- | --- |
 | I8 | A retried command has the effect of one run: one worker per attempt, one row per key | task lock, `launching`, result keys |
 | I9 | No merge through `run.py` of a change that a merge rule holds, unless the owner approved that diff | `merge_rule_hits` in every merge path, `pr-merge`; `merged-past-hold` reports a merge outside it |
-| I10 | `MERGE:` and `[merge_rules]` loosen only by owner approval | approved values, named-file deny rules; the limit in Q1 |
+| I10 | `MERGE:` and `[merge_rules]` loosen only by owner approval | approved values in Taskgraph; named-file deny rules; the limit in Q1 |
 
-`model/Lifecycle.tla` gets the hold: a held task reaches merged only through an approval of its current diff.
+`model/Lifecycle.tla` gets the hold: a held task reaches merged only through an approval of its current diff, and a held task that waits for its merge always has an open question.
 
 ## 9. Order and versions
 

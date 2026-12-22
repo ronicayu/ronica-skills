@@ -97,13 +97,18 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
     (("merge_hold",), "`close`, `record`",
      ("`{\"hits\", \"patch_id\", \"head\", \"decision\", \"state\"}`, with `labelled` and `posted` for the request: a merge rule holds "
       "the change. `state` is `pending`, `approved`, `back`, or `past` for a change that merged without the approval. The approval "
-      "is read from the decision each time, for that `patch_id` and those hits. See [Merge rules](merge.md#merge-rules).")),
+      "is the newest answer to the decision, for that `patch_id` and those hits. `sent_back` is the answer that `record` turned "
+      "into a failed verdict: the next `close` asks again. See [Merge rules](merge.md#merge-rules).")),
     (("hold_for", "hold_patch"), "`close`, `record`",
-     ("On a decision that `run.py` opened to approve a held change or looser orders: the task id (or `orders`) and the patch id "
-      "(or a hash of the values) that the answer is for.")),
+     ("On a decision that `run.py` opened about a held change: the task id and the id of the diff that the answer is for. "
+      "`hold_for` is `orders` on a decision about the values of the orders.")),
+    (("hold_values",), "`record`, `close`, `launch`",
+     ("On a decision about the orders: the `MERGE:` level and the `[merge_rules]` values that it asks for. The newest such "
+      "decision that the owner approved holds the approved values. See [Who may loosen the "
+      "orders](merge.md#who-may-loosen-the-orders).")),
     (("tests_may_change",), "you (`add --meta`, `tg edit`)",
-     ("`true`, or a list of globs: existing tests this task may modify, delete or rename without a hold. The worker and verifier "
-      "briefs name them.")),
+     ("`true`, or a list of globs: existing tests this task may modify, delete or rename, and test configuration it may touch, "
+      "without a hold. The owner decides it. The worker and verifier briefs name them.")),
     (("base",), "first `launch`, `adopt`",
      "The commit the task branch forked from. Written once; a retry keeps it. The verified change is `base..Head`."),
     (("target",), "`launch --base <branch>`, `adopt --pr`",
@@ -236,7 +241,7 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
       "back.")),
     (("merged_at", "merged_by"),
      "The merge record; written once."),
-    (("merge_hold", "hold_for", "hold_patch", "tests_may_change"),
+    (("merge_hold", "hold_for", "hold_patch", "hold_values", "tests_may_change"),
      "What holds a change, the question it asks and what it allows: another machine and a person must see them; none is local."),
     (("round", "round_from", "round_verdict", "round_onto", "rounds"),
      "`close`, `record` and `round --cancel` read them back, and another machine must see that a round runs."),
@@ -414,9 +419,10 @@ COMMAND_DOCS: dict[str, str] = {
      "pull or merge requests](merge.md#merging-through-pull-or-merge-requests)."),
     "pr-merge": ("The one way the pr-manager merges, in `pr` mode. `pr-merge <n> --head <sha>` merges one request; with "
      "`--member <n>:<sha>` for each task it merges a combined request. It refuses under `STOP`, without an approved `MERGE:` "
-     "line or an approving review, when a head is not the one given, when a member's own diff is held and the owner has not "
-     "approved that diff, when a combined request changes a hold path that no approved member changes, and when two tasks share "
-     "one request. It writes `merge_requested` on each member's task (`by`: `pr-manager`), then merges with "
+     "line, when the request is not at the head given, when a task does not wait for its merge with a passing verdict, when a "
+     "member's sha is neither the verified head nor a rebase of it, when a member's own diff is held and the owner has not "
+     "approved that diff, when a combined request holds anything but its members merged in the order given (name them in the "
+     "order the branch has them), and when two tasks share one request. It writes `merge_requested` on each member's task (`by`: `pr-manager`), then merges with "
      "`--match-head-commit`. A rerun on a request merged at that head succeeds. `--method` overrides `[merge] method`."),
     "merged": ("Records that the operator merged a task branch (`--by operator`, the default), marks the task done, then "
      "removes its sessions and worktrees."),

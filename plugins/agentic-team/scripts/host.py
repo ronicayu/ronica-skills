@@ -171,16 +171,11 @@ class Host:
         existing comment was edited. Raises HostError when the host refuses."""
         raise NotImplementedError
 
-
     def add_label(self, number, label):
         raise NotImplementedError
 
     def remove_label(self, number, label):
         """A label that the request does not have is removed already."""
-        raise NotImplementedError
-
-    def approved(self, number):
-        """True when a reviewer approved the request on the host."""
         raise NotImplementedError
 
 
@@ -255,10 +250,6 @@ class GitHub(Host):
         out = self.gh("api", "-X", "DELETE", f"repos/{{owner}}/{{repo}}/issues/{number}/labels/{urlquote(label, safe='')}")
         if out.returncode != 0 and "Label does not exist" not in out.stdout + out.stderr:
             self.need(out, "api issues/<number>/labels/<name>")
-
-    def approved(self, number):
-        d = self.json(self.gh("pr", "view", str(number), "--json", "reviewDecision"), "pr view")
-        return (d or {}).get("reviewDecision") == "APPROVED"
 
     def update_branch(self, number):
         # From the gh 2.102.0 source (pkg/cmd/pr/update-branch): exit 0 with "PR branch updated" or "PR branch
@@ -476,11 +467,6 @@ class GitLab(Host):
         out, body = self.api(f"/merge_requests/{number}", "-f", f"{field}={label}", method="PUT")
         if out.returncode != 0:
             raise HostError(f"glab api projects/<project>/merge_requests/{number} failed: {self.message(out, body) or 'no answer'}")
-
-    def approved(self, number):
-        # UNVERIFIED (8). With no approval rule GitLab answers approved, so an approver must be named too.
-        found = self.get(f"/merge_requests/{number}/approvals") or {}
-        return bool(found.get("approved") and found.get("approved_by"))
 
     def update_branch(self, number):
         # UNVERIFIED (11): PUT merge_requests/<iid>/rebase, without skip_ci: CI must run on the new head.

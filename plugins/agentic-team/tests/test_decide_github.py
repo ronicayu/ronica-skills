@@ -194,8 +194,8 @@ class GitHubDecisionTest(unittest.TestCase):
         self.assertIn(task, self.ready(self.manager))
         self.tg(self.owner, "ls")
         # the change journal that tg serve reads for picked_up_at: a cache that pulls the change records it
-        self.assertEqual([row[0] for row in self.journal(self.manager)], [did])
-        self.assertEqual([row[0] for row in self.journal(self.owner)], [did])
+        self.assertEqual([row[0] for row in self.journal(self.manager) if row[0] == did], [did])
+        self.assertEqual([row[0] for row in self.journal(self.owner) if row[0] == did], [did])
         self.assertEqual(self.tg(self.manager, "show", str(did))["meta"]["decided_seen"], self.tg(self.owner, "result", "ls", str(did))[0]["id"])
 
     def test_an_option_answered_on_the_same_machine_is_printed_once(self):

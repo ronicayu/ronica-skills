@@ -51,7 +51,8 @@ CONSTANTS MAX_ATTEMPTS,  \* line 124: MAX_ATTEMPTS = 3; the configs use 2
           REGRESS_ESC_CAP, \* the escalated attempt counts toward the cap (launch exempts only a pause)
           REGRESS_UNREADY, \* launch refuses an unscoped task in render, after the stopped-idle stops (before #200)
           HOLDS,           \* [merge_rules] is on: a diff may hit a rule, and then no run.py merge takes it without the owner's approval
-          REGRESS_STALE_OK, \* an approval stands for a later diff too (no patch-id)
+          REGRESS_STALE_OK, \* an approval stands for a later diff too (no patch id)
+          REGRESS_OLD_ANSWER, \* a change that comes back with the same diff meets the "send back" that was acted on already
           REGRESS_LAUNCHING \* no `launching` mark (before 0.52.0): the session of a launch that died is read as the old attempt's worker
 
 ASSUME MERGE_MODE \in {"local", "pr"}
@@ -104,7 +105,8 @@ VARIABLES
   vvRev,         \* the revision whose head the newest verifier row judged
   \* the merge rules (merge_hold):
   diffHit,       \* the diff of the newest PASS head hits a rule
-  okMark,        \* run.py reads an approval for it (the decision asked for its patch-id)
+  asked,         \* the owner has an open question about it
+  okMark,        \* run.py reads an approval for it (the decision asked for its patch id)
   okTrue,        \* the owner approved this very diff
   sentBack       \* the owner sent the held change back: the verify-failed verdict is the owner's
 
@@ -115,7 +117,7 @@ coreVars == <<status, attempt, abandoned, verdict, merged, pr, mainHas,
           revision, workerKept, verifierKept, findingsOpen, verifierAt, vvRev,
           launching, unrecorded, filedAhead, second>>
 LaunchVars == <<launching, unrecorded, filedAhead, second>>
-HoldVars == <<diffHit, okMark, okTrue, sentBack>>
+HoldVars == <<diffHit, asked, okMark, okTrue, sentBack>>
 vars == <<coreVars, HoldVars>>
 Held == diffHit /\ ~okMark                          \* check_hold: the merge paths treat it as a pause
 RoundVars == <<inRound, roundSame, rounds, mainConflicts, roundPushed, unverifiedMerge>>
@@ -128,6 +130,18 @@ SettledStep == launching = "none" /\ UNCHANGED LaunchVars
 LaunchStep == /\ launching = "none" /\ UNCHANGED <<launching, filedAhead>>
               /\ second' = (second \/ unrecorded) /\ unrecorded' = FALSE
 
+\* A PASS names a new head, so a new diff, unless a round's head carries the same change as round_from. A change that was
+\* sent back may come back as it was: the worker only explains it, and close asks again.
+NewDiff ==
+  /\ sentBack' = FALSE
+  /\ \/ /\ roundSame' \/ sentBack
+        /\ asked' = (asked \/ (sentBack /\ ~REGRESS_OLD_ANSWER))
+        /\ UNCHANGED <<diffHit, okMark, okTrue>>
+     \/ /\ ~roundSame'
+        /\ diffHit' \in (IF HOLDS THEN BOOLEAN ELSE {FALSE})
+        /\ asked' = diffHit'
+        /\ okTrue' = FALSE
+        /\ okMark' = (REGRESS_STALE_OK /\ okMark)
 
 \* ---------------------------------------------------------------- values
 
@@ -512,7 +526,7 @@ Settled == launching' = "none" /\ unrecorded' = FALSE /\ filedAhead' = "none" /\
 \* report is cleared (after 60 seconds, which the model leaves out).
 Settle == launching = "row" /\ AttemptWrite(worker, filedAhead, wtDirty, "none") /\ RevReset /\ Settled
           /\ UNCHANGED <<abandoned, merged, pr, mainHas, stopOrder, fault, faulted>> /\ UNCHANGED RoundVars
-  /\ UNCHANGED HoldVars
+  /\ IF filedAhead = "PASS" THEN NewDiff ELSE UNCHANGED HoldVars
 SettleNoRow == launching = "lost" /\ Settled /\ UNCHANGED <<status, attempt, abandoned, verdict, merged, pr, mainHas,
                  lastTask, stopReason, workerResult, vv, vIssues, vManager, vNewer, vfiled, worker, verifier, vreport,
                  wtDirty, stopOrder, fault, faulted>> /\ UNCHANGED RoundVars /\ UNCHANGED RevVars
@@ -1148,29 +1162,22 @@ Init ==
   /\ roundPushed = FALSE /\ unverifiedMerge = FALSE
   /\ revision = 0 /\ workerKept = FALSE /\ verifierKept = FALSE /\ findingsOpen = FALSE
   /\ verifierAt = 0 /\ vvRev = 0
-  /\ diffHit = FALSE /\ okMark = FALSE /\ okTrue = FALSE /\ sentBack = FALSE
+  /\ diffHit = FALSE /\ asked = FALSE /\ okMark = FALSE /\ okTrue = FALSE /\ sentBack = FALSE
   /\ launching = "none" /\ unrecorded = FALSE /\ filedAhead = "none" /\ second = FALSE
-
-\* A PASS names a new head, so a new diff, unless a round's head carries the same change as round_from.
-NewDiff ==
-  /\ sentBack' = FALSE
-  /\ IF roundSame' THEN UNCHANGED <<diffHit, okMark, okTrue>>
-     ELSE /\ diffHit' \in (IF HOLDS THEN BOOLEAN ELSE {FALSE})
-          /\ okTrue' = FALSE
-          /\ okMark' = (REGRESS_STALE_OK /\ okMark)
 
 \* The owner approves the hold's decision (run.py decide).
 Approve ==
-  /\ ~End /\ Awaiting /\ Held
-  /\ okMark' = TRUE /\ okTrue' = TRUE
+  /\ ~End /\ Awaiting /\ Held /\ asked
+  /\ okMark' = TRUE /\ okTrue' = TRUE /\ asked' = FALSE
   /\ UNCHANGED <<diffHit, sentBack>> /\ UNCHANGED coreVars
   /\ SettledStep
 
-\* The owner sends it back, and record files that as a failed verdict of the same attempt (send_back).
+\* The owner sends it back, as the answer or as a later one that replaces an approval, and record files that as a failed
+\* verdict of the same attempt (send_back).
 SendBack ==
-  /\ ~End /\ Awaiting /\ Held /\ ~mainHas /\ pr \notin {"merged", "closed"}
+  /\ ~End /\ Awaiting /\ diffHit /\ (asked \/ okTrue) /\ ~mainHas /\ pr \notin {"merged", "closed"}
   /\ verdict' = "verify-failed" /\ vv' = "verify-failed" /\ vIssues' = "blocking" /\ vNewer' = TRUE /\ vvRev' = revision
-  /\ sentBack' = TRUE /\ UNCHANGED <<diffHit, okMark, okTrue>>
+  /\ sentBack' = TRUE /\ asked' = FALSE /\ okMark' = FALSE /\ okTrue' = FALSE /\ UNCHANGED diffHit
   /\ UNCHANGED <<status, attempt, abandoned, merged, pr, mainHas, lastTask, stopReason, workerResult, vManager, vfiled,
                  worker, verifier, vreport, wtDirty, stopOrder, fault, faulted, revision, workerKept, verifierKept,
                  findingsOpen, verifierAt>>
@@ -1218,7 +1225,7 @@ TypeOK ==
   /\ workerKept \in BOOLEAN /\ verifierKept \in BOOLEAN /\ findingsOpen \in BOOLEAN
   /\ verifierAt \in 0..(REVISION_CAP + 2) /\ vvRev \in 0..(REVISION_CAP + 2)
   /\ Hint \in Hints
-  /\ diffHit \in BOOLEAN /\ okMark \in BOOLEAN /\ okTrue \in BOOLEAN /\ sentBack \in BOOLEAN
+  /\ diffHit \in BOOLEAN /\ asked \in BOOLEAN /\ okMark \in BOOLEAN /\ okTrue \in BOOLEAN /\ sentBack \in BOOLEAN
 
 \* Once the verifier's session ended or its turn ended, the attempt has a verify row that covers it, or
 \* record is about to write one, or record says that the verdict is missing (no-verdict). A pending pause
@@ -1319,11 +1326,13 @@ RevisionCap == [][revision' > revision => revision < REVISION_CAP \/ sentBack]_v
 ClosingVerdictOnFinalHead ==
   (Closed /\ vManager \notin {"manual", "carried"}) => vvRev = revision
 
-\* #127: with the verifier in the task worktree, the worker and the verifier never work in it at once. REGRESS_127W
-\* breaks it.
 \* A merge that run.py makes (not one found on the host or in HEAD) takes a held diff only with its own approval.
 HeldMergeNeedsApproval ==
   [][(merged' /\ ~merged /\ (IF PrMode THEN pr # "merged" ELSE ~mainHas)) => (~diffHit \/ okTrue)]_vars
+\* A held change that waits for its merge has an open question: the owner can always move it on.
+HeldIsAsked == (Awaiting /\ Held) => asked
+\* #127: with the verifier in the task worktree, the worker and the verifier never work in it at once. REGRESS_127W
+\* breaks it.
 NoConcurrentWriters == (SEAT = "task") => ~(worker = "busy" /\ verifier = "busy")
 
 \* #127: a revision's report comes after the ack of every finding. REGRESS_127A breaks it.

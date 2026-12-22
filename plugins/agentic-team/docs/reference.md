@@ -293,7 +293,7 @@ Records the answer to an operator decision: the page, the Manager and the deadli
 run.py pr-merge NUMBER --head SHA [--member N:SHA] [--method METHOD]
 ```
 
-The one way the pr-manager merges, in `pr` mode. `pr-merge <n> --head <sha>` merges one request; with `--member <n>:<sha>` for each task it merges a combined request. It refuses under `STOP`, without an approved `MERGE:` line or an approving review, when a head is not the one given, when a member's own diff is held and the owner has not approved that diff, when a combined request changes a hold path that no approved member changes, and when two tasks share one request. It writes `merge_requested` on each member's task (`by`: `pr-manager`), then merges with `--match-head-commit`. A rerun on a request merged at that head succeeds. `--method` overrides `[merge] method`.
+The one way the pr-manager merges, in `pr` mode. `pr-merge <n> --head <sha>` merges one request; with `--member <n>:<sha>` for each task it merges a combined request. It refuses under `STOP`, without an approved `MERGE:` line, when the request is not at the head given, when a task does not wait for its merge with a passing verdict, when a member's sha is neither the verified head nor a rebase of it, when a member's own diff is held and the owner has not approved that diff, when a combined request holds anything but its members merged in the order given (name them in the order the branch has them), and when two tasks share one request. It writes `merge_requested` on each member's task (`by`: `pr-manager`), then merges with `--match-head-commit`. A rerun on a request merged at that head succeeds. `--method` overrides `[merge] method`.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -619,7 +619,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 148 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 147 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -757,14 +757,13 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `pr-changed` | The request's head is not the pushed head; run.py does not merge it. |
 | `pr-draft` | The request is a draft. |
 | `pr-blocked` | The host reports the request blocked (checks, reviews or protection). |
-| `ready-to-merge` | The request is clean and waits for a MERGE: line or the end of a pause. |
+| `ready-to-merge` | The request is clean and waits for a MERGE: line, for the pr-manager, or for the end of a pause. |
 | `merge-failed` | The host refused the merge. |
 | `held` | A merge rule holds the change, or a stacked parent has not merged: nothing merges it; the next step names the owner's decision. |
 | `hold-approved` | The owner's approval of a held diff was read, with who gave it. |
 | `merged-past-hold` | A change that a merge rule held merged without an approval of that diff (on the host or by hand). |
 | `orders-changed` | `MERGE:` or `[merge_rules]` was loosened in the files; the approved values stay until the owner approves. |
-| `orders-approved` | New values of `MERGE:` or `[merge_rules]` are in force: approved by the owner, or accepted on the first run. |
-| `files-changed` | `record` found that the standing orders, the approved values or the config changed since it last looked. |
+| `orders-approved` | The values of `MERGE:` and `[merge_rules]` in force: approved by the owner, or accepted on the first run. |
 | `pr-merged` | `pr-merge` merged a request, or found it merged at that head already. |
 | `round-started` | A round started: a new attempt on the same branch and request. |
 | `round-cancelled` | A round ended; the task waits again at its verified head. |
@@ -866,10 +865,10 @@ The grant never overrides safety rules, required approvals, or constraints. See 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | true or false | `false` | `true` turns the fixed merge rules on. A change that hits one is held: nothing merges it until the owner approves that diff. See [Merge rules](merge.md#merge-rules). |
-| `hold_paths` | a list of strings | `["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", "**/migrations/**", "**/.gitattributes", ".agentic-team.toml", ".agentic-team.local.toml", ".agentic-team/**"]` | Globs of paths that only the owner may change. `**/` is any folders, `*` stays in one name. A rename counts by its old and its new path. A list here replaces the default list. |
+| `hold_paths` | a list of strings | `["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", "**/migrations/**", "**/.gitattributes", ".agentic-team.toml", ".agentic-team.local.toml", ".agentic-team/**", ".claude/**", ".githooks/**", ".husky/**"]` | Globs of paths that only the owner may change. `**/` is any folders, `*` stays in one name. A rename counts by its old and its new path. A list here replaces the default list, so repeat the entries you keep. The default leaves out `CLAUDE.md` and `pyproject.toml`, which most tasks may change: add them when yours may not. |
 | `max_files` | an integer that is 0 or more | `25` | A diff that changes more files than this is held. `0` turns the limit off. |
 | `max_lines` | an integer that is 0 or more | `800` | A diff that adds and deletes more lines than this is held. `0` turns the limit off. |
-| `test_globs` | a list of strings | `["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/tests/**", "**/__tests__/**", "**/*_test.go", "**/*.test.{ts,tsx,js}", "**/*.spec.{ts,tsx,js}", "**/__snapshots__/**", "**/fixtures/**", "**/testdata/**"]` | Globs of test files. A change that modifies, deletes or renames one that exists at the base is held, unless the task's `tests_may_change` meta allows it. A list here replaces the default list. |
+| `test_globs` | a list of strings | `["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/tests/**", "**/__tests__/**", "**/*_test.go", "**/*.test.{ts,tsx,js}", "**/*.spec.{ts,tsx,js}", "**/__snapshots__/**", "**/fixtures/**", "**/testdata/**"]` | Globs of test files. A change that modifies, deletes or renames one that exists at the base is held, unless the task's `tests_may_change` meta allows it. A list here replaces the default list. Test configuration (`conftest.py`, `pytest.ini`, `tox.ini`, `jest`, `vitest` and `playwright` config files) is held also when it is new, whatever this list says. |
 
 ### `[verify]`
 
@@ -999,7 +998,7 @@ Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `en
 
 ## Task metadata
 
-Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 90 keys.
+Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 91 keys.
 
 | Key | Set by | Meaning |
 |---|---|---|
@@ -1019,9 +1018,10 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `sessions` | `launch`, `verify`, `adopt` | A JSON list with one entry per session `run.py` started: `{"id", "kind" (task or verify), "attempt", "name", "worktree"}` (a verifier in the task worktree has `"worktree": "task-<id>"` and its own name `verify-<id>-<n>`; its identity is that name, not the folder), and `"sessionId"` (the full id that `--resume` needs) when the `claude agents` row had one. Every entry that `run.py` starts also has `"plugin"`, the agentic-team version of the `run.py` that started it (from `plugin.json`), and a worker's entry from `launch` has `"cause"`: why the attempt started, one of `first`, `review-fix` (a verifier's `verify-failed` verdict on a PASS), `ci-fix` (the same from a CI run), `rebase` (a `round`), `retry-issues` (the worker reported `ISSUES` or `BLOCKED`), `retry-stopped`, `retry-died`. `launch` derives it from the rows of the attempt before it, and leaves it out, with a note in the `launched` line, when they do not say (a stuck session, an abandon for another reason); `launch --cause <cause>` sets it. `record` adds `"usage"` (`{"out", "in", "cache_read", "cache_write"}`: the tokens summed over the session's transcript without the messages of the sessions it resumed, and `"partial": true` when a session of its chain was lost) once the session is no longer live and its transcript is found; an entry whose transcript cannot be read is tried again by the next `record`. `id` is the short id that `claude --bg` printed, checked against `claude agents`. `launch` and `adopt` add `"role"`, `"tier"` and `"verify_kind"` (see [Roles](roles-and-briefs.md#roles)); an adopted attempt has an entry with these and no `"id"`. A revision's resume adds an entry with the new id, the same name, `"resumed_from"` (the old id) and `"revision"`. On a GitHub backend that keeps `sessions` local, a task in progress with an attempt and no `sessions` key lost it with this machine's cache (see [When the local cache is lost](github-backend.md#when-the-local-cache-is-lost)). |
 | `launching` | `launch`, `round`, `verify` | `{"attempt", "at", "event", "entry", "keep", "unset", "base"}`: written before a session starts, removed by the write that records it. It stays when the command died in between: the next command on the task, or `record`, settles it (see [Launch](lifecycle.md#launch)). |
 | `merge_requested` | `close`, `record`, `pr-merge` | `{"head", "by"}`: written before a merge that `run.py` makes, so that a crash before the merge record does not read as the operator's merge. `by` is `manager` or `pr-manager`. The merge record and a failed merge remove it. |
-| `merge_hold` | `close`, `record` | `{"hits", "patch_id", "head", "decision", "state"}`, with `labelled` and `posted` for the request: a merge rule holds the change. `state` is `pending`, `approved`, `back`, or `past` for a change that merged without the approval. The approval is read from the decision each time, for that `patch_id` and those hits. See [Merge rules](merge.md#merge-rules). |
-| `hold_for`, `hold_patch` | `close`, `record` | On a decision that `run.py` opened to approve a held change or looser orders: the task id (or `orders`) and the patch id (or a hash of the values) that the answer is for. |
-| `tests_may_change` | you (`add --meta`, `tg edit`) | `true`, or a list of globs: existing tests this task may modify, delete or rename without a hold. The worker and verifier briefs name them. |
+| `merge_hold` | `close`, `record` | `{"hits", "patch_id", "head", "decision", "state"}`, with `labelled` and `posted` for the request: a merge rule holds the change. `state` is `pending`, `approved`, `back`, or `past` for a change that merged without the approval. The approval is the newest answer to the decision, for that `patch_id` and those hits. `sent_back` is the answer that `record` turned into a failed verdict: the next `close` asks again. See [Merge rules](merge.md#merge-rules). |
+| `hold_for`, `hold_patch` | `close`, `record` | On a decision that `run.py` opened about a held change: the task id and the id of the diff that the answer is for. `hold_for` is `orders` on a decision about the values of the orders. |
+| `hold_values` | `record`, `close`, `launch` | On a decision about the orders: the `MERGE:` level and the `[merge_rules]` values that it asks for. The newest such decision that the owner approved holds the approved values. See [Who may loosen the orders](merge.md#who-may-loosen-the-orders). |
+| `tests_may_change` | you (`add --meta`, `tg edit`) | `true`, or a list of globs: existing tests this task may modify, delete or rename, and test configuration it may touch, without a hold. The owner decides it. The worker and verifier briefs name them. |
 | `base` | first `launch`, `adopt` | The commit the task branch forked from. Written once; a retry keeps it. The verified change is `base..Head`. |
 | `target` | `launch --base <branch>`, `adopt --pr` | The branch the change merges into when it is not `merge.base`. |
 | `verdict`, `verdict_ref`, `tokens` | `close` | `artifact-verified`, `test-verified`, `check-only`, `verify-blocked`, or `verify-failed`, tied to the worker's `Head:` commit SHA (or to output checksums when the output is outside git). `verdict_ref` moves to the new head after an accepted rebase. `tokens` is `"<out>/<in>"`, from the transcripts of the attempt's worker sessions (a revision's resume counts with the session it resumed, each message once); the cache counts are printed on the `tokens` event line. When there are none, that line names the reason (no session id, folder not found, no matching transcript); a full session id is also looked up in the other project folders under `~/.claude/projects`. |
@@ -1078,7 +1078,7 @@ writes, and its class. The block to add to `.taskgraph.toml`, and what happens w
 | `verdict`, `verdict_ref` | on the issue | `close`, `record` and the merge read them back. |
 | `pr`, `pr_branch`, `pushed`, `caught_up_from` | on the issue | The request, the lease for each push and the guard for each merge; `close` and `record` read the full SHAs back. |
 | `merged_at`, `merged_by` | on the issue | The merge record; written once. |
-| `merge_hold`, `hold_for`, `hold_patch`, `tests_may_change` | on the issue | What holds a change, the question it asks and what it allows: another machine and a person must see them; none is local. |
+| `merge_hold`, `hold_for`, `hold_patch`, `hold_values`, `tests_may_change` | on the issue | What holds a change, the question it asks and what it allows: another machine and a person must see them; none is local. |
 | `round`, `round_from`, `round_verdict`, `round_onto`, `rounds` | on the issue | `close`, `record` and `round --cancel` read them back, and another machine must see that a round runs. |
 | `revision`, `revisions` | on the issue | `record`, `verify` and `close` read `revision` back, and another machine must see that a revision runs; `revisions` is a plan key, like `risk`. |
 | `abandoned`, `abandoned_why` | on the issue | The only marker of an abandoned task, and its reason. |

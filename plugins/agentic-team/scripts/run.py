@@ -325,7 +325,7 @@ class Refused(codehost.HostError):
 
 
 GIT_READS = frozenset({"rev-parse", "merge-base", "status", "ls-remote", "rev-list", "cat-file", "diff", "cherry", "log", "for-each-ref",
-                       "check-ref-format", "merge-tree", "patch-id", "show", "ls-files", "ls-tree", "show-ref", "check-ignore", "fetch"})
+                       "check-ref-format", "merge-tree", "commit-tree", "show", "ls-files", "ls-tree", "show-ref", "check-ignore", "fetch"})
 GIT_OPTION_ARGS = ("-C", "-c")  # git options that take a value
 CLAUDE_READS = frozenset({"agents", "logs", "plugin", "--version", "-v"})
 TG_READS = frozenset({"show", "ls", "ready", "report", "version", "graph-data", "changes", "agenda", "export", ("result", "ls")})
@@ -333,7 +333,7 @@ SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `s
     "abandoned", "abandoned_why", "approval_for", "approval_id", "approval_level", "approval_state", "area", "asks", "attempt", "base",
     "caught_up_from", "cleanup_kept", "decide_by", "decided_by", "decided_choice", "decided_delivery", "decided_row", "decided_seen",
     "decider", "default", "due_at", "gates", "host_rebase", "independent", "legacy_default_warned", "long_term", "maintenance",
-    "merge_hold", "hold_for", "hold_patch", "merge_requested", "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "options", "phase", "pr", "pr_branch", "premise", "pushed",
+    "merge_hold", "hold_for", "hold_patch", "hold_values", "merge_requested", "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "options", "phase", "pr", "pr_branch", "premise", "pushed",
     "recommended", "replanned_at", "replanned_row", "revision",
     "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
     "stage_part", "stage_state", "premise_for", "ask", "lesson_class", "approval_stage", "approved_by", "approval_outcome", "answered_at",
@@ -881,14 +881,8 @@ class Run:
         than the owner approved."""
         text, lines = order_lines(self)
         stop = lines[0] if lines and re.match(r"^(\d+\.\s*)?STOP\b", lines[0]) else None
-        current = current_values(self, lines)
-        data = mrules.load(self.run_dir)
-        if data is None:
-            effective = current
-        else:
-            effective = mrules.apply(data["values"], current) if data else mrules.strictest()
-        return Orders(text or "None yet.", stop, effective["merge"], effective["merge_rules"],
-                      bool(data and data.get("pr_manager")))
+        values = orders_state(self).effective
+        return Orders(text or "None yet.", stop, values["merge"], values["merge_rules"], values["pr_manager"])
 
     def now(self):
         """The time that run.py writes into meta and rows: UTC, ISO 8601 (`2026-11-17T09:05:00Z`)."""
@@ -1470,6 +1464,8 @@ def unclosed_next(task_id, verdict, attempt, kind="code", task=None, run=None):
     if verdict == "verify-blocked":
         return f"retry the check when its cause is fixed, then run.py close {task_id}"
     if verdict == "verify-failed":
+        if run is not None and task is not None and approved_after_all(run, task):
+            return f"the owner approved it after all: run.py close {task_id}"
         if run is not None and task is not None and revision_possible(run, task)[0]:
             return f"revise: run.py revise {task_id}"
         return retry_next(task_id, attempt, lead="fix round: ", task=task)
@@ -2827,7 +2823,7 @@ def hook_entry(script, *args, timeout):
 def owner_file_rules(run):
     """The permission rules of every task session: no edit of the files whose values or rules the owner sets."""
     # an Edit rule covers every file-editing tool; `//` is an absolute path
-    paths = dict.fromkeys(p for path in watched_files(run) for p in (os.path.abspath(path), os.path.realpath(path)))
+    paths = dict.fromkeys(p for path in owner_files(run) for p in (os.path.abspath(path), os.path.realpath(path)))
     return {"deny": [f"Edit(/{path})" for path in paths]}
 
 
@@ -3634,22 +3630,22 @@ def verify_skill(run, ref):
     return None, ""
 
 
-def change_id(run, base, tip):
-    """A hash of the change base..tip that survives a rebase: the -U0 diff without
+def change_id(run, base, tip, context=0):
+    """A hash of the change base..tip that survives a rebase: the diff with `context` lines around each change, without
     line numbers or blob ids. A binary file keeps its index line."""
-    out = subprocess.run(["git", "-C", run.root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, tip],
-                         capture_output=True, text=True, errors="surrogateescape")
+    out = subprocess.run(["git", "-C", run.root, "diff", f"-U{context}", "--no-color", "--no-ext-diff", "--no-textconv",
+                          "--ignore-submodules=none", "--full-index", "--no-renames", base, tip, "--"], capture_output=True)
     if out.returncode != 0:
-        raise Refused(f"git diff failed: {first_line(out.stderr)}", 1)
+        raise Refused(f"git diff failed: {first_line(out.stderr.decode('utf-8', 'replace'))}", 1)
     kept = []
-    for block in re.split(r"(?m)^(?=diff --git )", out.stdout):
-        lines = block.splitlines(keepends=True)
-        binary = any(line.startswith("Binary files ") for line in lines)
+    for block in re.split(rb"(?m)^(?=diff --git )", out.stdout):
+        lines = block.split(b"\n")
+        binary = any(line.startswith(b"Binary files ") for line in lines)
         for line in lines:
-            if line.startswith("index ") and not binary:
+            if line.startswith(b"index ") and not binary:
                 continue
-            kept.append("@@\n" if re.match(r"@@ -\d+(,\d+)? \+\d+(,\d+)? @@", line) else line)
-    return hashlib.sha256("".join(kept).encode("utf-8", "surrogateescape")).hexdigest()
+            kept.append(b"@@" if line.startswith(b"@@ ") else line)
+    return hashlib.sha256(b"\n".join(kept)).hexdigest()
 
 
 def same_change(run, task, old_head, new_head, ref=None):
@@ -4007,7 +4003,7 @@ def cmd_launch(run, args):
 
 LAUNCH_UNSET = ("verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS)
 SETTLE_EVENTS = {"launch": "launched", "round": "round-started", "verify": "verifying"}  # the event each one prints
-RECORD_LOCK_SECONDS = 2  # record does not wait for a command that holds a marked task
+RECORD_LOCK_SECONDS = 2  # record goes on with the other tasks when a command holds one
 LAUNCHING_FRESH_SECONDS = 60  # a launch mark this young with no session row may still be starting
 
 
@@ -6479,7 +6475,7 @@ def record_closed(run, snap, task):
         run.emit("merged", tid, None, None, f"recorded {meta.get('merged_at') or 'with nothing to merge'}, but {why}")
         cleanup(run, task)
     elif unmerged(task) and not run.dry_run and (answer := sent_back(run, task)) and not landed_already(run, task):
-        send_back(run, task, *answer)
+        send_back(run, task, answer)
     elif unmerged(task) and run.pr_mode:
         if not meta.get("pr"):
             if not merge_gate(task):  # closed before 0.19.0 had the gate, or a close that stopped before it
@@ -6498,24 +6494,24 @@ def record_closed(run, snap, task):
             run.emit("merged", tid, None, None, f"{sha} is in HEAD; recorded merged_by={by}")
             cleanup(run, task)
         else:
+            branch = closed_branch(snap, task)
             if not merge_gate(task):
-                branch_gate(run, task, closed_branch(snap, task))
+                branch_gate(run, task, branch)
             clash, _, why = conflicts_with_target(run, task, sha)
             if clash:
-                run.emit("conflict", tid, None, None, f"branch {task_branch(tid)} at {sha[:7]}: {why}",
-                         conflict_next(run, task, decision_text(
-                             f"Resolve merge of {task_branch(tid)} into {target_name(run, task)}", task, snap)))
+                run.emit("conflict", tid, None, None, f"branch {branch} at {sha[:7]}: {why}",
+                         conflict_next(run, task, decision_text(f"Resolve merge of {branch} into {target_name(run, task)}", task, snap)))
                 return
             if run.orders().rules["enabled"]:
-                if check_hold(run, task, commit_of(run, task_branch(tid)) or sha):
+                if check_hold(run, task, commit_of(run, branch) or sha):
                     return
-                hold, orders = (task.get("meta") or {}).get("merge_hold"), run.orders()
-                if hold and hold.get("state") == "approved" and orders.merge and not orders.stop and not run.dry_run:
-                    merge_branch(run, task, closed_branch(snap, task))  # the approval is what the merge waited for
+                orders = run.orders()
+                if hold_of(task).get("state") == "approved" and orders.merge and not orders.stop and not run.dry_run:
+                    merge_branch(run, task, branch)  # the approval is what the merge waited for
                     return
             waits = [b for b in task.get("blocks") or [] if b in snap.by_id and snap.by_id[b]["status"] not in FINISHED]
             run.emit("unmerged", tid, None, None,
-                     f"branch {task_branch(tid)} at {sha} is ready to merge; blocks {ids_text(waits)}")
+                     f"branch {branch} at {sha} is ready to merge; blocks {ids_text(waits)}")
     elif meta.get("merged_at"):
         cleanup(run, task, sweep=True)
 
@@ -6625,7 +6621,7 @@ def record_lock(run, stack, task):
     """Take the task's lock for record. False, with a locked event, when another run.py holds it past the wait: record
     skips the task this time and drains the others."""
     try:
-        stack.enter_context(task_lock(run, task["id"]))
+        stack.enter_context(task_lock(run, task["id"], mbx.lock_seconds(RECORD_LOCK_SECONDS)))
         return True
     except Refused:
         run.emit("locked", task["id"], None, None, "held by another run.py; record skips it this time", "run.py record again")
@@ -6695,7 +6691,7 @@ def settle_marked(run, snap):
             continue
         tid = task["id"]
         try:
-            with task_lock(run, tid, min(mbx.lock_seconds(120), RECORD_LOCK_SECONDS)):
+            with task_lock(run, tid, mbx.lock_seconds(RECORD_LOCK_SECONDS)):
                 node = run.show(tid)
                 if (node.get("meta") or {}).get("launching") is not None:
                     settled = []
@@ -6716,11 +6712,10 @@ def settle_marked(run, snap):
 
 
 def cmd_record(run, args):
-    report_file_changes(run)
-    sync_orders(run)
     snap = Snapshot(run)
+    stored = sync_orders(run)
     changed, held = settle_marked(run, snap)
-    if changed:
+    if stored or changed:
         snap = Snapshot(run)
     snap.in_progress = [t for t in snap.in_progress if t["id"] not in held]
     snap.closed = [t for t in snap.closed if t["id"] not in held]
@@ -6974,9 +6969,6 @@ def cmd_prime(run, args):
     mine = [session or "none recorded ($CLAUDE_CODE_SESSION_ID is not set in this shell; the compaction hook stays silent)"]
     if getattr(args, "replaced", None):
         mine.append(f"replaced Manager session {args.replaced}; run `record --manager` in the Manager session to take it back")
-    if note := pending_orders(run):
-        mine.append(note)
-    head = f"# Prime: {run.project}\n\n## Manager session of {run.project}\n" + "\n".join(mine)
     orders = prime_orders(run, "standing-orders.md") + "\n\n" + prime_orders(run, "manager-orders.md")
     tail = [("Pull-request queue", None, queue)] if (queue := prime_queue(run)) is not None else []
     tail.append(("Last record", None, last))
@@ -6984,8 +6976,11 @@ def cmd_prime(run, args):
     rows, error = [], None
     try:
         sections, rows = prime_state(run, Snapshot(run, ready=False))
+        if (waiting := orders_state(run)).pending:
+            mine.append(f"orders-changed: {pending_orders(waiting)[0]}")
     except (Refused, codehost.HostError, OSError, ValueError, KeyError) as exc:
         error, sections = first_line(str(exc)) or type(exc).__name__, []
+    head = f"# Prime: {run.project}\n\n## Manager session of {run.project}\n" + "\n".join(mine)
     fixed = len(head) + len(tail_text) + len(orders) + 4
     if error:
         state = f"## State\nstate unavailable: {error}"
@@ -9228,9 +9223,9 @@ def pr_status(run, snap, task, p):
         if orders.stop:
             run.emit("ready-to-merge", tid, None, None, f"{label} is clean; not merged during a pause")
         elif not orders.merge:
-            run.emit("ready-to-merge", tid, None, None, f"{label} is clean", "merge it on the host, then run.py record")
-        elif parent := waits_for_parent(run, task, target):
-            run.emit("held", tid, None, None, f"{label} waits for #{parent}: it is stacked on that change, which has not merged")
+            run.emit("ready-to-merge", tid, None, None, f"{label} is clean",
+                     "the pr-manager merges it (run.py pr-merge)" if orders.level == "pr-manager" or orders.pr_manager
+                     else "merge it on the host, then run.py record")
         else:
             request_merge(run, task, str(pushed), "manager")
             ok, why, landed = try_merge(run, host, p.number, method, str(pushed))
@@ -9516,6 +9511,8 @@ def start_round(run, args):
         carry_thread(run, task, current)
         stop_kept(run, task, current, f"round attempt {nxt} starts")
     drop_verifier_folders(run, task)
+    if held_hold(task):  # the round changes what the question is about; close asks about the new diff
+        withdraw_question(run, hold_of(task)["decision"], f"a {kind} round changes the diff")
     extra = {**choice.stored, "round": kind, **({"cause": kind} if kind in LAUNCH_CAUSES else {})}
     keep = [meta_arg(k, v) for k, v in fields.items()]
     unset = ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision"]
@@ -10059,6 +10056,8 @@ def choose_verdict(run, args, task, rows, attempt):
     """(level, manual, override) from the verifier's verdict V and the --verdict and --override-verifier options."""
     tid, reason = task["id"], args.override_verifier
     found = [r for r in verifier_rows(rows, attempt) if verdict_of(r)]
+    if any(r.get("author") == OWNER for r in found) and approved_after_all(run, task):
+        found = [r for r in found if r.get("author") != OWNER]
     if not found:
         if reason:
             raise Refused(f"#{tid} has no verifier verdict to override; pass --verdict alone")
@@ -10115,68 +10114,16 @@ def close_no_change(run, task, attempt, ref, base):
 # the owner loosens. merge_rules.py holds the pure half.
 
 PR_QUEUE = "pr-queue.md"
-FILES_SEEN = "files-seen.json"  # the digests of the owner's files at the last record
 HOLD_LABEL = "agentic-team:hold"
-APPROVE_OPTIONS = [{"key": "approve", "label": "Approve this diff"}, {"key": "back", "label": "Send it back to the worker (say why in the note)"}]
+ORDERS = "orders"  # `hold_for` of a decision about the values of the orders; a held change has its task id there
+HOLD_OPTIONS = [{"key": "approve", "label": "Approve this diff"}, {"key": "back", "label": "Send it back to the worker (say why in the note)"}]
 ORDERS_OPTIONS = [{"key": "approve", "label": "Approve the new values"}, {"key": "keep", "label": "Keep the approved values"}]
-DIFF_CONFIG = ("-c", "core.fsmonitor=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false")
-DIFF_FLAGS = ("--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", "-M")
 
 
-def watched_files(run):
+def owner_files(run):
     """The files whose values or rules the owner sets; a worker's settings deny edits of them."""
-    return [os.path.join(run.run_dir, "standing-orders.md"), os.path.join(run.run_dir, mrules.APPROVED_FILE),
+    return [os.path.join(run.run_dir, "standing-orders.md"),
             os.path.join(run.root, ".agentic-team.toml"), os.path.join(run.root, ".agentic-team.local.toml")]
-
-
-def file_digest(path):
-    try:
-        with open(path, "rb") as fh:
-            return hashlib.sha256(fh.read()).hexdigest()
-    except OSError:
-        return None
-
-
-def read_digests(run):
-    try:
-        with open(os.path.join(run.run_dir, FILES_SEEN), encoding="utf-8") as fh:
-            found = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    return found if isinstance(found, dict) else None
-
-
-def write_digests(run, digests):
-    os.makedirs(run.run_dir, exist_ok=True)
-    with open(os.path.join(run.run_dir, FILES_SEEN), "w", encoding="utf-8") as fh:
-        json.dump(digests, fh, indent=1, sort_keys=True)
-
-
-def save_approved(run, data):
-    """Write approved-orders.json, and note it as run.py's own write."""
-    mrules.save(run.run_dir, data)
-    path = os.path.join(run.run_dir, mrules.APPROVED_FILE)
-    write_digests(run, {**(read_digests(run) or {}), os.path.basename(path): file_digest(path)})
-
-
-def report_file_changes(run):
-    """A deny rule does not stop a shell write, so `record` names the owner's files that changed since it last looked."""
-    if run.dry_run:
-        return
-    seen = read_digests(run)
-    found = {os.path.basename(path): file_digest(path) for path in watched_files(run)}
-    changed = [name for name, digest in found.items() if seen is not None and name in seen and seen[name] != digest]
-    if seen is not None:
-        changed += [name for name, digest in found.items() if name not in seen and digest is not None]
-    if changed:
-        run.emit("files-changed", None, None, None, f"{', '.join(sorted(changed))} changed since the last record; "
-                 "the approved merge values hold whatever the files say", "check that you or the owner made the change")
-    if found != seen:
-        write_digests(run, found)
-
-
-def current_values(run, lines):
-    return {"merge": mrules.merge_level(lines), "merge_rules": mrules.rules_values(run.config["merge_rules"])}
 
 
 def order_lines(run):
@@ -10198,59 +10145,41 @@ def loosening_text(changes):
     return "; ".join(f"{field} {json.dumps(old)} -> {json.dumps(new)}" for field, old, new in changes)
 
 
-def owner_answer(run, did, kind, patch):
-    """(choice, who) of the decision `did` that asks about `patch` of `kind` (a task id, or "orders"): choice is None
-    while it is open, and the whole result is None when no such question stands (removed, withdrawn or another one)."""
+def owner_answer(run, did):
+    """The newest answer to the decision `did`, an override included; None while it has none, or when it is gone."""
     try:
-        run.board.expire([did])
-        node = run.show(did)
+        rows = decision_rows(run, did)
     except Refused as exc:
         if "no such task" in str(exc):
             return None
         raise
-    meta = node.get("meta") or {}
-    if node["type"] != "decision" or str(meta.get("hold_for")) != str(kind) or meta.get("hold_patch") != patch:
+    rows = [r for r in rows if r["status"] in (*WINNING, OVERRIDE)]
+    if not rows:
         return None
-    choice = meta.get("decided_choice")
-    if choice is None:
-        return None if node["status"] in FINISHED else (None, "")
-    rows = decision_rows(run, did)
-    row, by = winning_row(rows), meta.get("decided_by") or "unknown"
-    if choice == CUSTOM and (mapped := mapped_row(node, rows)):
-        row, choice, by = mapped, winner_view(mapped)["choice"], f"{by}, whose own words were read as the choice,"
-    via = winner_view(row)["via"] if row else None
-    return choice, by + (f" via {via}" if via else "") + f", decision #{did}"
+    fields = parse_answer(rows[-1].get("body"))
+    return types.SimpleNamespace(choice=fields["choice"], note=fields["note"], row=rows[-1]["id"],
+                                 by=f"{rows[-1].get('author')} via {fields['via']}, decision #{did}")
 
 
-def mapped_row(node, rows):
-    """The newest override that names an option of a held decision answered in the owner's own words, else None."""
-    keys = {o["key"] for o in decision_options(node)}
-    return next((r for r in reversed(rows) if r["status"] == OVERRIDE and winner_view(r)["choice"] in keys), None)
+def owner_question(run, **key):
+    """The id of the open decision with this meta, or None."""
+    return next((d["id"] for d in run.listing(("decision",), ("open", "in_progress"))
+                 if all((d.get("meta") or {}).get(k) == v for k, v in key.items())), None)
 
 
-def owner_words(run, did):
-    winner = winning_row(decision_rows(run, did))
-    return one_line_text((parse_answer(winner.get("body"))["custom"] if winner else None) or "")
+def add_owner_question(run, title, notes, options, default, **key):
+    fields = {"decider": "operator", "options": options, "default": default, **key}
+    return run.tg("add", title, "--type", "decision", "--notes", notes, "--meta", *(meta_arg(k, v) for k, v in fields.items()))["id"]
 
 
-def map_words(did, other):
-    """The next step for an answer that is not one of the options."""
-    return (f"read the words as approve or {other}: run.py decide {did} --override --choice approve|{other} --via manager; "
-            "when they are unclear, ask the owner first")
-
-
-def ask_owner(run, kind, patch, title, notes, options):
-    """The id of the open operator decision about `patch` of `kind`: the one that stands, else a new one. It holds until
-    the owner answers: there is no deadline."""
-    for node in run.listing(("decision",), ("open", "in_progress")):
-        meta = node.get("meta") or {}
-        if str(meta.get("hold_for")) == str(kind) and meta.get("hold_patch") == patch:
-            return node["id"]
-    meta = [meta_arg("decider", "operator"), meta_arg("options", options), meta_arg("default", "hold"),
-            meta_arg("hold_for", str(kind)), meta_arg("hold_patch", patch)]
-    did = run.tg("add", title, "--type", "decision", "--notes", notes, "--meta", *meta)["id"]
+def ask_owner(run, title, notes, options, default, **key):
+    """The id of the open decision with the meta `key`, a new one when there is none. It holds until the owner answers:
+    there is no deadline."""
+    if did := owner_question(run, **key):
+        return did
+    did = add_owner_question(run, title, notes, options, default, **key)
     queue_notice(run, "decision", did, None, decision_line(run, did, title),
-                 "answer it: run.py decide " + f"{did} --choice " + "|".join(o["key"] for o in options), "hold")
+                 "answer it: run.py decide " + f"{did} --choice " + "|".join(o["key"] for o in options), default)
     return did
 
 
@@ -10269,6 +10198,91 @@ def withdraw_question(run, did, why):
     drop_notices(run, "decision", {did})
 
 
+def orders_state(run):
+    """What the files ask for and what holds. `approved`: the values of the newest decision that the owner approved, None
+    before the first; `asked`: the newest decision after it; `effective`: the values in force; `pending`: what waits for
+    the owner."""
+    level = mrules.merge_level(order_lines(run)[1])
+    current = {"merge": level, "merge_rules": mrules.rules_values(run.config["merge_rules"]), "pr_manager": False}
+    approved = asked = None
+    for node in sorted(run.listing(("decision",), ("open", "in_progress", "done")), key=lambda d: -d["id"]):
+        if (node.get("meta") or {}).get("hold_for") != ORDERS:
+            continue
+        answer = owner_answer(run, node["id"])
+        if answer and answer.choice == APPROVE:
+            values = node["meta"].get("hold_values")
+            approved = values if mrules.valid(values) else mrules.strictest()
+            break
+        asked = asked or {"id": node["id"], "values": node["meta"].get("hold_values"), "answer": answer,
+                          "open": node["status"] not in FINISHED}
+    if approved is None:  # what a running project already does stays allowed
+        effective = {**current, "pr_manager": level == "none" and os.path.isfile(os.path.join(run.run_dir, PR_QUEUE))}
+    else:
+        effective = mrules.apply(approved, current)
+    wanted = {**current, "pr_manager": level == "none" and effective["pr_manager"]}
+    return types.SimpleNamespace(approved=approved, asked=asked, effective=effective, wanted=wanted,
+                                 pending=mrules.loosened(effective, wanted))
+
+
+def question_stands(state):
+    """True when the newest question asks for the values of the files and nobody withdrew it."""
+    return bool(state.pending and state.asked and state.asked["values"] == state.wanted and (state.asked["open"] or state.asked["answer"]))
+
+
+def store_orders(run, values, why):
+    """File values that need no owner as an approved decision."""
+    did = add_owner_question(run, "Values of the standing orders and merge rules in force", values_text(values), ORDERS_OPTIONS, "keep",
+                             hold_for=ORDERS, hold_values=values)
+    fields = {"choice": APPROVE, "label": why, "via": "run.py", "at": run.now()}
+    row = add_row(run, did, DECIDED, "run.py", row_summary(fields), fields)
+    finish_answer(run, run.show(did), row["id"], fields, "run.py")
+    run.edit_meta(did, decided_seen=row["id"])
+
+
+def sync_orders(run):
+    """Bring the approved values up to date with the files: the first values and a tightening are stored at once, a
+    loosening waits for an owner decision. True when it wrote."""
+    if run.dry_run:
+        return False
+    state = orders_state(run)
+    stale = state.asked and state.asked["open"] and not question_stands(state)
+    write = bool(state.effective != state.approved or stale or state.pending and not question_stands(state))
+    if write:
+        with orders_lock(run):
+            run.board.load()  # another command may have settled it
+            state = orders_state(run)
+            if state.asked and state.asked["open"] and not question_stands(state):
+                withdraw_question(run, state.asked["id"], "the files changed again")
+            if state.approved is None:
+                store_orders(run, state.effective, "accepted on the first run")
+                if state.effective["merge"] != "none" or state.effective["merge_rules"]["enabled"] or state.effective["pr_manager"]:
+                    run.emit("orders-approved", None, None, None, "first run with approved orders: accepted the present values "
+                             f"once ({values_text(state.effective)}); a later loosening waits for the owner")
+            elif state.effective != state.approved:
+                store_orders(run, state.effective, "stricter than before")
+            if state.pending and not question_stands(state):
+                ask_owner(run, "Loosen the standing orders or merge rules?",
+                          f"The files ask for this: {loosening_text(state.pending)}.\nUntil you approve, run.py keeps the "
+                          "approved values.", ORDERS_OPTIONS, "keep", hold_for=ORDERS, hold_values=state.wanted)
+            run.board.flush()
+            state = orders_state(run)
+    if state.pending:
+        run.emit("orders-changed", None, None, None, *pending_orders(state))
+    return write
+
+
+def pending_orders(state):
+    """(what waits for the owner, the next step) of a loosening that is not in force."""
+    what, asked = loosening_text(state.pending), state.asked
+    if not question_stands(state):
+        return f"{what}: not in force; record asks the owner", "run.py record"
+    if asked["answer"]:
+        return (f"{what}: the owner did not approve it ({asked['answer'].by}); the approved values stay",
+                "set the files back to the approved values")
+    return (f"{what}: not in force; decision #{asked['id']} asks the owner",
+            f"the owner answers: run.py decide {asked['id']} --choice approve, or --choice keep")
+
+
 @contextlib.contextmanager
 def orders_lock(run):
     try:
@@ -10278,147 +10292,84 @@ def orders_lock(run):
         raise Refused(str(exc), 1)
 
 
-def sync_orders(run, ask=True):
-    """Bring approved-orders.json up to date with the files: a tightening is kept at once, a loosening waits for an owner
-    decision (opened here unless `ask` is false, which writes nothing to Taskgraph), and an answered one applies."""
-    if run.dry_run:
-        return
-    with orders_lock(run):
-        current = current_values(run, order_lines(run)[1])
-        data = mrules.load(run.run_dir)
-        if data is None:  # first run with approved orders: what a running project already does stays allowed
-            queue = current["merge"] == "none" and os.path.isfile(os.path.join(run.run_dir, PR_QUEUE))
-            save_approved(run, {"values": current, "pr_manager": queue})
-            if current["merge"] != "none" or current["merge_rules"]["enabled"] or queue:
-                run.emit("orders-approved", None, None, None,
-                         f"first run with approved orders: accepted the present values once ({values_text(current)}"
-                         + (f"; {PR_QUEUE} exists, so run.py pr-merge may merge" if queue else "")
-                         + "); a later loosening waits for the owner")
-            return
-        approved = data.get("values") or mrules.strictest()
-        effective = mrules.apply(approved, current)
-        asked = data.get("asked")
-        pending = mrules.loosened(effective, current)
-        changed = effective != data.get("values")
-        data = {**data, "values": effective}
-        if asked and (not pending or asked.get("values") != current) and ask:
-            withdraw_question(run, asked["decision"], "the files changed again")
-            data.pop("asked")
-            asked, changed = None, True
-        if pending:
-            patch = hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()[:20]
-            what = loosening_text(pending)
-            answer = owner_answer(run, asked["decision"], "orders", patch) if asked and asked.get("values") == current else None
-            if answer and answer[0] == "approve":
-                data = {**data, "values": current}
-                data.pop("asked", None)
-                run.emit("orders-approved", None, None, None, f"{what}; approved by {answer[1]}")
-                changed = True
-            elif answer and answer[0] == CUSTOM:
-                run.emit("orders-changed", None, None, None,
-                         f'{what}: not in force; the owner answered "{owner_words(run, asked["decision"])}"',
-                         map_words(asked["decision"], "keep"))
-            elif answer and answer[0] is not None:
-                run.emit("orders-changed", None, None, None,
-                         f"{what}: the owner did not approve it ({answer[1]}); the approved values stay",
-                         "set the files back to the approved values")
-            elif ask:
-                did = asked["decision"] if answer else ask_owner(
-                    run, "orders", patch, "Loosen the standing orders or merge rules?",
-                    f"The files ask for this: {what}.\nUntil you approve, run.py keeps the approved values.", ORDERS_OPTIONS)
-                if not asked or asked.get("decision") != did:
-                    data["asked"], changed = {"decision": did, "values": current}, True
-                run.emit("orders-changed", None, None, None, f"{what}: not in force; decision #{did} asks the owner",
-                         f"the owner answers: run.py decide {did} --choice approve, or --choice keep")
-        if changed:
-            run.board.flush()
-            save_approved(run, data)
+def rules_target(run, task, branch=None):
+    """The ref that a merge of the task goes into: the fetched remote branch in pr mode, the local target branch in local
+    mode, where a task stacked on another task's branch goes where that task goes."""
+    if run.pr_mode:
+        return run.target_ref(task, branch)
+    name = target_name(run, task)
+    if name.startswith(task_branch("")):
+        name = target_name(run, {})
+    return f"refs/heads/{name}" if commit_of(run, f"refs/heads/{name}") else "HEAD"
 
 
-def pending_orders(run):
-    """One line about a loosening that is not in force, or None. Reads only."""
-    data = mrules.load(run.run_dir)
-    if data is None:
-        return None
-    current = current_values(run, order_lines(run)[1])
-    if not data:
-        return f"orders-changed: {mrules.APPROVED_FILE} cannot be read, so nothing merges; record asks the owner"
-    pending = mrules.loosened(mrules.apply(data["values"], current), current)
-    if not pending:
-        return None
-    asked = data.get("asked") or {}
-    return (f"orders-changed: {loosening_text(pending)}: not in force"
-            + (f"; decision #{asked['decision']} asks the owner" if asked else "; record asks the owner"))
+def change_of(run, target, ref):
+    """(before, after) of what a merge of `ref` into `target` changes. When it conflicts, the change since the fork."""
+    out = run.git("merge-tree", "--write-tree", target, ref, check=False)
+    if out.returncode == 0:
+        return target, first_line(out.stdout)
+    base = run.git("merge-base", target, ref, check=False).stdout.strip()
+    if out.returncode != 1 or not base:
+        raise Refused(f"git merge-tree {target} {ref[:12]} failed: {first_line(out.stderr) or 'no common history'}")
+    return base, ref
 
 
-def diff_output(run, base, ref, *args):
-    out = subprocess.run(["git", "-C", run.root, *DIFF_CONFIG, "diff", *DIFF_FLAGS, *args, f"{base}...{ref}", "--"],
-                         capture_output=True)
+def diff_output(run, before, after, *args):
+    out = subprocess.run(["git", "-C", run.root, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-M", "-z",
+                          *args, before, after, "--"], capture_output=True)
     if out.returncode != 0:
-        raise Refused(f"git diff {base[:12]}...{ref[:12]} failed: {out.stderr.decode('utf-8', 'replace').strip()}", 1)
-    return out.stdout
+        raise Refused(f"git diff {before[:12]} {after[:12]} failed: {first_line(out.stderr.decode('utf-8', 'replace'))}", 1)
+    return out.stdout.decode("utf-8", "backslashreplace")
 
 
-def diff_names(run, base, ref):
-    return mrules.parse_names(diff_output(run, base, ref, "--name-status", "-z").decode("utf-8", "backslashreplace"))
-
-
-def stacked_parent(run, task, target):
-    """(id, head) of the closed dependency that holds the task's stacked base and waits for its merge, when `target`
-    does not hold that base; else None."""
-    base = commit_of(run, str((task.get("meta") or {}).get("base") or ""))
-    if not base or run.git("merge-base", "--is-ancestor", base, target, check=False).returncode == 0:
-        return None
-    for dep in task.get("depends_on") or []:
-        found = run.show(dep["id"])
-        meta = found.get("meta") or {}
-        if meta.get("abandoned") or found["status"] == "done" and not unmerged(found):
-            continue
-        for named in (meta.get("pushed"), meta.get("verdict_ref"), (meta.get("merge_hold") or {}).get("head")):
-            head = commit_of(run, str(named or ""))
-            if head and run.git("merge-base", "--is-ancestor", base, head, check=False).returncode == 0:
-                return dep["id"], head
-    return None
-
-
-def merge_rule_hits(run, task, ref, target_branch=None, base=None):
-    """(hits, patch id) of the task's own diff: `base...ref`, where base is the current target, or the parent's head for
-    a task stacked on one that waits for its merge."""
-    if base is None:
-        base = run.target_ref(task, target_branch)
-        parent = stacked_parent(run, task, base)
-        base = parent[1] if parent else base
-    entries = diff_names(run, base, ref)
-    lines = mrules.count_lines(diff_output(run, base, ref, "--numstat", "-z").decode("utf-8", "backslashreplace"))
-    rules = run.orders().rules
-    hits = mrules.hits(rules, entries, lines, mrules.tests_allowed((task.get("meta") or {}).get("tests_may_change", "")))
-    patch = diff_output(run, base, ref, "--full-index", "-U3", "--diff-algorithm=myers", "--src-prefix=a/", "--dst-prefix=b/")
-    return hits, patch_id(run, patch, base, ref)
-
-
-def patch_id(run, patch, base, ref):
-    """An id of the change that stays when the base moves, and changes with any edit, whitespace included."""
-    out = subprocess.run(["git", "-C", run.root, "patch-id", "--verbatim"], input=patch, capture_output=True)
-    words = out.stdout.split()
-    if out.returncode == 0 and words:
-        return words[0].decode()
-    # a git before 2.39 has no --verbatim; --binary puts a binary file's content in the text that is hashed
-    return hashlib.sha256(mrules.normalised_patch(diff_output(run, base, ref, "--binary", "-U3"))).hexdigest()
+def merge_rule_hits(run, task, before, after):
+    """(the rules hit, the id of the diff) of the change from `before` to `after`."""
+    hits = mrules.hits(run.orders().rules, mrules.parse_names(diff_output(run, before, after, "--name-status")),
+                       mrules.count_lines(diff_output(run, before, after, "--numstat")),
+                       mrules.tests_allowed((task.get("meta") or {}).get("tests_may_change", "")))
+    return hits, change_id(run, before, after, context=3)  # with context, approved lines that move elsewhere are another diff
 
 
 def hits_text(hits, shown=3):
     return "; ".join(hits[:shown]) + (f"; and {len(hits) - shown} more" if len(hits) > shown else "")
 
 
+def hold_of(task):
+    hold = (task.get("meta") or {}).get("merge_hold")
+    return hold if isinstance(hold, dict) else {}
+
+
 def held_hold(task):
     """The task's hold while it blocks a merge, else None."""
-    hold = (task.get("meta") or {}).get("merge_hold")
-    return hold if isinstance(hold, dict) and hold.get("state") in ("pending", "back") else None
+    hold = hold_of(task)
+    return hold if hold.get("state") in ("pending", "back") else None
+
+
+def hold_answer(run, hold):
+    """The owner's newest answer about a hold; None when there is none, or when `send_back` acted on it already."""
+    if not hold.get("decision"):
+        return None
+    run.board.expire([hold["decision"]])
+    answer = owner_answer(run, hold["decision"])
+    return None if answer and answer.row == hold.get("sent_back") else answer
 
 
 def covers(hold, hits, patch):
     """A hold, and so an approval, is for one diff and the rules it hit."""
-    return isinstance(hold, dict) and hold.get("patch_id") == patch and set(hits) <= set(hold.get("hits") or [])
+    return hold.get("patch_id") == patch and set(hits) <= set(hold.get("hits") or [])
+
+
+def waits_for_parent(run, task, target):
+    """The dependency that the task is stacked on and whose change `target` does not hold yet, or None."""
+    base = commit_of(run, str((task.get("meta") or {}).get("base") or ""))
+    if not base or run.git("merge-base", "--is-ancestor", base, target, check=False).returncode == 0:
+        return None
+    for dep in task.get("depends_on") or []:
+        found = run.show(dep["id"])
+        if found["type"] == "task" and not (found.get("meta") or {}).get("abandoned") and (
+                found["status"] not in FINISHED or unmerged(found)):
+            return dep["id"]
+    return None
 
 
 def check_hold(run, task, ref, target_branch=None):
@@ -10426,13 +10377,16 @@ def check_hold(run, task, ref, target_branch=None):
     answer; a read-only run only reports. A diff that cannot be read holds."""
     if not run.orders().rules["enabled"]:
         return None
-    tid = task["id"]
-    old = (task.get("meta") or {}).get("merge_hold")
+    tid, old = task["id"], hold_of(task)
     try:
-        sha = commit_of(run, ref)
+        sha, target = commit_of(run, ref), rules_target(run, task, target_branch)
         if not sha:
             raise Refused(f"{str(ref)[:12]} is not in this clone")
-        hits, patch = merge_rule_hits(run, task, sha, target_branch)
+        if parent := waits_for_parent(run, task, target):
+            run.emit("held", tid, None, None, f"waits for #{parent}: it is stacked on that change, which has not merged")
+            return {"hits": [f"waits for #{parent}"], "state": "waits"}
+        before, after = change_of(run, target, sha)
+        hits, patch = merge_rule_hits(run, task, before, after)
     except (Refused, codehost.HostError) as exc:
         run.emit("held", tid, None, None, f"the merge rules cannot read the diff, so nothing merges: {first_line(str(exc))}",
                  "fix the cause and run.py record")
@@ -10440,86 +10394,73 @@ def check_hold(run, task, ref, target_branch=None):
     if not hits:
         withdraw_hold(run, task, "the diff no longer hits a merge rule")
         return None
-    if covers(old, hits, patch):
-        hold, answer = dict(old), owner_answer(run, old.get("decision"), tid, patch)
-    else:
-        hold, answer = {"hits": hits, "patch_id": patch, "head": sha, "labelled": bool((old or {}).get("labelled"))}, None
-    if answer is None:
-        if run.dry_run:
-            run.emit("held", tid, None, None, f"the merge rules hold it: {hits_text(hits)}; record asks the owner", "run.py record")
-            return {**hold, "state": "pending"}
-        if isinstance(old, dict) and old.get("decision"):
+    same, key = covers(old, hits, patch), {"hold_for": str(tid), "hold_patch": patch}
+    answer = hold_answer(run, old) if same else None
+    if not answer and run.dry_run and not owner_question(run, **key):
+        run.emit("held", tid, None, None, f"the merge rules hold it: {hits_text(hits)}; record asks the owner", "run.py record")
+        return {"hits": hits, "state": "pending"}
+    hold = dict(old)
+    if not answer:
+        if old.get("decision") and not same:
             withdraw_question(run, old["decision"], "the diff changed")
-        hold["decision"] = ask_owner(
-            run, tid, patch, f"Merge #{tid} ({task['title']})? The merge rules hold it",
-            f"Rules hit:\n" + "\n".join(f"- {h}" for h in hits)
-            + f"\n\nHead: {sha}\nSee it: git diff {run.target_ref(task, target_branch)}...{sha}\nAn approval is for this diff only.",
-            APPROVE_OPTIONS)
-        answer = (None, "")
-    choice, who = answer
-    hold["state"] = "approved" if choice == "approve" else "back" if choice == "back" else "pending"
-    before = old.get("state") if covers(old, hits, patch) else None
+        did = ask_owner(run, f"Merge #{tid} ({task['title']})? The merge rules hold it",
+                        "Rules hit:\n" + "\n".join(f"- {h}" for h in hits)
+                        + f"\n\nHead: {sha}\nSee it: git diff {target}...{sha}\nAn approval is for this diff only.",
+                        HOLD_OPTIONS, "back", **key)
+        if did != old.get("decision"):
+            hold = {"hits": hits, "patch_id": patch, "head": sha, "decision": did, "labelled": bool(old.get("labelled"))}
+    hold["state"] = {APPROVE: "approved", "back": "back"}.get(answer.choice if answer else None, "pending")
     if not run.dry_run and hold != old:
         run.write_meta(task, merge_hold=hold)
         refresh_gate(run, task)
     if hold["state"] == "approved":
-        if before != "approved":
-            run.emit("hold-approved", tid, None, None, f"{hits_text(hits)}: approved by {who}")
+        if old.get("state") != "approved":
+            run.emit("hold-approved", tid, None, None, f"{hits_text(hits)}: approved by {answer.by}")
         return None
-    if (tid, patch) in run.held_told:
-        return hold
-    run.held_told.add((tid, patch))
-    if choice == CUSTOM:
-        run.emit("held", tid, None, None, f'held: the owner answered "{owner_words(run, hold["decision"])}"; {hits_text(hits)}',
-                 map_words(hold["decision"], "back"))
-    elif hold["state"] == "back":
-        run.emit("held", tid, None, None, f"sent back by {who}: {hits_text(hits)}", "run.py record")
-    else:
-        run.emit("held", tid, None, None, f"held for owner: {hits_text(hits)}",
-                 f"the owner answers: run.py decide {hold['decision']} --choice approve, or --choice back")
+    if (tid, patch) not in run.held_told:
+        run.held_told.add((tid, patch))
+        if answer:
+            run.emit("held", tid, None, None, f"sent back by {answer.by}: {hits_text(hits)}", "run.py record")
+        else:
+            run.emit("held", tid, None, None, f"held for owner: {hits_text(hits)}",
+                     f"the owner answers: run.py decide {hold['decision']} --choice approve, or --choice back")
     return hold
 
 
 def sent_back(run, task):
-    """(who, why) when the owner sent the held change of this task back, else None."""
-    hold = (task.get("meta") or {}).get("merge_hold")
-    if not run.orders().rules["enabled"] or not isinstance(hold, dict) or not hold.get("decision"):
-        return None
-    answer = owner_answer(run, hold["decision"], task["id"], hold.get("patch_id"))
-    if not answer or answer[0] != "back":
-        return None
-    rows = decision_rows(run, hold["decision"])
-    winner = winning_row(rows)
-    fields = parse_answer(winner.get("body")) if winner else {}
-    if fields.get("choice") == CUSTOM:
-        mapped = mapped_row(run.show(hold["decision"]), rows)
-        note = "\n".join(t for t in (fields["custom"], mapped and parse_answer(mapped.get("body"))["note"]) if t)
-    else:
-        note = fields.get("note")
-    return answer[1], " ".join((note or "").split()) or "no reason given"
+    """The owner's answer when it sends the held change of this task back, else None."""
+    answer = hold_answer(run, hold_of(task)) if run.orders().rules["enabled"] else None
+    return answer if answer and answer.choice == "back" else None
 
 
-def send_back(run, task, who, why):
-    """Turn the owner's "send back" into a failed verdict of the same attempt, which `revise` takes to the worker."""
-    tid, attempt, hold = task["id"], wanted_attempt(task) or 1, task["meta"]["merge_hold"]
+def send_back(run, task, answer):
+    """Turn the owner's "send back" into a failed verdict of the same attempt, which `revise` takes to the worker. The hold
+    keeps the row it acted on: the next `close` asks again, also about the same diff."""
+    tid, attempt, hold = task["id"], wanted_attempt(task) or 1, hold_of(task)
+    why = one_line_text(answer.note or "") or "no reason given"
     body = (f"Verdict: verify-failed\nRan: nothing; the owner's decision #{hold['decision']}\nHead: {hold['head']}\n"
             f"Issues:\n- blocking: the owner sent this change back: {why}\n"
             + "".join(f"- blocking: the merge rule it hit: {h}\n" for h in hold["hits"]))
     earlier = task_rows(run.results_for(tid), attempt, "verify")
     if not (earlier and earlier[-1].get("body") == body):
         run.add_result(tid, "verify", attempt, OWNER, "ISSUES", body)
-    run.write_meta(task, merge_hold={**hold, "state": "back"})  # pr-merge and a merge by hand are judged against it
+    run.write_meta(task, merge_hold={**hold, "state": "back", "sent_back": answer.row})
     transition(run, task, "send_back", unset=("verdict_ref", "merge_requested"), verdict="verify-failed")
     clear_merge_gate(run, task)
-    run.emit("held", tid, attempt, None, f"sent back by {who}: {why}; {hits_text(hold['hits'])}",
+    run.emit("held", tid, attempt, None, f"sent back by {answer.by}: {why}; {hits_text(hold['hits'])}",
              unclosed_next(tid, "verify-failed", attempt, verify_kind(run, task, strict=False), task, run))
+
+
+def approved_after_all(run, task):
+    """True when the owner sent the change back and then approved it."""
+    answer = hold_answer(run, hold_of(task)) if hold_of(task).get("sent_back") else None
+    return bool(answer) and answer.choice == APPROVE
 
 
 def merged_while_sent_back(run, task):
     """record: a change the owner sent back that was merged all the same while its attempt works on it."""
-    meta = task.get("meta") or {}
-    hold = meta.get("merge_hold")
-    if not isinstance(hold, dict) or hold.get("state") != "back" or task["status"] != "in_progress" or awaiting(task):
+    meta, hold = task.get("meta") or {}, hold_of(task)
+    if hold.get("state") != "back" or task["status"] != "in_progress" or awaiting(task):
         return False
     if run.pr_mode and meta.get("pr"):
         p = run.host().pr(int(meta["pr"]))
@@ -10541,9 +10482,8 @@ def merged_while_sent_back(run, task):
 
 def sync_label(run, task):
     """pr mode: the request carries the hold label while the task's hold blocks it. A host failure is one warning."""
-    meta = task.get("meta") or {}
-    hold, number = meta.get("merge_hold"), meta.get("pr")
-    if not run.pr_mode or run.dry_run or not number or not isinstance(hold, dict):
+    hold, number = hold_of(task), (task.get("meta") or {}).get("pr")
+    if not run.pr_mode or run.dry_run or not number or not hold:
         return
     want = bool(held_hold(task))
     if want == bool(hold.get("labelled")):
@@ -10560,8 +10500,8 @@ def sync_label(run, task):
 
 def withdraw_hold(run, task, why):
     """The task's change is another one now, or gone: close the question, take the label off and drop the hold."""
-    hold = (task.get("meta") or {}).get("merge_hold")
-    if not isinstance(hold, dict) or run.dry_run:
+    hold = hold_of(task)
+    if not hold or run.dry_run:
         return
     if hold.get("decision"):
         withdraw_question(run, hold["decision"], why)
@@ -10572,33 +10512,23 @@ def withdraw_hold(run, task, why):
     refresh_gate(run, task)
 
 
-def waits_for_parent(run, task, target_branch=None):
-    """The dependency whose change a merge of this task would carry into the target before it merged itself, or None."""
-    if not run.orders().rules["enabled"]:
-        return None
-    parent = stacked_parent(run, task, run.target_ref(task, target_branch))
-    return parent[0] if parent else None
-
-
 def report_past_hold(run, task, by, landed=None):
-    """merged-past-hold: the change merged although a rule held it. `landed` is (base, head) of a merge whose head is not
-    the one run.py checked."""
+    """merged-past-hold: the change merged although a rule held it. `landed` is (before, after) of a merge whose head is
+    not the one run.py checked."""
     if not run.orders().rules["enabled"]:
         return
-    tid, hold = task["id"], (task.get("meta") or {}).get("merge_hold")
-    hits, approved = [], False
-    if isinstance(hold, dict) and hold.get("decision"):
-        answer = owner_answer(run, hold["decision"], tid, hold.get("patch_id"))
-        approved = bool(answer) and answer[0] == "approve"
-        hits = [] if approved else list(hold.get("hits") or [])
-    if landed and commit_of(run, landed[0]) and commit_of(run, landed[1]):
-        found, patch = merge_rule_hits(run, task, landed[1], base=landed[0])
-        hits = [] if not found or approved and covers(hold, found, patch) else found
+    tid, hold = task["id"], hold_of(task)
+    answer = hold_answer(run, hold)
+    approved = bool(answer) and answer.choice == APPROVE
+    hits = [] if approved else list(hold.get("hits") or [])
+    if landed:
+        found, patch = merge_rule_hits(run, task, *landed)
+        hits = [] if approved and covers(hold, found, patch) else found
     if not hits:
         return
     run.emit("merged-past-hold", tid, None, None, f"merged by {by} without an approval of that diff: {hits_text(hits)}",
              "tell the operator")
-    if isinstance(hold, dict) and hold.get("decision") and not run.dry_run:
+    if hold and not run.dry_run:
         withdraw_question(run, hold["decision"], f"merged by {by}")
         run.write_meta(task, merge_hold={**hold, "state": "past"})
         sync_label(run, task)
@@ -10629,15 +10559,6 @@ def task_of_request(run, number):
     return run.show(found[0]["id"])
 
 
-def owner_approved(run, task, hits, patch):
-    """Who approved this diff and these hits, else None."""
-    hold = (task.get("meta") or {}).get("merge_hold")
-    if not covers(hold, hits, patch) or not hold.get("decision"):
-        return None
-    answer = owner_answer(run, hold["decision"], task["id"], patch)
-    return answer[1] if answer and answer[0] == "approve" else None
-
-
 def lock_members(run, stack, members):
     """Lock the tasks of the member requests in ascending id and settle their launch marks, as `stage` does."""
     for tid in sorted({task_of_request(run, number)["id"] for number, _ in members}):
@@ -10645,46 +10566,62 @@ def lock_members(run, stack, members):
         settle_locked(run, tid, fresh=True)
 
 
+def refuse_held(run, task, before, after):
+    """Refuse a change that a merge rule holds and that the owner did not approve."""
+    hits, patch = merge_rule_hits(run, task, before, after)
+    if not hits:
+        return
+    hold = hold_of(task)
+    answer = hold_answer(run, hold) if covers(hold, hits, patch) else None
+    if not answer or answer.choice != APPROVE:
+        raise Refused(f"#{task['id']} is held for the owner: {hits_text(hits)}; no approval is for this diff. "
+                      "run.py record shows the question")
+    run.emit("hold-approved", task["id"], None, None, f"{hits_text(hits)}: approved by {answer.by}")
+
+
+def squash_onto(run, at, sha, name):
+    """The commit that `git merge --squash <sha>` and a commit on top of `at` give, made without a checkout."""
+    out = run.git("merge-tree", "--write-tree", "--name-only", "--no-messages", at, sha, check=False)
+    tree, *paths = out.stdout.splitlines() or [""]
+    if out.returncode:
+        raise Refused(f"{name} does not merge onto the members before it: {', '.join(paths[:5]) or first_line(out.stderr)}")
+    return run.git("-c", "user.name=agentic-team", "-c", "user.email=agentic-team@localhost",
+                   "commit-tree", tree, "-p", at, "-m", name).stdout.strip()
+
+
 def check_members(run, p, members, batch):
-    """The tasks of the members, after the merge rules passed each member's own diff at its head, and the batch's."""
+    """The tasks of the members, after the merge rules passed each member's own change. A batch must hold what merging its
+    members in the given order gives, and nothing else."""
     host, remote = run.host(), run.config["merge"]["remote"]
-    rules, target = run.orders().rules, run.target_ref({}, p.base_branch)
-    tasks, approved_paths, found = [], set(), {number: task_of_request(run, number) for number, _ in members}
-    ids = [t["id"] for t in found.values()]
+    rules, target, tasks = run.orders().rules, run.target_ref({}, p.base_branch), []
+    if batch and not commit_of(run, p.head):
+        run.git("fetch", remote, f"refs/heads/{p.head_branch}", check=False)
+    at = run.git("merge-base", target, p.head).stdout.strip() if batch else target
     for number, sha in members:
-        task = found[number]
-        if batch:
-            own = host.pr(number)
-            if own.state == "OPEN" and own.head != sha:
-                raise Refused(f"{host.label(number)} is at {own.head[:7]}, not {sha[:7]}: its head moved")
+        task = task_of_request(run, number)
+        tid, label = task["id"], host.label(number)
+        if not unmerged(task):
+            raise Refused(f"#{tid} does not wait for its merge (phase {task_phase(task) or 'none'}, verdict "
+                          f"{(task.get('meta') or {}).get('verdict') or 'none'}); {label} is not ready")
         if not commit_of(run, sha):
             run.git("fetch", remote, f"refs/heads/{request_branch(run, task)}", check=False)
             if not commit_of(run, sha):
-                raise Refused(f"{sha[:7]} of #{task['id']} is not on {remote}/{request_branch(run, task)}")
+                raise Refused(f"{sha[:7]} of #{tid} is not on {remote}/{request_branch(run, task)}")
+        pushed = task["meta"].get("pushed")
+        if sha != pushed and not (pushed and foreign_rebase_of(run, task, sha)):
+            raise Refused(f"{sha[:7]} is not the head of {label} that #{tid} was verified at, nor a rebase of it")
+        if rules["enabled"]:
+            parent = waits_for_parent(run, task, target)
+            if parent and parent not in [t["id"] for t in tasks]:
+                raise Refused(f"#{tid} waits for #{parent}: it is stacked on that change, which has not merged"
+                              + ("; name its request before this one" if batch else ""))
+            refuse_held(run, task, *change_of(run, at if parent else target, sha))
+        if batch:
+            at = squash_onto(run, at, sha, label)
         tasks.append(task)
-        if not rules["enabled"]:
-            continue
-        parent = stacked_parent(run, task, target)
-        if parent and parent[0] not in ids:
-            raise Refused(f"#{task['id']} waits for #{parent[0]}: it is stacked on that change, which has not merged")
-        hits, patch = merge_rule_hits(run, task, sha, p.base_branch)
-        if not hits:
-            continue
-        who = owner_approved(run, task, hits, patch)
-        if not who:
-            raise Refused(f"#{task['id']} is held for the owner: {hits_text(hits)}; no approval is for this diff. "
-                          f"run.py record shows the question")
-        run.emit("hold-approved", task["id"], None, None, f"{hits_text(hits)}: approved by {who}")
-        base = parent[1] if parent else target
-        approved_paths.update(path for _, old, new in diff_names(run, base, sha) for path in (old, new))
-    if batch and rules["enabled"]:
-        head = p.head
-        if not commit_of(run, head):
-            run.git("fetch", remote, f"refs/heads/{p.head_branch}", check=False)
-        held = sorted({path for _, old, new in diff_names(run, target, head) for path in (old, new)
-                       if mrules.matches(path, rules["hold_paths"])} - approved_paths)
-        if held:
-            raise Refused(f"{host.label(p.number)} changes hold paths that no approved member changes: {', '.join(held[:5])}")
+    if batch and (other := diff_output(run, at, p.head, "--name-only").split("\0")[:-1]):
+        raise Refused(f"{host.label(p.number)} is not what its members give when they are merged in this order: "
+                      f"{', '.join(other[:5])}" + (f" and {len(other) - 5} more" if len(other) > 5 else ""))
     return tasks
 
 
@@ -10693,7 +10630,6 @@ def cmd_pr_merge(run, args):
         raise Refused("pr-merge needs [merge] mode = \"pr\"")
     if run.orders().stop:
         raise Refused(f"standing orders say {run.orders().stop_line!r}; merge nothing", 3)
-    sync_orders(run, ask=False)
     orders, host, number = run.orders(), run.host(), args.number
     head, label = args.head.lower(), host.label(number)
     if not FULL_SHA.fullmatch(head):
@@ -10707,9 +10643,9 @@ def cmd_pr_merge(run, args):
         raise Refused(f"{label} is {p.state.lower()}, not open")
     if p.head != head:
         raise Refused(f"{label} is at {p.head[:7]}, not {head[:7]}: its head moved")
-    if not (orders.level != "none" or orders.pr_manager or host.approved(number)):
-        raise Refused(f"nothing allows this merge: the standing orders have no approved `MERGE:` line (for a pr-manager, "
-                      f"`MERGE: pr-manager`), and {label} has no approving review")
+    if not (orders.level != "none" or orders.pr_manager):
+        raise Refused("nothing allows this merge: the standing orders have no approved `MERGE:` line (for a pr-manager, "
+                      "`MERGE: pr-manager`)")
     batch = bool(members)
     members = members or [(number, head)]
     method = args.method or run.config["merge"]["method"]
@@ -10811,14 +10747,15 @@ def request_merge(run, task, head, by):
 
 
 def landed_of(run, task, p):
-    """(base, head) of a merged request whose head is not the one run.py checked and pushed, else None."""
+    """(before, after) of a merged request whose head is not the one run.py checked and pushed, else None."""
     if not run.orders().rules["enabled"] or p.head == (task.get("meta") or {}).get("pushed") or not p.merge_commit:
         return None
     if not run.dry_run:
         run.target_ref(task, p.base_branch)
         if not commit_of(run, p.head):
             run.git("fetch", run.config["merge"]["remote"], f"refs/heads/{request_branch(run, task)}", check=False)
-    return f"{p.merge_commit}^1", p.head
+    fork = run.git("merge-base", f"{p.merge_commit}^1", p.head, check=False).stdout.strip()
+    return (fork, p.head) if fork else None
 
 
 def merged_by_of(task, head, default="operator"):
@@ -10987,10 +10924,6 @@ def merge_branch(run, task, branch):
         if check_hold(run, task, source):
             branch_gate(run, task, branch)
             return
-        if parent := waits_for_parent(run, task):
-            branch_gate(run, task, branch)
-            run.emit("held", tid, None, None, f"branch {branch} waits for #{parent}: it is stacked on that change, which has not merged")
-            return
     if orders.stop:
         why = "; not merged during a pause"
     elif not orders.merge:
@@ -10998,8 +10931,10 @@ def merge_branch(run, task, branch):
     elif run.git("status", "--porcelain", check=False).stdout.strip():
         why = "; main checkout is not clean"
     else:
-        target = run.git("branch", "--show-current").stdout.strip()
+        target, wanted = run.git("branch", "--show-current").stdout.strip(), rules_target(run, task).removeprefix("refs/heads/")
         why = "; main checkout is detached"
+        if orders.rules["enabled"] and target and wanted not in (target, "HEAD"):  # the rules judged a merge into `wanted`
+            target, why = "", f"; main checkout is on {target}, not on {wanted}"
     if not target:  # the merge waits
         branch_gate(run, task, branch)
         run.emit("ready-to-merge", tid, None, None, f"branch {branch}{why}", hint)
@@ -11027,13 +10962,14 @@ def cmd_merged(run, args):
     meta = task.get("meta") or {}
     if not meta.get("verdict_ref") or not (task["status"] == "done" or awaiting(task)):
         raise Refused(f"#{tid} is not a closed task")
-    earlier, was_done = meta.get("merged_at"), task["status"] == "done"
-    mark_merged(run, task, args.by)
+    earlier, was_done, mark = meta.get("merged_at"), task["status"] == "done", meta.get("merge_requested")
+    by = "pr-manager" if isinstance(mark, dict) and mark.get("by") == "pr-manager" else args.by
+    mark_merged(run, task, by)
     if earlier:
         run.emit("merged", tid, None, None, f"already recorded ({earlier}, {meta.get('merged_by')})"
                  + ("" if was_done else "; marked it done"))
     else:
-        run.emit("merged", tid, None, None, f"recorded merged_by={args.by}")
+        run.emit("merged", tid, None, None, f"recorded merged_by={by}")
     cleanup(run, task)
     ready_events(run, Snapshot(run, reread=False))
 
@@ -14337,6 +14273,9 @@ def check_allowed(run, node, req):
     if req.replanned:
         return
     if req.custom is not None:
+        if meta.get("hold_for"):
+            keys = " or ".join(f"--choice {o['key']}" for o in decision_options(node))
+            raise Refused(f"#{node['id']} takes no custom answer: pick {keys}, and put the words in --note-file")
         if is_approval(node):
             raise Refused(f"the approval #{node['id']} takes no custom answer: approve it (--choice {APPROVE}), or answer in the Manager session")
         if not req.custom:
@@ -14454,11 +14393,6 @@ def needs_replan(node, winner, replanned):
     return bool(winner and replanned is None and parse_answer(winner.get("body"))["choice"] == CUSTOM)
 
 
-def held_words(node, winner, replanned):
-    """True for a `run.py` approval question that the owner answered in their own words and nothing closed yet."""
-    return bool((node.get("meta") or {}).get("hold_for")) and needs_replan(node, winner, replanned)
-
-
 def answered_state(node, winner, replanned):
     """True when step 6 of the newest row is written (the repair table of 7.2): an option or default winner has meta
     `decided_row` and is done; a custom winner has it too and is in progress with `needs_replan`; a REPLANNED row is
@@ -14511,20 +14445,13 @@ def run_decide(run, did, req):
                           row_summary(fields), fields)                                                        # step 5
             try:                                                                                             # step 6
                 finish_answer(run, node, row["id"], fields, "run.py" if req.default else "operator")
-                if req.via == "manager":
+                if req.via == "manager" and (node.get("meta") or {}).get("hold_for") != ORDERS:
                     run.edit_meta(did, decided_seen=row["id"])  # the Manager that files it needs no later `decided` line
                 if not rings:  # no doorbell, so nothing outside runs between this write and step 6: they go out together
                     run.edit_meta(did, decided_delivery="none")
                 run.board.flush()
             except (Refused, brd.Conflict):
                 pass  # the row stands; the next record or decide finishes it (repair)
-        if req.override and held_words(node, winner, replanned) and mapped_row(node, [row]):
-            try:
-                finish_replan(run, node, row["id"], f"read as {fields['choice']}")
-                run.board.flush()
-            except (Refused, brd.Conflict):
-                pass  # the row counts either way
-            replanned = row
     waits = needs_replan(node, winner, replanned) if req.override else fields["choice"] == CUSTOM
     word = ring_manager(run, did, row["id"]) if rings else "none"  # step 8
     if rings and not req.override:
@@ -14746,12 +14673,11 @@ def pickup_decisions(run, snap, answered):
             how = "default" if winner["status"] == DEFAULTED else f"operator via {view['via']}"
             if view["choice"] == CUSTOM:
                 text = "".join(f"\n{INDENT}{line}" for line in (view["custom"] or "").splitlines())
-                if hold:
-                    run.emit("decided", did, None, None, f"custom ({how}){text}",
-                             map_words(did, "keep" if str(hold) == "orders" else "back"))
-                else:
-                    run.emit("decided", did, None, None, f"custom ({how}) — needs re-plan{text}",
-                             f"re-plan, then run decide {did} --replanned --note-file <plan>")
+                run.emit("decided", did, None, None, f"custom ({how}) — needs re-plan{text}",
+                         f"re-plan, then run decide {did} --replanned --note-file <plan>")
+            elif hold == ORDERS and view["choice"] == APPROVE:
+                run.emit("orders-approved", None, None, None,
+                         f"{values_text(node['meta']['hold_values'])}; approved by {owner_answer(run, did).by}")
             else:
                 run.emit("decided", did, None, None, f'{view["choice"]}' + (f' "{view["label"]}"' if view["label"] and view["label"] != view["choice"] else "")
                          + f" ({how})")
@@ -14761,20 +14687,16 @@ def pickup_decisions(run, snap, answered):
                 o = winner_view(r)
                 says = f"custom: {one_line_text(o['custom'] or '')[:120]}" if o["choice"] == CUSTOM else o["choice"]
                 was = "default" if winner["status"] == DEFAULTED else f"operator via {view['via']}"
-                if hold and view["choice"] == CUSTOM:
-                    run.emit("decision-override", did, None, None, f"the owner's own words are read as {says}")
-                else:
-                    run.emit("decision-override", did, None, None, f"winner {view['choice']} ({was}), owner now says {says}",
-                             f"re-plan what the new answer changes; the first answer {view['choice']} still stands for the rules")
+                run.emit("decision-override", did, None, None, f"winner {view['choice']} ({was}), owner now says {says}",
+                         ("the merge rules follow the new answer" if hold == ORDERS or hold_of(run.show(int(hold))).get("decision") == did
+                          else "nothing: a later question took its place") if hold else
+                         f"re-plan what the new answer changes; the first answer {view['choice']} still stands for the rules")
                 printed.append(r["id"])
         if replanned is not None and replanned["id"] > seen:
             run.emit("decision-replanned", did, None, None, f'"{node["title"]}": the plan after the custom answer is filed')
             printed.append(replanned["id"])
         if printed:
             run.edit_meta(did, decided_seen=max(printed))
-        elif replan_now and node["status"] != "done" and hold:
-            run.emit("decision", did, None, None, f'the owner answered "{owner_words(run, did)}"',
-                     map_words(did, "keep" if str(hold) == "orders" else "back"))
         elif replan_now and node["status"] != "done":
             run.emit("decision", did, None, None,
                      f'needs re-plan since {run.zone_time((node.get("meta") or {}).get("decided_at")) or "an unknown time"}; '

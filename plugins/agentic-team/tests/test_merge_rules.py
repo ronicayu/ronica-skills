@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import unittest
@@ -29,7 +30,8 @@ class HitsTest(unittest.TestCase):
 
     def test_a_hold_path_hits_by_its_new_and_by_its_old_path(self):
         for path in ("CODEOWNERS", "docs/CODEOWNERS", ".github/workflows/ci.yml", "api/migrations/0001.sql",
-                     ".agentic-team.toml", ".agentic-team/standing-orders.md"):
+                     ".agentic-team.toml", ".agentic-team/standing-orders.md", ".claude/settings.json", ".githooks/pre-push",
+                     ".husky/pre-commit"):
             with self.subTest(path):
                 self.assertEqual(self.hits(self.change("M", path)), [f"hold path {path}"])
         self.assertEqual(self.hits(self.change("R", "tmp/a.sql", "db/migrations/a.sql")), ["hold path db/migrations/a.sql"])
@@ -49,6 +51,22 @@ class HitsTest(unittest.TestCase):
         self.assertEqual(self.hits(self.change("A", "test_new.py")), [])
         self.assertEqual(self.hits(self.change("M", "ui/x.spec.tsx")), ["existing test ui/x.spec.tsx"])
 
+    def test_test_configuration_hits_when_it_is_added_or_changed(self):
+        for path in ("conftest.py", "tests/conftest.py", "pytest.ini", "tox.ini", "web/jest.config.js", "vitest.config.mts",
+                     "playwright.config.ts"):
+            for status in "AMD":
+                with self.subTest(path, status=status):
+                    self.assertEqual(self.hits(self.change(status, path)), [f"test configuration {path}"])
+                    self.assertEqual(self.hits(self.change(status, path), allowed=[path]), [])
+        self.assertEqual(self.hits(self.change("A", "pyproject.toml"), self.change("A", "src/pytest_ini.py")), [])
+
+    def test_only_the_exact_line_is_the_level_of_the_pr_manager(self):
+        for lines, level in ((["MERGE: pr-manager"], "pr-manager"), (["3. MERGE: pr-manager"], "pr-manager"),
+                             (["MERGE: pr-manager may merge"], "any"), (["MERGE: pr-manager", "MERGE: any"], "any"),
+                             (["merge nothing"], "none")):
+            with self.subTest(lines):
+                self.assertEqual(mrules.merge_level(lines), level)
+
     def test_tests_may_change_lifts_only_what_it_names(self):
         entries = self.change("M", "test_a.py"), self.change("M", "test_b.py")
         self.assertEqual(self.hits(*entries, allowed=mrules.tests_allowed("test_a.py")), ["existing test test_b.py"])
@@ -59,14 +77,6 @@ class HitsTest(unittest.TestCase):
         self.assertEqual(mrules.parse_names("M\0a\0R100\0old\0new\0"), [("M", "a", "a"), ("R", "old", "new")])
         self.assertEqual(mrules.count_lines("2\t1\ta\0-\t-\tbin\0" "3\t0\t\0old\0new\0"), 6)
 
-
-    def test_the_fallback_patch_text_ignores_a_moved_base_and_keeps_whitespace(self):
-        def diff(blob, line, added):
-            return f"diff --git a/f b/f\nindex {blob}..{blob} 100644\n--- a/f\n+++ b/f\n@@ -{line} +{line} @@ def f():\n+{added}\n".encode()
-
-        first = mrules.normalised_patch(diff("aaa", 1, "x = 1"))
-        self.assertEqual(mrules.normalised_patch(diff("bbb", 9, "x = 1")), first)
-        self.assertNotEqual(mrules.normalised_patch(diff("aaa", 1, "    x = 1")), first)
 
 
 class Base(T.Base):
@@ -89,15 +99,6 @@ class Base(T.Base):
     def decision_of(self, task):
         return self.meta(task)["merge_hold"]["decision"]
 
-    def in_words(self, did, words):
-        path = os.path.join(self.root, ".agentic-team", "words.txt")
-        with open(path, "w") as fh:
-            fh.write(words)
-        self.ok("decide", str(did), "--custom-file", path)
-
-    def read_as(self, did, choice):
-        self.ok("decide", str(did), "--override", "--choice", choice, "--via", "manager")
-
     def launch_mark(self, task, seconds_old):
         """A `launching` mark of a round that started no session."""
         at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds_old))
@@ -118,8 +119,15 @@ class Base(T.Base):
             fh.write(T.transcript(10))
 
     def approved_values(self):
-        with open(os.path.join(self.root, ".agentic-team", "approved-orders.json")) as fh:
-            return json.load(fh)["values"]
+        """The values of the newest decision about the orders that the owner approved."""
+        for did in sorted(self.orders_decisions(), reverse=True):
+            answers = [r["body"] for r in self.tg("result", "ls", str(did)) if r["status"] in ("DECIDED", "OVERRIDE")]
+            if answers and "Choice: approve" in answers[-1]:
+                return self.tg("show", str(did))["meta"]["hold_values"]
+        self.fail("no approved values")
+
+    def reread(self, did, choice):
+        self.ok("decide", str(did), "--override", "--choice", choice)
 
     def on_main(self, name):
         return subprocess.run(["git", "-C", self.root, "cat-file", "-e", f"main:{name}"], capture_output=True).returncode == 0
@@ -148,7 +156,7 @@ class LocalHoldTest(Base):
         self.assertIn("held for owner: hold path db/migrations/0001.sql", self.meta(task)["gates"]["merge"]["label"])
         decision = self.tg("show", str(did))
         self.assertEqual((decision["type"], decision["meta"]["decider"], decision["meta"]["default"]),
-                         ("decision", "operator", "hold"))
+                         ("decision", "operator", "back"))
         self.one(self.events("record"), "held")
         self.assertEqual(self.decision_of(task), did)  # one question for one diff
 
@@ -225,33 +233,68 @@ class LocalHoldTest(Base):
         self.one(events, "merged-past-hold")
         self.assertEqual(self.status_of(task), "done")
 
-    def test_an_answer_in_the_owners_own_words_is_shown_until_it_is_read_as_a_choice(self):
+    def test_the_owner_picks_one_of_the_choices_and_puts_words_in_the_note(self):
         task, _ = self.closed_task()
+        path = os.path.join(self.root, ".agentic-team", "words.txt")
+        with open(path, "w") as fh:
+            fh.write("fine by me, ship it")
+        out = self.run_cmd("decide", str(self.decision_of(task)), "--custom-file", path)
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("--choice approve or --choice back", out.stderr)
+        self.assertIn("--note-file", out.stderr)
+
+    def paused(self):
+        """A held task that an approval does not merge yet: a STOP order is there."""
+        self.orders("STOP: not now\n" + MERGE)
+        return self.closed_task()[0]
+
+    def test_the_newest_answer_of_the_owner_counts(self):
+        task = self.paused()
         did = self.decision_of(task)
-        self.in_words(did, "fine by me, ship it")
-        for _ in range(2):
-            events = self.events("record")
-            held = self.one(events, "held")
-            self.assertIn('the owner answered "fine by me, ship it"', held["detail"])
-            self.assertIn(f"run.py decide {did} --override --choice approve|back", held["next"])
-            self.assertIn("ask the owner", held["next"])
-            self.assertEqual([e for e in events if "--replanned" in str(e.get("next"))], [])
+        self.answer(did)
+        self.one(self.events("record"), "hold-approved")
+        self.reread(did, "back")
+        self.orders(MERGE, approved=False)
+        self.assertIn("sent back by operator", self.one(self.events("record"), "held")["detail"])
         self.assertFalse(self.on_main("db/migrations/0001.sql"))
-        self.read_as(did, "approve")
-        self.assertEqual(self.status_of(did), "done")
-        events = self.events("record")
-        self.assertIn("own words", self.one(events, "hold-approved")["detail"])
+        self.assertEqual(self.meta(task)["phase"], "verdict_failed")
+
+    def test_an_answer_that_turns_from_back_to_approve_before_record_merges(self):
+        task = self.paused()
+        did = self.decision_of(task)
+        self.answer(did, "back")
+        self.reread(did, "approve")
+        self.orders(MERGE, approved=False)
+        self.one(self.events("record"), "merged")
+
+    def test_an_approval_after_the_send_back_closes_the_task(self):
+        task, wt = self.sendable()
+        self.events("close", str(task), *CLOSE)
+        self.send_back(task)
+        self.events("record")
+        self.reread(self.decision_of(task), "approve")
+        self.events("record")
+        self.assertIn(f"run.py close {task}", self.one(self.events("record"), "unclosed")["next"])
+        events = self.events("close", str(task), *CLOSE)
+        self.one(events, "hold-approved")
         self.one(events, "merged")
 
-    def test_words_read_as_back_reach_the_worker(self):
-        task, _ = self.sendable()
+    def test_the_same_diff_after_a_send_back_is_a_new_question(self):
+        task, wt = self.sendable()
         self.events("close", str(task), *CLOSE)
-        did = self.decision_of(task)
-        self.in_words(did, "not like this, call the column user_id")
-        self.read_as(did, "back")
-        held = self.one(self.events("record"), "held")
-        self.assertIn("call the column user_id", held["detail"])
-        self.assertEqual(held["next"], f"revise: run.py revise {task}")
+        first = self.decision_of(task)
+        self.send_back(task)
+        self.events("record")
+        self.events("revise", str(task))
+        self.git("commit", "-q", "--allow-empty", "-m", "the column stays: here is why", cwd=wt)
+        self.pass_report(task, wt=wt, head=self.git("rev-parse", "HEAD", cwd=wt))
+        self.agents()
+        events = self.events("close", str(task), *CLOSE)
+        second = self.decision_of(task)
+        self.assertNotEqual(second, first)
+        self.assertIn(f"run.py decide {second} --choice approve", self.one(events, "held")["next"])
+        self.answer(second)
+        self.one(self.events("record"), "merged")
 
     def test_record_settles_a_launch_mark_before_it_sends_a_change_back(self):
         task, _ = self.sendable()
@@ -272,7 +315,6 @@ class LocalHoldTest(Base):
         task, _ = self.closed_task()
         first = self.decision_of(task)
         self.answer(first)
-        self.orders(MERGE + "STOP: not now\n", approved=False)
         self.put(self.wt_path(f"task-{task}"), "db/migrations/0001.sql", "y\n")
         events = self.events("record")
         self.one(events, "held")
@@ -283,7 +325,6 @@ class LocalHoldTest(Base):
         task, _ = self.closed_task(files=("db/migrations/0001.py",))
         first = self.decision_of(task)
         self.answer(first)
-        self.orders(MERGE + "STOP: not now\n", approved=False)
         self.put(self.wt_path(f"task-{task}"), "db/migrations/0001.py", "    x\n")
         self.one(self.events("record"), "held")
         self.assertNotEqual(self.decision_of(task), first)
@@ -309,6 +350,39 @@ class LocalHoldTest(Base):
         self.assertIn("hold path db/migrations/0001.sql", self.one(events, "merged-past-hold")["detail"])
         self.assertEqual(self.status_of(task), "done")
         self.assertEqual(self.tg("show", str(did))["status"], "done")  # the question is withdrawn
+
+    def test_a_fix_round_and_an_abandon_withdraw_the_open_question(self):
+        for command in ("round", "abandon"):
+            with self.subTest(command):
+                self.orders(MERGE)
+                self.git("checkout", "-q", "main")
+                path = f"db/migrations/{command}.sql"
+                task, _ = self.closed_task(files=(path,))
+                did = self.decision_of(task)
+                if command == "round":
+                    self.git("checkout", "-q", "main")
+                    os.makedirs(os.path.join(self.root, "db", "migrations"), exist_ok=True)
+                    self.commit_file(path, "another\n")
+                self.ok(command, str(task), *(("rebase",) if command == "round" else ("superseded", "--why", "not needed")))
+                self.assertEqual(self.tg("show", str(did))["status"], "done")
+                self.assertIn("Withdrawn", self.tg("show", str(did))["notes"])
+
+    def test_the_target_branch_counts_not_the_branch_that_is_checked_out(self):
+        self.git("checkout", "-q", "-b", "side")
+        os.makedirs(os.path.join(self.root, "db", "migrations"))
+        self.commit_file("db/migrations/0001.sql", "x\n")
+        self.git("checkout", "-q", "main")
+        task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")), target="main")
+        self.task_wt(task)
+        self.git("checkout", "-q", "side")
+        _, events = self.closed_task(task=task)
+        self.assertIn("hold path db/migrations/0001.sql", self.one(events, "held")["detail"])
+        self.answer(self.decision_of(task))
+        events = self.events("record")
+        self.assertEqual(self.named(events, "merged"), [])
+        self.assertIn("main checkout is on side, not on main", json.dumps(events))
+        self.git("checkout", "-q", "main")
+        self.one(self.events("record"), "merged")
 
     def test_a_stacked_task_is_judged_on_its_own_diff_and_waits_for_its_parent(self):
         parent, _ = self.closed_task()
@@ -371,38 +445,63 @@ class OrdersTest(Base):
         self.assertIn("did not approve", self.one(self.events("record"), "orders-changed")["detail"])
         self.assertTrue(self.approved_values()["merge_rules"]["enabled"])
 
-    def test_orders_answered_in_words_wait_for_the_reading(self):
+    def test_the_orders_decision_takes_a_choice_only(self):
         self.write_config(ON)
         self.events("record")
         self.write_config("")
         self.events("record")
         (did,) = [d["id"] for d in self.tg("ls", "--type", "decision")]
-        self.in_words(did, "yes, turn it off")
-        changed = self.one(self.events("record"), "orders-changed")
-        self.assertIn('the owner answered "yes, turn it off"', changed["detail"])
-        self.assertIn("--choice approve|keep", changed["next"])
-        self.assertTrue(self.approved_values()["merge_rules"]["enabled"])
-        self.read_as(did, "approve")
-        self.one(self.events("record"), "orders-approved")
-        self.assertFalse(self.approved_values()["merge_rules"]["enabled"])
+        path = os.path.join(self.root, ".agentic-team", "words.txt")
+        with open(path, "w") as fh:
+            fh.write("yes, turn it off")
+        out = self.run_cmd("decide", str(did), "--custom-file", path)
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("--choice approve or --choice keep", out.stderr)
 
-    def test_record_names_the_files_that_changed_and_an_unreadable_store_merges_nothing(self):
+    def test_an_approval_that_the_owner_takes_back_ends(self):
+        self.events("record")
+        self.orders(MERGE, approved=False)
+        self.events("record")
+        (did,) = [d["id"] for d in self.tg("ls", "--type", "decision")]
+        self.answer(did)
+        self.events("record")
+        self.assertEqual(self.approved_values()["merge"], "any")
+        self.reread(did, "keep")
+        self.assertIn("did not approve", self.one(self.events("record"), "orders-changed")["detail"])
+        self.assertEqual(self.approved_values()["merge"], "none")
+
+    def test_the_approved_values_live_in_taskgraph_and_not_in_a_file(self):
+        self.events("record")
+        folder = os.path.join(self.root, ".agentic-team")
+        shutil.rmtree(folder)
+        self.orders(MERGE, approved=False)
+        events = self.events("record")
+        self.assertEqual(self.named(events, "orders-approved"), [])
+        self.assertIn('MERGE: "none" -> "any"', self.one(events, "orders-changed")["detail"])
+
+    def test_a_line_that_was_removed_and_comes_back_waits(self):
         self.orders(MERGE)
         self.events("record")
-        self.assertEqual(self.named(self.events("record"), "files-changed"), [])
-        with open(os.path.join(self.root, ".agentic-team", "approved-orders.json"), "w") as fh:
-            fh.write("{")
-        events = self.events("record")
-        self.assertIn("approved-orders.json", self.one(events, "files-changed")["detail"])
+        self.orders("", approved=False)
+        self.assertEqual(self.named(self.events("record"), "orders-changed"), [])
+        self.orders(MERGE, approved=False)
+        self.one(self.events("record"), "orders-changed")
+
+    def test_stored_values_that_cannot_be_read_merge_nothing(self):
+        self.orders(MERGE)
+        self.events("record")
+        (did,) = self.orders_decisions()
+        self.tg("edit", str(did), "--meta", 'hold_values={"merge": "all"}')
+        _, events = self.closed_task(files=("a.txt",))
         self.one(events, "orders-changed")
+        self.assertEqual(self.named(events, "merged"), [])
 
     def test_a_worker_cannot_edit_the_owners_files_and_keeps_its_report(self):
         task = self.add_task()
         self.ok("launch", str(task))
         (argv,) = self.calls("--bg")
         denied = json.loads(argv[argv.index("--settings") + 1])["permissions"]["deny"]
-        for name in (".agentic-team/standing-orders.md", ".agentic-team/approved-orders.json", ".agentic-team.toml",
-                     ".agentic-team.local.toml"):
+        for name in (".agentic-team/standing-orders.md", ".agentic-team.toml", ".agentic-team.local.toml"):
             self.assertIn(f"Edit(/{os.path.join(self.root, name)})", denied)
         self.pass_report(task)
         self.agents(self.finished("task-1"))
@@ -417,6 +516,28 @@ class OrdersTest(Base):
             self.assertFalse(rule[len("Edit(/"):].startswith(worktree), rule)
             self.assertNotIn("/proof/", rule)
 
+    def test_the_briefs_name_the_tests_that_the_task_may_change(self):
+        said = "- Existing tests this task may change (meta `tests_may_change`): `tests/a/**`, `tests/b.py`."
+        task = self.add_task(tests_may_change='["tests/a/**", "tests/b.py"]')
+        self.assertIn(said, self.brief(task))
+        self.assertIn("(meta `tests_may_change`): every test.", self.brief(self.add_task(tests_may_change="true")))
+        self.assertNotIn("Existing tests this task may change", self.brief(self.add_task()))
+        self.tg("start", str(task))
+        self.tg("edit", str(task), "--meta", "attempt=1")
+        self.pass_report(task)
+        self.assertIn(said, self.ok("verify", str(task), "--dry-run").stdout)
+
+    def test_record_does_not_wait_long_for_a_task_that_another_command_holds(self):
+        task = self.running_task()
+        self.agents(self.row(f"task-{task}"))
+        holder = self.hold_lock(f"task-{task}.lock", 60)
+        try:
+            self.assertEqual(self.one(self.events("record"), "locked")["task"], task)
+            self.assertIsNone(holder.poll())  # the lock was held all the time
+        finally:
+            holder.kill()
+            self.release(holder)
+
     def test_codeowners_lines_for_the_hold_paths(self):
         self.write_config(ON + 'hold_paths = ["**/migrations/**", ".github/workflows/**"]\n')
         out = subprocess.run([T.sys.executable, os.path.join(os.path.dirname(T.RUN), "config.py"), "--root", self.root,
@@ -429,7 +550,7 @@ class PrMergeTest(Base):
     def setUp(self):
         super().setUp()
         self.pr_config(ON)
-        self.orders("MERGE: pr-manager merges\n")
+        self.orders("MERGE: pr-manager\n")
 
     def fake(self, head, merge_state="CLEAN", **state):
         labels = "api -X {} repos/{{owner}}/{{repo}}/issues/1/labels"
@@ -524,7 +645,10 @@ class PrMergeTest(Base):
         changed = self.put(wt, "db/migrations/0001.sql", "drop table users;\n")
         self.push_branch(wt)
         self.fake(changed)
+        self.refused(f"is not the head of PR #1 that #{task} was verified at, nor a rebase of it", "1", "--head", changed)
+        self.tg("edit", str(task), "--meta", f"pushed={changed}")  # verified again: the approval is still for the first diff
         self.refused("no approval is for this diff", "1", "--head", changed)
+        self.tg("edit", str(task), "--meta", f"pushed={head}")
         self.git("reset", "-q", "--hard", rebased, cwd=wt)
         self.push_branch(wt)
         self.fake(rebased)
@@ -540,8 +664,83 @@ class PrMergeTest(Base):
         task, wt, head = self.published(files=("a.txt",))
         self.fake(head)
         self.refused("nothing allows this merge", "1", "--head", head)
-        self.fake(head, extra={"pr view 1 --json reviewDecision": {"stdout": '{"reviewDecision": "APPROVED"}', "exit": 0}})
-        self.one(self.events("pr-merge", "1", "--head", head), "pr-merged")
+
+    def test_under_the_pr_manager_line_record_leaves_the_merge_to_it(self):
+        task, wt, head = self.published(files=("a.txt",))
+        self.fake(head)
+        self.assertIn("run.py pr-merge", self.one(self.events("record"), "ready-to-merge")["next"])
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_a_task_that_does_not_wait_for_its_merge_is_refused(self):
+        task, wt, head = self.published(files=("a.txt",))
+        self.fake(head)
+        self.tg("edit", str(task), "--meta", "verdict=verify-failed", "phase=verdict_failed")
+        self.refused(f"#{task} does not wait for its merge (phase verdict_failed, verdict verify-failed)", "1", "--head", head)
+
+    def test_a_target_that_moved_unseen_is_read_before_the_merge(self):
+        """The change is a rename out of a hold path that only origin has: the fetched main does not show it."""
+        task, wt, head = self.published(files=("a.txt",))
+        theirs = self.advance_main(name="CODEOWNERS", text="* @someone\n")
+        self.git("fetch", "-q", "origin")
+        self.git("merge", "-q", "--no-edit", "origin/main", cwd=wt)
+        self.git("rm", "-q", "CODEOWNERS", cwd=wt)
+        self.git("commit", "-q", "-m", "drop it", cwd=wt)
+        head = self.push_branch(wt)
+        self.tg("edit", str(task), "--meta", f"pushed={head}")
+        self.git("update-ref", "refs/remotes/origin/main", f"{theirs}^")
+        self.fake(head)
+        self.refused("hold path CODEOWNERS", "1", "--head", head)
+
+    def test_a_merge_on_the_host_at_another_head_is_judged_by_what_landed(self):
+        task, wt, head = self.published(files=("a.txt",))
+        other = self.put(wt, "db/migrations/2.sql")
+        self.push_branch(wt)
+        self.git("fetch", "-q", "origin", "main")
+        self.git("push", "-q", "origin", f"{other}:refs/heads/main")
+        clone = os.path.join(self.dir, "landing")
+        subprocess.run(["git", "clone", "-q", self.origin, clone], check=True)
+        merge = self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", f"{other}^{{tree}}", "-p", f"{head}^",
+                         "-p", other, "-m", "merge", cwd=clone)
+        self.git("push", "-q", "-f", "origin", f"{merge}:refs/heads/main", cwd=clone)
+        self.fake(other, state="MERGED", merge_commit=merge)
+        events = self.events("record")
+        self.assertIn("hold path db/migrations/2.sql", self.one(events, "merged-past-hold")["detail"])
+        self.assertEqual(self.status_of(task), "done")
+
+    def test_the_operators_merged_command_keeps_who_merged(self):
+        task, wt, head = self.published(files=("a.txt",))
+        self.tg("edit", str(task), "--meta", "merge_requested=" + json.dumps({"head": head, "by": "pr-manager"}))
+        self.fake(head, state="MERGED", merge_commit=head)
+        self.ok("merged", str(task))
+        self.assertEqual(self.meta(task)["merged_by"], "pr-manager")
+
+    def test_a_stacked_request_waits_unasked_and_is_then_judged_on_its_own_change(self):
+        parent, wt, base = self.published()
+        child = self.add_task(start=True, depends=(parent,), attempt=1, base=json.dumps(base))
+        self.record_sessions(child, self.entry(child))
+        cwt = self.worktree(f"task-{child}", base)
+        head = self.put(cwt, "child.txt")
+        self.git("push", "-q", "origin", f"HEAD:task-{child}", cwd=cwt)
+        self.tg("edit", str(child), "--meta", "pr=2", f"pr_branch=task-{child}", f"pushed={head}", "phase=awaiting_merge",
+                "verdict=test-verified", f"verdict_ref={head}")
+        view = {"pr view 2 --json": {"stdout": json.dumps(
+            {"number": 2, "state": "OPEN", "headRefOid": head, "headRefName": f"task-{child}", "baseRefName": "main",
+             "mergeStateStatus": "CLEAN"}), "exit": 0}}
+        self.fake(base, extra=view)
+        self.refused(f"#{child} waits for #{parent}", "2", "--head", head)
+        self.assertNotIn("merge_hold", self.meta(child))
+        self.assertNotIn("merge_requested", self.meta(child))
+
+        self.answer(self.decision_of(parent))
+        self.fake(base, extra=view)
+        landed = self.advance_main(name="db-of-parent.txt")  # the parent lands squashed, with another change beside it
+        clone = os.path.join(self.dir, "clone")
+        os.makedirs(os.path.join(clone, "db", "migrations"))
+        landed = self.commit_file("db/migrations/0001.sql", "x\n", cwd=clone)
+        self.git("push", "-q", "origin", "HEAD:main", cwd=clone)
+        self.tg("edit", str(parent), "--meta", "merged_at=2026-01-01T00:00:00Z", "merged_by=pr-manager", "phase=merged")
+        self.tg("done", str(parent))
+        self.one(self.events("pr-merge", "2", "--head", head), "pr-merged")
 
     def test_a_running_pr_manager_keeps_its_permission(self):
         self.orders("1. No merges.\n")
@@ -603,24 +802,34 @@ class PrMergeTest(Base):
         self.one(events, "pr-merged")
         self.assertNotIn("launching", self.meta(task))
 
-    def batch(self, *files):
-        """One published task per name, and a batch branch that holds their commits. Returns (tasks, heads, batch head)."""
-        tasks, heads = [], []
-        for number, name in enumerate(files, 1):
-            task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")))
-            wt = self.task_wt(task)
-            head = self.put(wt, name)
-            self.git("push", "-q", "origin", f"HEAD:task-{task}", cwd=wt)
-            self.tg("edit", str(task), "--meta", f"pr={number + 1}", f"pr_branch=task-{task}", f"pushed={head}")
-            tasks.append(task)
-            heads.append(head)
-        self.git("checkout", "-q", "-b", "batch")
+    def member(self, number, name, text="x\n", base="main", **meta):
+        """A verified task with the request `number`, whose branch adds `name`. Returns (task, head)."""
+        task = self.running_task(base=json.dumps(self.git("rev-parse", base)), **meta)
+        wt = self.worktree(f"task-{task}", base)
+        head = self.put(wt, name, text)
+        self.git("push", "-q", "origin", f"HEAD:task-{task}", cwd=wt)
+        self.tg("edit", str(task), "--meta", f"pr={number}", f"pr_branch=task-{task}", f"pushed={head}", "phase=awaiting_merge",
+                "verdict=test-verified", f"verdict_ref={head}")
+        return task, head
+
+    def combine(self, *heads, base="main"):
+        """The batch branch that a pr-manager builds: `git merge --squash` and one commit per member. Returns its head."""
+        self.git("checkout", "-q", "-B", "batch", base)
         for head in heads:
-            self.git("cherry-pick", head)
+            self.git("merge", "-q", "--squash", head)
+            self.git("commit", "-q", "-m", f"member {head[:7]}")
+        return self.push_batch()
+
+    def push_batch(self):
         top = self.git("rev-parse", "HEAD")
-        self.git("push", "-q", "origin", "batch")
+        self.git("push", "-q", "-f", "origin", "batch")
         self.git("checkout", "-q", "main")
-        return tasks, heads, top
+        return top
+
+    def batch(self, *files):
+        """One verified task per name and the batch of them. Returns (tasks, heads, batch head)."""
+        tasks, heads = zip(*(self.member(number, name) for number, name in enumerate(files, 2)))
+        return tasks, heads, self.combine(*heads)
 
     def fake_batch(self, heads, top):
         views = {f"pr view {number} --json": {"stdout": json.dumps(
@@ -644,16 +853,79 @@ class PrMergeTest(Base):
         (call,) = self.merge_calls()
         self.assertEqual(call[2:], ["1", "--rebase", "--match-head-commit", top])
 
-    def test_a_batch_with_a_hold_path_that_no_approved_member_changes_is_refused(self):
-        tasks, heads, top = self.batch("a.txt")
-        self.git("checkout", "-q", "batch")
-        os.makedirs(os.path.join(self.root, "db", "migrations"))
-        top = self.commit_file("db/migrations/9.sql", "x\n")
-        self.git("push", "-q", "origin", "batch")
-        self.git("checkout", "-q", "main")
+    def merge_batch(self, heads, top):
         self.fake_batch(heads, top)
-        self.refused("hold paths that no approved member changes: db/migrations/9.sql", "1", "--head", top,
-                     *self.members(heads))
+        self.one(self.events("pr-merge", "1", "--head", top, *self.members(heads), "--method", "rebase"), "pr-merged")
+        self.assertEqual(len(self.merge_calls()), 1)
+
+    def refuse_batch(self, text, heads, top):
+        self.fake_batch(heads, top)
+        self.refused(text, "1", "--head", top, *self.members(heads))
+
+    def test_a_batch_holds_its_members_and_nothing_else(self):
+        tasks, heads, top = self.batch("a.txt", "b.txt")
+        self.git("checkout", "-q", "batch")
+        self.commit_file("extra.py", "print(1)\n")
+        self.commit_file("b.txt", "other\n")
+        self.refuse_batch("not what its members give when they are merged in this order: b.txt, extra.py", heads, self.push_batch())
+        self.refuse_batch("not what its members give when they are merged in this order: b.txt", heads[:1], top)
+
+    def test_an_approved_member_merges_and_a_rewrite_of_it_in_the_batch_does_not(self):
+        (task, other), heads, top = self.batch("db/migrations/0001.sql", "b.txt")
+        self.refuse_batch("is held for the owner: hold path db/migrations/0001.sql", heads, top)
+        self.events("record")
+        self.answer(self.decision_of(task))
+        self.git("checkout", "-q", "batch")
+        self.commit_file("db/migrations/0001.sql", "drop table users;\n")
+        self.refuse_batch("merged in this order: db/migrations/0001.sql", heads, self.push_batch())
+        self.merge_batch(heads, self.combine(*heads))
+
+    def test_members_that_change_one_file_are_merged_not_compared_by_path(self):
+        self.commit_file("shared.txt", "".join(f"line {i}\n" for i in range(20)))
+        self.git("push", "-q", "origin", "main")
+        lines = [f"line {i}\n" for i in range(20)]
+        _, first = self.member(2, "shared.txt", "".join(["one\n", *lines[1:]]))
+        _, second = self.member(3, "shared.txt", "".join([*lines[:-1], "two\n"]))
+        self.merge_batch([first, second], self.combine(first, second))
+
+    def test_members_that_conflict_are_refused_with_the_path(self):
+        _, first = self.member(2, "shared.txt", "one\n")
+        _, second = self.member(3, "shared.txt", "two\n")
+        self.refuse_batch("PR #3 does not merge onto the members before it: shared.txt", [first, second], self.combine(first))
+
+    def test_the_target_may_move_after_the_batch_was_built(self):
+        _, heads, top = self.batch("a.txt", "b.txt")
+        self.advance_main()
+        self.merge_batch(heads, top)
+
+    def test_a_batch_on_a_newer_target_than_its_members(self):
+        (_, first), (_, second) = self.member(2, "a.txt"), self.member(3, "b.txt")
+        self.advance_main()
+        self.git("fetch", "-q", "origin")
+        self.merge_batch([first, second], self.combine(first, second, base="origin/main"))
+
+    def test_a_member_is_the_head_that_was_verified(self):
+        tasks, heads, top = self.batch("a.txt", "b.txt")
+        wt = self.wt_path(f"task-{tasks[0]}")
+        later = self.put(wt, "later.txt")
+        self.push_branch(wt, tasks[0])
+        heads = (later, heads[1])
+        self.refuse_batch(f"is not the head of PR #2 that #{tasks[0]} was verified at", heads, self.combine(*heads))
+
+    def test_a_member_that_failed_its_verdict_is_refused(self):
+        tasks, heads, top = self.batch("a.txt", "b.txt")
+        self.tg("edit", str(tasks[1]), "--meta", "verdict=verify-failed", "phase=verdict_failed")
+        self.refuse_batch(f"#{tasks[1]} does not wait for its merge", heads, top)
+        self.assertNotIn("merge_requested", self.meta(tasks[0]))
+
+    def test_a_stacked_member_goes_after_its_parent(self):
+        parent, first = self.member(2, "a.txt")
+        child, second = self.member(3, "b.txt", base=first, depends=(parent,))
+        top = self.combine(first, second)
+        self.fake_batch([first, second], top)
+        self.refused(f"#{child} waits for #{parent}: it is stacked on that change, which has not merged; name its request before",
+                     "1", "--head", top, "--member", f"3:{second}", "--member", f"2:{first}")
+        self.merge_batch([first, second], top)
 
 
 if __name__ == "__main__":

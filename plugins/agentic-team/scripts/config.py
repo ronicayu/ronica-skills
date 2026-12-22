@@ -81,7 +81,7 @@ import merge_rules  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRACKED = ".agentic-team.toml"
-PATCH_ID_GIT = (2, 39)
+GIT_NEEDED = (2, 38)
 LOCAL = ".agentic-team.local.toml"
 TODO = "TODO"
 VERIFY_KINDS = ("code", "schema", "design-doc")
@@ -408,11 +408,15 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
         "enabled": ("`true` turns the fixed merge rules on. A change that hits one is held: nothing merges it until the "
                     "owner approves that diff. See [Merge rules](merge.md#merge-rules)."),
         "hold_paths": ("Globs of paths that only the owner may change. `**/` is any folders, `*` stays in one name. A rename "
-                       "counts by its old and its new path. A list here replaces the default list."),
+                       "counts by its old and its new path. A list here replaces the default list, so repeat the entries you keep. The "
+                       "default leaves out `CLAUDE.md` and `pyproject.toml`, which most tasks may change: add them when "
+                       "yours may not."),
         "max_files": "A diff that changes more files than this is held. `0` turns the limit off.",
         "max_lines": "A diff that adds and deletes more lines than this is held. `0` turns the limit off.",
         "test_globs": ("Globs of test files. A change that modifies, deletes or renames one that exists at the base is held, "
-                       "unless the task's `tests_may_change` meta allows it. A list here replaces the default list."),
+                       "unless the task's `tests_may_change` meta allows it. A list here replaces the default list. Test "
+                       "configuration (`conftest.py`, `pytest.ini`, `tox.ini`, `jest`, `vitest` and `playwright` config files) is "
+                       "held also when it is new, whatever this list says."),
     },
     "verify": {
         "kind": "The verify kind of a task without a `verify_kind` meta. See [Task metadata](reference.md#task-metadata).",
@@ -930,19 +934,19 @@ def manager_bypasses(config):
     return False
 
 
-def merge_rules_warnings(config):
-    """A warning when [merge_rules] is on and git is too old for `patch-id --verbatim`."""
-    if not config["merge_rules"]["enabled"]:
+def git_problems(config):
+    """The merge rules and pr-merge read merges that no checkout made (`git merge-tree --write-tree`)."""
+    if not config["merge_rules"]["enabled"] and config["merge"]["mode"] != "pr":
         return []
     try:
         said = subprocess.run(["git", "version"], capture_output=True, text=True).stdout
     except OSError:
-        return []
+        said = ""
     found = re.search(r"(\d+)\.(\d+)", said)
-    if not found or (int(found.group(1)), int(found.group(2))) >= PATCH_ID_GIT:
+    if found and (int(found.group(1)), int(found.group(2))) >= GIT_NEEDED:
         return []
-    return [f"merge_rules: use git {'.'.join(map(str, PATCH_ID_GIT))} or later (this is {found.group(0)}), which has "
-            "`patch-id --verbatim`; run.py hashes the diff itself until then"]
+    return [f"git: [merge_rules] and [merge] mode = \"pr\" need git {'.'.join(map(str, GIT_NEEDED))} or later; this is "
+            f"{found.group(0) if found else 'no git'}"]
 
 
 def messaging_warnings(config):
@@ -1325,14 +1329,13 @@ def main(argv=None):
     try:
         if args.command == "check":
             older = taskgraph_version_problems()  # an older Taskgraph says that, and nothing more
-            found = problems(config) + older + ([] if older else taskgraph_app_problems())
+            found = problems(config) + git_problems(config) + older + ([] if older else taskgraph_app_problems())
             app_warnings, notes = taskgraph_app_notes(config)
             notes = notes + lessons_notes(config, args.root)
             if not getattr(config, "missing", False) and config["advisor"]["mode"] == "builtin":
                 notes.append("advisor.mode = builtin: the advisor model must rank at or above each tier's model, or Claude Code "
                              "starts the session without the advisor (a background session never fails for this)")
-            warnings = (messaging_warnings(config) + merge_rules_warnings(config) + taskgraph_warnings(config)
-                        + app_warnings)
+            warnings = (messaging_warnings(config) + taskgraph_warnings(config) + app_warnings)
             if not getattr(config, "missing", False):
                 warnings += orders_warnings(args.root)
             for warning in warnings:

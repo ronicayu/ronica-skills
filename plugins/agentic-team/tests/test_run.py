@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import config  # noqa: E402
 import host as codehost  # noqa: E402
+import merge_rules as mrules  # noqa: E402
 TG = os.path.join(PLUGINS, "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 with open(os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")) as fh:
     PLUGIN_VERSION = json.load(fh)["version"]
@@ -448,12 +449,32 @@ class Base(unittest.TestCase):
     def orders(self, text, approved=True):
         """Write the standing orders. With `approved` they are as the owner left them: run.py stores them afresh."""
         if approved:
-            for name in ("approved-orders.json", "files-seen.json"):
-                with contextlib.suppress(FileNotFoundError):
-                    os.remove(os.path.join(self.root, ".agentic-team", name))
+            for did in self.orders_decisions():
+                self.tg("rm", str(did))
         os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
         with open(os.path.join(self.root, ".agentic-team", "standing-orders.md"), "w") as fh:
             fh.write(text)
+
+    def accept_orders(self):
+        """Store the present values of the orders as the first `record` of a project does."""
+        path, lines = os.path.join(self.root, ".agentic-team", "standing-orders.md"), []
+        if os.path.isfile(path):
+            with open(path) as fh:
+                lines = [line.strip() for line in fh]
+        values = {"merge": mrules.merge_level(lines), "pr_manager": False,
+                  "merge_rules": mrules.rules_values(config.load(self.root)["merge_rules"])}
+        did = self.tg("add", "orders", "--type", "decision", "--meta", "hold_for=orders", "hold_values=" + json.dumps(values))["id"]
+        row = self.add_result(did, "DECIDED", "Choice: approve\n", kind="decision", by="run.py")["id"]
+        self.tg("edit", str(did), "--notes", f"Decided #{row}: approve", "--meta", f"decided_seen={row}", f"decided_row={row}",
+                "decided_choice=approve", "decided_by=operator", "decided_at=now")
+        self.tg("done", str(did))
+
+    def orders_decisions(self):
+        """The ids of the decisions that hold the approved values of the orders."""
+        if not os.path.isfile(self.db):
+            return []
+        found = self.tg("ls", "--type", "decision", "--status", "open", "in_progress", "done")
+        return [d["id"] for d in found if (d.get("meta") or {}).get("hold_for") == "orders"]
 
     def tg(self, *args, stdin=None, env=None):
         out = subprocess.run([sys.executable, TG, "--project", "demo", "--json", *args],
@@ -669,7 +690,6 @@ class Base(unittest.TestCase):
                 "-S", self.MAILBOX_PY, "hook", "--flag", self.inbox_file(f"task-{task}-{attempt}.flag"), "--match",
                 f"agentic-team: task {task} attempt {attempt} "]}]}]}}
         paths = [os.path.join(self.root, ".agentic-team", "standing-orders.md"),
-                 os.path.join(self.root, ".agentic-team", "approved-orders.json"),
                  os.path.join(self.root, ".agentic-team.toml"), os.path.join(self.root, ".agentic-team.local.toml")]
         settings["permissions"] = {"deny": [f"Edit(/{p})" for p in dict.fromkeys(
             q for path in paths for q in (os.path.abspath(path), os.path.realpath(path)))]}
@@ -1823,7 +1843,7 @@ class RunTest(Base):
         self.assertEqual(self.calls("--bg")[0][2], "task-1")
         other = self.add_task()
         self.ok("launch", str(other))
-        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.wt_path("task-2")), self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.wt_path(f"task-{other}")), self.git("rev-parse", "HEAD"))
 
     def clash(self, case):
         """Leave a branch, folder or registration at task-1 for `case`."""
@@ -1994,7 +2014,7 @@ class RunTest(Base):
         self.ok("launch", str(task))
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
         other = self.add_task(attempt=1)
-        owt = self.worktree("task-2")
+        owt = self.worktree(f"task-{other}")
         ohead = self.git("rev-parse", "HEAD", cwd=owt)
         self.add_result(other, "STOPPED", "Session: s\nWorktree: w\nBranch: b\nStopped: now\nFiles: x\n", by="manager")
         self.ok("launch", str(other))  # the clean folder: launch files the Head and goes on
@@ -2382,7 +2402,7 @@ class RunTest(Base):
         self.assertEqual(len(self.named(events, "arrived")), 1)
         self.add_result(task, "PASS", "Status: PASS\nVerdict: test-verified\n", kind="verify", by="verify-1-1")
         verified = self.one(self.events("record"), "verified")
-        self.assertIn("Verdict test-verified by verify-1-1 (result #3)", verified["detail"])
+        self.assertIn(f"Verdict test-verified by verify-1-1 (result #{self.results(task)[-1]['id']})", verified["detail"])
         self.assertEqual(verified["next"], "run run.py close 1")
 
     def test_30_second_verifier_beats_an_old_verdict(self):
@@ -2466,11 +2486,11 @@ class RunTest(Base):
         self.assertEqual([(r["status"], r["author"], r["attempt"]) for r in filed], [("BLOCKED", "manager", 1)])
         self.assertIn("Bash permission", filed[0]["body"])
         self.assertIn("Session: sess-task-1-1", filed[0]["body"])
-        self.running_task()
-        self.agents(self.row("task-2", status="idle", state="blocked"))
+        other = self.running_task()
+        self.agents(self.row(f"task-{other}", status="idle", state="blocked"))
         again = {e["task"]: e for e in self.named(self.events("record"), "stuck")}
         self.assertEqual(again[1]["detail"], "filed earlier")
-        self.assertIn("stopped sess-task-2-1", again[2]["detail"])
+        self.assertIn(f"stopped sess-task-{other}-1", again[other]["detail"])
 
     def test_33_busy_and_unknown_rows(self):
         busy = self.running_task()
@@ -2493,9 +2513,9 @@ class RunTest(Base):
                      + '{"id": 5, "status": "PASS"}\nsession ended\n')
         events = self.events("record")
         salvaged = self.one(events, "salvaged")
-        self.assertIn("ISSUES from claude logs sess-task-1-1 (result #1)", salvaged["detail"])
+        self.assertIn(f"ISSUES from claude logs sess-task-1-1 (result #{self.results(1)[-1]['id']})", salvaged["detail"])
         arrived = self.one(events, "arrived")
-        self.assertIn("ISSUES by manager (result #1)", arrived["detail"])
+        self.assertIn(f"ISSUES by manager (result #{self.results(1)[-1]['id']})", arrived["detail"])
         row = self.results(task)[0]
         self.assertEqual((row["status"], row["author"], row["kind"]), ("ISSUES", "manager", "task"))
         self.assertEqual(row["body"], report)
@@ -3315,7 +3335,7 @@ class RunTest(Base):
         os.remove(os.path.join(self.root, "dirty.txt"))
         self.git("checkout", "-q", "--detach")
         other = self.running_task()
-        self.pass_report(other, wt=self.worktree("task-2"))
+        self.pass_report(other, wt=self.worktree(f"task-{other}"))
         events = self.events("close", str(other), "--verdict", "test-verified")
         self.assertIn("main checkout is detached", self.one(events, "ready-to-merge")["detail"])
 
@@ -3740,11 +3760,11 @@ class RunTest(Base):
         fresh = self.add_task(verdict="test-verified", verdict_ref="abc1234")
         self.assertEqual(len(self.named(self.events("launch", str(fresh), env=env), "launched")), 1)
         task = self.running_task()
-        self.pass_report(task, wt=self.worktree("task-2"))
-        self.agents(self.row("task-2"))
+        self.pass_report(task, wt=self.worktree(f"task-{task}"))
+        self.agents(self.row(f"task-{task}"))
         events = self.events("close", str(task), "--verdict", "test-verified", "--ran", "make test", env=env)
         self.assertEqual(self.one(events, "merged")["task"], task)
-        self.assertEqual(self.merges(), "Merge worktree-task-2 (task #2)")
+        self.assertEqual(self.merges(), f"Merge worktree-task-{task} (task #{task})")
         closed = self.add_task(attempt=1, verdict_ref=SHA_A, verdict="test-verified")
         self.tg("done", str(closed))
         self.assertEqual(self.one(self.events("merged", str(closed), env=env), "merged")["detail"], "recorded merged_by=operator")
@@ -4187,40 +4207,40 @@ class RunTest(Base):
         self.assertEqual([e["id"] for e in sessions(no_rows)], ["sess-task-1-1"])
         self.assertIn("claude agents does not list sess-task-1-1 yet", detail)
         listed = self.add_task()
-        self.agents(self.finished("task-2"))
+        self.agents(self.finished(f"task-{listed}"))
         detail = self.one(self.events("launch", str(listed)), "launched")["detail"]
-        self.assertEqual([e["id"] for e in sessions(listed)], ["sess-task-2-1"])
+        self.assertEqual([e["id"] for e in sessions(listed)], [f"sess-task-{listed}-1"])
         for note in ("does not list", "recorded the row", "no session id printed"):
             self.assertNotIn(note, detail)
         wrong = self.add_task()
         self.agents()
-        row = json.dumps(self.row("task-3"))  # the session appears in `claude agents` when it starts
+        row = json.dumps(self.row(f"task-{wrong}"))  # the session appears in `claude agents` when it starts
         env = dict(self.env, FAKE_CLAUDE_BG_SAID="backgrounded \u00b7 garbage \u00b7 task-3-1", FAKE_CLAUDE_BG_ROW=row)
         detail = self.one(self.events("launch", str(wrong), env=env), "launched")["detail"]
         self.assertEqual(sessions(wrong), [self.launched(wrong, 1)])
-        self.assertIn("claude printed garbage; recorded the row sess-task-3-1 found in the worktree", detail)
+        self.assertIn(f"claude printed garbage; recorded the row sess-task-{wrong}-1 found in the worktree", detail)
         silent = self.add_task()
         self.agents()
         detail = self.one(self.events("launch", str(silent), env=dict(self.env, FAKE_CLAUDE_BG_SAID="")), "launched")["detail"]
-        self.assertEqual(sessions(silent), [{"kind": "task", "attempt": 1, "name": "task-4-1", "worktree": "task-4", "model": "sonnet",
+        self.assertEqual(sessions(silent), [{"kind": "task", "attempt": 1, "name": f"task-{silent}-1", "worktree": f"task-{silent}", "model": "sonnet",
                                              "role": None, "tier": "implementation", "verify_kind": "code", "plugin": PLUGIN_VERSION,
                                              "cause": "first"}])  # no id, but the stored values
         self.assertIn("no session id printed; the row is matched by its folder", detail)
         self.assertNotIn("claude said", detail)
         text_only = self.add_task()  # no `backgrounded` line: a finished row in the folder is not the new session
-        self.agents(self.finished("task-5"))
+        self.agents(self.finished(f"task-{text_only}"))
         detail = self.one(self.events("launch", str(text_only), env=dict(self.env, FAKE_CLAUDE_BG_SAID="garbage")),
                           "launched")["detail"]
         self.assertEqual([e.get("id") for e in sessions(text_only)], [None])  # an entry with no id: it holds the stored values
         self.assertIn("no session id printed", detail)
         live_only = self.add_task()  # no `backgrounded` line, but exactly one live unrecorded row in the folder
         self.agents()
-        env = dict(self.env, FAKE_CLAUDE_BG_SAID="garbage", FAKE_CLAUDE_BG_ROW=json.dumps(self.row("task-6")))
+        env = dict(self.env, FAKE_CLAUDE_BG_SAID="garbage", FAKE_CLAUDE_BG_ROW=json.dumps(self.row(f"task-{live_only}")))
         detail = self.one(self.events("launch", str(live_only), env=env), "launched")["detail"]
         self.assertEqual(sessions(live_only), [self.launched(live_only, 1)])
-        self.assertIn("no session id printed; recorded the row sess-task-6-1 found in the worktree", detail)
+        self.assertIn(f"no session id printed; recorded the row sess-task-{live_only}-1 found in the worktree", detail)
         stale = self.add_task()  # a printed id that is not listed, and only a finished row: the printed id stands
-        self.agents(self.finished("task-7"))
+        self.agents(self.finished(f"task-{stale}"))
         env = dict(self.env, FAKE_CLAUDE_BG_SAID="backgrounded \u00b7 abc123 \u00b7 x")
         detail = self.one(self.events("launch", str(stale), env=env), "launched")["detail"]
         self.assertEqual([e["id"] for e in sessions(stale)], ["abc123"])
@@ -5194,7 +5214,7 @@ class RunTest(Base):
         self.write_report("task-1", "task-1-1", report)
         self.agents(self.finished("task-1"))
         events = self.events("record")
-        self.assertEqual(self.one(events, "salvaged")["detail"], "ISSUES from report file report-task-1-1.md (result #1)")
+        self.assertEqual(self.one(events, "salvaged")["detail"], f"ISSUES from report file report-task-1-1.md (result #{self.results(task)[-1]['id']})")
         self.one(events, "arrived")
         self.assertEqual(self.meta(task)["phase"], "reported")
         self.assertEqual([(r["status"], r["author"], r["body"]) for r in self.results(task)], [("ISSUES", "manager", report)])
@@ -5217,7 +5237,7 @@ class RunTest(Base):
         self.agents(self.finished("task-1"))
         events = self.events("record")
         self.assertEqual(self.one(events, "salvaged")["detail"],
-                         "BLOCKED from transcript of sess-task-1-1 (result #1)")
+                         f"BLOCKED from transcript of sess-task-1-1 (result #{self.results(1)[-1]['id']})")
         self.assertEqual(self.results(task)[0]["body"], report)
         self.assertEqual(self.calls("logs"), [])
 
@@ -5258,8 +5278,8 @@ class RunTest(Base):
         task = self.verifying_task(self.finished("verify-1-1"))
         self.write_report("verify-1-1", "verify-1-1", self.VERIFIER_REPORT)
         events = self.events("record")
-        self.assertEqual(self.one(events, "salvaged")["detail"], "PASS from report file report-verify-1-1.md (result #2)")
-        self.assertEqual(self.one(events, "verified")["detail"], "Verdict test-verified by verify-1-1 (result #2)")
+        self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from report file report-verify-1-1.md (result #{self.results(1)[-1]['id']})")
+        self.assertEqual(self.one(events, "verified")["detail"], f"Verdict test-verified by verify-1-1 (result #{self.results(1)[-1]['id']})")
         self.assertEqual(self.named(events, "arrived"), [])
         self.assertEqual([(r["status"], r["author"], r["attempt"], r["body"]) for r in self.verify_rows(task)],
                          [("PASS", "verify-1-1", 1, self.VERIFIER_REPORT)])
@@ -5278,13 +5298,14 @@ class RunTest(Base):
         self.assertEqual(row["summary"], f"✅ test-verified · head {SHA_A[:7]}")
 
     def test_101_a_verifier_idle_after_its_turn_is_salvaged_and_stopped(self):
-        for number, status in enumerate(("idle", None), 1):  # None: no process runs it
-            task = self.verifying_task(self.row(f"verify-{number}-1", status=status, state="blocked"))
+        for status in ("idle", None):  # None: no process runs it
+            self.fresh()
+            task = self.verifying_task(self.row("verify-1-1", status=status, state="blocked"))
             report = self.VERIFIER_REPORT.replace("Task: 1", f"Task: {task}")
             sid = f"sess-verify-{task}-1"
             self.write_transcript(f"verify-{task}-1", sid, "Report:\n\n" + report)
             events = self.events("record")
-            self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from transcript of {sid} (result #{task * 2})")
+            self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from transcript of {sid} (result #{self.results(task)[-1]['id']})")
             self.assertEqual(self.named(events, "stuck"), [])
             self.assertEqual(self.named(events, "verified")[-1]["task"], task)
             self.assertEqual(self.calls("stop")[-1], ["stop", sid])
@@ -5294,7 +5315,7 @@ class RunTest(Base):
         with open(os.path.join(self.logs, "sess-verify-1-1.txt"), "w") as fh:
             fh.write("tool output\n" + self.VERIFIER_REPORT + "session ended\n")
         events = self.events("record")
-        self.assertEqual(self.one(events, "salvaged")["detail"], "PASS from claude logs sess-verify-1-1 (result #2)")
+        self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from claude logs sess-verify-1-1 (result #{self.results(1)[-1]['id']})")
         self.assertEqual(self.verify_rows(task)[0]["author"], "verify-1-1")
 
     def test_101_a_report_with_no_verdict_is_not_salvaged_for_a_verifier(self):
@@ -5505,7 +5526,7 @@ class RunTest(Base):
         started = time.time()
         (event,) = self.events("wait", "--timeout", "60", "--interval", "30", "--tg-interval", "30")
         self.assertLess(time.time() - started, 20)
-        self.assertEqual(event["detail"], "new result #1: task PASS")
+        self.assertEqual(event["detail"], f"new result #{self.results(task)[-1]['id']}: task PASS")
 
     def test_102_wait_goes_on_over_a_row_that_record_saw(self):
         task = self.running_task()
@@ -6129,9 +6150,9 @@ class RunTest(Base):
         self.assertEqual((died["attempt"], died["session"]), (2, None))
         self.assertIn("no session recorded for attempt 2", self.results(task)[-1]["body"])
         stuck_task = self.running_task(sessions=[])
-        self.agents(self.row("task-2", status="waiting", waitingFor="a permission"))
+        self.agents(self.row(f"task-{stuck_task}", status="waiting", waitingFor="a permission"))
         self.one(self.events("record"), "stuck")
-        self.assertEqual([e["id"] for e in self.meta(stuck_task)["sessions"]], ["sess-task-2-1"])
+        self.assertEqual([e["id"] for e in self.meta(stuck_task)["sessions"]], [f"sess-task-{stuck_task}-1"])
 
     def test_99_a_transition_error_in_record_stays_with_its_task(self):
         self.unlisted_pairs = [("reported", "seen_running", None)]
@@ -6161,12 +6182,12 @@ class RunTest(Base):
         self.assertNotIn("fatal", out.stderr)
         other = self.add_task()
         self.add_result(other, "ISSUES", "Task: 2\n")  # unrelated; the first attempt of task 2 meets a locked stale folder
-        stale = self.worktree("task-2")
+        stale = self.worktree(f"task-{other}")
         self.git("worktree", "lock", "--reason", "claude session task-2-1 (pid 1)", stale)
         shutil.rmtree(stale)
         out = self.run_cmd("launch", str(other))
         self.assertEqual(out.returncode, 2)
-        self.assertLess(out.stderr.index("`git worktree unlock .claude/worktrees/task-2`"),
+        self.assertLess(out.stderr.index(f"`git worktree unlock .claude/worktrees/task-{other}`"),
                         out.stderr.index("`git worktree prune`"))
 
     def test_23_a_base_on_a_retry_whose_branch_remains_says_how_much_is_on_it(self):
@@ -8280,7 +8301,7 @@ class PrTest(Base):
         self.assertIn(f"verdict verify-blocked at {head[:7]}", self.one(events, "commented")["detail"])
         self.assertNotIn("replaced", self.one(events, "commented")["detail"])
         (first,) = self.comment_bodies()
-        for want in ("**Verdict: verify-blocked**", "by ci (verify result #2)",
+        for want in ("**Verdict: verify-blocked**", f"by ci (verify result #{self.results(task)[-1]['id']})",
                      "The task stays in progress; next: retry the check when its cause is fixed, then run.py close 1.",
                      "Run: 11/1 https://ci.example/", "Conclusion: "):
             self.assertIn(want, first)
@@ -8295,8 +8316,8 @@ class PrTest(Base):
         (edit,) = self.comment_edits()
         self.assertTrue(edit[3].endswith("comments/55" if self.host == "github" else "notes/55"), edit)
         last = self.comment_bodies()[-1]
-        for want in ("**Verdict: artifact-verified**", "by manager (verify result #3)", "The task is closed.",
-                     "Overrides: verify-blocked (result #2 by ci)", "Reason: drove it", "Ran: https://ci.example/runs/11"):
+        for want in ("**Verdict: artifact-verified**", f"by manager (verify result #{self.results(task)[-1]['id']})", "The task is closed.",
+                     "Overrides: verify-blocked (result #", "Reason: drove it", "Ran: https://ci.example/runs/11"):
             self.assertIn(want, last)
         self.assert_awaiting(task)
 
@@ -11353,7 +11374,8 @@ class DeliveryTest(Base):
         self.agents(self.row("task-1"))
         holder = self.hold_lock("task-1.lock", 3)  # a close holds the task
         proc = subprocess.Popen([sys.executable, RUN, "--root", self.root, "--tg", TG, "--json", "record"],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir, env=self.env)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir,
+                                env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="60"))
         time.sleep(1)
         self.tg("done", str(first))  # the close finishes the task while record waits
         self.release(holder)
@@ -11370,7 +11392,8 @@ class DeliveryTest(Base):
                 self.agents(self.row("task-1"))
                 holder = self.hold_lock("task-1.lock", 3)
                 proc = subprocess.Popen([sys.executable, RUN, "--root", self.root, "--tg", TG, "--json", "record"],
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir, env=self.env)
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir,
+                                        env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="60"))
                 time.sleep(1)
                 if what == "rows":  # the worker filed its report while record waited
                     self.add_result(first, "PASS", f"Task: 1\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
@@ -12822,7 +12845,7 @@ class PhaseTest(Base):
         edits = [c for c in calls if "edit" in c]
         edited = {int(c[c.index("edit") + 1]) for c in edits}
         self.assertEqual(edited & set(finished), set())
-        self.assertEqual(edited, {waiting})
+        self.assertEqual(edited - set(self.orders_decisions()), {waiting})
         self.assertEqual([self.meta(t).get("phase") for t in finished], [None] * len(finished))
         self.assertEqual(self.meta(waiting)["phase"], "awaiting_merge")
         import run as runner
@@ -12930,7 +12953,8 @@ class PhaseTest(Base):
         self.git("merge", "-q", "--no-ff", "-m", "by hand", "worktree-task-1")  # the old snapshot would record this merge
         holder = self.hold_lock(f"task-{task}.lock", 3)  # `merged` holds the task
         proc = subprocess.Popen([sys.executable, RUN, "--root", self.root, "--tg", TG, "--json", "record"],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir, env=self.env)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir,
+                                env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="60"))
         time.sleep(1)
         self.tg("edit", str(task), "--meta", 'merged_at="2026-11-13 10:00 UTC"', "merged_by=manager", "phase=merged")
         self.tg("done", str(task))
@@ -17212,6 +17236,7 @@ class ProcessBudgetTest(Base):
         count = os.path.join(self.dir, "tg-count.txt")
         with contextlib.suppress(OSError):
             os.remove(count)
+        self.accept_orders()
         out = self.ok(*args, tg=self.counted_tg(), env=dict(self.env, FAKE_TG_COUNT=count))
         self.answers = []
         if os.path.isfile(count):
@@ -17895,7 +17920,7 @@ sys.path.insert(0, {scripts!r})
 import run
 
 GIT_READS = {{"rev-parse", "log", "show", "diff", "status", "merge-base", "merge-tree", "cat-file", "ls-files", "ls-tree",
-             "for-each-ref", "rev-list", "show-ref", "cherry", "symbolic-ref", "check-ref-format", "check-ignore", "patch-id"}}
+             "for-each-ref", "rev-list", "show-ref", "cherry", "symbolic-ref", "check-ref-format", "check-ignore"}}
 GIT_LISTS = {{("config", "--get"), ("worktree", "list"), ("branch", "--list"), ("branch", "--show-current"),
              ("remote", "get-url")}}
 TG_READS = {{"show", "ls", "ready", "report", "version", "graph-data", "changes", "agenda", "export", "snapshot"}}

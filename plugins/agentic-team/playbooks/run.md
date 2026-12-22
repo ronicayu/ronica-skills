@@ -215,7 +215,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
    - **PR manager.** When the project runs the merge queue through the `agentic-team:pr-manager`
      agent (docs/merge.md, "A PR manager session"), `standing-orders.md` says `MERGE: pr-manager`, so
      `record` never merges; it records the pr-manager's merges at each drain. After a passing
-     `close`, send `ready PR #<n> task <id>` to the address in `.agentic-team/pr-manager.addr`;
+     `close` (for a `held` change only after `hold-approved`), send `ready PR #<n> task <id>` to the address in `.agentic-team/pr-manager.addr`;
      before a fix or rebase round on a published request, send `fixing PR #<n>`. When a send fails,
      append the line to `.agentic-team/to-pr-manager.log`; a failed send also means its session may
      have ended: start a new one with the same command (it takes over from `.agentic-team/pr-queue.md`)

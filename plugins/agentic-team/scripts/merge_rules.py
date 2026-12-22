@@ -1,34 +1,31 @@
 """The merge rules and the owner-approved orders: what a diff hits, and which changes of the values need the owner.
 
-Pure functions, apart from reading and writing `approved-orders.json`. run.py holds the git, Taskgraph and decision
-parts.
+Pure functions: run.py holds the git, Taskgraph and decision parts.
 """
 
 from __future__ import annotations
 
-import json
-import os
 import re
 
 HOLD_PATHS = ["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", "**/migrations/**", "**/.gitattributes", ".agentic-team.toml",
-              ".agentic-team.local.toml", ".agentic-team/**"]
+              ".agentic-team.local.toml", ".agentic-team/**", ".claude/**", ".githooks/**", ".husky/**"]
 TEST_GLOBS = ["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/tests/**", "**/__tests__/**", "**/*_test.go",
               "**/*.test.{ts,tsx,js}", "**/*.spec.{ts,tsx,js}", "**/__snapshots__/**", "**/fixtures/**", "**/testdata/**"]
+TEST_CONFIG = ["**/conftest.py", "**/pytest.ini", "**/tox.ini", "**/{jest,vitest,playwright}.config.*"]  # one that is added bends tests too
 MAX_FILES, MAX_LINES = 25, 800
 LIMITS = ("max_files", "max_lines")
 SETS = ("hold_paths", "test_globs")
-APPROVED_FILE = "approved-orders.json"
 LEVELS = ("none", "pr-manager", "any")  # who the standing orders let merge, from the strictest
 MERGE_LINE = re.compile(r"^(?:\d+\.\s*)?MERGE:\s*(.*)$")
 
 
 def merge_level(lines):
     """The level of the stripped lines of the standing orders: `any` with a MERGE: line, `pr-manager` when every one
-    starts with `MERGE: pr-manager`, else `none`."""
+    is exactly `MERGE: pr-manager`, else `none`."""
     found = [m.group(1) for line in lines if (m := MERGE_LINE.match(line))]
     if not found:
         return "none"
-    return "pr-manager" if all(re.match(r"pr-manager\b", text) for text in found) else "any"
+    return "pr-manager" if set(found) == {"pr-manager"} else "any"
 
 
 def expand_braces(pattern):
@@ -100,12 +97,6 @@ def count_lines(raw):
     return total
 
 
-def normalised_patch(patch):
-    """A diff without what a moved base changes: the blob ids and the line numbers of the hunks."""
-    kept = [b"@@" if line.startswith(b"@@ ") else line for line in patch.split(b"\n") if not line.startswith(b"index ")]
-    return b"\n".join(kept)
-
-
 def hits(rules, entries, lines, allowed=()):
     """The rules that a diff matches, one stable string each, sorted."""
     found = set()
@@ -113,7 +104,9 @@ def hits(rules, entries, lines, allowed=()):
         for path in {old, new}:
             if matches(path, rules["hold_paths"]):
                 found.add(f"hold path {path}")
-        if status in ("M", "D", "R", "T") and matches(old, rules["test_globs"]) and not matches(old, allowed):
+            if matches(path, TEST_CONFIG) and not matches(path, allowed):
+                found.add(f"test configuration {path}")
+        if status in ("M", "D", "R", "T") and matches(old, rules["test_globs"]) and not matches(old, [*allowed, *TEST_CONFIG]):
             found.add(f"existing test {old}")
     if rules["max_files"] and len(entries) > rules["max_files"]:
         found.add("more files than max_files")
@@ -134,7 +127,8 @@ def stricter_limit(a, b):
 
 def apply(approved, current):
     """The values in force: `current` where it is as strict as `approved` or stricter, else `approved`. A table that
-    was approved as off has nothing to loosen."""
+    was approved as off has nothing to loosen. `pr_manager` (a pr-manager that merges without a MERGE: line) ends with
+    the first MERGE: line."""
     level = min(approved["merge"], current["merge"], key=LEVELS.index)
     old, new = approved["merge_rules"], current["merge_rules"]
     if not old["enabled"]:
@@ -142,7 +136,7 @@ def apply(approved, current):
     else:
         rules = {"enabled": True, **{k: sorted(set(old[k]) | set(new[k])) for k in SETS},
                  **{k: stricter_limit(old[k], new[k]) for k in LIMITS}}
-    return {"merge": level, "merge_rules": rules}
+    return {"merge": level, "merge_rules": rules, "pr_manager": level == "none" and approved.get("pr_manager") is True}
 
 
 def loosened(effective, current):
@@ -156,35 +150,17 @@ def loosened(effective, current):
     return found
 
 
-def load(run_dir):
-    """The content of approved-orders.json, {} when the file is there but unreadable, None when there is none."""
-    try:
-        with open(os.path.join(run_dir, APPROVED_FILE), encoding="utf-8") as fh:
-            data = json.load(fh)
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError):
-        return {}
-    values = data.get("values") if isinstance(data, dict) else None
+def valid(values):
+    """True for stored values that `apply` can read."""
     rules = values.get("merge_rules") if isinstance(values, dict) else None
-    if not (isinstance(rules, dict) and values.get("merge") in LEVELS and {"enabled", *SETS, *LIMITS} <= set(rules)):
-        return {}
-    return data
+    return isinstance(rules, dict) and values.get("merge") in LEVELS and {"enabled", *SETS, *LIMITS} <= set(rules)
 
 
 def strictest():
-    """What holds when approved-orders.json cannot be read: nothing may merge, and the default rules apply."""
+    """What holds when the approved values cannot be read: nothing may merge, and the default rules apply."""
     return {"merge": "none", "merge_rules": {"enabled": True, "hold_paths": sorted(HOLD_PATHS),
                                              "test_globs": sorted(TEST_GLOBS), "max_files": MAX_FILES,
                                              "max_lines": MAX_LINES}}
-
-
-def save(run_dir, data):
-    os.makedirs(run_dir, exist_ok=True)
-    temp = os.path.join(run_dir, f".{APPROVED_FILE}.{os.getpid()}")
-    with open(temp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=1, sort_keys=True)
-    os.replace(temp, os.path.join(run_dir, APPROVED_FILE))
 
 
 def codeowners(hold_paths, owner):
