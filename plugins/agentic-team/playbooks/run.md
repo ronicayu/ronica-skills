@@ -213,7 +213,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
      After a `kept` line about untracked files, delete only files your rerun
      created, then run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" merged <id>`. A `kept` line that says `ignored files that may be data`, `used by docker` or `docker did not answer` is the operator's: tell them what it says. Never delete any other file a `kept` line names, stop a container, or change `[merge] disposable` yourself. Rerun a `close` that stopped.
    - **PR manager.** When the project runs the merge queue through the `agentic-team:pr-manager`
-     agent (docs/merge.md, "A PR manager session"), `standing-orders.md` has no `MERGE:` line, so
+     agent (docs/merge.md, "A PR manager session"), `standing-orders.md` says `MERGE: pr-manager`, so
      `record` never merges; it records the pr-manager's merges at each drain. After a passing
      `close`, send `ready PR #<n> task <id>` to the address in `.agentic-team/pr-manager.addr`;
      before a fix or rebase round on a published request, send `fixing PR #<n>`. When a send fails,

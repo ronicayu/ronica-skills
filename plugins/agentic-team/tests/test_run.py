@@ -445,7 +445,12 @@ class Base(unittest.TestCase):
             fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n' + sessions
                      + textwrap.dedent(extra))
 
-    def orders(self, text):
+    def orders(self, text, approved=True):
+        """Write the standing orders. With `approved` they are as the owner left them: run.py stores them afresh."""
+        if approved:
+            for name in ("approved-orders.json", "files-seen.json"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(self.root, ".agentic-team", name))
         os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
         with open(os.path.join(self.root, ".agentic-team", "standing-orders.md"), "w") as fh:
             fh.write(text)
@@ -663,6 +668,11 @@ class Base(unittest.TestCase):
             "PostToolUse": [{"hooks": [{"type": "command", "command": sys.executable, "args": [
                 "-S", self.MAILBOX_PY, "hook", "--flag", self.inbox_file(f"task-{task}-{attempt}.flag"), "--match",
                 f"agentic-team: task {task} attempt {attempt} "]}]}]}}
+        paths = [os.path.join(self.root, ".agentic-team", "standing-orders.md"),
+                 os.path.join(self.root, ".agentic-team", "approved-orders.json"),
+                 os.path.join(self.root, ".agentic-team.toml"), os.path.join(self.root, ".agentic-team.local.toml")]
+        settings["permissions"] = {"deny": [f"Edit(/{p})" for p in dict.fromkeys(
+            q for path in paths for q in (os.path.abspath(path), os.path.realpath(path)))]}
         if bypass:
             settings["crossSessionInbound"] = "accept"
         return json.dumps(settings, separators=(",", ":"))
@@ -17877,7 +17887,7 @@ sys.path.insert(0, {scripts!r})
 import run
 
 GIT_READS = {{"rev-parse", "log", "show", "diff", "status", "merge-base", "merge-tree", "cat-file", "ls-files", "ls-tree",
-             "for-each-ref", "rev-list", "show-ref", "cherry", "symbolic-ref", "check-ref-format", "check-ignore"}}
+             "for-each-ref", "rev-list", "show-ref", "cherry", "symbolic-ref", "check-ref-format", "check-ignore", "patch-id"}}
 GIT_LISTS = {{("config", "--get"), ("worktree", "list"), ("branch", "--list"), ("branch", "--show-current"),
              ("remote", "get-url")}}
 TG_READS = {{"show", "ls", "ready", "report", "version", "graph-data", "changes", "agenda", "export", "snapshot"}}
@@ -18146,7 +18156,30 @@ class PrimeTest(Base):
         self.tg("edit", str(tid), "--meta", "launching=" + json.dumps({**mark, "at": now}))
         return tid
 
-    STATES = ("merged_local", "salvaged_verifier", "pending_steer", "stuck", "paused_uncommitted", "running", "session_gone", "stopped", "reported", "issues", "gated", "verifier_running", "verdict_filed",
+    def fx_held(self):
+        """A passed task that a merge rule holds, with its question open."""
+        self.write_config("[merge_rules]\nenabled = true\nmax_lines = 1\n")
+        self.orders("MERGE: verified branches\n")
+        task = self.running_task()
+        wt, head = self.pass_report(task, wt=self.task_wt(task), head=self.wt_commit(self.task_wt(task), text="a\nb\n"))
+        self.agents(self.finished(f"task-{task}"))
+        self.ok("close", str(task), "--verdict", "test-verified", "--ran", "make test")
+        return task
+
+    def fx_orders_changed(self):
+        """A MERGE: line that the owner has not approved."""
+        task = self.fx_awaiting_local()
+        self.orders("MERGE: verified branches\n", approved=False)
+        return task
+
+    def fx_merged_past_hold(self):
+        task = self.fx_held()
+        self.git("merge", "-q", "--no-edit", f"worktree-task-{task}")
+        self.git("worktree", "remove", "--force", self.wt_path(f"task-{task}"))
+        self.agents()
+        return task
+
+    STATES = ("held", "orders_changed", "merged_past_hold", "merged_local", "salvaged_verifier", "pending_steer", "stuck", "paused_uncommitted", "running", "session_gone", "stopped", "reported", "issues", "gated", "verifier_running", "verdict_filed",
               "no_verdict_line", "lost_verifier", "failed_verdict", "open_ask", "blocked_answered", "manager_blocked",
               "awaiting_local", "conflict", "unmanaged", "launching",
               "launching_no_row")
@@ -18157,7 +18190,8 @@ class PrimeTest(Base):
     NOTES = {"merged_local": "record acts here (the cleanup after a merge); " + NOT_RECORDED, "salvaged_verifier": NOT_RECORDED,
              "pending_steer": "record acts here (a message waits for delivery)", "stuck": ACTS, "paused_uncommitted": ACTS,
              "session_gone": NOT_RECORDED, "open_ask": NOT_RECORDED,
-             "launching": "record acts here (a launch to record); " + NOT_RECORDED}
+             "launching": "record acts here (a launch to record); " + NOT_RECORDED,
+             "merged_past_hold": "record acts here (the cleanup after a merge); " + NOT_RECORDED}
     STOPS_FIRST = ("pending_steer", "stuck", "paused_uncommitted")  # prime stops before the first line record prints
 
     def snapshot_of_state(self):
@@ -18181,6 +18215,7 @@ class PrimeTest(Base):
                 primed = json.loads(self.prime("--json"))
                 self.assertEqual(self.snapshot_of_state(), before, "prime wrote something")
                 row = next(r for r in primed["tasks"] if r["task"] == tid)
+                self.assertEqual("orders-changed:" in primed["text"], name == "orders_changed")
                 recorded = [{"event": e["event"], "detail": e["detail"], "next": e["next"]}
                             for e in self.events("record") if e["task"] == tid or (e["event"] == "unmanaged" and e["detail"] == f"#{tid}")]
                 self.assertTrue(recorded or name in ("verifier_running",), f"record printed nothing for {name}")

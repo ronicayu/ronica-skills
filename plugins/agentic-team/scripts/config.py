@@ -6,6 +6,7 @@ Usage:
     config.py [--root DIR] show [--json]
     config.py [--root DIR] check
     config.py [--root DIR] model <tier|override key>
+    config.py [--root DIR] codeowners [--owner @name]
 
 Merges <root>/.agentic-team.toml with the optional, gitignored
 <root>/.agentic-team.local.toml (local keys win; local lists replace tracked
@@ -18,6 +19,8 @@ state and makes no network call; run.py detects the code host from [merge].
     check   list every problem, or print `ok`
     model   resolve a tier or a models.overrides key to
             {"model": ..., "effort": ...}
+    codeowners
+            print CODEOWNERS lines for merge_rules.hold_paths
 
 When the .taskgraph.toml that tg finds maps taskgraph.project to the GitHub
 backend, `check` warns (exit 0) for each run-time meta key of RUNTIME_META that
@@ -72,6 +75,9 @@ except ImportError:  # Python < 3.11
     sys.exit(2)
 
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import merge_rules  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRACKED = ".agentic-team.toml"
@@ -194,6 +200,13 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
         "draft": ("bool", False),
         "remove_worktrees": ("bool", True),
         "disposable": ("patterns", []),
+    },
+    "merge_rules": {
+        "enabled": ("bool", False),
+        "hold_paths": ("list", merge_rules.HOLD_PATHS),
+        "max_files": ("nonneg", merge_rules.MAX_FILES),
+        "max_lines": ("nonneg", merge_rules.MAX_LINES),
+        "test_globs": ("list", merge_rules.TEST_GLOBS),
     },
     "verify": {
         "kind": ("choice:code,schema,design-doc", "code"),
@@ -389,6 +402,16 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
         "disposable": ("Ignored paths that `run.py` may delete with a merged worktree, added to the default list. An entry "
          "`\"!<pattern>\"` turns off one default pattern. See [Disposable "
          "patterns](configuration.md#disposable-patterns)."),
+    },
+    "merge_rules": {
+        "enabled": ("`true` turns the fixed merge rules on. A change that hits one is held: nothing merges it until the "
+                    "owner approves that diff. See [Merge rules](merge.md#merge-rules)."),
+        "hold_paths": ("Globs of paths that only the owner may change. `**/` is any folders, `*` stays in one name. A rename "
+                       "counts by its old and its new path. A list here replaces the default list."),
+        "max_files": "A diff that changes more files than this is held. `0` turns the limit off.",
+        "max_lines": "A diff that adds and deletes more lines than this is held. `0` turns the limit off.",
+        "test_globs": ("Globs of test files. A change that modifies, deletes or renames one that exists at the base is held, "
+                       "unless the task's `tests_may_change` meta allows it. A list here replaces the default list."),
     },
     "verify": {
         "kind": "The verify kind of a task without a `verify_kind` meta. See [Task metadata](reference.md#task-metadata).",
@@ -1278,6 +1301,8 @@ def main(argv=None):
     sub.add_parser("check", help="list problems, or print ok")
     model = sub.add_parser("model", help="resolve a tier or a models.overrides key")
     model.add_argument("name", help="mechanical, implementation, judgement, verifier, or a models.overrides key")
+    owners = sub.add_parser("codeowners", help="print a CODEOWNERS block for merge_rules.hold_paths")
+    owners.add_argument("--owner", default="@OWNER", help="the owner to name (default: the placeholder @OWNER)")
     args = parser.parse_args(argv)
 
     config = load(args.root)
@@ -1313,6 +1338,9 @@ def main(argv=None):
         elif args.command == "model":
             refuse_if_broken(config)
             print(json.dumps(resolve_model(config, args.name)))
+        elif args.command == "codeowners":
+            refuse_if_broken(config)
+            print(merge_rules.codeowners(config["merge_rules"]["hold_paths"], args.owner), end="")
     except ConfigError as exc:
         fail(str(exc))
 

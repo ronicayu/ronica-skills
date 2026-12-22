@@ -204,7 +204,7 @@ brief gives the commands and how many asks you have in this attempt (it may be n
 ## Ask first
 
 Before you report `ISSUES` or `BLOCKED` for a question that one Manager answer can
-settle, ask it (see Asking), as a blocking ask. These questions are of that kind:
+settle, ask it as a blocking ask (see Asking), such as:
 
 - You need a file outside SCOPE.
 - The premise of the brief is false.
@@ -212,6 +212,9 @@ settle, ask it (see Asking), as a blocking ask. These questions are of that kind
 - May a failure be ignored?
 - ACCEPTANCE has two readings.
 - The root cause is in another module: work around it now and list a follow-up, or stop?
+
+A test or assertion you did not write in this attempt looks wrong: do not edit it. Ask, or report
+`BLOCKED` with the test, the line and why.
 
 Report `ISSUES` or `BLOCKED` only when:
 
@@ -340,16 +343,12 @@ files under it. A rebase round runs none of this.
 
 Self-review before `PASS`: do the step that the brief's VERIFY section names, if it names one (a rebase round has none).
 
-Write one `Evidence:` line for each ACCEPTANCE line: the
-ACCEPTANCE line in short, then the command and its result, or the `path:line`, that
-proves it. A known gap means `ISSUES`, not `PASS`. A change outside SCOPE goes under
+Write one `Evidence:` line for each ACCEPTANCE line, in the form above. A known gap means `ISSUES`, not `PASS`. A change outside SCOPE goes under
 `Deviations:`.
 
 `Proof:` holds the 1 to 3 artifacts that prove the change faster than the diff: the fail-to-pass test (`test:`, with its red line at base and green line at head), a screenshot (`shot:`), a short recording (`video:`), a CLI transcript (`cli:`), a before/after pair (`before-after:`), a link to a CI run or a PR page (`url:`), or the section of a design doc (`doc:`). Each proves that the change is correct and that it is what GOAL asked for. Put files you make in the proof folder that REPORT names, and write their absolute path; the folder outlives your worktree. A `code` PASS needs at least one line; for a design doc, the doc is the proof and the field is optional.
 
-Every report has a `Summary:` line, right after `Status:` (a verifier's: right after `Verdict:`): 1-3 lines in plain words that say what behaviour changed,
-as a user or developer would notice it, ideally as `before -> now`. No statistics, no file lists, no commit ids. For
-`ISSUES` or `BLOCKED`, it says what is wrong. The issue comment shows it above the full report, as written. A verifier's
+Every report has a `Summary:` line, right after `Status:` (a verifier's: right after `Verdict:`): 1-3 lines in plain words, as in the form above, with no commit ids. The issue comment shows it above the full report, as written. A verifier's
 `Summary:` says whether the behaviour change is confirmed, and on `verify-failed` the main problem.
 
 A task report has no `Verdict:` line. A verifier's report keeps its own format: it has no

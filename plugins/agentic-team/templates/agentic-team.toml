@@ -53,6 +53,13 @@ always_pause = []           # decisions that always need the operator
 # remove_worktrees = true # false: keep every worktree and session of a merged task (run.py removes nothing)
 # disposable = []          # ignored paths that run.py may delete with a merged worktree, added to the defaults; "!build/" turns a default off (docs/configuration.md: Disposable patterns)
 
+[merge_rules]
+# enabled = false           # true holds a change that hits a rule until the owner approves it (docs/merge.md: Merge rules)
+# hold_paths = [...]        # a list here replaces the defaults: CODEOWNERS, CI workflows, migrations, the agentic-team files
+# max_files = 25            # 0 turns the limit off
+# max_lines = 800           # added plus deleted; 0 turns the limit off
+# test_globs = [...]        # existing tests no task may bend without meta tests_may_change; a list here replaces the defaults
+
 [messaging]
 # asks_per_attempt = 3      # asks a worker may file per attempt; 0 forbids them (a task's `asks` meta overrides; the mechanical tier defaults to 0)
 # ask_due_minutes = 60      # an ask with no answer after this long prints ask-due

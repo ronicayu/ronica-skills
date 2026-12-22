@@ -172,6 +172,18 @@ class Host:
         raise NotImplementedError
 
 
+    def add_label(self, number, label):
+        raise NotImplementedError
+
+    def remove_label(self, number, label):
+        """A label that the request does not have is removed already."""
+        raise NotImplementedError
+
+    def approved(self, number):
+        """True when a reviewer approved the request on the host."""
+        raise NotImplementedError
+
+
 class GitHub(Host):
     name, cli, noun, prefix = "github", "gh", "PR", "#"
     env = {**Host.env, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
@@ -234,6 +246,19 @@ class GitHub(Host):
     def merge(self, number, method, head):
         out = self.gh("pr", "merge", str(number), f"--{method}", "--match-head-commit", head)
         return out.returncode == 0, first_line(out.stderr) or first_line(out.stdout)
+
+    def add_label(self, number, label):
+        self.need(self.gh("api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/labels", "-f",
+                          f"labels[]={label}"), "api issues/<number>/labels")
+
+    def remove_label(self, number, label):
+        out = self.gh("api", "-X", "DELETE", f"repos/{{owner}}/{{repo}}/issues/{number}/labels/{urlquote(label, safe='')}")
+        if out.returncode != 0 and "Label does not exist" not in out.stdout + out.stderr:
+            self.need(out, "api issues/<number>/labels/<name>")
+
+    def approved(self, number):
+        d = self.json(self.gh("pr", "view", str(number), "--json", "reviewDecision"), "pr view")
+        return (d or {}).get("reviewDecision") == "APPROVED"
 
     def update_branch(self, number):
         # From the gh 2.102.0 source (pkg/cmd/pr/update-branch): exit 0 with "PR branch updated" or "PR branch
@@ -439,6 +464,23 @@ class GitLab(Host):
         if out.returncode == 0 and isinstance(body, dict) and body.get("state") == "merged":
             return True, ""
         return False, self.message(out, body) or "the merge request is not merged"
+
+    def add_label(self, number, label):
+        self.label_change(number, "add_labels", label)
+
+    def remove_label(self, number, label):
+        self.label_change(number, "remove_labels", label)
+
+    def label_change(self, number, field, label):
+        # UNVERIFIED: the add_labels and remove_labels fields of PUT merge_requests/<iid>.
+        out, body = self.api(f"/merge_requests/{number}", "-f", f"{field}={label}", method="PUT")
+        if out.returncode != 0:
+            raise HostError(f"glab api projects/<project>/merge_requests/{number} failed: {self.message(out, body) or 'no answer'}")
+
+    def approved(self, number):
+        # UNVERIFIED (8). With no approval rule GitLab answers approved, so an approver must be named too.
+        found = self.get(f"/merge_requests/{number}/approvals") or {}
+        return bool(found.get("approved") and found.get("approved_by"))
 
     def update_branch(self, number):
         # UNVERIFIED (11): PUT merge_requests/<iid>/rebase, without skip_ci: CI must run on the new head.

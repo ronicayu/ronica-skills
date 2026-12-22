@@ -167,7 +167,7 @@ keeps one request ready at the head and every other queued request a draft, so o
 spent at a time; it catches the head up, merges it when its CI is green and clean, and sends
 `ci-failed` and `conflict` back to the Manager. It decides the order itself, from the task
 priorities, the Manager's wishes, the size of each change and its conflict history. It queues only
-agentic-team requests (with the run.py verdict comment, or sent by the Manager) and merges only the
+agentic-team requests (with the run.py verdict comment, or sent by the Manager) and merges only with `run.py pr-merge`, the
 head it pinned: the verified head, or the result of its own update-branch from it. A head that moved
 any other way, and a request it reported as failed, wait for a new `ready` from the Manager. It
 changes no code and no Taskgraph state; `record` records its merges as merges by someone else.
@@ -180,8 +180,9 @@ changes no code and no Taskgraph state; `record` records its merges as merges by
 
 To use it:
 
-1. Remove the `MERGE:` line from `standing-orders.md`, so `record` does not merge as well.
-   Set `[merge] draft = true`, so new requests open as drafts.
+1. Change the `MERGE:` line of `standing-orders.md` to one that starts with `MERGE: pr-manager`, so `record` does not
+   merge as well. `pr-merge` needs it (or an approving review on the request). A project whose queue file exists
+   when `run.py` first stores the approved values needs no change: that permission is accepted once. Set `[merge] draft = true`, so new requests open as drafts.
 2. Optional: write `.claude/agentic-team/pr-manager.md` (tracked) with the project's rules: which CI
    jobs do the work and which only summarise, the merge method (for example: fall back to `--squash`
    when a rebase merge is refused for merge commits), order rules, and anything the queue learns. It
@@ -189,7 +190,7 @@ To use it:
 3. Start it from the main checkout:
    `claude --bg --agent agentic-team:pr-manager --permission-mode auto "/loop Run one pr-manager round."`.
    `/loop` without an interval lets it choose when to wake. Give it `Bash(gh pr ready:*)`,
-   `Bash(gh pr merge:*)`, `Bash(gh pr update-branch:*)`, `Bash(gh run cancel:*)` and
+   `Bash(<python> <plugin>/scripts/run.py pr-merge:*)`, `Bash(gh pr update-branch:*)`, `Bash(gh run cancel:*)` and
    `Bash(gh run rerun:*)` in the project's permission rules when the mode needs them.
 4. The Manager sends `ready PR #<n> task <id>` after a passing `close`, and `fixing PR #<n>` before a
    round on a published request, to the address the agent writes to `.agentic-team/pr-manager.addr`;
@@ -203,7 +204,8 @@ there is a `conflict` line from `record`, not from the agent.
 
 **Batching** is not in the agent. A project that wants it describes it in the project file and lets
 the agent push: build the batch in a separate worktree or clone, never in the main checkout; the agent
-sends the Manager `batch PR #<b> members #a #b`, and the Manager runs `run.py merged <id> --by operator`
+merges it with `run.py pr-merge <b> --head <sha> --member <a>:<sha> --member <c>:<sha>`, sends the Manager
+`batch PR #<b> members #a #b`, and the Manager runs `run.py merged <id> --by operator`
 for each member's task once the batch merges (item 6).
 
 Its state is the queue file `.agentic-team/pr-queue.md`, GitHub and the project file, so a new session
@@ -340,3 +342,66 @@ GitLab differs from GitHub in these ways:
   unprotects.
 - The pushed branch (`[merge] branch`, default `task-<id>`) must not match a protected branch pattern that
   forbids force pushes; a refused push is reported, not forced.
+
+## Merge rules
+
+```toml
+[merge_rules]
+enabled = true
+```
+
+With the table on, `run.py` holds a change that hits a rule until the owner approves that diff. The rules are:
+
+- a path in `hold_paths` changes (a rename counts by its old and its new path);
+- more than `max_files` files, or more than `max_lines` added plus deleted lines;
+- an existing file in `test_globs` is modified, deleted or renamed. An added test is no hit. The task meta
+  `tests_may_change` (`true`, or a list of globs) allows it: `run.py add ... --meta 'tests_may_change=["tests/test_api.py"]'`.
+
+The keys and their defaults are in [the reference](reference.md#merge_rules). A glob cannot see a test written inside a
+source file (Rust `#[cfg(test)]`); only the verifier protects those.
+
+```mermaid
+flowchart LR
+    C[close] --> R{rules hit?}
+    R -- no --> M[merge path]
+    R -- yes --> H[held: decision for the owner]
+    H -- approve --> M
+    H -- back --> W[abandon and launch the next attempt]
+    M --> R2{same diff and hits at merge time?}
+    R2 -- yes --> D[merged]
+    R2 -- no --> H
+```
+
+The diff is `base...head`: the current target (the fetched remote branch in `pr` mode), or the parent branch of a task
+stacked on one that has not merged. The check runs at `close` and again before every merge that `run.py` makes: the local
+merge, `record`'s merge of a request, and `pr-merge`.
+
+A held change gets `held for owner: <rules>` on its merge gate and an operator decision (`approve` or `back`; it holds
+until answered). In `pr` mode the verdict comment says **Held** and the request gets the label `agentic-team:hold`. The
+owner answers with `run.py decide <id> --choice approve`, or on the Taskgraph page. The approval is for the
+`git patch-id --stable` of the diff and the rules it hit: an update-branch that leaves the task's own diff as it is keeps
+it; a changed diff or a new hit asks again. `patch-id` ignores whitespace, so a change of indentation alone keeps it too.
+
+A task stacked on an unmerged one also waits for that task before `run.py` merges it anywhere that lacks the parent.
+A change that merged without its approval (on the host, or by hand) is one `merged-past-hold` line.
+
+In `pr` mode the host can enforce the hold paths by identity. `config.py codeowners --owner @<you>` prints a CODEOWNERS
+block for them; add it to the repository and turn on "require review from code owners" for the target branch.
+
+## Who may loosen the orders
+
+`run.py` keeps the approved `MERGE:` level and `[merge_rules]` values in `.agentic-team/approved-orders.json`.
+
+- `STOP`, a removed `MERGE:` line, an added hold path or test glob, a lower limit, and `enabled = true` apply at once.
+- A new `MERGE:` line, a removed path or glob, a higher limit, a limit set to `0`, and `enabled = false` print
+  `orders-changed` and open an owner decision. Until it is approved, the approved values hold.
+- The first `record`, `close`, `launch` or `pr-merge` with no stored values accepts the present ones once and prints
+  `orders-approved`, so that a running project does not stop.
+- The prose of the standing orders is not gated.
+
+The settings of a worker deny edits of `standing-orders.md`, `approved-orders.json` and both config files. A shell write
+is not stopped, so `record` prints `files-changed` for them, and the approved values hold whatever the files say.
+
+**The limit.** Code cannot stop the Manager from approving: on one machine under one user it runs the same `run.py decide`
+as the owner, and who answers is an argument. These rules bind workers and the pr-manager by code and the Manager by its
+instructions. `record` reports each approval with who gave it. Only the host's own review rules check an identity.

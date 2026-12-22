@@ -78,8 +78,12 @@ learned and the times you marked a head ready.
    6. **Head is not the pin:** not yours to merge. Back to draft, `waiting-fix`, tell the Manager
       `stuck PR #<n> head moved to <sha>`.
    7. **Green and `CLEAN`:** merge with the project's method, pinned:
-      `gh pr merge <n> --<method> --match-head-commit <pinned sha>`. Do not tell the Manager: a
-      merge ends its `wait`. Promote the next in the same round.
+      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" pr-merge <n> --head <pinned sha> --method <method>`, from
+      the main checkout; a combined request adds `--member <m>:<sha>` for each request in it. Never
+      `gh pr merge`: only `pr-merge` checks the permission and the owner's holds. It prints
+      `pr-merged`, and a rerun after a lost reply is safe. A refusal (held, no permission) or
+      `merge-failed`: back to draft, `waiting-fix`, tell the Manager `stuck PR #<n> <its words>`.
+      Do not tell the Manager about a merge: it ends its `wait`. Promote the next in the same round.
    8. **Green but `BLOCKED`, `UNSTABLE` or `BEHIND` for two rounds:** `BEHIND`: update-branch once
       more. The others: tell the Manager `stuck PR #<n> <state>`.
    9. **Running or queued:** nothing.
@@ -113,7 +117,7 @@ started before the ready time in your notes is it the draft race: toggle `gh pr 
 
 ## Commands
 
-Run each write command (`gh pr ready`, `gh pr merge`, `gh pr update-branch`, `gh run cancel`,
+Run each write command (`gh pr ready`, `run.py pr-merge`, `gh pr update-branch`, `gh run cancel`,
 `gh run rerun`) as its own Bash call with literal arguments: no loops, variables, `$(...)`, `xargs`,
 pipes, `;` or `&&`. Permission rules match only a single literal command. Find ids first with a
 read-only command, then send one write per id. If a command is refused, check its form and retry

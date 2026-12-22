@@ -347,7 +347,9 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 
 | Path | Content |
 |------|---------|
-| `standing-orders.md` | Numbered directives, pasted into the briefs they apply to (see [Standing orders](#lessons-retro)). `STOP: <reason>` as the first line makes `launch`, `revise` and new rounds refuse. A line that starts with `MERGE:` lets the Manager merge verified branches into a clean main checkout, or (in `pr` mode) lets `record` merge a clean request. |
+| `standing-orders.md` | Numbered directives, pasted into the briefs they apply to (see [Standing orders](#lessons-retro)). `STOP: <reason>` as the first line makes `launch`, `revise` and new rounds refuse. A line that starts with `MERGE:` lets the Manager merge verified branches into a clean main checkout, or (in `pr` mode) lets `record` merge a clean request; one that starts with `MERGE: pr-manager` lets only `pr-merge` merge. Adding either waits for the owner (see [Who may loosen the orders](merge.md#who-may-loosen-the-orders)). |
+| `approved-orders.json` | The owner-approved `MERGE:` level and `[merge_rules]` values, and the open question about a loosening. Written by `run.py` only. |
+| `files-seen.json` | The digests of the standing orders, the approved values and the config files at the last `record`, which prints `files-changed` when one moved. |
 | `briefs/task-<id>-<attempt>.md` | Every brief sent, as rendered (`-verify` for a verifier brief, `-verify-<k>` for a second one). A record only; never edited or read as a source. |
 | `proof/task-<id>-<attempt>/` | The files of a worker report's `Proof:` field (screenshots, recordings, CLI transcripts). `launch` creates the folder; the worker writes absolute paths under it; the cleanup after the merge and `abandon` remove it. |
 | `manager-session` | The Manager's session id, one line, written by `run.py` from `$CLAUDE_CODE_SESSION_ID`: `record --manager`, `prime` and `notify-to` replace it, a plain `record` writes it only when there is none; the compaction hook speaks only to the session it names. |

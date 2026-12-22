@@ -2,6 +2,16 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.53.0
+
+Upgrading from 0.52.0: nothing to migrate, and `[merge_rules]` is off. The first `record`, `close`, `launch` or `pr-merge` stores the present `MERGE:` level and `[merge_rules]` in `.agentic-team/approved-orders.json` and prints `orders-approved`, so a running project goes on as before. From then on a new `MERGE:` line waits for the owner. A project with a pr-manager (its `pr-queue.md` exists and it has no `MERGE:` line) keeps its merge permission; a new one writes `MERGE: pr-manager`. A running pr-manager session must be restarted to merge with `run.py pr-merge`, and needs a permission rule for it. A project batching rule that runs `gh pr merge` needs that line changed to `run.py pr-merge` with `--member`.
+
+- **Fixed merge rules** (`[merge_rules] enabled = true`): a change to a hold path, over `max_files` or `max_lines`, or to an existing test is held until the owner approves that diff. New events `held`, `hold-approved`, `merged-past-hold`; request label `agentic-team:hold`; task meta `tests_may_change`. See [Merge rules](docs/merge.md#merge-rules).
+- **The owner approves a loosening.** A new `MERGE:` line or a looser `[merge_rules]` opens a decision; `STOP` and tighter values apply at once. New events `orders-changed`, `orders-approved`, `files-changed`. Code cannot stop the Manager from answering that decision; `record` says who did.
+- **New `run.py pr-merge`**, the one way the pr-manager merges: one request or a batch, with the permission and the rules checked first.
+- **New `config.py codeowners`** prints a CODEOWNERS block for the hold paths.
+- **Workers** cannot edit the standing orders, the approved values or the config with the file tools (deny rules in their settings). A test or assertion they did not write is asked about or reported `BLOCKED`, never edited; a verifier blocks a change to one.
+
 ## 0.52.0
 
 Upgrading from 0.51.0: install taskgraph 1.29.0 first (`config.py check` refuses an older one; agentic-team now requires `^1.29`). Nothing to migrate. A Manager that was started before the upgrade keeps the old pickup step until it reads `agents/manager.md` again; `run.py prime` works for it at once.

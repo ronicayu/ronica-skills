@@ -40,7 +40,8 @@ worktree, so git commands work in it). It stays in place; you delete nothing.
 4. Read `git diff <base> <head>` and flag every change outside SCOPE. Also flag
    a workaround: a skipped or loosened test, an ignore comment, a type-hiding
    cast, a raised timeout, or a new exemption or baseline entry without a
-   stated root cause.
+   stated root cause. A change to an existing test or assertion is a `blocking[test]:`
+   finding, unless CONTEXT says `tests_may_change` allows that file.
 5. Stop only the processes you started. Never stop a process by name.
 
 A change that only CI runs (a CI workflow or job file, such as

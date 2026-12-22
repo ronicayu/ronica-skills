@@ -167,6 +167,10 @@ A launch that dies between `claude --bg` and the attempt write leaves the `launc
 - `REGRESS_LAUNCHING` (no mark: the new session reads as the current attempt's worker) is the sensitivity check. `regress-launching.cfg` breaks `RerunOneWorker`: launch, stop, commit, a relaunch that crashes, the new session fails, launch starts a second worker.
 - Left out: the 60 seconds (`SettleNoRow` may happen at once), several sessions in one folder, and the marks of `round` and `verify`, which follow the same rule in the code and have tests.
 
+## 0.53.0: the merge hold
+
+With `[merge_rules]` on (`HOLDS`), the diff of a new PASS head may hit a rule (`diffHit`). No merge that `run.py` makes takes such a diff (`Held`) until the owner answers its decision (`Approve`; sending it back is the model's abandon). A new head drops the approval (`NewDiff`), except a round's head that carries the same change as `round_from`, the model's stand-in for an unchanged patch-id. `HeldMergeNeedsApproval` says a run.py merge of a held diff has the approval of that very diff. A merge found on the host or in `HEAD` is outside the rule (`merged-past-hold` reports it). The model leaves out the fixed `MERGE:` line gate, `pr-merge`'s batches and `waits for #P`. `REGRESS_STALE_OK` (an approval outlives its diff) is the sensitivity check, `regress-hold.cfg`.
+
 ## W4 escalation (owner decision 4)
 
 Workflow templates (docs/design/workflow-templates.md, section 8 and decision 4) add `run.py stage <inst> escalate`: when a report or a verdict shows that a design is missing, the Manager puts a spec stage before the stage that runs, and that stage's next attempt waits for it. The attempt that the escalation interrupted does not count toward the 3-attempt cap. The command is planned for phase W4; the model has it as `Escalate`, behind the constant `ESCALATIONS` (FALSE in every config of 0.24.0, so their states and results are unchanged):
@@ -262,6 +266,7 @@ Run these when you change the model: if they stop breaking, the model has gone b
 | `regress-65b.cfg` | run.py does not note the sessions it stops (before part 3 of #65): a stopped idle/working row is a young ghost (`ghostStopped`) | `StoppedIdleNeverRefuses` (4 steps: ISSUES, the worker goes idle, launch stops it and refuses on its ghost row). Not `NoDeadlock`: the ghost ends after 30 quiet minutes; the cost is the wait, which the rule names. The first run of this config also broke NoDeadlock, NoMergeWithoutPassingVerdict and NoSessionLeftAtEnd: those came from the model letting a stop-induced ghost come back as idle (a stopped verifier filed check-only after the close; a stopped worker came back and blocked the launch for good), which the probe does not support; `ghostStopped` does not come back | #65, the field's fix-round refusal |
 
 | `regress-launching.cfg` | no `launching` mark (before 0.52.0): the unrecorded session reads as the worker of the attempt before | `RerunOneWorker` (launch, stop, a relaunch that crashes, the new session fails, launch starts a second worker) | C2 of the hardening spec |
+| `regress-hold.cfg` (`HOLDS` on) | an approval stands for a later diff | `HeldMergeNeedsApproval` (the owner approves, a later head hits a rule, run.py merges it) | the merge rules of 0.53.0 |
 
 Add one when an issue is fixed: keep its path as a `REGRESS_*` constant that undoes the fix, and a config that must break.
 
@@ -305,8 +310,11 @@ Add one when an issue is fixed: keep its path as a `REGRESS_*` constant that und
 | 26 | `regress-esc-cap.cfg` | `view.mjs` | as 24, REGRESS_ESC_CAP | must break NoDeadlock |
 | 27 | `regress-unready.cfg` | `view.mjs` | as 12d, REGRESS_UNREADY | must break StoppedIdleNeverRefuses |
 | 28 | `regress-launching.cfg` | `view.mjs` | as 1, REGRESS_LAUNCHING | must break RerunOneWorker |
+| 29 | `check-hold.cfg` | `view.mjs` | as 1, HOLDS | every rule holds, `HeldMergeNeedsApproval` included; no dead end |
+| 30 | `check-hold-pr.cfg` | `view.mjs` | as 2, HOLDS | as 29 |
+| 31 | `regress-hold.cfg` | `view.mjs` | as 29, REGRESS_STALE_OK | must break HeldMergeNeedsApproval |
 
-A TLC run reports one dead end per config (the shortest). The statechart command removes a broken invariant itself and runs again. The constants `MAX_ATTEMPTS`, `MERGE_MODE`, `HIGH_RISK`, `FULL_ENV`, `OPERATOR_PAUSES`, `FAULTS`, `ALLOW_UNCHECKED_REPORT`, `ROUND_CAP` (2; the overviews 1), `ROUND_VERIFY` ("always"), `REVISION_CAP` (0; the revise configs 2, the revise overview 1), `SEAT` ("own"; the revise configs "task", except `check-revise-own.cfg` and `regress-127h.cfg`), `ESCALATIONS` (FALSE; the escalate configs TRUE) and the `REGRESS_*` flags (`REGRESS_ESC_CAP` and `REGRESS_UNREADY` included) (`REGRESS_89`, `REGRESS_97`, `REGRESS_119`, `REGRESS_LAUNCHING` and the four `REGRESS_127*` included) are set in each config.
+A TLC run reports one dead end per config (the shortest). The statechart command removes a broken invariant itself and runs again. The constants `MAX_ATTEMPTS`, `MERGE_MODE`, `HIGH_RISK`, `FULL_ENV`, `OPERATOR_PAUSES`, `FAULTS`, `ALLOW_UNCHECKED_REPORT`, `ROUND_CAP` (2; the overviews 1), `ROUND_VERIFY` ("always"), `REVISION_CAP` (0; the revise configs 2, the revise overview 1), `SEAT` ("own"; the revise configs "task", except `check-revise-own.cfg` and `regress-127h.cfg`), `ESCALATIONS` (FALSE; the escalate configs TRUE), `HOLDS` (FALSE; the hold configs TRUE) and the `REGRESS_*` flags (`REGRESS_ESC_CAP` and `REGRESS_UNREADY` included) (`REGRESS_89`, `REGRESS_97`, `REGRESS_119`, `REGRESS_LAUNCHING`, `REGRESS_STALE_OK` and the four `REGRESS_127*` included) are set in each config.
 
 `FULL_ENV = FALSE` keeps only the main flow of the environment: a worker reports and ends, a stopped worker exits, a verifier files and ends, the operator merges, the host moves the request. No idle, blocked, prompted, failed or ghost sessions, no dirty worktree, no unfiled report. It is for the overview chart, not for the check.
 

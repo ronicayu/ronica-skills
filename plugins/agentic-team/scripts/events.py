@@ -150,6 +150,14 @@ EVENTS: dict[str, str] = {
     "pr-blocked": "The host reports the request blocked (checks, reviews or protection).",
     "ready-to-merge": "The request is clean and waits for a MERGE: line or the end of a pause.",
     "merge-failed": "The host refused the merge.",
+    # merge rules and owner approval
+    "held": "A merge rule holds the change, or a stacked parent has not merged: nothing merges it; the next step names the owner's decision.",
+    "hold-approved": "The owner's approval of a held diff was read, with who gave it.",
+    "merged-past-hold": "A change that a merge rule held merged without an approval of that diff (on the host or by hand).",
+    "orders-changed": "`MERGE:` or `[merge_rules]` was loosened in the files; the approved values stay until the owner approves.",
+    "orders-approved": "New values of `MERGE:` or `[merge_rules]` are in force: approved by the owner, or accepted on the first run.",
+    "files-changed": "`record` found that the standing orders, the approved values or the config changed since it last looked.",
+    "pr-merged": "`pr-merge` merged a request, or found it merged at that head already.",
     # round
     "round-started": "A round started: a new attempt on the same branch and request.",
     "round-cancelled": "A round ended; the task waits again at its verified head.",
