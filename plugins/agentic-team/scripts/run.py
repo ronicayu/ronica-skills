@@ -426,7 +426,7 @@ def effect(fn=None, *args, **kw):
     """Send the Board's queued writes, then run an outside effect (a call, or nothing: the caller does it next). A read-only
     command (Board.readonly) refuses every outside effect, so a step of `record` that acts stops there."""
     if ACTIVE_BOARD is not None and ACTIVE_BOARD.readonly:
-        raise ReadOnlyWrite("a step that changes state or calls the code host")
+        raise ReadOnlyWrite("a step that stops a session, changes state or calls the code host")
     if ACTIVE_BOARD is not None:
         ACTIVE_BOARD.flush()
         ACTIVE_BOARD.effects += 1
@@ -6490,7 +6490,7 @@ def prime_task(run, snap, task):
         detail, nxt = e["detail"], e["next"]
         for row in run.held_rows:
             detail = detail.replace(f"#{row}", "(not filed yet)")
-            nxt = nxt and nxt.replace(f"#{row}", "(not filed yet)")
+            nxt = nxt and nxt.replace(f"#{row}", "(not filed yet)").replace(str(row), "<the row id that record prints>")
         found.append({"event": e["event"], "detail": detail, "next": nxt})
     del run.events[mark:]
     if unmanaged:
@@ -6498,7 +6498,7 @@ def prime_task(run, snap, task):
     return found, stop, run.board.held
 
 
-PRIME_NOT_RECORDED = "not recorded yet; run `run.py record`"
+PRIME_NOT_RECORDED = "not recorded yet: run `run.py record` before any step below"
 
 
 def prime_head(task, rows):
@@ -6513,7 +6513,7 @@ def prime_line(head, events, stop, held):
     """The line of one task. Each event's detail is cut at PRIME_DETAIL_MAX, and a line that is still over PRIME_LINE_MAX
     drops the details; a `next:` command is never cut (only the worker's Default text that trails one)."""
     def text(details):
-        out = head
+        out = head + (f" | {PRIME_NOT_RECORDED}" if held else "")  # before the events: their next steps assume it is recorded
         for e in events:
             detail = e["detail"] if len(e["detail"]) <= PRIME_DETAIL_MAX else e["detail"][:PRIME_DETAIL_MAX - 3] + "..."
             nxt = e["next"] and re.sub(r"(?s)(\(the worker's Default: .{%d}).+\)$" % PRIME_DETAIL_MAX, r"\1...)", e["next"])
@@ -6522,8 +6522,6 @@ def prime_line(head, events, stop, held):
             out += " | record prints nothing for it: its session holds it"
         if stop:
             out += f" | {stop} | next: run.py record"
-        if held:
-            out += f" | {PRIME_NOT_RECORDED}"
         return out
 
     line = text(True)

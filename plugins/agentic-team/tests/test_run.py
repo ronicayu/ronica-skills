@@ -17631,6 +17631,7 @@ class PushCwdTest(unittest.TestCase):
 # run.py under an audit hook that is on for the whole command: it records, and after the command writes to the log, each
 # file opened for writing, each change to the file system, each signal or connection and each process that is not a known
 # read. The one write that is allowed is the Manager's session id. It records and does not raise: run.py could catch the error.
+# `git merge-tree --write-tree` counts as a read: it adds only unreachable loose objects, and touches no ref, index or worktree.
 AUDIT_WRAPPER = """
 import json, os, sys
 sys.dont_write_bytecode = True
@@ -17893,8 +17894,8 @@ class PrimeTest(Base):
               "no_verdict_line", "lost_verifier", "failed_verdict", "open_ask", "blocked_answered", "manager_blocked",
               "awaiting_local", "conflict", "unmanaged")
 
-    NOT_RECORDED = "not recorded yet; run `run.py record`"
-    ACTS = "record acts here (a step that changes state or calls the code host)"
+    NOT_RECORDED = "not recorded yet: run `run.py record` before any step below"
+    ACTS = "record acts here (a step that stops a session, changes state or calls the code host)"
     # the note of a state's task: what record still has to write, or why prime stopped before its end
     NOTES = {"merged_local": "record acts here (the cleanup after a merge); " + NOT_RECORDED, "salvaged_verifier": NOT_RECORDED,
              "pending_steer": "record acts here (a message waits for delivery)", "stuck": ACTS, "paused_uncommitted": ACTS,
@@ -17940,7 +17941,9 @@ class PrimeTest(Base):
         self.fresh()
         tid = self.fx_session_gone()
         out = self.prime()
-        self.assertIn("died: filed DIED", self.prime_line(out, tid))
+        line = self.prime_line(out, tid)
+        self.assertIn("died: filed DIED", line)
+        self.assertLess(line.index(self.NOT_RECORDED), line.index("next:"))
         self.assertEqual([r["status"] for r in self.results(tid)], [])  # prime filed no DIED row
         self.assertEqual(self.meta(tid)["phase"], "running")
 
@@ -17951,7 +17954,8 @@ class PrimeTest(Base):
                  for name in (f"proof/task-{tid}-1/shot.png", f"inbox/{tid}-1.addr", f"inbox/task-{tid}-1.flag")]
         line = self.prime_line(self.prime(), tid)
         self.assertEqual([os.path.isfile(f) for f in files], [True] * 3)
-        self.assertIn("record acts here (the cleanup after a merge) | next: run.py record | " + self.NOT_RECORDED, line)
+        self.assertIn("record acts here (the cleanup after a merge) | next: run.py record", line)
+        self.assertLess(line.index(self.NOT_RECORDED), line.index("next:"))  # a reader meets it before any step
 
     def test_an_error_in_one_task_hides_no_other_task(self):
         import run as runner
