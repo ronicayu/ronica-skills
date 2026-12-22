@@ -32,6 +32,12 @@ recorded or the post fails, the row stands and the next `run.py record` prints `
 Manager in `bypassPermissions` holds it for approval, as it does a worker's. An answer that the Manager files itself (`--via manager`) and the
 deadline default ring nothing. See [Decisions](operations.md#decisions-and-the-session-view).
 
+**A command that runs twice.** A report, a verdict and an ask carry a result key, so a rerun files no second row:
+`mailbox.py` says `already filed`. A report whose body changed is a new row. An ask that repeats an open question does
+not use up the ask cap; the same question after its answer is a new ask. A rerun of `run.py answer` that finds the
+answer it filed and did not list (the command died between the two) lists and delivers that row and files none. It
+adopts only a row with the same author and body. A `steer` has no key: the worker reads the same text twice.
+
 **Ask first (#130).** Before a worker reports `ISSUES` or `BLOCKED` for a question that one Manager answer can
 settle, it asks: a file outside SCOPE is needed, the brief's premise is false, fix it in this task or not, may a
 failure be ignored, ACCEPTANCE has two readings, or the root cause is in another module (work around it now with a

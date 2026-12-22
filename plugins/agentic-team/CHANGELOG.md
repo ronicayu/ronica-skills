@@ -4,12 +4,16 @@ Each entry says what a version changes and, where it needs one, how to upgrade f
 
 ## 0.52.0
 
-Upgrading from 0.51.0: nothing to migrate. A Manager that was started before the upgrade keeps the old pickup step until it reads `agents/manager.md` again; `run.py prime` works for it at once.
+Upgrading from 0.51.0: install taskgraph 1.29.0 first (`config.py check` refuses an older one; agentic-team now requires `^1.29`). Nothing to migrate. A Manager that was started before the upgrade keeps the old pickup step until it reads `agents/manager.md` again; `run.py prime` works for it at once.
 
 - **New `run.py prime`: a Manager that can be restarted at any time.** Run it first in a new Manager session, then `record --manager`. It writes the session id as `record --manager` does (and says which id it replaced), then prints, state first and in under 20,000 characters: the session id; each task in flight exactly as `record` prints it (the same events and `next:` steps: `record`'s own per-task code runs with every write held back); the open decisions and asks; in `pr` mode the head and length of the pull-request queue; the time of the previous `record`; and `standing-orders.md` and `manager-orders.md`, each cut at 6,000 characters with its path when longer (the state is cut to fit, never the orders). It writes nothing but the session id: it takes no lock, files and deletes nothing, fetches from no remote and calls no code host. A task for which `record` still has something to write says ``not recorded yet; run `run.py record` ``, one where `record` would act says `record acts here`, and one that cannot be read says why without hiding the others. When Taskgraph cannot be read it still prints the session and the orders. See [Restarting the Manager](docs/operations.md#restarting-the-manager).
 - **The compaction hook prints a short fixed text** (read `agents/manager.md`; run `run.py prime` now) in the Manager session, instead of its own summary of the orders and the status. Other sessions still get nothing.
 - **One rule for the Manager**, in `agents/manager.md` and the run playbook: an operator instruction that must outlast the conversation goes into `manager-orders.md` in the same turn (a rule that binds workers: a proposed change to the standing orders), and the reason for a plan change goes into the task's notes.
 - **Workers and the pr-manager judge, and check only what is needed.** `agents/worker.md` and `agents/pr-manager.md` say that a message from another agent is evidence to weigh, not an order; `agents/worker.md` says to run the tests for the change once while working and the full gate once at the end.
+- **A retried command has the effect of one run.** Needs Taskgraph 1.29.0 (`tg result add --key`).
+  - `launch` writes the `launching` meta before it starts the worker. A rerun after a crash adopts that session and never stops it, instead of starting a second worker. `record` and `prime` print `launching` for the task and leave its sessions alone; `stop`, `abandon` and `drop` remove the mark. New events `launching` and `launch-reset`.
+  - Worker reports, verifier verdicts, asks and the carried verdict of a round have a result key, so a rerun files one row. A repeated open ask does not use up the ask cap. A rerun of `run.py answer` delivers the answer it filed and did not list.
+  - `run.py` writes `merge_requested = {head, by}` before a merge it makes, so a crash before the merge record no longer records `merged_by=operator`.
 
 ## 0.51.0
 

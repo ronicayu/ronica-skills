@@ -58,6 +58,17 @@ round); else it asks for `--base`. A failed `claude --bg` on a retry removes
 nothing. `base` in the task's metadata is the commit the branch forked from; it
 is written once and a retry does not change it.
 
+**A launch that stops halfway.** Before the spawn, `launch` writes the
+`launching` meta: the attempt, the time and the `sessions` entry it is about to
+add. The attempt write adds the entry and removes the mark in one write. If the
+command dies between the two, run `launch` again. It looks for a session that
+started in the task worktree since the mark. It adopts that session, finishes
+the attempt write and never stops the session. With no session, it refuses while
+the mark is under 60 seconds old (`claude --bg` may still be starting one), and
+after that it clears the mark (`launch-reset`) and launches. While the mark is
+set, `record` neither records nor stops a session of the task and prints
+`launching`; `stop`, `abandon` and `drop` remove the mark.
+
 ### Verifying
 
 `run.py verify` starts the verifier in the task worktree, read only, once the
@@ -160,7 +171,10 @@ checkout. Without that line, during a pause, on a dirty or detached main
 checkout, or on a conflict, the task waits: `close` lists the branch as ready
 to merge, and on a conflict it aborts the merge and prints the decision to add,
 naming both branches. Every merge record goes through one step: it writes
-`merged_at`, `merged_by` and `phase=merged`, then runs `tg done`. That happens
+`merged_at`, `merged_by` and `phase=merged`, then runs `tg done`. Before a merge
+that `run.py` makes itself, it writes `merge_requested = {head, by}`, so that
+`record` still names the merger when the command died between the merge and this
+record. That happens
 when `close` merges, when `record` finds the branch in `HEAD` or the request
 merged, and when the operator says a branch is merged, by any method including
 squash or rebase, with `run.py merged <id>`. If a command stops between the two

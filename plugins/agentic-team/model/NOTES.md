@@ -156,6 +156,10 @@ A verifier's verify-failed verdict with `blocking:` lines no longer starts a new
 - Left out: the stash of a verifier's leftovers (no tracked change is modelled), the move of a seat-own folder as a step of its own (it is part of `VerifyResume`), the slot cap (`check_cap`), CI and Manager verdicts (no revision: `RevisionOK` excludes a Manager row; CI is out of the model), and the resume chain of session ids (the model has one row per session).
 - `phase-edges.json` gains `verdict_failed, revise, running`. `phase-view.mjs` labels `Revise` revise and `VerifyResume` verify.
 
+## 0.52.0: a launch that crashes
+
+`LaunchCrashes` is a launch that dies between `claude --bg` and the attempt write: the worktree is committed, the sessions of the attempt before are stopped, and the worker row is `spawned` (the `launching` meta is set). `RecOut` leaves the row alone and hints `launch`; `LaunchAdopts` is that rerun. `RerunOneWorker` says the only way out of `spawned` is one worker on one new attempt. `Escalate` refuses a `spawned` worker, which is busy. The model has no crash that leaves no row: such a mark is cleared after 60 seconds and the launch is a plain one. It also leaves out `stop`, `abandon` and `drop` on a marked task (the Manager is hinted `launch`). `REGRESS_LAUNCHING` (record takes the row for the old attempt's) is the sensitivity check, `regress-launching.cfg`.
+
 ## W4 escalation (owner decision 4)
 
 Workflow templates (docs/design/workflow-templates.md, section 8 and decision 4) add `run.py stage <inst> escalate`: when a report or a verdict shows that a design is missing, the Manager puts a spec stage before the stage that runs, and that stage's next attempt waits for it. The attempt that the escalation interrupted does not count toward the 3-attempt cap. The command is planned for phase W4; the model has it as `Escalate`, behind the constant `ESCALATIONS` (FALSE in every config of 0.24.0, so their states and results are unchanged):
@@ -250,6 +254,8 @@ Run these when you change the model: if they stop breaking, the model has gone b
 | `regress-unready.cfg` (`FAULTS` on) | launch refuses an unscoped task late, in `render`, after the stopped-idle stops (before 0.45.0, #200) | `StoppedIdleNeverRefuses` (5 steps: launch, ISSUES, the worker goes idle, the task loses its scope, launch stops the idle worker and refuses; the attempt stays) | #200 |
 | `regress-65b.cfg` | run.py does not note the sessions it stops (before part 3 of #65): a stopped idle/working row is a young ghost (`ghostStopped`) | `StoppedIdleNeverRefuses` (4 steps: ISSUES, the worker goes idle, launch stops it and refuses on its ghost row). Not `NoDeadlock`: the ghost ends after 30 quiet minutes; the cost is the wait, which the rule names. The first run of this config also broke NoDeadlock, NoMergeWithoutPassingVerdict and NoSessionLeftAtEnd: those came from the model letting a stop-induced ghost come back as idle (a stopped verifier filed check-only after the close; a stopped worker came back and blocked the launch for good), which the probe does not support; `ghostStopped` does not come back | #65, the field's fix-round refusal |
 
+| `regress-launching.cfg` | no `launching` mark (before 0.52.0): record takes the row of a crashed launch for the old attempt's | `RerunOneWorker` (the rerun starts a second worker) | C2 of the hardening spec |
+
 Add one when an issue is fixed: keep its path as a `REGRESS_*` constant that undoes the fix, and a config that must break.
 
 ## Configs, in run order
@@ -291,8 +297,9 @@ Add one when an issue is fixed: keep its path as a `REGRESS_*` constant that und
 | 25 | `escalate-revise.cfg` | `view.mjs` | as 15, ESCALATIONS = TRUE | as 24 |
 | 26 | `regress-esc-cap.cfg` | `view.mjs` | as 24, REGRESS_ESC_CAP | must break NoDeadlock |
 | 27 | `regress-unready.cfg` | `view.mjs` | as 12d, REGRESS_UNREADY | must break StoppedIdleNeverRefuses |
+| 28 | `regress-launching.cfg` | `view.mjs` | as 1, REGRESS_LAUNCHING | must break RerunOneWorker |
 
-A TLC run reports one dead end per config (the shortest). The statechart command removes a broken invariant itself and runs again. The constants `MAX_ATTEMPTS`, `MERGE_MODE`, `HIGH_RISK`, `FULL_ENV`, `OPERATOR_PAUSES`, `FAULTS`, `ALLOW_UNCHECKED_REPORT`, `ROUND_CAP` (2; the overviews 1), `ROUND_VERIFY` ("always"), `REVISION_CAP` (0; the revise configs 2, the revise overview 1), `SEAT` ("own"; the revise configs "task", except `check-revise-own.cfg` and `regress-127h.cfg`), `ESCALATIONS` (FALSE; the escalate configs TRUE) and the `REGRESS_*` flags (`REGRESS_ESC_CAP` and `REGRESS_UNREADY` included) (`REGRESS_89`, `REGRESS_97`, `REGRESS_119` and the four `REGRESS_127*` included) are set in each config.
+A TLC run reports one dead end per config (the shortest). The statechart command removes a broken invariant itself and runs again. The constants `MAX_ATTEMPTS`, `MERGE_MODE`, `HIGH_RISK`, `FULL_ENV`, `OPERATOR_PAUSES`, `FAULTS`, `ALLOW_UNCHECKED_REPORT`, `ROUND_CAP` (2; the overviews 1), `ROUND_VERIFY` ("always"), `REVISION_CAP` (0; the revise configs 2, the revise overview 1), `SEAT` ("own"; the revise configs "task", except `check-revise-own.cfg` and `regress-127h.cfg`), `ESCALATIONS` (FALSE; the escalate configs TRUE) and the `REGRESS_*` flags (`REGRESS_ESC_CAP` and `REGRESS_UNREADY` included) (`REGRESS_89`, `REGRESS_97`, `REGRESS_119`, `REGRESS_LAUNCHING` and the four `REGRESS_127*` included) are set in each config.
 
 `FULL_ENV = FALSE` keeps only the main flow of the environment: a worker reports and ends, a stopped worker exits, a verifier files and ends, the operator merges, the host moves the request. No idle, blocked, prompted, failed or ghost sessions, no dirty worktree, no unfiled report. It is for the overview chart, not for the check.
 

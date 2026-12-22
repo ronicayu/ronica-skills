@@ -209,6 +209,35 @@ def summary_args(ctx, kind, status, body):
     return [f"--summary={summary}"] if summary else []
 
 
+def digest(text):
+    import hashlib
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:12]
+
+
+def key_part(value):
+    """A piece of a result key: Taskgraph allows letters, digits and `: . _ -` only."""
+    import re
+    return re.sub(r"[^A-Za-z0-9._-]", "_", str(value))[:40] or "none"
+
+
+def report_key(kind, task, attempt, revision, body):
+    """The result key of a worker report or verifier verdict: `{kind}:{task}:a{attempt}:r{revision}:{head}:{sha256(body)[:12]}`,
+    where head is the report's `Head:` line. The same report filed again is one row; an edited body is a new one."""
+    return f"{kind}:{task}:a{attempt}:r{int(revision or 0)}:{key_part(field_line(body, 'Head') or 'none')}:{digest(body)}"
+
+
+def ask_key(task, attempt, answered, question):
+    """The result key of an ask: the same question asked again after an answer (`answered` counts the attempt's answered
+    asks) is a new ask."""
+    return f"ask:{task}:a{attempt}:n{answered}:{digest(question)}"
+
+
+def answered_count(rows, attempt):
+    """How many asks of the attempt have an answer row."""
+    asks = {r["id"] for r in rows if r.get("kind") == ASK and r.get("attempt") == attempt}
+    return len({ref_of(r.get("body")) for r in rows if r.get("kind") == ANSWER and r.get("attempt") == attempt} & asks)
+
+
 def read_ctx(path):
     try:
         with open(path, encoding="utf-8") as fh:
@@ -400,14 +429,20 @@ def cmd_ask(ctx, args):
     cap, task, attempt = int(ctx.get("asks_cap", 0)), ctx["task"], ctx["attempt"]
     if cap == 0:
         raise Fail("this task allows no asks. Decide with the brief and `principles:decision-forks`, or report BLOCKED.")
-    filed = tg_json(ctx, "result", "ls", str(task), "--kind", ASK, "--attempt", str(attempt)) or []
-    if len(filed) >= cap:
+    rows = tg_json(ctx, "result", "ls", str(task)) or []
+    filed = [r for r in rows if r.get("kind") == ASK and r.get("attempt") == attempt]
+    key = ask_key(task, attempt, answered_count(rows, attempt), ask_question(text))
+    again = [r for r in filed if r.get("key") == key]
+    if not again and len(filed) >= cap:  # a repeated ask is the same ask: it does not use up the cap
         raise Fail(f"you have filed {len(filed)} of {cap} asks this attempt. Decide with your Defaults, or report BLOCKED.")
     row = tg_json(ctx, "result", "add", str(task), "--kind", ASK, "--attempt", str(attempt), "--by", ctx["by"],
-                  "--status", "OPEN", *summary_args(ctx, ASK, "OPEN", text), "--body-file", "-",
+                  "--status", "OPEN", "--key", key, *summary_args(ctx, ASK, "OPEN", text), "--body-file", "-",
                   input=text if text.endswith("\n") else text + "\n")
-    ring_filed(ctx.get("run_dir"), task, attempt, ASK, "OPEN")
-    print(f"ask #{row['id']} filed ({len(filed) + 1} of {cap} asks this attempt).")
+    if row.get("existing"):
+        print(f"ask #{row['id']} is already filed ({len(filed)} of {cap} asks this attempt); nothing new was filed.")
+    else:
+        ring_filed(ctx.get("run_dir"), task, attempt, ASK, "OPEN")
+        print(f"ask #{row['id']} filed ({len(filed) + 1} of {cap} asks this attempt).")
     if ask_blocking(text):
         print(f"End your turn now with one line: Waiting for answer to ask #{row['id']}. "
               "Do not poll, sleep or loop; the answer comes as a new message in this session.")
@@ -504,21 +539,33 @@ def cmd_report(ctx, args):
             raise Fail("; ".join(unacked_text(r, rows) for r in waiting) + ": run the inbox command from "
                        "MAILBOX, act on it and ack it, then run this command again")
         row = file_report(ctx, "task", args.status, args.body_file)
-    ring_filed(ctx.get("run_dir"), ctx["task"], ctx["attempt"], "task", args.status)
-    print(f"result #{row['id']} filed for task {ctx['task']} attempt {ctx['attempt']}: {args.status}")
+    return report_done(ctx, row, "task", args.status)
+
+
+def report_done(ctx, row, kind, status):
+    if row.get("existing"):
+        print(f"result #{row['id']} is already filed for task {ctx['task']} attempt {ctx['attempt']}: {status}; nothing new was filed.")
+        return 0
+    ring_filed(ctx.get("run_dir"), ctx["task"], ctx["attempt"], kind, status)
+    print(f"result #{row['id']} filed for task {ctx['task']} attempt {ctx['attempt']}: {status}")
     return 0
 
 
 def file_report(ctx, kind, status, body_file):
-    """`tg result add` for a worker or verifier report, with the summary that is built from the report file. A file
-    that cannot be read gets no summary: tg reads it too and names the problem."""
+    """`tg result add` for a worker or verifier report, with the summary that is built from the report file and the key
+    of its content (report_key). A file that cannot be read gets no summary and no key: tg reads it too and names the
+    problem."""
     try:
         with open(body_file, encoding="utf-8") as fh:
-            summary = summary_args(ctx, kind, status, fh.read())
+            body = fh.read()
     except (OSError, UnicodeDecodeError):
-        summary = []
+        summary, key = [], []
+    else:
+        revision = ((tg_json(ctx, "show", str(ctx["task"])) or {}).get("meta") or {}).get("revision")
+        summary = summary_args(ctx, kind, status, body)
+        key = ["--key", report_key(kind, ctx["task"], ctx["attempt"], revision, body)]
     return tg_json(ctx, "result", "add", str(ctx["task"]), "--kind", kind, "--attempt", str(ctx["attempt"]), "--by",
-                   ctx["by"], "--status", status, *summary, "--body-file", body_file)
+                   ctx["by"], "--status", status, *key, *summary, "--body-file", body_file)
 
 
 def cmd_file_verify(args):
@@ -530,9 +577,7 @@ def cmd_file_verify(args):
     ctx = {"python": sys.executable, "tg": args.tg, "db": args.db, "project": args.project, "task": args.task,
            "attempt": args.attempt, "by": args.by}
     row = file_report(ctx, "verify", args.status, args.body_file)
-    ring_filed(args.run_dir, args.task, args.attempt, "verify", args.status)
-    print(f"result #{row['id']} filed for task {args.task} attempt {args.attempt}: {args.status}")
-    return 0
+    return report_done(dict(ctx, run_dir=args.run_dir), row, "verify", args.status)
 
 
 def main(argv=None):

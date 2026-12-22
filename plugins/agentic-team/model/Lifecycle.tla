@@ -49,7 +49,8 @@ CONSTANTS MAX_ATTEMPTS,  \* line 124: MAX_ATTEMPTS = 3; the configs use 2
           ESCALATIONS,   \* TRUE: the Manager may escalate after a report: `stage escalate` stops the kept sessions, writes a
                          \* STOPPED row with `Reason: escalated`, and the next launch (`--cause escalated`) is exempt from the cap
           REGRESS_ESC_CAP, \* the escalated attempt counts toward the cap (launch exempts only a pause)
-          REGRESS_UNREADY \* launch refuses an unscoped task in render, after the stopped-idle stops (before #200)
+          REGRESS_UNREADY, \* launch refuses an unscoped task in render, after the stopped-idle stops (before #200)
+          REGRESS_LAUNCHING \* no `launching` mark (before 0.52.0): record takes the row of a crashed launch as the old attempt's
 
 ASSUME MERGE_MODE \in {"local", "pr"}
 ASSUME ROUND_VERIFY \in {"always", "by-risk"}
@@ -129,9 +130,11 @@ Faults == {"none", "role", "exclude", "unready"}
 \*   ghost       state working, no status, no pid: no process now; the CLI may start it again (Session.ghost, 581)
 \*   ghostStopped (REGRESS_65B only) an idle/working row that a run.py stop left as a young ghost before part 3;
 \*               it does not come back (a stopped row was not seen to revive), and goes quiet like a ghost
+\*   spawned     (worker) `claude --bg` started the row, and `launch` died before the attempt write: the `launching` meta
+\*               is set (0.52.0). record leaves the row alone and a rerun of launch adopts it
 \*   ghostGone   a ghost quiet for 30 minutes (no transcript write, no start: quiet_for): it counts as ended
 \*               (Run.sessions, lines 491-500, sets finished and turn_over; quiet_for, lines 3612-3620; stop_session, 624-637)
-WorkerStates == {"none", "busy", "idle", "idleBlocked", "prompt", "stopping", "finished", "failed", "ghost", "ghostStopped", "ghostGone"}
+WorkerStates == {"none", "spawned", "busy", "idle", "idleBlocked", "prompt", "stopping", "finished", "failed", "ghost", "ghostStopped", "ghostGone"}
 VerifierStates == {"none", "busy", "idle", "idleQuiet", "idleBlocked", "prompt", "finished", "failed", "ghost", "ghostStopped", "ghostGone"}
 OpenPr == {"pending", "clean", "behind", "blocked", "dirty"}
 PrStates == {"none", "merged", "closed"} \cup OpenPr
@@ -151,7 +154,7 @@ PrMode == MERGE_MODE = "pr"
 Ghost(s) == s \in {"ghost", "ghostStopped", "ghostGone"}
 AfterStop(s) == IF REGRESS_65B /\ s \in {"idle", "idleQuiet"} THEN "ghostStopped" ELSE "finished"
 Finished(s) == s = "finished" \/ (s = "failed" /\ ~REGRESS_42) \/ (s = "ghostGone" /\ ~REGRESS_65)
-Live(s) == s \in {"busy", "idle", "idleQuiet", "idleBlocked", "prompt", "stopping", "ghost", "ghostStopped"} \/ (s = "ghostGone" /\ REGRESS_65) \/ (s = "failed" /\ REGRESS_42)
+Live(s) == s \in {"spawned", "busy", "idle", "idleQuiet", "idleBlocked", "prompt", "stopping", "ghost", "ghostStopped"} \/ (s = "ghostGone" /\ REGRESS_65) \/ (s = "failed" /\ REGRESS_42)
 Stuck(s) == s \in {"idleBlocked", "prompt"}
 Unknown(s) == s \in {"idle", "idleQuiet", "ghost", "ghostStopped"} \/ (s = "ghostGone" /\ REGRESS_65) \/ (s = "failed" /\ REGRESS_42)
 TurnOver(s) == Finished(s) \/ s = "idleBlocked"
@@ -345,7 +348,10 @@ RecDone ==
   ELSE [Same EXCEPT !.ev = "unmerged", !.nx = "none"]                   \* line 3975: no next
 
 RecOut ==
-  IF abandoned THEN [Same EXCEPT !.ev = "nothing", !.nx = "none"]
+  IF worker = "spawned" THEN                                      \* record_task: the `launching` mark (0.52.0)
+       IF REGRESS_LAUNCHING THEN [Same EXCEPT !.worker = "finished", !.ev = "died", !.nx = "launch"]
+       ELSE [Same EXCEPT !.ev = "launching", !.nx = "launch"]
+  ELSE IF abandoned THEN [Same EXCEPT !.ev = "nothing", !.nx = "none"]
   ELSE IF status = "open" THEN [Same EXCEPT !.ev = "ready", !.nx = "launch"]  \* ready_events, line 3981
   ELSE IF status = "in_progress" /\ ~Closed THEN RecInProgress  \* Snapshot.in_progress: not a task that waits for its merge
   ELSE RecDone                                                     \* record_closed: done, or in progress and awaiting_merge
@@ -410,12 +416,8 @@ LaunchStopsIdle == (Live(worker) \/ Live(verifier)) /\ LiveRowsAllowLaunch /\ at
 \* read of the live rows (2397) refused on it: the field's "None/working" refusal.
 StoppedIdleGhosts == REGRESS_65B /\ ((Live(worker) /\ worker = "idle") \/ (Live(verifier) /\ verifier \in {"idle", "idleQuiet"}))
 
-Launch ==
-  /\ Hint = "launch"
-  /\ EarlyChecks
-  /\ LiveRowsAllowLaunch
-  /\ LateChecks
-  /\ ~StoppedIdleGhosts
+\* The attempt write of launch (and of the rerun that adopts a crashed launch's session).
+AttemptStarts ==
   /\ status' = "in_progress" /\ attempt' = attempt + 1 /\ verdict' = "none"   \* lines 2529-2544
   /\ lastTask' = "none" /\ stopReason' = "none" /\ workerResult' = "none"
   /\ vv' = "none" /\ vIssues' = "none" /\ vManager' = "none" /\ vNewer' = FALSE /\ vfiled' = TRUE
@@ -425,9 +427,37 @@ Launch ==
   /\ UNCHANGED RoundVars
   /\ RevReset                                                           \* launch stops both kept sessions (#127)
 
+LaunchGuard ==
+  /\ Hint = "launch"
+  /\ worker # "spawned"
+  /\ EarlyChecks
+  /\ LiveRowsAllowLaunch
+  /\ LateChecks
+  /\ ~StoppedIdleGhosts
+
+Launch == LaunchGuard /\ AttemptStarts
+
+\* launch dies between `claude --bg` and the attempt write (0.52.0): the `launching` mark is on record, the worktree is
+\* committed, the sessions of the attempt before are stopped, and the new session's row is live. Nothing else is written.
+LaunchCrashes ==
+  /\ LaunchGuard
+  /\ worker' = "spawned"
+  /\ verifier' = IF Live(verifier) THEN AfterStop(verifier) ELSE verifier
+  /\ wtDirty' = FALSE
+  /\ workerKept' = FALSE /\ verifierKept' = FALSE
+  /\ UNCHANGED <<status, attempt, abandoned, verdict, merged, pr, mainHas, lastTask, stopReason, workerResult,
+                 vv, vIssues, vManager, vNewer, vfiled, vreport, stopOrder, fault, faulted>>
+  /\ UNCHANGED RoundVars
+  /\ UNCHANGED <<revision, findingsOpen, verifierAt, vvRev>>
+
+\* finish_launching: the rerun adopts the row (the model has no crash without a row: an older mark with no row is just
+\* a launch). The cap was checked before the spawn.
+LaunchAdopts == Hint = "launch" /\ worker = "spawned" /\ EarlyChecks /\ AttemptStarts
+
 \* The launch stopped the idle sessions (2386-2395) and then refused (2412 or 2413): the rows ended, nothing else.
 LaunchStopsIdleThenRefuses ==
   /\ Hint = "launch"
+  /\ worker # "spawned"
   /\ EarlyChecks
   /\ LaunchStopsIdle
   /\ (~LateChecks \/ StoppedIdleGhosts)
@@ -613,7 +643,7 @@ Escalate ==
   /\ ESCALATIONS
   /\ status = "in_progress" /\ ~abandoned /\ ~Closed /\ ~inRound
   /\ lastTask \in WorkerStatuses
-  /\ worker \notin {"busy", "stopping"} /\ verifier # "busy"
+  /\ worker \notin {"spawned", "busy", "stopping"} /\ verifier # "busy"
   /\ vfiled
   /\ worker' = IF Live(worker) THEN AfterStop(worker) ELSE worker
   /\ verifier' = IF Live(verifier) THEN AfterStop(verifier) ELSE verifier
@@ -915,7 +945,7 @@ Init ==
   /\ verifierAt = 0 /\ vvRev = 0
 
 Next ==
-  \/ Launch \/ LaunchStopsIdleThenRefuses \/ VerifyPlain \/ VerifyAgain \/ CloseAuto \/ CloseManual
+  \/ Launch \/ LaunchCrashes \/ LaunchAdopts \/ LaunchStopsIdleThenRefuses \/ VerifyPlain \/ VerifyAgain \/ CloseAuto \/ CloseManual
   \/ Stop \/ Abandon \/ Merged \/ Record \/ Done
   \/ WorkerEnds \/ WorkerExits \/ WorkerFails \/ WorkerIdles \/ WorkerAsks \/ WorkerPrompted
   \/ WorkerGhosts \/ WorkerGhostReturns \/ WorkerGhostStays
@@ -1043,6 +1073,12 @@ RoundIsInFlight == inRound => (~Closed /\ status = "in_progress")
 \* #119: following record's hints never abandons a task that waits for its merge: a conflict gets a round on the same
 \* request. REGRESS_119 (the redo hint at a conflict: abandon, then launch --attempt) breaks it.
 NoHintAbandonsWaitingWork == [][(abandoned' /\ ~abandoned) => ~Awaiting]_vars
+
+\* 0.52.0 (I8): a launch that crashed after the spawn ends, on the rerun, with one worker on one attempt: the only way
+\* out of the `launching` mark is the rerun that adopts that row as the next attempt. REGRESS_LAUNCHING (record takes the
+\* row for the old attempt's, and the rerun starts a second worker) breaks it.
+RerunOneWorker ==
+  [][(worker = "spawned" /\ worker' # "spawned") => (worker' = "busy" /\ attempt' = attempt + 1)]_vars
 
 \* #127: revisions are bounded: a revision starts only below the cap. REGRESS_127C breaks it.
 RevisionCap == [][revision' > revision => revision < REVISION_CAP]_vars

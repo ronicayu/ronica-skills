@@ -657,21 +657,28 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("`tg start` has no --if-open", out)
         current = os.path.join(self.root, "tg-current.py")
         with open(current, "w") as fh:
-            fh.write("print('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
+            fh.write("print('usage: tg result add [-h] [--summary SUMMARY] [--key KEY] start [--if-open]')\n")
         noapply = os.path.join(self.root, "tg-noapply.py")
         with open(noapply, "w") as fh:
-            fh.write("import sys\nif 'apply' in sys.argv:\n    sys.exit(2)\nprint('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
+            fh.write("import sys\nif 'apply' in sys.argv:\n    sys.exit(2)\nprint('usage: tg result add [-h] [--summary SUMMARY] [--key KEY] start [--if-open]')\n")
         with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": noapply}):
             code, out, err = self.run_cli("check")
         self.assertEqual(code, 2)
         self.assertIn("is older than 1.27.0", out)
         nodrop = os.path.join(self.root, "tg-nodrop.py")
         with open(nodrop, "w") as fh:
-            fh.write("import sys\nif 'drop' in sys.argv:\n    sys.exit(2)\nprint('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
+            fh.write("import sys\nif 'drop' in sys.argv:\n    sys.exit(2)\nprint('usage: tg result add [-h] [--summary SUMMARY] [--key KEY] start [--if-open]')\n")
         with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": nodrop}):
             code, out, err = self.run_cli("check")
         self.assertEqual(code, 2)
         self.assertIn("is older than 1.28.0", out)
+        nokey = os.path.join(self.root, "tg-nokey.py")
+        with open(nokey, "w") as fh:
+            fh.write("print('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
+        with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": nokey}):
+            code, out, err = self.run_cli("check")
+        self.assertEqual(code, 2)
+        self.assertIn("is older than 1.29.0", out)
         with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": current}):
             self.assertEqual(self.run_cli("check"), (0, "ok\n", ""))
 
@@ -698,7 +705,7 @@ class ConfigTest(unittest.TestCase):
         self.write(MINIMAL)
         home = os.path.join(self.root, "home")
         os.makedirs(home)
-        bad = self.fake_tg("tg-v0.py", "print('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
+        bad = self.fake_tg("tg-v0.py", "print('usage: tg result add [-h] [--summary SUMMARY] [--key KEY] start [--if-open]')\n")
         with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": bad, "HOME": home}), \
                 unittest.mock.patch.object(config, "taskgraph_app_notes", APP_NOTES):
             code, out, err = self.run_cli("check")
@@ -735,7 +742,7 @@ class ConfigTest(unittest.TestCase):
                             "    assert '--project=demo' in sys.argv\n"
                             "    print(json.dumps({'name': 'taskgraph', 'version': '1.26.0', 'contract': 1}))\n"
                             "else:\n"
-                            "    print('usage: tg result add [-h] [--summary SUMMARY] start [--if-open]')\n")
+                            "    print('usage: tg result add [-h] [--summary SUMMARY] [--key KEY] start [--if-open]')\n")
         with unittest.mock.patch.dict(os.environ, {"TASKGRAPH_TG": good, "HOME": home}), \
                 unittest.mock.patch.object(config, "taskgraph_app_notes", APP_NOTES):
             self.assertEqual(self.run_cli("check"), (0, "ok\n", ""))

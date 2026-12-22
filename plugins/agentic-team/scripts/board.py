@@ -405,11 +405,14 @@ class Board:
         """Queue `tg settle`. Its items come with the flush, in the returned Pending's `value["items"]`."""
         return self._queue({"op": "settle"})
 
-    def result_add(self, tid, kind, attempt, by, status, body, summary=""):
-        """Queue a result row. The row id comes with the flush, in the returned Pending's `value` (the row)."""
+    def result_add(self, tid, kind, attempt, by, status, body, summary="", key=None):
+        """Queue a result row. The row id comes with the flush, in the returned Pending's `value` (the row). With a `key`,
+        Taskgraph adds nothing when the task has a row with that key, and the answer says `existing`."""
         op = {"op": "result_add", "id": int(tid), "kind": kind, "attempt": attempt, "by": by, "status": status, "body": body}
         if summary:
             op["summary"] = summary
+        if key:
+            op["key"] = key
         pending = self._queue(op)
         if self.loaded and int(tid) in self.known_results:
             pending.local = {"id": None, "task_id": int(tid), "at": _now(), "status": status, "kind": kind, "attempt": attempt,
@@ -519,6 +522,12 @@ class Board:
             if op["op"] != "result_add":
                 continue
             if pending.local is None:
+                self.stale.add(op["id"])
+                continue
+            if item.get("existing"):  # a keyed row that was there: the copy added a second one
+                rows = self.results.get(op["id"], [])
+                if pending.local in rows:
+                    rows.remove(pending.local)
                 self.stale.add(op["id"])
                 continue
             pending.local["id"] = item["row"]

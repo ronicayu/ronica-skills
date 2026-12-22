@@ -87,6 +87,13 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "`\"revision\"`. On a GitHub backend that keeps `sessions` local, a task in progress with an attempt and no "
       "`sessions` key lost it with this machine's cache (see [When the local cache is "
       "lost](github-backend.md#when-the-local-cache-is-lost)).")),
+    (("launching",), "`launch`",
+     ("`{\"attempt\", \"at\", \"entry\", \"keep\"}`: written before the worker starts, removed by the write that records the attempt. It "
+      "stays when the command died in between: `launch` then adopts the session (see [Launch](lifecycle.md#launch)). `stop`, `abandon` "
+      "and `drop` remove it.")),
+    (("merge_requested",), "`close`, `record`",
+     ("`{\"head\", \"by\"}`: written before a merge that `run.py` makes, so that a crash before the merge record does not read as the "
+      "operator's merge. The merge record and a failed merge remove it.")),
     (("base",), "first `launch`, `adopt`",
      "The commit the task branch forked from. Written once; a retry keeps it. The verified change is `base..Head`."),
     (("target",), "`launch --base <branch>`, `adopt --pr`",
@@ -208,6 +215,8 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
      "Shown by `status`; written at each launch."),
     (("attempt", "phase"),
      "Every command reads them; another machine or a person must see where the task is."),
+    (("launching", "merge_requested"),
+     "A crash or a second machine must see that a launch or a merge of `run.py` was under way."),
     (("base", "target"),
      "The verified change is `base..Head`, and `target` is where it merges; written once."),
     (("verdict", "verdict_ref"),
@@ -313,7 +322,8 @@ COMMAND_DOCS: dict[str, str] = {
      "and records `session`, `model`, `attempt`, `sessions`, `started_at`, and, on the first launch, `base`. Options: "
      "`--keyword`, `--tier`, `--model`, `--effort`, `--attempt`, `--base <sha|branch>`, `--cause "
      "<cause>`, `--premise <sentence>`, `--no-premise <why>`, `--dry-run`. It refuses (exit 2) while `record` shows a `premise-hint` and "
-     "neither premise option is given. It records the `plugin` version and the `cause` of the attempt in its `sessions` entry "
+     "neither premise option is given. A rerun after a crash between the worker's start and its record adopts "
+     "that session (see [Launch](lifecycle.md#launch)). It records the `plugin` version and the `cause` of the attempt in its `sessions` entry "
      "(see `sessions` in [Task metadata](reference.md#task-metadata)). If an open task already has a live session, it "
      "records the start instead (`repaired`). It stops a session of the task that is idle with its work filed, or a "
      "worker that waits on a prompt after its result (`stopped-idle`), instead of refusing. It refuses a task in a "

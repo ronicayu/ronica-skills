@@ -151,6 +151,9 @@ elif cmd == "--bg":
         sys.exit(1)
     if os.environ.get("FAKE_CLAUDE_BG_ROW"):  # the new session shows up in `claude agents`
         open(agents_path, "w").write("[" + os.environ["FAKE_CLAUDE_BG_ROW"] + "]")
+    if os.environ.get("FAKE_CLAUDE_BG_KILLS_CALLER"):  # the session started; the command that ran `claude --bg` dies here
+        os.kill(os.getppid(), signal.SIGKILL)
+        sys.exit(1)
     said = os.environ.get("FAKE_CLAUDE_BG_SAID")
     if said is None:  # what claude 2.1.311 prints: the short id and the name, then help lines
         name = argv[argv.index("--name") + 1]
@@ -211,7 +214,7 @@ elif cmd == "rm":
 # in the file $FAKE_<NAME>: the longest table key that is a prefix of the joined argv wins. A value is
 # {"stdout", "stderr", "exit"} or a list of them, consumed in order, the last one repeating.
 FAKE_HOST = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, signal, sys
 
 name = os.path.basename(sys.argv[0]).upper()
 argv = sys.argv[1:]
@@ -238,6 +241,9 @@ if isinstance(value, list):
     value = value[min(index, len(value) - 1)]
 sys.stdout.write(value.get("stdout", ""))
 sys.stderr.write(value.get("stderr", ""))
+if os.environ.get("FAKE_HOST_KILLS_CALLER_AFTER") and line.startswith(os.environ["FAKE_HOST_KILLS_CALLER_AFTER"]):
+    os.kill(os.getppid(), signal.SIGKILL)  # the call went through; the command that made it dies here
+    sys.exit(1)
 sys.exit(value.get("exit", 0))
 '''
 
@@ -10698,6 +10704,29 @@ class DeliveryTest(Base):
         (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
         self.assertEqual(answer["body"], f"Re: #{ask}\nAnswer: v2\nSource: default\n")
 
+    def test_m1_an_answer_rerun_after_a_crash_delivers_the_first_row_and_files_none(self):
+        task = self.worker()
+        ask = self.ask()
+        first = self.add_result(task, "ANSWERED", f"Re: #{ask}\nAnswer: Use v2.\nSource: operator\n", kind="answer",
+                                by="operator")  # filed, then the command died before it listed the row
+        self.assertEqual(self.mailbox_meta(task), {})
+        self.ok("answer", str(task), "--file", self.text_file("Use v2.\n"), "--by", "operator")
+        (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
+        self.assertEqual(answer["id"], first["id"])
+        self.assertEqual(list(self.mailbox_meta(task)), [str(first["id"])])
+        out = self.run_cmd("answer", str(task), "--file", self.text_file("Use v2.\n"), "--by", "operator")
+        self.assertEqual(out.returncode, 2)  # now it is an answered ask
+        self.assertEqual(len([r for r in self.results(task) if r["kind"] == "answer"]), 1)
+
+    def test_m1_a_row_that_says_something_else_is_not_adopted(self):
+        task = self.worker()
+        ask = self.ask()
+        self.add_result(task, "ANSWERED", f"Re: #{ask}\nAnswer: forged\nSource: operator\n", kind="answer", by="operator")
+        self.ok("answer", str(task), "--file", self.text_file("Use v2.\n"), "--by", "operator")
+        rows = [r for r in self.results(task) if r["kind"] == "answer"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(list(self.mailbox_meta(task)), [str(rows[1]["id"])])
+
     def test_t6_answer_refuses_an_ask_of_an_ended_attempt_and_a_second_answer_without_supersede(self):
         task = self.worker()
         ask = self.ask()
@@ -12300,6 +12329,43 @@ class PhaseTest(Base):
         events = self.events("record")
         self.assertEqual(self.one(events, "merged")["detail"], f"{head} is in HEAD; recorded merged_by=operator")
         self.assert_merged(task, "operator")
+
+    def test_h1_a_crash_after_the_host_merge_records_the_merger_not_the_operator(self):
+        task, head, _ = self.closed_pr()
+        self.orders("# Standing orders\n\n1. MERGE: verified branches into main\n")
+        self.fake_host(head=head, merge_state="CLEAN")
+        merge = "pr merge" if self.host == "github" else "api -X PUT"
+        out = self.run_cmd("record", env=dict(self.env, FAKE_HOST_KILLS_CALLER_AFTER=merge))
+        self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
+        self.assertEqual(self.meta(task)["merge_requested"], {"head": head, "by": "manager"})
+        self.assertNotIn("merged_at", self.meta(task))
+        self.fake_host(head=head, state="MERGED", merge_state="UNKNOWN", merge_commit="c" * 40)
+        events = self.events("record")
+        self.assertIn("recorded merged_by=manager", self.one(events, "merged")["detail"])
+        self.assert_merged(task, "manager")
+        self.assertNotIn("merge_requested", self.meta(task))
+
+    def test_h1_a_merge_at_another_head_is_the_operators(self):
+        task, head, _ = self.closed_pr()
+        self.tg("edit", str(task), "--meta", "merge_requested=" + json.dumps({"head": "b" * 40, "by": "manager"}))
+        self.fake_host(head=head, state="MERGED", merge_state="UNKNOWN", merge_commit="c" * 40)
+        self.one(self.events("record"), "merged")
+        self.assert_merged(task, "operator")
+
+    def test_h1_a_failed_merge_leaves_no_mark(self):
+        task, head, _ = self.closed_pr()
+        self.orders("# Standing orders\n\n1. MERGE: verified branches into main\n")
+        self.fake_host(head=head, merge_state="CLEAN", merge="not allowed")
+        self.one(self.events("record"), "merge-failed")
+        self.assertNotIn("merge_requested", self.meta(task))
+
+    def test_h1_a_local_merge_that_died_after_git_is_recorded_as_the_managers(self):
+        task, wt, head = self.closed_local()
+        self.tg("edit", str(task), "--meta", "merge_requested=" + json.dumps({"head": head, "by": "manager"}))
+        self.git("merge", "-q", "--no-ff", "-m", "by the manager", "worktree-task-1")
+        self.assertIn("recorded merged_by=manager", self.one(self.events("record"), "merged")["detail"])
+        self.assert_merged(task, "manager")
+        self.assertNotIn("merge_requested", self.meta(task))
 
     def test_local_merge_that_waits_on_a_dirty_checkout_is_detected_by_record(self):
         task, wt, head = self.passed()
@@ -16934,7 +17000,8 @@ class ProcessBudgetTest(Base):
 
     # close: the verdict row goes alone, then the verdict meta before git merge, then the merged batch, so 4 and not 3. record: the
     # phase write goes at the task lock's release and `settle` after it. status: `tg report` is not part of a snapshot.
-    BUDGET = {"launch": 3, "close": 4, "record": 4, "status": 2, "drop": 2}
+    # launch: the `launching` mark is on record before the spawn, so it is one write of its own, ahead of the attempt write.
+    BUDGET = {"launch": 4, "close": 4, "record": 4, "status": 2, "drop": 2}
     BEFORE_THE_BOARD = {"launch": 8, "close": 14, "record": 13, "status": 5, "drop": 2}  # counted before run.py read through the Board
     BEFORE_THE_BATCHES = {"launch": 3, "close": 8, "record": 6, "status": 2, "drop": 2}  # counted when only reads went through the Board
 
@@ -17890,9 +17957,23 @@ class PrimeTest(Base):
         self.agents()
         return task
 
+    def fx_launching(self):
+        """A retry that died between the spawn and the attempt write."""
+        tid = self.fx_running()
+        self.tg("edit", str(tid), "--meta", "launching=" + json.dumps(
+            {"attempt": 2, "at": "2026-12-01T00:00:00Z", "entry": {**self.entry(tid, 2), "id": None}}))
+        return tid
+
+    def fx_launching_no_row(self):
+        """The same mark, and no session of the task runs."""
+        tid = self.fx_launching()
+        self.agents()
+        return tid
+
     STATES = ("merged_local", "salvaged_verifier", "pending_steer", "stuck", "paused_uncommitted", "running", "session_gone", "stopped", "reported", "issues", "gated", "verifier_running", "verdict_filed",
               "no_verdict_line", "lost_verifier", "failed_verdict", "open_ask", "blocked_answered", "manager_blocked",
-              "awaiting_local", "conflict", "unmanaged")
+              "awaiting_local", "conflict", "unmanaged", "launching",
+              "launching_no_row")
 
     NOT_RECORDED = "not recorded yet: run `run.py record` before any step below"
     ACTS = "record acts here (a step that stops a session, changes state or calls the code host)"
@@ -18289,6 +18370,128 @@ class TransitionTest(unittest.TestCase):
                 self.assertEqual((len(x["edge"]), bool(x["why"].strip())), (3, True), x)
         self.assertEqual(explain(code - model, exclusions["code"]), ([], []))
         self.assertEqual(explain(model - code, exclusions["model"]), ([], []))
+
+
+class SafeRetryTest(Base):
+    """C2: a command that stops halfway and runs again has the effect of one run."""
+
+    def crash_launch(self, task, attempt=1, **row):
+        """`launch` dies right after `claude --bg` started the session (its row is in the list)."""
+        started = self.row("task-1", attempt, startedAt=int(time.time() * 1000), **row)
+        out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ROW=json.dumps(started),
+                                                         FAKE_CLAUDE_BG_KILLS_CALLER="1"))
+        self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
+        return started
+
+    def age_launching(self, task, seconds):
+        mark = self.meta(task)["launching"]
+        at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.tg("edit", str(task), "--meta", "launching=" + json.dumps({**mark, "at": at}))
+
+    def retry_ready(self, status="ISSUES"):
+        task = self.add_task()
+        self.ok("launch", str(task))
+        wt = self.wt_path("task-1")
+        head = self.wt_commit(wt)
+        self.agents(self.finished("task-1"))
+        self.add_result(task, status, f"Task: 1\nStatus: {status}\nBranch: worktree-task-1\nHead: {head}\n")
+        return task
+
+    def test_l1_a_crash_on_attempt_one_keeps_model_role_and_cause(self):
+        task = self.add_task()
+        self.crash_launch(task)
+        meta = self.meta(task)
+        self.assertEqual((self.status_of(task), meta["launching"]["attempt"]), ("open", 1))
+        self.assertNotIn("attempt", meta)
+        self.assertEqual(meta["launching"]["entry"], {k: v for k, v in self.launched(task, 1).items() if k != "id"})
+        events = self.events("launch", str(task))
+        self.assertIn("adopted session sess-task-1-1", self.one(events, "launched")["detail"])
+        meta = self.meta(task)
+        self.assertNotIn("launching", meta)
+        self.assertEqual((self.status_of(task), meta["attempt"], meta["session"], meta["phase"]), ("in_progress", 1, "task-1-1", "running"))
+        self.assertEqual(meta["sessions"], [self.launched(task, 1)])
+        self.assertEqual(len(self.calls("--bg")), 1)  # no second worker
+        self.assertEqual(self.calls("stop"), [])
+
+    def test_l2_a_crash_on_attempt_two_with_a_busy_worker_records_attempt_two(self):
+        task = self.retry_ready()
+        self.crash_launch(task, 2)
+        self.assertEqual(self.meta(task)["attempt"], 1)
+        self.ok("launch", str(task))
+        meta = self.meta(task)
+        self.assertEqual((meta["attempt"], meta["session"], "launching" in meta), (2, "task-1-2", False))
+        self.assertEqual(meta["sessions"], [self.launched(task, 1), self.launched(task, 2, cause="retry-issues")])
+        self.assertEqual(len(self.calls("--bg")), 2)
+        self.assertEqual(self.calls("stop"), [])
+
+    def test_l3_an_idle_adopted_worker_is_not_stopped(self):
+        task = self.retry_ready()
+        self.crash_launch(task, 2, status="idle", state="blocked")
+        self.ok("launch", str(task))
+        self.assertEqual(self.meta(task)["attempt"], 2)
+        self.assertEqual(self.calls("stop"), [])
+        self.assertEqual(len(self.calls("--bg")), 2)
+
+    def test_l4_a_mark_older_than_a_minute_with_no_row_launches_once(self):
+        task = self.retry_ready()
+        self.crash_launch(task, 2)
+        self.agents()  # the session never started
+        self.age_launching(task, 120)
+        before = len(self.calls("--bg"))
+        events = self.events("launch", str(task))
+        self.assertIn("an earlier launch left no session", self.one(events, "launch-reset")["detail"])
+        self.assertEqual(len(self.calls("--bg")), before + 1)
+        meta = self.meta(task)
+        self.assertEqual((meta["attempt"], "launching" in meta), (2, False))
+
+    def test_l5_a_mark_younger_than_a_minute_with_no_row_refuses(self):
+        task = self.retry_ready()
+        self.crash_launch(task, 2)
+        self.agents()
+        before = len(self.calls("--bg"))
+        out = self.run_cmd("launch", str(task))
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("launch in progress or just crashed; retry in a minute", out.stderr)
+        self.assertEqual(len(self.calls("--bg")), before)
+        self.assertIn("launching", self.meta(task))
+
+    def test_l6_record_leaves_the_row_alone_while_launching_is_set(self):
+        task = self.retry_ready()
+        self.crash_launch(task, 2)
+        rows, entries = self.results(task), self.meta(task)["sessions"]
+        events = self.events("record")
+        self.assertEqual(self.one(events, "launching")["task"], task)
+        self.assertEqual(self.calls("stop"), [])
+        self.assertEqual((self.results(task), self.meta(task)["sessions"]), (rows, entries))
+        self.assertIn("launching", self.meta(task))
+
+    def test_l7_stop_abandon_and_drop_unset_launching(self):
+        for command in ("stop", "abandon", "drop"):
+            with self.subTest(command):
+                self.fresh()
+                task = self.retry_ready()
+                self.crash_launch(task, 2)
+                self.assertIn("launching", self.meta(task))
+                extra = {"stop": [], "abandon": ["operator", "--why", "x"], "drop": ["--why", "x"]}[command]
+                self.run_cmd(command, str(task), *extra, env=dict(self.env, FAKE_CLAUDE_STOP_STOPS_ROW="1"))
+                self.assertNotIn("launching", self.meta(task))
+
+    def test_l7_drop_of_a_task_that_never_started_unsets_launching(self):
+        task = self.add_task()
+        self.crash_launch(task)
+        self.ok("drop", str(task), "--why", "x", env=dict(self.env, FAKE_CLAUDE_STOP_STOPS_ROW="1"))
+        self.assertNotIn("launching", self.meta(task))
+
+    def test_a_failed_spawn_leaves_no_mark(self):
+        task = self.add_task()
+        out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR="no luck"))
+        self.assertEqual(out.returncode, 1)
+        self.assertNotIn("launching", self.meta(task))
+
+    def test_a_carried_row_of_a_cancelled_round_has_one_key_per_attempt_and_round(self):
+        from run import carried_key
+        self.assertEqual(carried_key({"meta": {"rounds": 2}}, 3), "carried:3:2")
+        self.assertEqual(carried_key({"meta": {}}, 1), "carried:1:0")
 
 
 if __name__ == "__main__":

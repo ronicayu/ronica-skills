@@ -62,7 +62,7 @@ export const step = (action, from, to) => {
   const before = state(from);
   const after = state(to);
   switch (action) {
-    case "Launch": case "LaunchStopsIdleThenRefuses": return "launch";
+    case "Launch": case "LaunchAdopts": case "LaunchStopsIdleThenRefuses": return "launch";
     case "VerifyPlain": case "VerifyAgain": case "VerifyResume": return "verify";
     case "Revise": return "revise";
     case "CloseAuto": case "CloseManual":
