@@ -183,7 +183,7 @@ The invariants I1 to I7 of the simplification spec hold. This spec adds:
 | agentic-team 0.53.0 | C3 merge rules, `pr-merge`, test rules, owner-only orders; C5 brief lines |
 | agentic-team 0.54.0 | C4 cost and model change |
 
-The remaining steps of the simplification spec (B2 to B5) follow and take the next versions. Each version gets an independent review, the full suite on Python 3.13 and 3.11, and CI before the owner's "merge".
+The remaining steps of the simplification spec (B2 to B5) follow and take the next versions. All four versions are built on this spec's branch and merged once, at the end, on the owner's "merge". Each version gets an independent review and the full suite on Python 3.13 and 3.11 as it lands; CI runs on the branch.
 
 ## 10. Open questions
 
