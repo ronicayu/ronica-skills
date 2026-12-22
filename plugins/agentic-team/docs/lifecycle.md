@@ -58,16 +58,24 @@ round); else it asks for `--base`. A failed `claude --bg` on a retry removes
 nothing. `base` in the task's metadata is the commit the branch forked from; it
 is written once and a retry does not change it.
 
-**A launch that stops halfway.** Before the spawn, `launch` writes the
-`launching` meta: the attempt, the time and the `sessions` entry it is about to
-add. The attempt write adds the entry and removes the mark in one write. If the
-command dies between the two, run `launch` again. It looks for a session that
-started in the task worktree since the mark. It adopts that session, finishes
-the attempt write and never stops the session. With no session, it refuses while
-the mark is under 60 seconds old (`claude --bg` may still be starting one), and
-after that it clears the mark (`launch-reset`) and launches. While the mark is
-set, `record` neither records nor stops a session of the task and prints
-`launching`; `stop`, `abandon` and `drop` remove the mark.
+**A launch that stops halfway.** Before the spawn, `launch`, `round` and `verify`
+write the `launching` meta: the attempt, the time and the `sessions` entry they
+are about to add. The write that records the session removes it. They hold the
+task lock until then, so a mark that another command sees with the lock free
+means that the writer died. Every command that changes the task, and `record`,
+settles it first and then goes on:
+
+- one session started in that folder since the mark: it is recorded and not
+  stopped;
+- no session, but the attempt filed result rows: the attempt is recorded, so the
+  reports count;
+- several sessions: the command refuses and names them; end all but one with
+  `claude stop <id>`;
+- nothing, and the mark is under 60 seconds old: the command refuses, because
+  `claude --bg` may still be starting the session (`record` says so and goes on);
+- nothing, and the mark is older: the mark is cleared (`launch-reset`). The next
+  `launch` uses the leftover worktree and branch again when they are clean and
+  still at their base, and else refuses and names them.
 
 ### Verifying
 

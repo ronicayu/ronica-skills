@@ -335,7 +335,7 @@ SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `s
     "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
     "stage_part", "stage_state", "premise_for", "ask", "lesson_class", "approval_stage", "approved_by", "approval_outcome", "answered_at",
     "opened_at", "skipped_why", "split_declined", "replaced_by", "decided_at", "estimate", "started_at", "target", "tier", "tokens", "verdict", "verdict_ref", "verify", "verify_kind",
-    "verify_mode", "workflow", "workflow_notes", "workflow_record")
+    "verify_mode", "workflow", "workflow_notes", "workflow_record", "launching")
 ACTIVE_BOARD = None  # the Board of this command; `sh` checks it under tests (AGENTIC_TEAM_TEST_EFFECT_CHECK)
 
 
@@ -575,6 +575,8 @@ class Run:
         self.sweep_dirty = False
         self.host_failed = False
         self.warned = set()  # role problems already printed as a warn event by this command
+        self.settled = None  # what settle_launch did for this command's task
+        self.fresh = set()  # the tasks that this command has read with `fresh`
         self.resumed = set()  # (task, attempt) that this command resumed: the CLI's rows may lag, so it holds for the rest of the command
         self.marked_done = []  # the tasks this command marked done after their merge: `tg ready` changed
         self.locks = {}  # task id -> how deep this command holds the task's lock (task_lock)
@@ -744,7 +746,7 @@ class Run:
 
     def show(self, tid, fresh=False):
         # fresh: the store re-reads what a cache may miss (on GitHub, the task's dependencies)
-        if fresh or not self.board.has_full(tid):
+        if (fresh and int(tid) not in self.fresh) or not self.board.has_full(tid):
             try:
                 self.board.reload([tid], fresh=fresh)
             except Refused as exc:
@@ -3699,6 +3701,8 @@ def cmd_launch(run, args):
         raise Refused(f"keyword {args.keyword!r} may hold letters, digits, and hyphens only")
     task = run.show(tid, fresh=True)  # a dependency added elsewhere refuses the launch before a session starts
     meta = task.get("meta") or {}
+    if rerun_of(run, "launch", tid, args):
+        return
     if task["type"] != "task":
         raise Refused(f'#{tid} is a {task["type"]}, not a task; a decision is answered with '
                       f'tg edit {tid} --notes "<answer>", then tg done {tid}')
@@ -3710,8 +3714,6 @@ def cmd_launch(run, args):
         raise Refused(f"#{tid} is dropped; tg reopen {tid} first")
     refuse_closed(run, task)
     refuse_round(task)
-    if meta.get("launching") and not args.dry_run and finish_launching(run, task):
-        return
     restore_lost_sessions(run, task)
     verify_mode(run, task)
     picked = choose(run, task, args.tier)  # the role, tier and verify kind of this attempt; refused for a bad role
@@ -3796,7 +3798,9 @@ def cmd_launch(run, args):
     # THE WORKTREE. A first attempt creates it at the base: --base, else the fetched target branch (pr) or HEAD
     # (local). A retry continues in it, at its HEAD. `mode` says which, and what a failed start may undo.
     notes = []
-    if not retry:
+    if not retry and (left := leftover_base(run, task, given)):
+        mode, base = "leftover", left
+    elif not retry:
         mode = "first"
         base = given or run.git("rev-parse", "--verify", f"{run.target_ref(task)}^{{commit}}").stdout.strip()
     elif wt_there:
@@ -3885,6 +3889,10 @@ def cmd_launch(run, args):
                 notes.append(f"rebased {branch} onto the target: {base[:7]} -> {moved[:7]}")
                 base = moved
                 text = render(run, task, "task", nxt, session, base=base, retry=True, cap=cap, role=picked.role, tier=tier)
+    elif mode == "leftover":
+        if not os.path.isdir(wt):
+            run.git("worktree", "prune")
+            run.git("worktree", "add", "-q", wt, branch)
     else:
         add_worktree(run, worktree, base)
     created = mode in ("first", "base", "head")
@@ -3897,29 +3905,21 @@ def cmd_launch(run, args):
     # its meta goes, and `rounds` stays.
     keep = [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
     keep += [meta_arg(k, v) for k, v in premise_meta.items()]
-    if not meta.get("base") and mode in ("first", "base", "head"):
+    if not meta.get("base") and mode in ("first", "base", "head", "leftover"):
         keep.append(meta_arg("base", base))
     cause = args.cause or launch_cause(task, rows, current)
     if cause is None:
         notes.append("no cause recorded for this attempt (the state of the attempt before it does not say); run.py launch --cause sets one")
     planned = {"kind": "task", "attempt": nxt, "name": session, "worktree": worktree, "model": model, **plugin_field(),
                **picked.stored, **({"cause": cause} if cause else {})}
-    spawned_after = time.time()
-    run.write_meta(task, launching={"attempt": nxt, "at": run.now(), "entry": planned, "keep": keep})
-    run.board.flush()  # on record before the spawn: a crash after it leaves the mark for the rerun
-    try:
-        path, said, drift, entry, id_note = start_worker(run, task, nxt, session, text, model, effort, base, cap, created)
-    except Exception:
-        if new_row(run, os.path.join(run.wt_dir, worktree), spawned_after) is None:  # no session started: nothing to finish
-            run.unset_meta(task, "launching")
-            run.board.flush()
-        raise
+    mark_launching(run, task, "launch", planned, keep, LAUNCH_UNSET, base=base)
+    path, said, drift, entry, id_note = start_worker(run, task, nxt, session, text, model, effort, base, cap, created)
     with run.board.together():  # the start and the attempt's meta stand or fall together
         if task["status"] == "open":
             run.board.start(tid)
         attempt_edit(run, task, nxt, session, model, {**entry, **picked.stored, **({"cause": cause} if cause else {})}, "launch", keep,
                      [*LAUNCH_UNSET, "launching"])
-    where = f"base {base[:7]}" if mode in ("first", "base") else f"continues at {base[:7]}"
+    where = f"base {base[:7]}" if mode in ("first", "base", "leftover") else f"continues at {base[:7]}"
     detail = (f"{model}{'/' + effort if effort else ''} "
               f"session {session} worktree {rel} {where} brief {path}; {picked.tier_text}"
               + "".join(f"; {n}" for n in notes)
@@ -3928,38 +3928,156 @@ def cmd_launch(run, args):
     run.emit("launched", tid, nxt, session, detail)
 
 
-LAUNCH_UNSET = ("verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", *ROUND_FIELDS)
+LAUNCH_UNSET = ("verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "launch_leftover", *ROUND_FIELDS)
+SETTLE_EVENTS = {"launch": "launched", "round": "round-started", "verify": "verifying"}  # the event each one prints
 LAUNCHING_FRESH_SECONDS = 60  # a launch mark this young with no session row may still be starting
 
 
-def finish_launching(run, task):
-    """A rerun of `launch` for a task whose `launching` mark is set: the earlier launch stopped between the spawn and the
-    attempt write. A session row that started since the mark is adopted (the attempt write is finished from the stored
-    entry, and the row is never stopped) and True is returned. With no row, a young mark refuses; an old one is cleared
-    and False is returned, so that the launch goes on as a new one."""
-    tid, mark = task["id"], task["meta"]["launching"]
-    entry = mark.get("entry") if isinstance(mark, dict) else None
-    if not (isinstance(entry, dict) and isinstance(mark.get("attempt"), int) and entry.get("worktree") and entry.get("name")):
-        run.unset_meta(task, "launching")  # a mark nothing can finish
-        return False
-    sid = new_row(run, os.path.join(run.wt_dir, entry["worktree"]), time.time() - minutes_since(mark.get("at")) * 60)
-    if sid is None:
-        if minutes_since(mark.get("at")) * 60 < LAUNCHING_FRESH_SECONDS:
-            raise Refused(f"#{tid}: launch in progress or just crashed; retry in a minute")
+def mark_launching(run, task, event, entry, keep=(), unset=(), **extra):
+    """Write the `launching` mark and send it before a session is started: what the command that records the session
+    (`event`: launch, round or verify) is about to write. A command that dies after the spawn leaves it, and
+    settle_launch finishes or clears it."""
+    run.write_meta(task, launching={"attempt": entry["attempt"], "at": run.now(), "event": event, "entry": entry,
+                                    "keep": list(keep), "unset": list(unset), **extra})
+    run.board.flush()
+
+
+def launch_mark(mark):
+    """The `launching` meta read back, or None when it does not say enough to finish the launch."""
+    if not isinstance(mark, dict):
+        return None
+    entry = mark.get("entry")
+    if not (isinstance(entry, dict) and isinstance(mark.get("attempt"), int) and entry.get("kind") in ("task", "verify")
+            and entry.get("worktree") and entry.get("name") and mark.get("event") in SETTLE_EVENTS):
+        return None
+    try:
+        at = datetime.datetime.fromisoformat(str(mark.get("at")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return {**mark, "since": (at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)).timestamp()}
+
+
+def launch_sessions(run, mark):
+    """The unrecorded `claude agents` rows that may be the session of a mark: in its folder and started since it. A row
+    that reads as a verifier is never a worker's; in the task folder a renamed verifier reads as a worker, so a verifier's
+    mark takes either."""
+    run._sessions = None
+    entry = mark["entry"]
+    folder = os.path.realpath(os.path.join(run.wt_dir, entry["worktree"]))
+    return [s for s in run.sessions() if not s.recorded and s.sid and s.cwd and os.path.realpath(s.cwd) == folder
+            and isinstance(s.row.get("startedAt"), (int, float)) and s.row["startedAt"] / 1000 >= mark["since"] - 1
+            and (entry["kind"] == "verify" or s.kind != "verify")]
+
+
+def settle_launch(run, task):
+    """A `launching` mark seen with the task's lock free: the command that wrote it died, because it held the lock until
+    its last write. Every command that changes a task, and `record`, calls this once they hold the lock, so that the task
+    is in an ordinary state when they go on. Returns None (no mark), "cleared" (no session started) or the mark (its
+    launch is now recorded, with `sid` when a session row was found). Refused: the mark stays, because a session may
+    still appear or more than one did."""
+    raw = (task.get("meta") or {}).get("launching")
+    if raw is None:
+        return None
+    tid, mark = task["id"], launch_mark(raw)
+    if mark is None:
         run.unset_meta(task, "launching")
-        run.emit("launch-reset", tid, mark["attempt"], None, "an earlier launch left no session; launching again")
-        return False
-    full = next((s.row.get("sessionId") for s in run.sessions() if s.sid == sid), None)
-    entry = {**entry, "id": sid, **({"sessionId": full} if full else {})}
-    attempt = mark["attempt"]
+        run.emit("launch-reset", tid, None, None, "cleared a launch mark that cannot be read")
+        return "cleared"
+    entry, attempt = mark["entry"], mark["attempt"]
+    found = launch_sessions(run, mark)
+    if len(found) > 1:
+        raise Refused(f"#{tid}: {len(found)} sessions started in {entry['worktree']} since the launch of attempt {attempt} "
+                      f"stopped halfway: {', '.join(s.describe() for s in found)}; only one can be its session: end the "
+                      "others with claude stop <id>, then run the command again")
+    if not found:
+        kinds = ("verify",) if entry["kind"] == "verify" else ("task", mbx.ASK, mbx.ACK)
+        filed = [r for r in run.results_for(tid) if r.get("attempt") == attempt and r["kind"] in kinds
+                 and r.get("author") == entry["name"]]
+        if not filed:
+            if time.time() - mark["since"] < LAUNCHING_FRESH_SECONDS:
+                raise Refused(f"#{tid}: launch in progress or just crashed; retry in a minute")
+            # a first launch leaves its worktree and branch; the next `launch` reuses them at this base
+            leftover = ({"launch_leftover": {"base": mark["base"]}}
+                        if mark["event"] == "launch" and wanted_attempt(task) is None and mark.get("base") else {})
+            run.write_meta(task, unset=("launching",), **leftover)
+            run.emit("launch-reset", tid, attempt, None, f"an earlier {mark['event']} left no session")
+            return "cleared"
+    sid = found[0].sid if found else None
+    full = found[0].row.get("sessionId") if found else None
+    entry = {**entry, **({"id": sid} if sid else {}), **({"sessionId": full} if full else {})}
+    run._sessions = None
+    said = (f"adopted session {sid} that an earlier {mark['event']} started and did not record; it was not stopped" if sid
+            else f"recorded the {mark['event']} that an earlier run did not: its session has ended and filed its rows")
     with run.board.together():
-        if task["status"] == "open":
-            run.board.start(tid)
-        attempt_edit(run, task, attempt, entry["name"], entry.get("model"), entry, "launch",
-                     [k for k in mark.get("keep") or [] if isinstance(k, str)], [*LAUNCH_UNSET, "launching"])
-    run.emit("launched", tid, attempt, entry["name"], f"adopted session {sid} that an earlier launch started and did not record; "
-             "it was not stopped", f"run.py record")
+        if mark["event"] == "verify":
+            run.write_meta(task, unset=("launching",), phase=next_phase(task, "verify"),
+                           sessions=recorded_sessions(task) + [entry])
+        else:
+            if task["status"] == "open":
+                run.board.start(tid)
+            attempt_edit(run, task, attempt, entry["name"], entry.get("model"), entry, mark["event"],
+                         [k for k in mark.get("keep") or [] if isinstance(k, str)],
+                         [*(k for k in mark.get("unset") or [] if isinstance(k, str)), "launching"])
+    run._sessions = None
+    run.emit(SETTLE_EVENTS[mark["event"]], tid, attempt, entry["name"], said, "run.py record")
+    return {**mark, "entry": entry, "sid": sid}
+
+
+def settle_locked(run, tid, fresh=False):
+    """settle_launch for one task whose lock is held, and its write sent, so that the command reads the settled task."""
+    try:
+        task = run.show(tid, fresh=fresh)
+    except Refused as exc:
+        if "no such task" not in str(exc):
+            raise
+        return  # the command refuses it in its own order and words
+    if fresh:
+        run.fresh.add(int(tid))  # the command's own read of it does not ask the store again
+    if (task.get("meta") or {}).get("launching") is None:
+        return
+    run.settled = settle_launch(run, task)
+    run.board.expire([tid])
+    run._sessions = None
+
+
+def ignored_flags(run, tid, args):
+    """A command whose launch settle_launch has just recorded starts nothing: say which of its flags that leaves unused."""
+    entry, attempt = run.settled["entry"], run.settled["attempt"]
+    unused = [f"--{name} {value}" for name, value, held in (
+        ("model", getattr(args, "model", None), entry.get("model")), ("tier", getattr(args, "tier", None), entry.get("tier")),
+        ("attempt", getattr(args, "attempt", None), attempt)) if value is not None and value != held]
+    if getattr(args, "keyword", None) and not entry["name"].endswith(f"-{args.keyword}"):
+        unused.append(f"--keyword {args.keyword}")
+    if unused:
+        run.emit("warn", tid, attempt, None, f"ignored {', '.join(unused)}: session {entry['name']} was started by the "
+                 "earlier run, with its own")
+
+
+def rerun_of(run, event, tid, args):
+    """True when this command is the rerun of the one that settle_launch has just recorded: it is done."""
+    if not (isinstance(run.settled, dict) and run.settled["event"] == event):
+        return False
+    ignored_flags(run, tid, args)
     return True
+
+
+def leftover_base(run, task, given):
+    """The base of a first launch whose earlier run left a worktree or branch and no session: they are reused when the
+    folder is clean and both are still at that base, else refused by name. None when nothing is left."""
+    tid = task["id"]
+    base = ((task.get("meta") or {}).get("launch_leftover") or {}).get("base")
+    wt, branch, rel = task_worktree(run, tid), task_branch(tid), f".claude/worktrees/task-{tid}"
+    tip = commit_of(run, f"refs/heads/{branch}")
+    if not base or not (tip or os.path.lexists(wt)):
+        return None
+    clean = (not os.path.lexists(wt) or os.path.realpath(wt) in registered_worktrees(run)
+             and run.git("branch", "--show-current", cwd=wt, check=False).stdout.strip() == branch
+             and not run.git("status", "--porcelain", cwd=wt, check=False).stdout.strip())
+    if not clean or tip != base or given and given != base:
+        raise Refused(f"#{tid}: an earlier launch left the folder {rel} and the branch {branch}, which cannot be reused "
+                      f"(a launch needs them clean and at {base[:7]}): move what you need, then git worktree remove -f {rel} "
+                      f"&& git branch -D {branch}, and rerun")
+    return base
 
 
 LAUNCH_CAUSES = ("first", "review-fix", "rebase", "ci-fix", "retry-issues", "retry-stopped", "retry-died", "escalated")
@@ -4209,6 +4327,8 @@ def worker_for(run, tid, attempt, result_id=None, task=None):
 def cmd_verify(run, args):
     tid = args.id
     task = run.show(tid)
+    if rerun_of(run, "verify", tid, args):
+        return
     restore_lost_sessions(run, task)
     mode = verify_mode(run, task)
     if mode != "session":
@@ -4322,6 +4442,8 @@ def cmd_verify(run, args):
                 base_path = None
         clear_report(report_path(run, folder, name))
         write_brief(run, f"task-{tid}-{attempt}{suffix}.md", text)
+        mark_launching(run, task, "verify", {"kind": "verify", "attempt": attempt, "name": name, "worktree": folder,
+                                             "model": model, **plugin_field(), **({"revision": revision} if revision else {})})
         called = time.time()
         said = start_session(run, folder, name, model, effort, text)
     except Exception as exc:
@@ -4336,7 +4458,8 @@ def cmd_verify(run, args):
     entry, id_note = session_entry(run, tid, "verify", attempt, name, folder, said, model, since=called)
     if entry and revision:
         entry["revision"] = revision
-    run.edit_meta(tid, phase=phase, **({"sessions": recorded_sessions(task) + [entry]} if entry else {}))
+    run.write_meta(task, unset=("launching",), phase=phase,
+                   **({"sessions": recorded_sessions(task) + [entry]} if entry else {}))
     run.emit("verifying", tid, attempt, name,
              f"{model} session {name} ref {ref} kind {kind} skill {where}"
              + (f" seat {folder}" if folder != name else "") + (f"; {replaced}" if replaced else "")
@@ -4496,6 +4619,9 @@ def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=F
         if not wait_for_exit(run, s):
             raise Refused(f"the verifier {s.describe()} did not exit after claude stop; run run.py verify {tid} again", 1)
     pointer = f"agentic-team: task {tid} attempt {attempt} revision {revision}: read {brief_path} and follow it."
+    mark_launching(run, task, "verify", {"kind": "verify", "attempt": attempt, "name": name, "worktree": folder,
+                                         "model": entry.get("model") or session_model(task, entry["id"]), **plugin_field(),
+                                         "resumed_from": s.sid, "revision": revision})
     called = time.time()
     out = run.claude("--bg", "--resume", entry["sessionId"], "--name", f"{name}-r{revision}", pointer, check=False, cwd=path)
     if out.returncode != 0:
@@ -4505,7 +4631,7 @@ def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=F
     new = match.group(1) if match else new_row(run, path, called, {s.sid})
     forget_stopped(run, s.sid)
     added = record_resumed(run, task, "verify", attempt, s, new) if new and new != s.sid else None
-    run.edit_meta(tid, phase=phase)
+    run.write_meta(task, unset=("launching",), phase=phase)
     run.emit("verifying", tid, attempt, name,
              f"resumed verifier {s.sid}" + (f" as {added['id']}" if added else "") + f" for revision {revision}, ref {ref}"
              + (f" (from {old[:7]})" if is_sha(old) else "") + f" seat {folder}; brief {brief_path}")
@@ -5333,8 +5459,10 @@ def unlisted_message(rows, task, attempt, kind, by, body):
     attempt, with this body, that the `mailbox` meta does not list. Only an exact body counts, so a row that a worker filed
     `--by manager` is adopted only when it says what the Manager is about to say."""
     listed = mbx.listed_ids(task.get("meta"))
+    ask = mbx.ref_of(body)
+    newest = max((r["id"] for r in rows if r["kind"] == kind and r["id"] in listed and mbx.ref_of(r.get("body")) == ask), default=0)
     found = [r for r in rows if r["kind"] == kind and r.get("attempt") == attempt and r.get("author") == by
-             and r["id"] not in listed and (r.get("body") or "").strip() == body.strip()]
+             and r["id"] not in listed and r["id"] > newest and (r.get("body") or "").strip() == body.strip()]
     return found[-1] if found else None
 
 
@@ -6329,10 +6457,6 @@ def record_task(run, snap, task, unmanaged):
     """record's part for one task in progress: settle the phase, then the request of a round, then follow the rows, then
     stop the kept sessions that no revision will use. A task with a revision gap (revision_gap) gets one line and nothing
     else: no salvage, DIED or other row is filed on rows that this machine cannot read as the revision's."""
-    if (task.get("meta") or {}).get("launching"):  # a launch stopped halfway: its row is not recorded or stopped until launch finishes it
-        run.emit("launching", task["id"], None, None, "a launch of this task did not finish; record leaves its folder alone",
-                 f"run.py launch {task['id']} finishes it, or run.py stop {task['id']} ends it")
-        return
     if gap := revision_gap(run, task):
         run.emit("revision-gap", task["id"], gap[0], None,
                  f"revision {gap[1]}, but this machine has {gap[2]} `revise` row(s); record takes no action on it", GAP_FIX)
@@ -6458,8 +6582,38 @@ def read_record_seen(run):
 UNMANAGED_NEXT = "run.py adopt <id> --branch <b> --head <sha> [--pr <n>] for work to bring under run.py; the others can stay"
 
 
+def settle_marked(run, snap):
+    """record's first step: settle_launch for every task with a `launching` mark, open ones included. Returns (True when
+    a task changed, the ids of the tasks record leaves alone: a launch is running, or its mark stays)."""
+    changed, held = False, set()
+    for task in sorted(snap.by_id.values(), key=lambda t: t["id"]):
+        if task["status"] == "done" or (task.get("meta") or {}).get("launching") is None:  # a close settles first
+            continue
+        tid = task["id"]
+        try:
+            with task_lock(run, tid):
+                node = run.show(tid)
+                if (node.get("meta") or {}).get("launching") is not None:
+                    host_guard(run, node, settle_launch, run, node)
+                    changed = True
+                    run.board.expire([tid])
+        except Refused as exc:
+            held.add(tid)
+            busy = "holds" in str(exc) and lock_file(run, tid) in str(exc)
+            run.emit("launching", tid, None, None, "a launch of this task is running; record leaves it alone" if busy
+                     else str(exc), "run.py record again")
+    run._sessions = None
+    return changed, held
+
+
 def cmd_record(run, args):
     snap = Snapshot(run)
+    changed, held = settle_marked(run, snap)
+    if changed:
+        snap = Snapshot(run)
+    snap.in_progress = [t for t in snap.in_progress if t["id"] not in held]
+    snap.closed = [t for t in snap.closed if t["id"] not in held]
+    snap.ready = [t for t in snap.ready if t["id"] not in held]
     unmanaged = []
     seen = {}  # task id -> ids of the result rows this record read, for `wait`
     for task in sorted(snap.in_progress, key=lambda t: t["id"]):
@@ -6541,7 +6695,13 @@ def prime_task(run, snap, task):
     unmanaged, stop = [], None
     run.board.held, run.held_rows, run.checks_skipped = False, [], False
     try:
-        if task in snap.awaiting:
+        if (task.get("meta") or {}).get("launching") is not None:
+            try:  # record would write the launch first, so prime goes no further with this task
+                settle_launch(run, task)
+                stop = "record acts here (a launch to record)"
+            except Refused as exc:
+                run.emit("launching", task["id"], None, None, str(exc), "run.py record again")
+        elif task in snap.awaiting:
             host_guard(run, task, record_closed, run, snap, task)
         else:
             host_guard(run, task, record_task, run, snap, task, unmanaged)
@@ -6596,7 +6756,8 @@ def prime_line(head, events, stop, held):
 
 def prime_state(run, snap):
     """The state sections of `prime` as (title, lines), and the task payload."""
-    flight = sorted([t for t in snap.in_progress + snap.awaiting
+    starting = [t for t in snap.by_id.values() if t["status"] == "open" and (t.get("meta") or {}).get("launching") is not None]
+    flight = sorted([t for t in snap.in_progress + snap.awaiting + starting
                      if not is_instance(t) and not (t.get("meta") or {}).get("abandoned")], key=lambda t: t["id"])
     tasks, asks, rows = [], [], []
     for task in flight:
@@ -8930,16 +9091,36 @@ def pr_status(run, snap, task, p):
             run.emit("ready-to-merge", tid, None, None, f"{label} is clean", "merge it on the host, then run.py record")
         else:
             request_merge(run, task, str(pushed), "manager")
-            ok, why = host.merge(p.number, method, pushed)
+            ok, why, landed = try_merge(run, host, p.number, method, str(pushed))
             if ok:
                 mark_merged(run, task, "manager")
                 done = host.pr(p.number)
                 run.emit("merged", tid, None, None, f"{label} merged ({method}) at {done.merge_commit or 'unknown commit'}")
                 cleanup(run, task)
             else:
-                run.unset_meta(task, "merge_requested")
+                if landed is False:  # None: the request cannot be read, so the mark stays for the record that can
+                    run.unset_meta(task, "merge_requested")
                 run.emit("merge-failed", tid, None, None, f"{label}: {why}",
                          "fix the cause (permission, protection, method) and run.py record")
+
+
+def try_merge(run, host, number, method, head):
+    """(merged, why, landed) of a merge on the code host. A call that failed on this side may still have merged, so the
+    request is read again: merged at `head` is our merge. landed False: the request is known not to hold our merge; None:
+    it cannot be read."""
+    try:
+        ok, why = host.merge(number, method, head)
+    except codehost.HostError as exc:
+        ok, why = False, str(exc)
+    if ok:
+        return True, "", True
+    try:
+        after = host.pr(number)
+    except codehost.HostError:
+        return False, why, None
+    if after.state == "MERGED" and after.head == head:
+        return True, "", True
+    return False, why, False
 
 
 def in_target(run, task, sha=None, by_tree=False):
@@ -9046,6 +9227,8 @@ def conflict_next(run, task, decision):
 
 
 def cmd_round(run, args):
+    if args.kind and rerun_of(run, "round", args.id, args):
+        return
     if args.cancel:
         if args.kind:
             raise Refused(f"--cancel ends the round of #{args.id} whatever its kind; drop {args.kind}")
@@ -9185,10 +9368,13 @@ def start_round(run, args):
         carry_thread(run, task, current)
         stop_kept(run, task, current, f"round attempt {nxt} starts")
     drop_verifier_folders(run, task)
+    extra = {**choice.stored, "round": kind, **({"cause": kind} if kind in LAUNCH_CAUSES else {})}
+    keep = [meta_arg(k, v) for k, v in fields.items()]
+    unset = ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision"]
+    mark_launching(run, task, "round", {"kind": "task", "attempt": nxt, "name": session, "worktree": f"task-{tid}",
+                                        "model": model, **plugin_field(), **extra}, keep, unset)
     path, said, drift, entry, id_note = start_worker(run, view, nxt, session, text, model, effort, start, asks, False)
-    attempt_edit(run, task, nxt, session, model, {**entry, **choice.stored, "round": kind,
-                                                  **({"cause": kind} if kind in LAUNCH_CAUSES else {})}, "round",
-                 [meta_arg(k, v) for k, v in fields.items()], ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision"])
+    attempt_edit(run, task, nxt, session, model, {**entry, **extra}, "round", keep, [*unset, "launching"])
     request = f" of {run.label(int(meta['pr']))}" if run.pr_mode else ""
     run.emit("round-started", tid, nxt, session,
              f"{kind} round {done + 1} of {cap}{request}: {model}{'/' + effort if effort else ''}"
@@ -10047,8 +10233,6 @@ def cmd_stop(run, args):
     task = run.show(tid)
     if awaiting(task):
         raise Refused(f"#{tid} is closed; run.py close {tid} stops its sessions again")
-    if (task.get("meta") or {}).get("launching"):
-        run.unset_meta(task, "launching")  # the operator ends a launch that stopped halfway
     restore_lost_sessions(run, task)
     attempt = wanted_attempt(task)
     found = own_sessions(run, tid, "task", attempt) if attempt is not None else []
@@ -11009,6 +11193,7 @@ def cmd_stage(run, args):
             locked = sorted(c["id"] for c in run.listing(parent=args.id))
             for child in locked:
                 stack.enter_context(task_lock(run, child))
+                settle_locked(run, child)
         stack.enter_context(workflow_lock(run))
         if args.action in TASK_LOCKED:
             now = sorted(c["id"] for c in run.listing(parent=args.id))
@@ -12048,7 +12233,7 @@ def end_attempt(run, task, mode, why):
         carry_thread(run, task, attempt)
     if closed or merge_gate(task):  # first: a crash before the abandoned write leaves a waiting task, and record gates it again
         clear_merge_gate(run, task)
-    run.edit_args(tid, [meta_arg("abandoned", mode), meta_arg("abandoned_why", why), meta_arg("phase", phase)], ["launching"])
+    run.edit_args(tid, [meta_arg("abandoned", mode), meta_arg("abandoned_why", why), meta_arg("phase", phase)])
     drop_mailbox(run, task, history=False)
     removed = set(drop_verifier_folders(run, task))
     drop_scratch(run, task, folder_gone=False)
@@ -12113,8 +12298,6 @@ def cmd_drop(run, args):
     started = task["status"] == "in_progress"
     if started:
         restore_lost_sessions(run, task)
-    elif (task.get("meta") or {}).get("launching"):
-        run.unset_meta(task, "launching")
     run.board.drop_task(tid, why)
     try:
         run.board.flush()  # Taskgraph's own check of the dependents comes first: a refusal leaves every session running
@@ -14098,6 +14281,8 @@ def execute(run, args):
         try:
             if args.command in LOCKED:  # one lock per task, so two run.py commands cannot interleave a stop with a resume
                 with task_lock(run, args.id):
+                    if not getattr(args, "dry_run", False):
+                        settle_locked(run, args.id, fresh=args.command == "launch")
                     COMMANDS[args.command](run, args)
             else:
                 COMMANDS[args.command](run, args)

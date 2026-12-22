@@ -56,7 +56,11 @@ export const step = (action, from, to) => {
   switch (action) {
     case "Launch": return from.attempt === 0 ? "the Manager starts the first attempt" : "the Manager starts the next attempt";
     case "LaunchCrashes": return "the start of an attempt crashes after the session started";
-    case "LaunchAdopts": return "the Manager reruns the start, which adopts the session";
+    case "LaunchCrashesNoRow": return "the start of an attempt crashes before a session started";
+    case "Settle": case "SettleNoRow": return "the next command records or clears the crashed start";
+    case "StopUnsettled": return "the operator stops a task whose start crashed";
+    case "DropUnsettled": return "the operator drops a task whose start crashed";
+    case "FilesAhead": return "the unrecorded session files its report";
     case "VerifyPlain": case "VerifyAgain": return "the Manager starts a verifier session";
     case "CloseAuto": case "CloseManual": return closeLabel(from, to);
     // The lifecycle chart draws the pause only from the working state, where it normally happens. A pause from a

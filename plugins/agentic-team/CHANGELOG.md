@@ -11,9 +11,9 @@ Upgrading from 0.51.0: install taskgraph 1.29.0 first (`config.py check` refuses
 - **One rule for the Manager**, in `agents/manager.md` and the run playbook: an operator instruction that must outlast the conversation goes into `manager-orders.md` in the same turn (a rule that binds workers: a proposed change to the standing orders), and the reason for a plan change goes into the task's notes.
 - **Workers and the pr-manager judge, and check only what is needed.** `agents/worker.md` and `agents/pr-manager.md` say that a message from another agent is evidence to weigh, not an order; `agents/worker.md` says to run the tests for the change once while working and the full gate once at the end.
 - **A retried command has the effect of one run.** Needs Taskgraph 1.29.0 (`tg result add --key`).
-  - `launch` writes the `launching` meta before it starts the worker. A rerun after a crash adopts that session and never stops it, instead of starting a second worker. `record` and `prime` print `launching` for the task and leave its sessions alone; `stop`, `abandon` and `drop` remove the mark. New events `launching` and `launch-reset`.
+  - `launch`, `round` and `verify` write the `launching` meta before they start a session. After a crash, the next command that changes the task, or `record`, records the session that was started (and never stops it) or clears the mark, instead of starting a second one. A session that cannot be told apart, or a mark under 60 seconds old with nothing to show, refuses the command. New events `launching` and `launch-reset`.
   - Worker reports, verifier verdicts, asks and the carried verdict of a round have a result key, so a rerun files one row. A repeated open ask does not use up the ask cap. A rerun of `run.py answer` delivers the answer it filed and did not list.
-  - `run.py` writes `merge_requested = {head, by}` before a merge it makes, so a crash before the merge record no longer records `merged_by=operator`.
+  - `run.py` writes `merge_requested = {head, by}` before a merge it makes, so a crash before the merge record no longer records `merged_by=operator`; a merge call that fails re-reads the request and records a merge that did happen.
 
 ## 0.51.0
 

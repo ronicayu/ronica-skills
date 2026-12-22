@@ -610,8 +610,8 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `launched` | A worker started for a task: its model, session, worktree and brief. |
 | `dry-run` | A dry run: the brief and the claude command, with nothing written. |
 | `repaired` | An open task already had a live session; run.py recorded the start instead of launching again. |
-| `launching` | `record` skipped a task whose earlier launch did not finish (meta `launching`); `launch` finishes it, `stop` ends it. |
-| `launch-reset` | An earlier launch left a `launching` mark and no session after 60 seconds; launch cleared it and starts again. |
+| `launching` | `record` or `prime` left a task alone: a launch of it is running, or one stopped halfway and cannot be settled yet. |
+| `launch-reset` | An earlier launch left a `launching` mark and no session; run.py cleared the mark. |
 | `stopped-idle` | A session of the task was idle with its work filed (or waited on a prompt after its result); launch stopped it. |
 | `adopted` | A branch that was started outside run.py is now under the Manager. |
 | `resumed` | A task that was closed earlier continues at its push or merge step. |
@@ -966,7 +966,7 @@ Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `en
 
 ## Task metadata
 
-Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 86 keys.
+Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 87 keys.
 
 | Key | Set by | Meaning |
 |---|---|---|
@@ -984,7 +984,8 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `verify_kind` | plan | `code` (default), `schema` or `design-doc`. Selects the verifier's method text and the pass level: `code` closes on `artifact-verified` or `test-verified`; the other two only on `artifact-verified`. Unset means the config's `verify.kind`. |
 | `started_at`, `session`, `model`, `attempt` | `launch`, `adopt` | The current attempt, and when it started (UTC, ISO 8601; a task from 0.27.2 or older has a local string). `adopt` writes `session=adopted` and no `model`. |
 | `sessions` | `launch`, `verify`, `adopt` | A JSON list with one entry per session `run.py` started: `{"id", "kind" (task or verify), "attempt", "name", "worktree"}` (a verifier in the task worktree has `"worktree": "task-<id>"` and its own name `verify-<id>-<n>`; its identity is that name, not the folder), and `"sessionId"` (the full id that `--resume` needs) when the `claude agents` row had one. Every entry that `run.py` starts also has `"plugin"`, the agentic-team version of the `run.py` that started it (from `plugin.json`), and a worker's entry from `launch` has `"cause"`: why the attempt started, one of `first`, `review-fix` (a verifier's `verify-failed` verdict on a PASS), `ci-fix` (the same from a CI run), `rebase` (a `round`), `retry-issues` (the worker reported `ISSUES` or `BLOCKED`), `retry-stopped`, `retry-died`. `launch` derives it from the rows of the attempt before it, and leaves it out, with a note in the `launched` line, when they do not say (a stuck session, an abandon for another reason); `launch --cause <cause>` sets it. `record` adds `"usage"` (`{"out", "in", "cache_read", "cache_write"}`: the tokens summed over the session's transcript without the messages of the sessions it resumed, and `"partial": true` when a session of its chain was lost) once the session is no longer live and its transcript is found; an entry whose transcript cannot be read is tried again by the next `record`. `id` is the short id that `claude --bg` printed, checked against `claude agents`. `launch` and `adopt` add `"role"`, `"tier"` and `"verify_kind"` (see [Roles](roles-and-briefs.md#roles)); an adopted attempt has an entry with these and no `"id"`. A revision's resume adds an entry with the new id, the same name, `"resumed_from"` (the old id) and `"revision"`. On a GitHub backend that keeps `sessions` local, a task in progress with an attempt and no `sessions` key lost it with this machine's cache (see [When the local cache is lost](github-backend.md#when-the-local-cache-is-lost)). |
-| `launching` | `launch` | `{"attempt", "at", "entry", "keep"}`: written before the worker starts, removed by the write that records the attempt. It stays when the command died in between: `launch` then adopts the session (see [Launch](lifecycle.md#launch)). `stop`, `abandon` and `drop` remove it. |
+| `launching` | `launch`, `round`, `verify` | `{"attempt", "at", "event", "entry", "keep", "unset", "base"}`: written before a session starts, removed by the write that records it. It stays when the command died in between: the next command on the task, or `record`, settles it (see [Launch](lifecycle.md#launch)). |
+| `launch_leftover` | the settling of `launching` | `{"base"}`: a first launch died and left no session. The next `launch` uses its worktree and branch again when they are clean and still at this base. |
 | `merge_requested` | `close`, `record` | `{"head", "by"}`: written before a merge that `run.py` makes, so that a crash before the merge record does not read as the operator's merge. The merge record and a failed merge remove it. |
 | `base` | first `launch`, `adopt` | The commit the task branch forked from. Written once; a retry keeps it. The verified change is `base..Head`. |
 | `target` | `launch --base <branch>`, `adopt --pr` | The branch the change merges into when it is not `merge.base`. |
@@ -1037,7 +1038,7 @@ writes, and its class. The block to add to `.taskgraph.toml`, and what happens w
 | `model` | deferred | The current attempt's model, for `status` and for the verifier's model; read on this machine, where the cache already holds it. |
 | `started_at` | deferred | Shown by `status`; written at each launch. |
 | `attempt`, `phase` | on the issue | Every command reads them; another machine or a person must see where the task is. |
-| `launching`, `merge_requested` | on the issue | A crash or a second machine must see that a launch or a merge of `run.py` was under way. |
+| `launching`, `merge_requested` | on the issue | The command after a crash must see that a launch or a merge of `run.py` was under way. |
 | `base`, `target` | on the issue | The verified change is `base..Head`, and `target` is where it merges; written once. |
 | `verdict`, `verdict_ref` | on the issue | `close`, `record` and the merge read them back. |
 | `pr`, `pr_branch`, `pushed`, `caught_up_from` | on the issue | The request, the lease for each push and the guard for each merge; `close` and `record` read the full SHAs back. |

@@ -87,10 +87,13 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "`\"revision\"`. On a GitHub backend that keeps `sessions` local, a task in progress with an attempt and no "
       "`sessions` key lost it with this machine's cache (see [When the local cache is "
       "lost](github-backend.md#when-the-local-cache-is-lost)).")),
-    (("launching",), "`launch`",
-     ("`{\"attempt\", \"at\", \"entry\", \"keep\"}`: written before the worker starts, removed by the write that records the attempt. It "
-      "stays when the command died in between: `launch` then adopts the session (see [Launch](lifecycle.md#launch)). `stop`, `abandon` "
-      "and `drop` remove it.")),
+    (("launching",), "`launch`, `round`, `verify`",
+     ("`{\"attempt\", \"at\", \"event\", \"entry\", \"keep\", \"unset\", \"base\"}`: written before a session starts, removed by the write "
+      "that records it. It stays when the command died in between: the next command on the task, or `record`, settles it (see "
+      "[Launch](lifecycle.md#launch)).")),
+    (("launch_leftover",), "the settling of `launching`",
+     ("`{\"base\"}`: a first launch died and left no session. The next `launch` uses its worktree and branch again when they are "
+      "clean and still at this base.")),
     (("merge_requested",), "`close`, `record`",
      ("`{\"head\", \"by\"}`: written before a merge that `run.py` makes, so that a crash before the merge record does not read as the "
       "operator's merge. The merge record and a failed merge remove it.")),
@@ -216,7 +219,7 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
     (("attempt", "phase"),
      "Every command reads them; another machine or a person must see where the task is."),
     (("launching", "merge_requested"),
-     "A crash or a second machine must see that a launch or a merge of `run.py` was under way."),
+     "The command after a crash must see that a launch or a merge of `run.py` was under way."),
     (("base", "target"),
      "The verified change is `base..Head`, and `target` is where it merges; written once."),
     (("verdict", "verdict_ref"),

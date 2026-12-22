@@ -220,22 +220,22 @@ def key_part(value):
     return re.sub(r"[^A-Za-z0-9._-]", "_", str(value))[:40] or "none"
 
 
-def report_key(kind, task, attempt, revision, body):
-    """The result key of a worker report or verifier verdict: `{kind}:{task}:a{attempt}:r{revision}:{head}:{sha256(body)[:12]}`,
-    where head is the report's `Head:` line. The same report filed again is one row; an edited body is a new one."""
-    return f"{kind}:{task}:a{attempt}:r{int(revision or 0)}:{key_part(field_line(body, 'Head') or 'none')}:{digest(body)}"
+def report_key(kind, task, attempt, revision, status, by, body):
+    """The result key of a worker report or verifier verdict: `{kind}:{task}:a{attempt}:r{revision}:{status}:{head}:{hash}`,
+    where head is the report's `Head:` line and the hash is of the author and the body. The same session filing the same
+    report again is one row. An edited body, another status, or a second verifier with the same verdict is a new one."""
+    return (f"{kind}:{task}:a{attempt}:r{int(revision or 0)}:{key_part(status)}:{key_part(field_line(body, 'Head') or 'none')}:"
+            f"{digest(f'{by}{chr(10)}{body}')}")
 
 
-def ask_key(task, attempt, answered, question):
-    """The result key of an ask: the same question asked again after an answer (`answered` counts the attempt's answered
-    asks) is a new ask."""
-    return f"ask:{task}:a{attempt}:n{answered}:{digest(question)}"
-
-
-def answered_count(rows, attempt):
-    """How many asks of the attempt have an answer row."""
-    asks = {r["id"] for r in rows if r.get("kind") == ASK and r.get("attempt") == attempt}
-    return len({ref_of(r.get("body")) for r in rows if r.get("kind") == ANSWER and r.get("attempt") == attempt} & asks)
+def ask_key(task, attempt, rows, body):
+    """The result key of an ask, from the attempt's result `rows`: the hash is of the whole body, and n counts the answered
+    asks with that body, so that the same question asked again after its answer is a new ask."""
+    mine = digest(body.strip())
+    answered = {ref_of(r.get("body")) for r in rows if r.get("kind") == ANSWER and r.get("attempt") == attempt}
+    count = sum(1 for r in rows if r.get("kind") == ASK and r.get("attempt") == attempt and r["id"] in answered
+                and digest((r.get("body") or "").strip()) == mine)
+    return f"ask:{task}:a{attempt}:n{count}:{mine}"
 
 
 def read_ctx(path):
@@ -431,17 +431,17 @@ def cmd_ask(ctx, args):
         raise Fail("this task allows no asks. Decide with the brief and `principles:decision-forks`, or report BLOCKED.")
     rows = tg_json(ctx, "result", "ls", str(task)) or []
     filed = [r for r in rows if r.get("kind") == ASK and r.get("attempt") == attempt]
-    key = ask_key(task, attempt, answered_count(rows, attempt), ask_question(text))
+    key = ask_key(task, attempt, rows, text)
     again = [r for r in filed if r.get("key") == key]
     if not again and len(filed) >= cap:  # a repeated ask is the same ask: it does not use up the cap
         raise Fail(f"you have filed {len(filed)} of {cap} asks this attempt. Decide with your Defaults, or report BLOCKED.")
     row = tg_json(ctx, "result", "add", str(task), "--kind", ASK, "--attempt", str(attempt), "--by", ctx["by"],
                   "--status", "OPEN", "--key", key, *summary_args(ctx, ASK, "OPEN", text), "--body-file", "-",
                   input=text if text.endswith("\n") else text + "\n")
+    ring_filed(ctx.get("run_dir"), task, attempt, ASK, "OPEN")  # also for a row filed before: that run may have died here
     if row.get("existing"):
         print(f"ask #{row['id']} is already filed ({len(filed)} of {cap} asks this attempt); nothing new was filed.")
     else:
-        ring_filed(ctx.get("run_dir"), task, attempt, ASK, "OPEN")
         print(f"ask #{row['id']} filed ({len(filed) + 1} of {cap} asks this attempt).")
     if ask_blocking(text):
         print(f"End your turn now with one line: Waiting for answer to ask #{row['id']}. "
@@ -543,10 +543,11 @@ def cmd_report(ctx, args):
 
 
 def report_done(ctx, row, kind, status):
+    status = row.get("status") or status
+    ring_filed(ctx.get("run_dir"), ctx["task"], ctx["attempt"], kind, status)  # also for a row filed before
     if row.get("existing"):
         print(f"result #{row['id']} is already filed for task {ctx['task']} attempt {ctx['attempt']}: {status}; nothing new was filed.")
         return 0
-    ring_filed(ctx.get("run_dir"), ctx["task"], ctx["attempt"], kind, status)
     print(f"result #{row['id']} filed for task {ctx['task']} attempt {ctx['attempt']}: {status}")
     return 0
 
@@ -563,7 +564,7 @@ def file_report(ctx, kind, status, body_file):
     else:
         revision = ((tg_json(ctx, "show", str(ctx["task"])) or {}).get("meta") or {}).get("revision")
         summary = summary_args(ctx, kind, status, body)
-        key = ["--key", report_key(kind, ctx["task"], ctx["attempt"], revision, body)]
+        key = ["--key", report_key(kind, ctx["task"], ctx["attempt"], revision, status, ctx["by"], body)]
     return tg_json(ctx, "result", "add", str(ctx["task"]), "--kind", kind, "--attempt", str(ctx["attempt"]), "--by",
                    ctx["by"], "--status", status, *key, *summary, "--body-file", body_file)
 

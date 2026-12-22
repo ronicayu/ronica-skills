@@ -158,7 +158,14 @@ A verifier's verify-failed verdict with `blocking:` lines no longer starts a new
 
 ## 0.52.0: a launch that crashes
 
-`LaunchCrashes` is a launch that dies between `claude --bg` and the attempt write: the worktree is committed, the sessions of the attempt before are stopped, and the worker row is `spawned` (the `launching` meta is set). `RecOut` leaves the row alone and hints `launch`; `LaunchAdopts` is that rerun. `RerunOneWorker` says the only way out of `spawned` is one worker on one new attempt. `Escalate` refuses a `spawned` worker, which is busy. The model has no crash that leaves no row: such a mark is cleared after 60 seconds and the launch is a plain one. It also leaves out `stop`, `abandon` and `drop` on a marked task (the Manager is hinted `launch`). `REGRESS_LAUNCHING` (record takes the row for the old attempt's) is the sensitivity check, `regress-launching.cfg`.
+A launch that dies between `claude --bg` and the attempt write leaves the `launching` meta; the variable `launching` is `"none"`, `"row"` (a session started) or `"lost"` (none did).
+
+- `LaunchCrashes` and `LaunchCrashesNoRow` are the two crashes: the worktree is committed and the sessions of the attempt before are stopped. `FilesAhead` is the unrecorded worker filing its result and ending.
+- `Settle` records the session or the filed result (`settle_launch`); `SettleNoRow` clears a mark with nothing to show. `StopUnsettled` and `DropUnsettled` are `stop` and `drop` on a marked task, which settle first. No other Manager action is enabled while the mark is set.
+- `RerunOneWorker` is `[](~second)`: `second` is set when a launch starts a worker while an unrecorded one exists.
+- `PausedWipCommitted` is checked only with `launching = "none"`: the dirty worktree of an unsettled launch belongs to the new worker.
+- `REGRESS_LAUNCHING` (no mark: the new session reads as the current attempt's worker) is the sensitivity check. `regress-launching.cfg` breaks `RerunOneWorker`: launch, stop, commit, a relaunch that crashes, the new session fails, launch starts a second worker.
+- Left out: the 60 seconds (`SettleNoRow` may happen at once), several sessions in one folder, and the marks of `round` and `verify`, which follow the same rule in the code and have tests.
 
 ## W4 escalation (owner decision 4)
 
@@ -254,7 +261,7 @@ Run these when you change the model: if they stop breaking, the model has gone b
 | `regress-unready.cfg` (`FAULTS` on) | launch refuses an unscoped task late, in `render`, after the stopped-idle stops (before 0.45.0, #200) | `StoppedIdleNeverRefuses` (5 steps: launch, ISSUES, the worker goes idle, the task loses its scope, launch stops the idle worker and refuses; the attempt stays) | #200 |
 | `regress-65b.cfg` | run.py does not note the sessions it stops (before part 3 of #65): a stopped idle/working row is a young ghost (`ghostStopped`) | `StoppedIdleNeverRefuses` (4 steps: ISSUES, the worker goes idle, launch stops it and refuses on its ghost row). Not `NoDeadlock`: the ghost ends after 30 quiet minutes; the cost is the wait, which the rule names. The first run of this config also broke NoDeadlock, NoMergeWithoutPassingVerdict and NoSessionLeftAtEnd: those came from the model letting a stop-induced ghost come back as idle (a stopped verifier filed check-only after the close; a stopped worker came back and blocked the launch for good), which the probe does not support; `ghostStopped` does not come back | #65, the field's fix-round refusal |
 
-| `regress-launching.cfg` | no `launching` mark (before 0.52.0): record takes the row of a crashed launch for the old attempt's | `RerunOneWorker` (the rerun starts a second worker) | C2 of the hardening spec |
+| `regress-launching.cfg` | no `launching` mark (before 0.52.0): the unrecorded session reads as the worker of the attempt before | `RerunOneWorker` (launch, stop, a relaunch that crashes, the new session fails, launch starts a second worker) | C2 of the hardening spec |
 
 Add one when an issue is fixed: keep its path as a `REGRESS_*` constant that undoes the fix, and a config that must break.
 

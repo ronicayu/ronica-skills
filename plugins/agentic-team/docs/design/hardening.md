@@ -65,32 +65,46 @@ Tests: `prime` output holds each section in order for a fixture project; a task 
 
 | Effect | Today | Change | Key, where it lives |
 | --- | --- | --- | --- |
-| `launch` of a retry | a crash between the spawn and the attempt write is repaired only for an open task | see "Launching" below | (task, attempt), task meta |
+| `launch`, `round`, `verify` of a retry | a crash between the spawn and the attempt write is repaired only for an open task | see "Launching" below | (task, attempt), task meta |
 | result rows | no key; duplicates on a rerun | taskgraph 1.29.0 `tg result add --key K`, see "Keyed results" below | per row |
-| worker report, verifier verdict | "run once" in the brief | `mailbox.py report` and `file-verify` pass `{kind}:{task}:a{attempt}:r{revision}:{head}:{sha256(body)[:12]}` | result key |
-| ask | a rerun files a second ask and uses up the cap | key `ask:{task}:a{attempt}:n{answered asks}:{sha256(question)[:12]}`, so the same question asked again after an answer is a new ask | result key |
-| answer | the row is flushed before its `mailbox` listing; a rerun files a second one | `answer` first looks for an answer to that ask not yet delivered; if one exists it delivers that row and files nothing | ask row, existing |
+| worker report, verifier verdict | "run once" in the brief | `mailbox.py report` and `file-verify` pass `{kind}:{task}:a{attempt}:r{revision}:{status}:{head}:{sha256(author, body)[:12]}`; a rerun prints the status of the stored row | result key |
+| ask | a rerun files a second ask and uses up the cap | key `ask:{task}:a{attempt}:n{answered asks with this body}:{sha256(body)[:12]}`, so the same ask after its answer is a new ask | result key |
+| answer | the row is flushed before its `mailbox` listing; a rerun files a second one | `answer` first looks for an unlisted answer to that ask with the same author and body and delivers that row. An edited answer is a new row and the old one stays unlisted. An unlisted row older than a listed answer to the same ask is never adopted | ask row, existing |
 | carried row of a merged round | no dedupe | key `carried:{attempt}:{round}` | result key |
-| host merge | a crash between merge and record records `merged_by=operator` | write `merge_requested = {head, by}` before the host merge (`run.py` merge paths and `pr-merge`); `record` records `merged_by` from it for a merge at that head | task meta |
+| host merge | a crash between merge and record records `merged_by=operator` | write `merge_requested = {head, by}` before the host merge (`run.py` merge paths and `pr-merge`); `record` records `merged_by` from it for a merge at that head. A merge call that fails re-reads the request: merged at that head is recorded as ours, open unsets the mark, unreadable keeps it | task meta |
 
 A steer sent twice is harmless (the worker reads the same text again), so steer gets no key.
 
 Already safe and unchanged: push, opening a request, the verdict comment, local merge, `mark_merged`, `merged`, `close`, `drop`, `ack`, doorbells.
 
-**Launching.** `launch` already holds the task lock for the whole command, so two launches of one task never run together: the second is refused. What remains is a crash inside one launch.
+A key holds the status and the author because two rows that differ in either are two facts: `verify --again` can file a verdict with the body of the first one, and it must count. A worker cannot file one report twice as two facts: no message reaches an attempt that has a report (`deliver` marks it carried, `answer` refuses an ended attempt), a revision raises `r`, and a round or a launch raises `a`. So an identical second report is a rerun and is rightly one row.
 
-- Before the spawn, `launch` writes and flushes `launching = {attempt, at, entry}`, where `entry` is the full sessions entry it is about to add (name, folder, role, model, cause, kind). The attempt write sets the attempt, adds the entry and unsets `launching` in one write.
-- A rerun that finds `launching` looks for the worker with `new_row(folder, since=launching.at)`. A row found is adopted: the rerun finishes the attempt write from the stored entry and never stops the row (H5). No row and `launching.at` less than 60 seconds old: refuse with "launch in progress or just crashed; retry in a minute", because `claude --bg` may still be starting it. No row and older: unset `launching` and launch once.
-- While `launching` is set, `record` neither records nor stops a row in that folder. `stop`, `abandon` and `drop` unset `launching`.
+**Launching.** `launch`, `round` and `verify` hold the task lock for the whole command, so two of them never run together on one task. What remains is a crash inside one. `launching` is a short state: no command has to work in it.
 
-`model/Lifecycle.tla` gets an action for a crash between the spawn and the attempt write, and a check that a rerun ends with one worker on one attempt.
+- Before the spawn (or the resume of a kept verifier), the command writes and flushes `launching = {attempt, at, event, entry, keep, unset, base}`, where `entry` is the sessions entry it is about to add. The write that records the attempt or the verifier adds the entry and unsets `launching`.
+- A mark seen with the task lock free means that the command that wrote it died. One function, `settle_launch`, settles it. Every command that changes a task calls it once it holds the lock, and `record` calls it for every task with the mark, open tasks included. The command then goes on as usual. If `record` cannot take the lock, it leaves the task alone and says that a launch is running.
+
+| What `settle_launch` finds | What it does |
+| --- | --- |
+| one unrecorded session in the entry's folder since `at` | finishes the write from the stored entry; never stops the session (H5) |
+| no session, but result rows of that attempt by that name (it ran and ended) | finishes the write, so that its reports count and the attempt number is not used again |
+| several sessions | refuses, names them, keeps the mark |
+| nothing, mark younger than 60 s | refuses (`record` says so and goes on); keeps the mark, also after a spawn that failed, because `claude --bg` may still be starting it |
+| nothing, older, or a mark that cannot be read | clears the mark (`launch-reset`) |
+
+- After a cleared first launch, `launch` uses the leftover worktree and branch again when they are clean and still at the recorded base, and else refuses and names them.
+- A rerun of the command that died (`launch`, `round --kind`, `verify`) finds its work done, starts nothing and names the flags it ignored.
+- `adopt` settles first; then its normal checks apply. `prime` writes nothing: it shows the task as held back, or `launching` when it cannot be settled.
+- `revise` needs no mark. Its one spawn resumes the worker of the current attempt in the task worktree; a rerun's delivery finds that session live and does not resume it again.
+
+`model/Lifecycle.tla` has the crash with and without a session, the worker that files its result while the launch is unsettled, the settle step, and `stop`, `abandon` and `drop` on a marked task. `RerunOneWorker` says that no second worker ever starts.
 
 **Keyed results (taskgraph 1.29.0).** `tg result add --key K` (and `key` on the `result_add` apply op) returns the existing row with `existing: true` instead of adding one.
 
 - SQLite: a nullable `key` column added with `ALTER TABLE`, and a partial unique index `ON results(task_id, key) WHERE key IS NOT NULL`. No table rebuild; rows without a key are unaffected.
 - GitHub store: K replaces the random id in the comment marker. Before a post, the store reads the task's comments with a fresh paginated request (not the cache) and returns a match. When reading, rows are grouped by (key, part) and the earliest comment of each pair wins, so a race that posted the same key twice still reads as one complete row. Local-only kinds get the same check against the cache. The cache refresh carries the key into the cached row.
 
-Tests: L1 a crash on attempt 1 keeps model, role and cause; L2 the same on attempt 2 with a busy worker records attempt 2 and its rows; L3 an idle adopted worker is not stopped; L4 `launching` older than 60 s with no row launches once; L5 `launching` younger than 60 s with no row refuses; L6 `record` leaves a row alone while `launching` is set; L7 `stop` unsets it. R1 the same key twice gives one row, on both stores; R2 a GitHub post whose reply is lost, then a rerun, gives one comment; R3 a two-part post that stopped halfway, then a rerun, gives one complete row; R4 two comments with the same key read as one row; R5 a report run twice gives one row; R6 an edited body files a new row. M1 an answer rerun after a crash delivers the first row; M2 an ask repeated after its answer is a new ask. H1 a crash after the host merge records the right `merged_by`.
+Tests: every row of the settle table times `launch`, `stop`, `drop` and `record`; a crash on attempt 1 and on attempt 2 keeps model, role and cause; the crash of `round`, of `verify` and of a resumed verifier; a `revise` rerun starts no second worker. R1 the same key twice gives one row, on both stores; R2 a GitHub post whose reply is lost, then a rerun, gives one comment; R3 a two-part post that stopped halfway, then a rerun, gives one complete row; R4 two comments with the same key read as one row; R5 a report run twice gives one row; R6 an edited body files a new row. M1 an answer rerun after a crash delivers the first row; M2 an ask repeated after its answer is a new ask. H1 a crash after the host merge records the right `merged_by`. The report, ask and answer retries also run on the GitHub fake store.
 
 ## 5. C3: fixed merge rules, tests the worker must not bend, owner-only orders
 

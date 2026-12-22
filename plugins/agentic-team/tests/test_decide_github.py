@@ -134,6 +134,49 @@ class GitHubDecisionTest(unittest.TestCase):
     def ready(self, env):
         return [t["id"] for t in self.tg(env, "ready")]
 
+    # --- C2: a retry on the GitHub store, where a result row is an issue comment and its key is in the comment's marker
+
+    def running_task(self):
+        task = self.tg(self.manager, "add", "Runs", "--meta", "scope=src/", "verify=make test", "estimate=1")["id"]
+        self.tg(self.manager, "start", str(task))
+        entry = {"id": "sess-1", "kind": "task", "attempt": 1, "name": "task-1-1", "worktree": "task-1"}
+        self.tg(self.manager, "edit", str(task), "--meta", "attempt=1", "phase=running", "sessions=" + json.dumps([entry]))
+        ctx = {"python": sys.executable, "tg": TG, "db": os.path.join(self.dir, "unused.db"), "project": "demo", "task": task,
+               "attempt": 1, "by": "task-1-1", "asks_cap": 1, "scope": "src/",
+               "lock": os.path.join(self.dir, "locks", "t.lock")}
+        return task, self.file("ctx.json", json.dumps(ctx))
+
+    def mailbox(self, ctx, *args):
+        out = subprocess.run([sys.executable, os.path.join(PLUGIN, "scripts", "mailbox.py"), "--ctx", ctx, *args],
+                             capture_output=True, text=True, env=self.manager)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout
+
+    def rows(self, task, kind):
+        return [r for r in self.tg(self.manager, "result", "ls", str(task)) if r["kind"] == kind]
+
+    def test_a_retried_report_and_ask_are_one_comment_each(self):
+        task, ctx = self.running_task()
+        ask = self.file("ask.md", "Question: which?\nDefault: d\nBlocking: no\n")
+        report = self.file("report.md", "Task: 1\nStatus: PASS\nHead: abc1234\n")
+        for args in (("ask", "--file", ask), ("report", "--status", "PASS", "--body-file", report)):
+            self.mailbox(ctx, *args)
+            comments = len(self.comments(task))
+            self.assertIn("already filed", self.mailbox(ctx, *args))
+            self.assertEqual(len(self.comments(task)), comments, args[0])
+        self.assertEqual((len(self.rows(task, "ask")), len(self.rows(task, "task"))), (1, 1))
+
+    def test_a_retried_answer_delivers_the_row_that_the_first_run_filed(self):
+        task, ctx = self.running_task()
+        self.mailbox(ctx, "ask", "--file", self.file("ask.md", "Question: which?\nDefault: d\nBlocking: yes\n"))
+        (ask,) = self.rows(task, "ask")
+        # what a run of `answer` leaves when it dies between the row and its listing
+        self.tg(self.manager, "result", "add", str(task), "--kind", "answer", "--attempt", "1", "--by", "manager", "--status",
+                "ANSWERED", "--body-file", self.file("row.md", f"Re: #{ask['id']}\nAnswer: v2\nSource: manager\n"))
+        self.run_cmd(self.manager, "answer", str(task), "--ask", str(ask["id"]), "--file", self.file("a.md", "v2\n"))
+        (row,) = self.rows(task, "answer")
+        self.assertIn(str(row["id"]), self.tg(self.manager, "show", str(task))["meta"]["mailbox"])
+
     def test_an_option_answered_on_another_machine_is_printed_once_by_the_offline_manager(self):
         did, task = self.blocked_decision()
         self.assertEqual(self.record(), self.record())  # the Manager machine reads the open decision into its cache first
