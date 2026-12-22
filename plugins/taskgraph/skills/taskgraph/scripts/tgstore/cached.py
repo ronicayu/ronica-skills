@@ -275,10 +275,18 @@ class CachedRemoteStore:
                 if number in known:
                     self.check_remote_ids(r["id"] for r in rows)
                     conn.execute("DELETE FROM results WHERE task_id=? AND id < ?", (number, LOCAL_RESULT_BASE))
-                    conn.executemany(
-                        "INSERT OR REPLACE INTO results (id, task_id, at, status, kind, attempt, author, body, summary, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        [(r["id"], number, r["at"], r["status"], r["kind"], r["attempt"], r["author"], r["body"], r["summary"], r["key"]) for r in rows],
-                    )
+                    local_keys = {k for (k,) in conn.execute("SELECT key FROM results WHERE task_id=? AND key IS NOT NULL AND id >= ?", (number, LOCAL_RESULT_BASE))}
+                    for r in rows:
+                        key = r["key"]
+                        if key in local_keys:  # a local row holds this key: it stays, and the remote row is kept without the key
+                            print(f"warning: task #{number}: result key {key!r} is on a local row; the GitHub comment {r['id']} with the same key is kept without a key", file=sys.stderr)
+                            key = None
+                        conn.execute(
+                            "INSERT INTO results (id, task_id, at, status, kind, attempt, author, body, summary, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(id) DO UPDATE SET task_id=excluded.task_id, at=excluded.at, status=excluded.status, kind=excluded.kind, attempt=excluded.attempt, "
+                            "author=excluded.author, body=excluded.body, summary=excluded.summary, key=excluded.key",
+                            (r["id"], number, r["at"], r["status"], r["kind"], r["attempt"], r["author"], r["body"], r["summary"], key),
+                        )
             for number, rows in delta.claims.items():
                 if number in known:
                     self.store_claims(conn, number, rows)
@@ -712,9 +720,12 @@ class CachedRemoteStore:
         out = self.remote.post_result(task_id, row)
         self.check_remote_ids([out["id"]])
         with joined(conn):
+            if row.key:  # the cache may hold an incomplete copy of this row, or a row of a writer that lost: the row GitHub returned replaces it
+                conn.execute("DELETE FROM results WHERE task_id=? AND key=? AND id < ?", (task_id, row.key, LOCAL_RESULT_BASE))
+            conn.execute("DELETE FROM results WHERE id=?", (out["id"],))
             conn.execute(
-                f"INSERT {'OR IGNORE ' if row.key else ''}INTO results (id, task_id, at, status, kind, attempt, author, body, summary, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (out["id"], task_id, out["at"], out["status"], out["kind"], out["attempt"], out["author"], out["body"], out["summary"], row.key),
+                "INSERT INTO results (id, task_id, at, status, kind, attempt, author, body, summary, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (out["id"], task_id, out["at"], out["status"], out["kind"], out["attempt"], out["author"], out["body"], out["summary"], out["key"]),
             )
         return out
 

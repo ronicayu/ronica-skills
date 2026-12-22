@@ -2718,6 +2718,7 @@ class Batch:
         self.store, self.conn, self.args, self.ops = store, conn, args, ops
         self.tasks, self.rows, self.applied, self.touched, self.posted = {}, {}, [], {}, []
         self.edges = {}  # operation index -> the (task, depends_on) pairs it adds or removes
+        self.found = set()  # indexes of result_add operations that returned a row which was there before the batch (existing: true)
         self.sent = set()  # indexes of result_add operations whose comment is on GitHub
         self.claims = {}  # operation index -> (task, ClaimOutcome) of a claim comment this batch posted
         self.current = None
@@ -2819,9 +2820,10 @@ class Batch:
         self.conn.executemany("INSERT INTO events (task_id, project, at, field, old, new) VALUES (?, ?, ?, ?, ?, ?)", rows)
         self.last = now_state
 
-    def lost_in_rollback(self, spec):
-        """On GitHub, an operation whose effect is in the cache only (a local result, a local or deferred key) is gone when the failed write rolls back."""
-        if self.store.name != "github":
+    def lost_in_rollback(self, spec, index=None):
+        """On GitHub, an operation whose effect is in the cache only (a local result, a local or deferred key) is gone when the failed write rolls back.
+        A result_add that returned a row which was there before this batch lost nothing."""
+        if self.store.name != "github" or index in self.found:
             return False
         if spec["op"] == "result_add":
             return spec.get("kind", "task") in self.store.entry.local_results
@@ -2895,6 +2897,9 @@ class Batch:
         elif kind == "result_add":
             posted = len(self.posted)
             row = add_result_row(store, self.conn, ns)
+            if row.get("existing") and row["id"] not in self.rows.values():
+                self.found.add(index)
+                self.sent.add(index)
             self.rows[index] = row["id"]
             if len(self.posted) > posted:
                 self.sent.add(index)
@@ -2956,6 +2961,8 @@ def batch_failure(batch, error):
     missed = set()
     for i in range(done):
         op, spec = batch.ops[i]["op"], batch.ops[i]
+        if i in batch.found:
+            continue
         if op == "add":
             if any(step == f"create {spec['title']!r}" for step in steps):
                 missed.add(i)
@@ -2965,10 +2972,10 @@ def batch_failure(batch, error):
             missed.add(i)
         if op == "rm" and any(a in batch.touched[i] or b in batch.touched[i] for a, b in pairs):
             missed.add(i)
-        if op not in ("dep_add", "dep_rm", "add") and batch.touched.get(i, set()) & nodes or batch.lost_in_rollback(spec):
+        if op not in ("dep_add", "dep_rm", "add") and batch.touched.get(i, set()) & nodes or batch.lost_in_rollback(spec, i):
             missed.add(i)
     for i in range(done):  # an operation on a task of this batch is as far as the add that creates it
-        if batch.ops[i]["op"] != "add" and any(batch.tasks.get(j) in batch.touched.get(i, set()) for j in missed if j in batch.tasks):
+        if i not in batch.found and batch.ops[i]["op"] != "add" and any(batch.tasks.get(j) in batch.touched.get(i, set()) for j in missed if j in batch.tasks):
             missed.add(i)
     made = [int(m.group(1)) for step in error.applied for m in [re.fullmatch(r"created #(\d+)", step)] if m]
     adds = sorted((batch.tasks[i], i) for i in batch.tasks)  # the plan creates tasks by provisional id

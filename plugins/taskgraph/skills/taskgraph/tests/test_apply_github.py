@@ -301,3 +301,21 @@ def test_a_dependency_step_does_not_mark_an_earlier_edit_of_its_task_as_not_reac
     code, data, err = env.apply({"op": "add", "title": "C"}, {"op": "edit", "id": a, "meta": {"x": 1}}, {"op": "dep_add", "task": a, "depends_on": b})
     assert code == 4 and "updated #1" in data["applied"] and data["not_applied"] == [f"dependency #1 -> #2"]
     assert data["reached"] == [0, 1] and data["not_reached"] == [2]
+
+
+def test_a_keyed_local_result_that_was_already_there_is_reached_after_a_push_that_stops_halfway(env, fake):
+    a, b = (env.ok("add", t)["id"] for t in ("a", "b"))
+    env.ok("result", "add", str(b), "--status", "SEEN", "--kind", "ack", "--key", "ack:1")
+    fake.fault(fail_after=3)
+    code, data, err = env.apply({"op": "result_add", "id": b, "status": "SEEN", "kind": "ack", "key": "ack:1"}, {"op": "edit", "id": a, "meta": {"x": 1}},
+                                {"op": "add", "title": "C", "depends": [a, b]})
+    assert code == 4 and 0 in data["reached"] and 0 not in data["not_reached"]
+    assert len(env.ok("--fresh", "result", "ls", str(b))) == 1  # the row stays: it was not made by the failed batch
+
+
+def test_a_keyed_result_that_was_already_on_github_is_reached_when_the_batch_fails_before_the_push(env, fake):
+    b = env.ok("add", "b")["id"]
+    env.ok("result", "add", str(b), "--status", "PASS", "--key", "k1", "--body", "x")
+    fake.fault(fail_after=2)
+    code, data, err = env.apply(*({"op": "result_add", "id": b, "status": "PASS", "key": k, "body": "x"} for k in ("k1", "k2", "k3")))
+    assert code == 4 and data["reached"] == [0, 1] and data["not_reached"] == [2]

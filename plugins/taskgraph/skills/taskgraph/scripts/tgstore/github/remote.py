@@ -409,16 +409,22 @@ class GitHubRemote:
 
     def post_result(self, number, row):
         # With a key, the comments GitHub holds now (a fresh read, not the cache) decide what is still to post: a complete row is returned
-        # as it is, and a row that stopped halfway gets only the parts it lacks.
+        # as it is, and a row that stopped halfway gets only the parts it lacks. After the post the comments are read again: when another
+        # writer posted the same key meanwhile, the earliest comment of each part wins and its row is returned.
         at = now()
         parts = cm.render_result(row, at, key=row.key)
-        have = {}
+        have, fresh = {}, []
         if row.key:
-            have = cm.earliest_parts(self.read_comments(number)).get(row.key, {})
+            fresh = self.read_comments(number)
+            have = cm.earliest_parts(fresh).get(("k", row.key), {})
             if have:
                 size = next(iter(have.values()))["result"]["parts"]
                 if size != len(parts):
                     raise StoreError(f"result key {row.key!r} is already on #{number} as {size} comments; this body makes {len(parts)}. Use another key for a different body.")
+                for n, comment in have.items():
+                    mine = cm.parse_comment({"id": 0, "body": parts[n - 1]})["result"]["text"]
+                    if comment["result"]["text"] != mine:
+                        raise StoreError(f"result key {row.key!r} is already on #{number} with a different body (comment {n} of {size} differs). Use another key for a different body.")
         posted = {}
 
         def op(n, text):
@@ -428,16 +434,18 @@ class GitHubRemote:
             return go
 
         self.run([(f"result comment {n} of {len(parts)}", op(n, text)) for n, text in enumerate(parts, 1) if n not in have])
-        if have:
-            both = [*have.values(), *(cm.parse_comment(c) for c in posted.values())]
-            out = {"task_id": number, **cm.join_parts(both)[0], "existing": not posted}
-            return out
-        first = posted[1]
-        out = {"id": first["id"], "task_id": number, "at": first["created_at"], "status": row.status, "kind": row.kind, "attempt": row.attempt,
-               "author": row.author, "body": row.body, "summary": row.summary, "key": row.key}
-        if row.key:
-            out["existing"] = False
-        return out
+        if not row.key:
+            first = posted[1]
+            return {"id": first["id"], "task_id": number, "at": first["created_at"], "status": row.status, "kind": row.kind, "attempt": row.attempt,
+                    "author": row.author, "body": row.body, "summary": row.summary, "key": None}
+        if posted:
+            fresh = self.read_comments(number)
+            seen = {c["id"] for c in fresh}
+            fresh += [p for c in posted.values() if c["id"] not in seen and (p := cm.parse_comment(c))]  # a list that lags behind the post
+        [won] = [r for r in cm.join_parts(fresh) if r["key"] == row.key]
+        winners = {c["id"] for c in cm.earliest_parts(fresh)[("k", row.key)].values()}
+        # existing: this call added nothing to the row that won (a rerun that completed a half row did, so it is not existing)
+        return {"task_id": number, **won, "existing": not winners & {c["id"] for c in posted.values()}}
 
 
     # -- claim (spec 8, with the rules of the model check) ----------------------------------------------------------

@@ -27,7 +27,8 @@ def env(fake, tmp_path, monkeypatch):
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 code = tg.main(["--project", "demo", "--json", *args])
-            assert code == 0, err.getvalue()
+            self.err = err.getvalue()
+            assert code == 0, self.err
             return json.loads(out.getvalue())
 
         def sql(self, query, *params):
@@ -72,7 +73,7 @@ def test_the_key_check_reads_github_not_the_cache(env, fake):
     n = fake.add_issue("t")["number"]
     env.run("ls")  # the cache is filled and fresh
     fake.add_comment(n, cm.render_result(ResultInput("PASS", "task", None, None, "x", key="other"), "2026-12-01T00:00:00Z", key="other")[0])
-    out = env.run("result", "add", str(n), "--status", "PASS", "--key", "other")
+    out = env.run("result", "add", str(n), "--status", "PASS", "--key", "other", "--body", "x")
     assert out["existing"] is True and len(result_comments(fake, n)) == 1
 
 
@@ -151,3 +152,89 @@ def test_a_1_28_database_gets_the_key_column_and_old_rows_have_no_key(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM results").fetchone()[0] == 2  # duplicates without a key stay
     with closing(connect(path)):  # opening it again changes nothing
         pass
+
+
+def cache_keys(env, n):
+    return env.sql("SELECT id, kind, key FROM results WHERE task_id=? ORDER BY id", n)
+
+
+def test_a_refresh_keeps_a_local_row_whose_key_a_github_row_carries(env, fake):
+    n = fake.add_issue("t")["number"]
+    env.run("ls")
+    fake.add_comment(n, cm.render_result(ResultInput("PASS", "task", None, None, "r", key="K"), "2026-12-01T00:00:00Z", key="K")[0])
+    local = env.run("result", "add", str(n), "--status", "SEEN", "--kind", "ack", "--key", "K")
+    env.run("sync", "--full")
+    assert "result key 'K'" in env.err and "comment" in env.err
+    rows = cache_keys(env, n)
+    assert [r[1] for r in rows] == ["task", "ack"] and local["id"] in [r[0] for r in rows]
+    assert dict((r[1], r[2]) for r in rows) == {"task": None, "ack": "K"}
+    assert env.sql("SELECT COUNT(*) FROM local_results") == [(1,)]
+
+
+def test_a_row_added_without_a_key_reads_back_with_key_null_on_github(env, fake):
+    n = fake.add_issue("t")["number"]
+    first = env.run("result", "add", str(n), "--status", "PASS", "--body", "x")
+    assert first["key"] is None
+    env.run("sync", "--full")
+    assert [r["key"] for r in env.run("result", "ls", str(n))] == [None]
+    assert env.sql("SELECT key FROM results WHERE task_id=?", n) == [(None,)]
+
+
+def test_a_key_lookup_never_matches_an_unkeyed_row(env, fake):
+    n = fake.add_issue("t")["number"]
+    env.run("result", "add", str(n), "--status", "PASS", "--body", "x")
+    random_id = json.loads(result_comments(fake, n)[0]["body"].split("\n")[0].split(" v1 ", 1)[1][:-4])["key"]
+    out = env.run("result", "add", str(n), "--status", "FAIL", "--key", random_id, "--body", "y")
+    assert out["existing"] is False and len(result_comments(fake, n)) == 2
+
+
+def test_a_1_28_marker_reads_as_an_unkeyed_row(remote, fake):
+    n = fake.add_issue("t")["number"]
+    fake.add_comment(n, '<!-- taskgraph:result v1 {"at":"2026-11-08T09:00:00Z","attempt":null,"by":null,"key":"9f2c1d0e7a4b","kind":"task","part":1,"parts":1,"status":"PASS"} -->\nold')
+    [row] = cm.join_parts(remote.read_comments(n))
+    assert row["key"] is None and row["body"] == "old"
+
+
+def test_a_completed_half_post_shows_the_full_body_without_a_sync(env, fake, tmp_path):
+    n = fake.add_issue("t")["number"]
+    parts = cm.render_result(ResultInput("PASS", "task", 1, "w", BIG, key="half"), "2026-12-01T00:00:00Z", key="half")
+    fake.add_comment(n, parts[0])
+    fake.add_comment(n, parts[1])
+    env.run("sync", "--full")
+    assert "[incomplete" in env.sql("SELECT body FROM results WHERE task_id=?", n)[0][0]
+    path = tmp_path / "body.txt"
+    path.write_text(BIG)
+    out = env.run("result", "add", str(n), "--status", "PASS", "--attempt", "1", "--by", "w", "--key", "half", "--body-file", str(path))
+    assert out["body"] == BIG and out["existing"] is False
+    [row] = env.run("result", "ls", str(n))
+    assert row["body"] == BIG and row["key"] == "half"
+    assert len(cache_keys(env, n)) == 1
+
+
+def test_a_writer_that_loses_a_race_returns_the_winner_row(env, fake, monkeypatch):
+    n = fake.add_issue("t")["number"]
+    orig = GitHubRemote.read_comments
+    calls = {"n": 0}
+
+    def stale(self, number):
+        calls["n"] += 1
+        if calls["n"] == 1:  # the other writer posts between this writer's read and its post
+            fake.add_comment(number, cm.render_result(ResultInput("PASS", "task", None, None, "", key="R"), "2026-12-01T00:00:00Z", key="R")[0])
+            return []
+        return orig(self, number)
+
+    monkeypatch.setattr(GitHubRemote, "read_comments", stale)
+    out = env.run("result", "add", str(n), "--status", "PASS", "--key", "R")
+    winner = min(c["id"] for c in result_comments(fake, n))
+    assert len(result_comments(fake, n)) == 2
+    assert out["id"] == winner and out["existing"] is True
+    assert [(r[0], r[2]) for r in cache_keys(env, n)] == [(winner, "R")]
+
+
+def test_completing_a_half_post_with_another_body_is_refused(remote, fake):
+    n = fake.add_issue("t")["number"]
+    fake.add_comment(n, cm.render_result(ResultInput("PASS", "task", 1, "w", BIG, key="k"), "2026-12-01T00:00:00Z", key="k")[0])
+    other = BIG.replace("line", "LINE", 5)
+    with pytest.raises(StoreError, match="different body"):
+        remote.post_result(n, ResultInput("PASS", "task", 1, "w", other, key="k"))
+    assert len(result_comments(fake, n)) == 1
