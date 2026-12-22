@@ -2,6 +2,12 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.0.4
+
+Upgrading from 1.0.3: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change.
+
+- **Decisions History leaves out what nobody answered.** agentic-team 0.53.0 files the merge rules in force as a decision that `run.py` approves itself (`Via: run.py`). History showed it as an answered decision. It appears there only once the owner overrides it.
+
 ## 1.0.3
 
 Upgrading from 1.0.2: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. Proof needs agentic-team 0.38.0; with an older Manager the Live view looks as before.

@@ -309,6 +309,8 @@ class Api:
                 extra = [r for r in rows if r["status"] in ("OVERRIDE", "REPLANNED")]
                 replanned = next((r for r in extra if r["status"] == "REPLANNED"), None)
                 override = next((row_info(r, options) for r in extra if r["status"] == "OVERRIDE"), None)
+                if info["via"] == "run.py" and not override:  # a record that run.py filed for itself: nobody answered it
+                    continue
                 waiting = bool(meta.get("needs_replan")) and not done and not replanned
                 at = parse_time(info["at"])
                 if waiting:
