@@ -10085,6 +10085,7 @@ def try_cost(run, task, outcome):
 MODELS_SEEN = "models-seen.json"  # in the run directory: the model that serves each tier (model_watch.py)
 MODEL_CHANGED_NEXT = ("report it to the owner with what you propose to change (docs/operations.md, After a model change); once the owner has "
                       "answered, run.py models --ack")
+MODEL_CHECKED_NEXT = "compare run.py cost --by model and report to the owner (docs/operations.md, After a model change)"
 
 
 def read_models(run):
@@ -10103,7 +10104,7 @@ def edit_models(run, change):
     """Call `change` on the state of model_watch under its lock, store what it changed, and return its answer. A broken file
     starts over, with a `warn`; one that cannot be read, locked or written is left, with a `warn`, and the answer is None. A
     read-only run changes a copy and tells nothing: `record` does. The write is no `effect`: a command that starts over finds
-    what it stored, and only its `model-changed` line is lost, which `status` and `prime` show all the same."""
+    what it stored, and only its `model-changed` or `model-checked` line is lost, which `status` or `models` shows all the same."""
     if run.readonly:
         try:
             return change(read_models(run))
@@ -10162,7 +10163,7 @@ def attempt_model(run, task):
 def checks_due(run, task, count=False):
     """How many more code tasks of the tier must go to a verifier because its model changed, when this task is one of them, else
     0. It learns the model that served the attempt, and prints `model-changed` when that is new. `count`: the task closed
-    on a verdict and is one of them."""
+    on a verdict and is one of them; the last one prints `model-checked`."""
     found = attempt_model(run, task)
     if not found:
         return 0
@@ -10172,13 +10173,15 @@ def checks_due(run, task, count=False):
     def look(state):
         text = mwatch.describe(tier, state[tier]) if mwatch.see_served(state, tier, alias, served, run.now()) else None
         left = mwatch.checks_left(state, tier, alias, served["model"]) if code else 0
-        if count and left:
-            mwatch.count_task(state, tier, served["model"], task["id"])
-        return text, left
+        last = bool(count and left) and mwatch.count_task(state, tier, served["model"], task["id"])
+        return text, left, last
 
-    text, left = edit_models(run, look) or (None, 0)
+    text, left, last = edit_models(run, look) or (None, 0, False)
     if text:
         run.emit("model-changed", None, None, None, text, MODEL_CHANGED_NEXT)
+    if last:
+        n = mwatch.CHECKED_TASKS
+        run.emit("model-checked", None, None, None, f"tier {tier}: {n} of {n} code tasks checked on {served['model']}", MODEL_CHECKED_NEXT)
     return left
 
 
@@ -10206,8 +10209,9 @@ def cmd_models(run, args):
         if change := entry["change"]:
             lines.append(f"  changed {run.zone_time(change['at'])}: {change['from']} -> {change['to']}"
                          + ("" if change["acked"] else "; not acknowledged (run.py models --ack)"))
-        lines += [f"  {model}: {len(checked)} of {mwatch.CHECKED_TASKS} code tasks checked" for model, checked in entry["models"].items()
-                  if checked is not None]
+        lines += [f"  {model}: {len(checked)} of {mwatch.CHECKED_TASKS} code tasks checked"
+                  + (f"; {MODEL_CHECKED_NEXT}" if len(checked) >= mwatch.CHECKED_TASKS else "")
+                  for model, checked in entry["models"].items() if checked is not None]
     run.text = "\n".join(lines or ["No model seen yet; run.py record notes them."]) + "\n"
     run.payload = {"tiers": state}
 

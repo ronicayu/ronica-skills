@@ -7,7 +7,8 @@ tier, {"alias", "aliases", "since", "models", "change"}:
 - `models` maps each model that served the tier to the ids of its tasks that closed on a verifier's verdict, at most the first
   CHECKED_TASKS, or to None for the tier's first model, which needs no check. So a task counts once however often it closes,
   and a tier that goes back to a model it had starts nothing again;
-- `change` is the last change, {"at", "from", "to", "acked"}, or None.
+- `change` is the last change, {"at", "from", "to", "alias", "acked"}, or None; its `alias` is the new alias that the config gave,
+  or None when a session showed the new model.
 Pure functions; nothing here reads a file or the clock.
 """
 
@@ -59,7 +60,7 @@ def see_aliases(state: State, aliases: dict[str, str], now: str) -> list[str]:
         entry["alias"] = alias
         entry["aliases"].setdefault(alias, None)
         if not known:
-            entry.update(since=None, change={"at": now, "from": before, "to": name_of(entry), "acked": False})
+            entry.update(since=None, change={"at": now, "from": before, "to": name_of(entry), "alias": alias, "acked": False})
             found.append(tier)
     return found
 
@@ -79,11 +80,11 @@ def see_served(state: State, tier: str, alias: str | None, served: dict[str, Any
     entry["aliases"][alias], entry["since"] = model, served["started"]
     if new:
         entry["models"][model] = None if first else []
-    if present is None and entry["change"]:
-        entry["change"]["to"] = name_of(entry)  # the alias was new, and `see_aliases` told of it
+    if present is None and entry["change"] and entry["change"]["alias"] == alias:
+        entry["change"]["to"] = name_of(entry)  # `see_aliases` told of this alias
         return False
     if new and not first:
-        entry["change"] = {"at": now, "from": before, "to": name_of(entry), "acked": False}
+        entry["change"] = {"at": now, "from": before, "to": name_of(entry), "alias": None, "acked": False}
     return new and not first
 
 
@@ -94,10 +95,13 @@ def checks_left(state: State, tier: str, alias: str | None, model: str) -> int:
     return 0 if checked is None else max(0, CHECKED_TASKS - len(checked))
 
 
-def count_task(state: State, tier: str, model: str, tid: int) -> None:
+def count_task(state: State, tier: str, model: str, tid: int) -> bool:
+    """Count a task that a verifier checked; True when it is the last one that the model needs."""
     checked = state[tier]["models"][model]
-    if tid not in checked:
-        checked.append(tid)
+    if tid in checked:
+        return False
+    checked.append(tid)
+    return len(checked) == CHECKED_TASKS
 
 
 def checked_tasks(state: State) -> set[int]:

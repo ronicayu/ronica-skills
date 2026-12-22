@@ -75,11 +75,12 @@ class CostStatsTest(unittest.TestCase):
                 text = self.text(tasks, by)
                 self.assertEqual(tuple(n for n in (few, forced, units) if n in text), want)
         self.assertIn("5 tasks went to a verifier", self.text(merged(*ten, forced=5)))
+        self.assertIn("read it with First pass and Attempts", self.text(merged(*ten, forced=5)))
         self.assertIn(f"| implementation / {OLD} * | 1 |", self.text(merged(*ten, cost(model=OLD))))
 
     def test_partial_tasks_show_their_output_as_a_lower_bound(self):
         tasks = merged(cost(1000), cost(300, verify=20, partial=True), cost(80, partial=True))
-        self.assertIn("2 more measured in part, at least 400 output,", self.text(tasks, "tier"))
+        self.assertIn("2 of them measured in part, at least 400 output,", self.text(tasks, "tier"))
         self.assertNotIn("measured in part", self.text(tasks[:1], "tier"))
 
     def test_by_cause_a_task_gives_each_cause_its_own_tokens(self):
@@ -163,6 +164,18 @@ class ModelWatchTest(unittest.TestCase):
         mwatch.see_aliases(state, {"implementation": "sonnet"}, "t2")
         self.assertFalse(self.see(state, OLD))
         self.assertEqual((mwatch.checks_left(state, "implementation", "sonnet", OLD), mwatch.open_changes(state)), (0, []))
+
+    def test_an_alias_that_comes_back_before_its_first_session_tells_of_its_new_model(self):
+        state = {}
+        for alias in ("sonnet", "opus"):
+            mwatch.see_aliases(state, {"implementation": alias}, "t1")
+        self.assertFalse(self.see(state, OTHER, alias="opus"))
+        mwatch.acknowledge(state)
+        self.assertEqual(mwatch.see_aliases(state, {"implementation": "sonnet"}, "t2"), [])
+        self.assertTrue(self.see(state, NEW, day=3))
+        self.assertEqual(mwatch.open_changes(state), ["implementation"])
+        self.assertEqual(mwatch.describe("implementation", state["implementation"]),
+                         f"tier implementation: sonnet (no session yet) -> sonnet ({NEW})")
 
     def test_a_model_that_a_rolling_alias_serves_anew_is_a_change_once(self):
         state = self.seen()
@@ -588,8 +601,13 @@ class ModelChangeTest(Base):
         for n in range(1, 6):
             task = self.new_task(n)
             self.assertEqual(self.run_cmd("close", str(task), *CLOSE).returncode, 2, n)
-            self.ok("close", str(self.verified(task)))
-        self.ok("close", str(self.new_task(6)), *CLOSE)
+            self.assertNotIn("compare", self.ok("models").stdout)
+            checked = self.named(self.events("close", str(self.verified(task))), "model-checked")
+            self.assertEqual(len(checked), int(n == 5), n)
+        self.assertEqual(checked[0]["detail"], f"tier implementation: 5 of 5 code tasks checked on {NEW}")
+        self.assertIn("run.py cost --by model and report to the owner", checked[0]["next"])
+        self.assertIn(f"{NEW}: 5 of 5 code tasks checked; compare run.py cost --by model", self.ok("models").stdout)
+        self.assertEqual(self.named(self.events("close", str(self.new_task(6)), *CLOSE), "model-checked"), [])
         self.assertEqual(len(self.checked()), 5)
 
     def test_a_task_that_fails_first_or_closes_twice_counts_once(self):

@@ -257,7 +257,8 @@ the one that the attempt started with, also when a revision or an answer resumed
 **Two models side by side.** By `model`, a row is one tier and one model, because a judgement task and a mechanical task
 are not the same work. The first 5 code tasks on a new model go to a verifier (see [After a model
 change](#after-a-model-change)), so their total output is higher and their first pass lower than before for that reason
-alone: compare the worker output. A model may count the same text as more or fewer tokens than another. A note under the
+alone: compare the worker output. It also rises when a verifier's findings send the work back, so read it with First
+pass and Attempts. A model may count the same text as more or fewer tokens than another. A note under the
 table says which of these limits apply to it.
 
 **What is counted.** Each session of the task, with its subagents and the advisor tool's own model. A message counts
@@ -319,7 +320,8 @@ change. Effort settings, role files, tier notes and limits are the owner's to ch
    model name theirs apart from the tiers.
 5. Once the owner has answered, `run.py models --ack`.
 
-**After 5 checked tasks, report to the owner.** `run.py models` shows the count.
+**After 5 checked tasks, report to the owner.** The `close` that counts the fifth prints `model-checked` once, and
+`run.py models` shows the count.
 
 1. Compare the two rows of the tier in `run.py cost --by model`: worker output, attempts and asks; and what the verifiers
    found. Five tasks give a direction, not a size.

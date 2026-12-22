@@ -122,7 +122,8 @@ def notes(result: dict[str, Any]) -> list[str]:
         found.append(f"* Fewer than {FEW} measured tasks: a direction only.")
     if n := result.get("forced_checks"):
         found.append(f"{n} {'task' if n == 1 else 'tasks'} went to a verifier only because the model of the tier was new, which adds verifier tokens "
-                     "and lowers the first pass: compare the worker output.")
+                     "and lowers the first pass: compare the worker output. It also rises when a verifier's findings send the work back, "
+                     "so read it with First pass and Attempts.")
     if len(result.get("models") or ()) > 1:
         found.append("Token counts of different models are not one unit.")
     return found
@@ -142,7 +143,7 @@ def render(result: dict[str, Any], since: str) -> str:
     out = [f"# Cost per merged task since {since}, by {'tier and model' if by_model else result['by']}", "",
            f"{result['merged']} tasks merged; {result['not_measured']} not measured (merged before 0.54.0, or no transcript found)."]
     if n := partial["tasks"]:
-        out.append(f"{n} more measured in part, at least {line(partial)} in all; not in the token figures.")
+        out.append(f"{n} of them measured in part, at least {line(partial)} in all; not in the token figures.")
     out.append("")
     if result["groups"]:
         kinds = (*(("worker_out",) if by_model else ()), *KINDS)

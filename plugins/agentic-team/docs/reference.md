@@ -177,7 +177,7 @@ The tokens of each task merged in the period `--since` (default `30d`), grouped 
 run.py models [--ack]
 ```
 
-Lists the model that serves each tier, its last change, and for each new model how many of its 5 code tasks a verifier has checked. `--ack` says that the owner has answered: `status` and `prime` stop showing the change, and the tasks that are left still go to a verifier. See [After a model change](operations.md#after-a-model-change).
+Lists the model that serves each tier, its last change, and for each new model how many of its 5 code tasks a verifier has checked, with the next step after the last. `--ack` says that the owner has answered: `status` and `prime` stop showing the change, and the tasks that are left still go to a verifier. See [After a model change](operations.md#after-a-model-change).
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -647,7 +647,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 148 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 149 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -721,6 +721,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `milestone-reopened` | `record` ran `tg settle`: a milestone or summary that settle had stored as done has open work again and was reopened. One that a person closed is never reopened. |
 | `tokens` | The tokens of the attempt's sessions, summed from the transcripts, or why none were found. |
 | `model-changed` | The config gave a tier an alias that it never had, or its alias is served by a model that never served the tier. Printed once; `status` shows it until `run.py models --ack`, and the first 5 code tasks of the tier on the new model go to a verifier. |
+| `model-checked` | `close` counted the last of the 5 code tasks that a verifier checks on a tier's new model: compare the two models and report to the owner. Printed once; `run.py models` shows it. |
 | `lesson-warn` | A warn-only check of the lessons table failed: a `lesson-warn:` follow-up arrived (its class, and how many hits since the row's `Since`), or `record` ran a warn-only report check that the worker had not run. It blocks nothing. |
 | `lesson-armed` | A check of the lessons table left its warn period and blocks from now on: its enforcer, the date, and how many warn hits passed review, failed review or are open. Printed once. |
 | `retro-due` | The last `run.py lessons --mark` is older than `[maintenance] lessons_days`, or there is none: the retro playbook is due. |

@@ -639,7 +639,7 @@ COMMAND_DOCS: dict[str, str] = {
              "all and for each merged task. Tokens only, no money. It reads the `cost` meta that the merge "
              "wrote and changes nothing. `--json` prints one object. See [Cost per merged task](operations.md#cost-per-merged-task)."),
     "models": ("Lists the model that serves each tier, its last change, and for each new model how many of its 5 code tasks a verifier has "
-               "checked. `--ack` says that the owner has answered: `status` and `prime` stop showing the change, and the tasks "
+               "checked, with the next step after the last. `--ack` says that the owner has answered: `status` and `prime` stop showing the change, and the tasks "
                "that are left still go to a verifier. "
                "See [After a model change](operations.md#after-a-model-change)."),
     "triage": ("Records where a `Follow-ups:` line of one of the task's results went, as a `triage` row (status `TASK`, `ISSUE` "
