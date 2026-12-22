@@ -81,7 +81,7 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "tokens summed over the session's transcript without the messages of the sessions it resumed, and `\"partial\": "
       "true` when a session of its chain was lost) once the session is no longer live and its transcript is found; an "
       "entry whose transcript cannot be read is tried again by the next `record`. The merge, `abandon` and `drop` fill `usage` of every "
-      "session they can read, and add `\"served\"`: the model that the transcript names. `id` is the short id that `claude "
+      "session they can read. `id` is the short id that `claude "
       "--bg` printed, checked against `claude agents`. `launch` and `adopt` add `\"role\"`, `\"tier\"` and "
       "`\"verify_kind\"` (see [Roles](roles-and-briefs.md#roles)); an adopted attempt has an entry with these and no "
       "`\"id\"`. A revision's resume adds an entry with the new id, the same name, `\"resumed_from\"` (the old id) and "
@@ -161,10 +161,10 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "`merged_by` is `manager`, `operator`, `pr-manager` or `no-change`. In `pr` mode `record` sets them from the request "
       "state.")),
     (("cost",), "`close`, `merged`, `record`, `abandon`, `drop`",
-     ("What the task took, written once: in the same write as `merged_at`, or with `abandoned`. `task` and `verify` are the tokens of "
+     ("What the task took, written once: in the same write as `merged_at`, with `abandoned`, or at the end of a `close` outside git. `task` and `verify` are the tokens of "
       "the worker and the verifier sessions, subagents and the advisor tool included, as `[output, input, cache read, cache write]`; "
-      "`causes` is the part of each later attempt's cause. With them: `at`, `outcome` (`merged`, `abandoned` or `dropped`), `by`, "
-      "`tier`, `role`, `kind`, `model` (the one that served most of the work), `models`, `attempts`, `sessions`, `revisions`, `asks`. "
+      "`causes` is the part of each later attempt's cause. With them: `at`, `outcome` (`merged`, `abandoned` or `dropped`), "
+      "`tier`, `role`, `kind`, `model` (the one that gave most of the workers' answers), `attempts`, `revisions`, `asks`. "
       "`partial` is true when a transcript was missing, damaged or over 256 MiB, or a session still ran; no `task` and `verify` when "
       "none was read. A launch or `adopt` after an abandon removes it. See [Cost per merged task](operations.md#cost-per-merged-task).")),
     (("phase",), "`launch`, `adopt`, `verify`, `record`, `close`, `stop`, `merged`, `abandon`",
@@ -405,7 +405,7 @@ COMMAND_DOCS: dict[str, str] = {
      "`decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`. It also "
      "prints `premise-hint` while a task has failed twice on one blocking category or reported `ISSUES` twice, `lesson-warn` once for "
      "each new `lesson-warn:` follow-up, `lesson-armed` once when a check leaves its warn period, `retro-due` and `maintenance-due` "
-     "(see [Lessons retro](operations.md#lessons-retro)), and `model-changed` once when a tier has a new alias or a new model behind it "
+     "(see [Lessons retro](operations.md#lessons-retro)), and `model-changed` once when a tier gets an alias or a model that it never had "
      "(see [After a model change](operations.md#after-a-model-change))."),
     "session": ("The session provider that Taskgraph calls (see [Decisions and the session view](operations.md#decisions-and-the-session-view)): "
      "reads a JSON request on stdin, `{\"version\": 1, \"tasks\": [<ids>], \"tail\": 40, \"max_chars\": 600}`, and prints one JSON reply "
@@ -426,8 +426,8 @@ COMMAND_DOCS: dict[str, str] = {
      "verdict as a comment on the request (`commented`, or `comment-failed`), and it catches up a request that is "
      "behind its target (`[merge] catch_up`). A task whose branch holds no commit beyond its base is recorded as "
      "merged (`merged_by=no-change`) without a merge, a push or a request. In a round, a PASS with the same change as "
-     "the verified head and no verifier verdict keeps the round's old verdict (a `Carried:` row). After a model change it refuses a passing "
-     "`--verdict` for the next 5 code tasks of the tier that have no verifier verdict (see "
+     "the verified head and no verifier verdict keeps the round's old verdict (a `Carried:` row). It refuses a passing "
+     "`--verdict` for the first 5 code tasks of a tier on a new model that have no verifier verdict (see "
      "[After a model change](operations.md#after-a-model-change))."),
     "round": ("Starts a new attempt of a task that waits for its merge, on the same branch and request: kind `rebase`, for a "
      "change that conflicts with its target. Options: `--keyword`, `--tier`, `--model`, `--effort`, "
@@ -635,11 +635,13 @@ COMMAND_DOCS: dict[str, str] = {
      "checks against the launches. It changes no task state."),
     "cost": ("The tokens of each task merged in the period `--since` (default `30d`), grouped by `--by` `tier` (the default), `role`, "
              "`verify_kind`, `model` or `cause`: median, 90th percentile (from 10 tasks on) and mean of the output, the input plus cache write "
-             "and the cache read, then the attempts, the first-pass rate, the asks, the verifier's share and the wasted output. Then the "
-             "Manager and pr-manager sessions, in all and for each merged task. Tokens only, no money. It reads the `cost` meta that the merge "
+             "and the cache read, then the attempts, the first-pass rate, the asks, the verifier's share and the wasted output. By `model` a "
+             "group is one tier and model, with the worker's own output beside the total. Then the Manager's and the pr-manager's sessions, in "
+             "all and for each merged task. Tokens only, no money. It reads the `cost` meta that the merge "
              "wrote and changes nothing. `--json` prints one object. See [Cost per merged task](operations.md#cost-per-merged-task)."),
-    "models": ("Lists the model that serves each tier, and after a change how many of its 5 code tasks a verifier has checked. `--ack` says "
-               "that the checklist is done: `status` and `prime` stop showing the change, and the tasks that are left still go to a verifier. "
+    "models": ("Lists the model that serves each tier, its last change, and for each new model how many of its 5 code tasks a verifier has "
+               "checked. `--ack` says that the owner has answered: `status` and `prime` stop showing the change, and the tasks "
+               "that are left still go to a verifier. "
                "See [After a model change](operations.md#after-a-model-change)."),
     "triage": ("Records where a `Follow-ups:` line of one of the task's results went, as a `triage` row (status `TASK`, `ISSUE` "
      "or `DISMISSED`) with `Row:`, `Line:` (the line as written), `To:` and `Why:`. `<line>` counts the result's "

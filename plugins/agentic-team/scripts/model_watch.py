@@ -1,16 +1,20 @@
 """Which model serves each tier, and the tasks that a verifier must check after it changed.
 
-`run.py` keeps the state in `.agentic-team/models-seen.json` and holds a lock around every change. The state is
-{tier: {"alias", "served", "since", "change"}}: the model that the config names, the model that the transcripts name, the
-start of the first session it served, and the last change or None. A change is {"at", "from", "tasks", "acked"}; `tasks`
-holds the ids of the tasks that closed on a verifier's verdict since then, so a task counts once however often it closes.
+`run.py` keeps the state in `.agentic-team/models-seen.json` and holds a lock around every change. The state is, for each
+tier, {"alias", "aliases", "since", "models", "change"}:
+- `alias` is what the config names now, and `aliases` maps each alias the tier had to the model last seen behind it, or None;
+- `since` is when the first session on the present model started to use it;
+- `models` maps each model that served the tier to the ids of its tasks that closed on a verifier's verdict, at most the first
+  CHECKED_TASKS, or to None for the tier's first model, which needs no check. So a task counts once however often it closes,
+  and a tier that goes back to a model it had starts nothing again;
+- `change` is the last change, {"at", "from", "to", "acked"}, or None.
 Pure functions; nothing here reads a file or the clock.
 """
 
 from collections import Counter
 from typing import Any, Iterable
 
-CHECKED_TASKS = 5  # the code tasks of a tier that go to a verifier after its model changed
+CHECKED_TASKS = 5  # the code tasks that go to a verifier for each model that is new to a tier
 SYNTHETIC = "<synthetic>"  # the model of a record that Claude Code wrote itself
 
 State = dict[str, dict[str, Any]]
@@ -18,71 +22,86 @@ State = dict[str, dict[str, Any]]
 
 def served_by(messages: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
     """{"model", "settled", "started"} of one session's own messages, oldest first, or None when no model answered: the
-    model of most messages (the later one of a tie). `settled` says that it also gave the last answer. A session that
-    left its model for a few answers and came back, or that ended on a fallback, is not settled on the other model."""
+    model of most messages (the later one of a tie), and the time of its first answer. `settled` says that it also gave the
+    last answer: a session that left its model for a few answers, or that ended on a fallback, is not settled on the other."""
     real = [m for m in messages if m.get("model") and m["model"] != SYNTHETIC]
     if not real:
         return None
     counts = Counter(m["model"] for m in real)
     last = {m["model"]: i for i, m in enumerate(real)}
     model = max(counts, key=lambda name: (counts[name], last[name]))
-    return {"model": model, "settled": real[-1]["model"] == model, "started": min((m["at"] for m in real if m.get("at")), default=None)}
+    return {"model": model, "settled": real[-1]["model"] == model,
+            "started": min((m["at"] for m in real if m["model"] == model and m.get("at")), default=None)}
 
 
-def describe(tier: str, entry: dict[str, Any]) -> str:
-    return f"tier {tier}: {entry['change']['from']} -> {name_of(entry)}"
+def valid(state: Any) -> bool:
+    return isinstance(state, dict) and all(
+        isinstance(e, dict) and {"alias", "aliases", "since", "models", "change"} <= set(e) and isinstance(e["models"], dict)
+        and isinstance(e["aliases"], dict) and e["alias"] in e["aliases"] for e in state.values())
 
 
 def name_of(entry: dict[str, Any]) -> str:
-    return f"{entry['alias']} ({entry['served'] or 'no session yet'})"
+    return f"{entry['alias']} ({entry['aliases'][entry['alias']] or 'no session yet'})"
 
 
-def change(entry: dict[str, Any], now: str, **new: Any) -> None:
-    entry["change"] = {"at": now, "from": name_of(entry), "tasks": [], "acked": False}
-    entry.update(new)
+def describe(tier: str, entry: dict[str, Any]) -> str:
+    return f"tier {tier}: {entry['change']['from']} -> {entry['change']['to']}"
 
 
 def see_aliases(state: State, aliases: dict[str, str], now: str) -> list[str]:
-    """The tiers whose alias in the config changed. A tier seen for the first time is noted and is no change."""
+    """The tiers that the config gave an alias they never had. The first alias of a tier, and one it had before, is no change."""
     found = []
     for tier, alias in aliases.items():
-        entry = state.setdefault(tier, {"alias": alias, "served": None, "since": None, "change": None})
-        if entry["alias"] != alias:
-            change(entry, now, alias=alias, served=None, since=None)
+        entry = state.setdefault(tier, {"alias": alias, "aliases": {alias: None}, "since": None, "models": {}, "change": None})
+        if entry["alias"] == alias:
+            continue
+        before, known = name_of(entry), alias in entry["aliases"]
+        entry["alias"] = alias
+        entry["aliases"].setdefault(alias, None)
+        if not known:
+            entry.update(since=None, change={"at": now, "from": before, "to": name_of(entry), "acked": False})
             found.append(tier)
     return found
 
 
 def see_served(state: State, tier: str, alias: str | None, served: dict[str, Any], now: str) -> bool:
-    """Note the model that served a session of the tier; True when it is a change. Only a session that ran on the tier's
-    alias counts, and only one that started after the session that set the present model: a task that was launched before the
-    switch and ends after it is no switch back. A new alias takes any session on it, one from before the drain that saw the
-    config change too."""
-    entry = state.get(tier)
-    started = served["started"]
-    if not entry or entry["alias"] != alias or not served["settled"] or not started or (entry["since"] and started <= entry["since"]):
+    """Note the model that served a session of the tier; True when it is new to the tier and nothing told of it yet. Only a
+    session that ran on the tier's alias counts, and only when its model started after the one that set the present model: a
+    task that was launched before a switch and ends after it is no switch back."""
+    entry, model = state.get(tier), served["model"]
+    if not entry or entry["alias"] != alias or not served["settled"] or not served["started"]:
         return False
-    if entry["served"] is None:
-        entry.update(served=served["model"], since=started)
+    present = entry["aliases"][alias]
+    if model == present or (entry["since"] and served["started"] <= entry["since"]):
         return False
-    if entry["served"] == served["model"]:
+    first, new = not entry["models"] and not entry["change"], model not in entry["models"]
+    before = name_of(entry)
+    entry["aliases"][alias], entry["since"] = model, served["started"]
+    if new:
+        entry["models"][model] = None if first else []
+    if present is None and entry["change"]:
+        entry["change"]["to"] = name_of(entry)  # the alias was new, and `see_aliases` told of it
         return False
-    change(entry, now, served=served["model"], since=started)
-    return True
+    if new and not first:
+        entry["change"] = {"at": now, "from": before, "to": name_of(entry), "acked": False}
+    return new and not first
 
 
 def checks_left(state: State, tier: str, alias: str | None, model: str) -> int:
     """How many more tasks of the tier must go to a verifier, for a task that `model` served under `alias`."""
     entry = state.get(tier)
-    if not entry or not entry["change"] or entry["alias"] != alias or entry["served"] != model:
-        return 0
-    return max(0, CHECKED_TASKS - len(entry["change"]["tasks"]))
+    checked = entry["models"].get(model) if entry and entry["alias"] == alias else None
+    return 0 if checked is None else max(0, CHECKED_TASKS - len(checked))
 
 
-def count_task(state: State, tier: str, tid: int) -> None:
-    tasks = state[tier]["change"]["tasks"]
-    if tid not in tasks:
-        tasks.append(tid)
+def count_task(state: State, tier: str, model: str, tid: int) -> None:
+    checked = state[tier]["models"][model]
+    if tid not in checked:
+        checked.append(tid)
+
+
+def checked_tasks(state: State) -> set[int]:
+    return {tid for entry in state.values() for checked in entry["models"].values() for tid in checked or ()}
 
 
 def open_changes(state: State) -> list[str]:
@@ -90,8 +109,6 @@ def open_changes(state: State) -> list[str]:
     return [tier for tier, entry in state.items() if entry["change"] and not entry["change"]["acked"]]
 
 
-def acknowledge(state: State) -> list[str]:
-    tiers = open_changes(state)
-    for tier in tiers:
+def acknowledge(state: State) -> None:
+    for tier in open_changes(state):
         state[tier]["change"]["acked"] = True
-    return tiers

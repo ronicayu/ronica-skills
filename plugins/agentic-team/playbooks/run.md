@@ -78,7 +78,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
    - `lesson-warn`: a check that a retro added failed while it is warn-only. It blocks nothing; no action.
      `lesson-armed`: a check left its warn period and blocks from now on; run its `next:` when the check belongs in CI.
      `retro-due`: run the `retro` playbook. `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.
-   - `model-changed`: work through "After a model change" in `docs/operations.md`, then `run models --ack`.
+   - `model-changed`: tell the operator (`docs/operations.md`, "After a model change"). Answered: `run models --ack`.
    - `verifier-leftovers`: the verifier changed files in the task worktree; `run` stashed them under the named
      message before the worker resumed. Read the stash only if the verdict depends on it.
    - `seat-fallback`, `base-fallback`, `kept-session-stopped`, `stopped-idle`: the line says what `run` did. Nothing to do.
