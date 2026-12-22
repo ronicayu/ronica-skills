@@ -24,18 +24,24 @@ start. If you wrote a user-level hook for this, delete it after the upgrade.
 
 The operator decides when a Manager session restarts: a context that has grown
 too large, a crash, or a handover to another account. Open a new session in the
-project and run the Manager skill. Its pickup step runs `run.py record --manager`
-and then `run.py prime`. `record --manager` replaces the session id in
-`.agentic-team/manager-session`. `prime` writes that id the same way (it is the
-only thing it writes), then prints, state first and in under 20,000 characters:
-the session id; each task in flight with its phase, attempt, session, what it
-waits for and the `next:` step that `record` prints; the open decisions and
-asks; in `pr` mode the head and length of the pull-request queue; the time of
-the last `record`; and `standing-orders.md` and `manager-orders.md`, each cut at
-6,000 characters with its path when longer. It reads Taskgraph and local files
-only and calls no code host. A handover between accounts is the same
-procedure on the other account, with the project checkout and `.agentic-team/`
-in place.
+project and run the Manager skill. Its pickup steps run `run.py prime` and then
+`run.py record --manager`; run them in the Manager session only. `prime` writes
+the session id to `.agentic-team/manager-session`, as `record --manager` does,
+and prints `replaced Manager session <old>` when it replaced a different id.
+That file and the Manager's own session are all it changes: it files no row,
+writes no Taskgraph meta, takes no lock and calls no code host. It then prints,
+state first and in under 20,000 characters: the session id; each task in flight
+as `record` would print it (the same events and `next:` steps, from the same
+code with every write held back; a step that would act, or that needs the code
+host, shows as `record acts here` with `next: run.py record`); the open
+decisions and asks; in `pr` mode the head and length of the pull-request queue;
+the time of the previous `record` (which is why `prime` goes first); and
+`standing-orders.md` and `manager-orders.md`, each cut at 6,000 characters with
+its path when longer. The state is cut to fit, never the orders. It reads
+Taskgraph, local files, git and `claude agents`. When Taskgraph cannot be read,
+it prints `state unavailable: <error>`, the session line and both orders files,
+and exits 0. A handover between accounts is the same procedure on the other
+account, with the project checkout and `.agentic-team/` in place.
 
 `prime` restores only what is written down. An instruction from the operator
 that must outlast a conversation goes into `manager-orders.md` in the same turn,
@@ -342,7 +348,7 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 | `briefs/task-<id>-<attempt>.md` | Every brief sent, as rendered (`-verify` for a verifier brief, `-verify-<k>` for a second one). A record only; never edited or read as a source. |
 | `proof/task-<id>-<attempt>/` | The files of a worker report's `Proof:` field (screenshots, recordings, CLI transcripts). `launch` creates the folder; the worker writes absolute paths under it; the cleanup after the merge and `abandon` remove it. |
 | `manager-session` | The Manager's session id, one line, written by `run.py` from `$CLAUDE_CODE_SESSION_ID`: `record --manager`, `prime` and `notify-to` replace it, a plain `record` writes it only when there is none; the compaction hook speaks only to the session it names. |
-| `manager-orders.md` | Optional. Orders for the Manager only (not pasted into briefs); the compaction hook shows it in full. |
+| `manager-orders.md` | Optional. Orders for the Manager only (not pasted into briefs); `run.py prime` prints it, cut at 6,000 characters with its path when longer. |
 | `last-report` | Time of the last status report. |
 | `notify-to` | The Manager's session name, one line, from `run.py notify-to`. No brief uses it since 0.51.0. |
 | `notify-queue.jsonl` | The operator notices that events queued and the Manager has not sent: one JSON object a line (`key`, `event`, `task`, `attempt`, `line`, `do`, `default`, `due`, `at`). |

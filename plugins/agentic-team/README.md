@@ -62,8 +62,9 @@ The Manager does not start work while the config check fails.
 The Manager keeps the plan, launches and verifies work, and reports. It does
 not diagnose failures, edit the repository, review diffs, or run tests itself;
 each of those becomes a Taskgraph task for a worker or a verifier. After a
-context compaction a hook gives it its role and orders back
-([the compaction hook](docs/operations.md#the-compaction-hook)).
+context compaction a hook sends it back to its role and to `run.py prime`, which prints its state and orders
+([the compaction hook](docs/operations.md#the-compaction-hook)); a new Manager session starts the same way
+([restarting the Manager](docs/operations.md#restarting-the-manager)).
 
 ## Your first task
 

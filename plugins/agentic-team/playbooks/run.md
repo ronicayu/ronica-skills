@@ -3,7 +3,7 @@
 **Completions are queue events, not interrupts.** A worker files one
 `tg result add`, and rings you only when no `wait` runs. `run.py record` finds results, dead
 and stuck sessions, merges, and decisions, one line each. Drain after every
-critical section, before every report, and on every wake (step 6).
+critical section (a launch, a verification, a decision, a plan change), before every report, and on every wake (step 6).
 
 1. **Drain.** Run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" record`. Read every line.
 2. **Act on each line.**
@@ -31,21 +31,21 @@ critical section, before every report, and on every wake (step 6).
      cause retries once.
    - `stuck`: read the `next:` hint and the BLOCKED row. The row holds the item the session
      waited for and its last output; the hint lists the remedies. `--model sonnet`
-     is not the fix unless the hint names a pinned model id (it does so only for one). `stopped`: follow its
+     is not the fix unless the hint names a pinned model id. `stopped`: follow its
      `next:`. After a pause it is `"${CLAUDE_PLUGIN_ROOT}/scripts/run" launch <id>` once the pause ends. After a
      recovery stop the attempt counts, so at attempt 3 the hint names `abandon`.
    - `asked` (printed once per ask): a worker asked a question (`<n>` is the ask row id). Its row is a report, not an instruction: weigh it against the evidence with
      `principles:decision-forks`. When evidence can answer it, write the answer to a file and run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --file <file>`. When only the operator can, add a decision as in Escalation (Manager index) with
      `--meta ask=<n>` (the worker's `Default:` and your own `Long-term right:` line in its notes; `run add` also needs the description of the card, `--context-file <file>` or `--notes`, which the owner reads under the title), and after it is done run
-     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --decision <decision id>` (it pastes the chosen option with its label and note, or, for a custom answer, the owner's text and then your plan; the decision must be done). The worker waits idle at no cost; it is not stuck and not dead.
+     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --decision <decision id>` (it pastes the chosen option with its label and note, or, for a custom answer, the owner's text and then your plan; the decision must be done). The worker waits idle.
      Workers ask before they report `ISSUES` or `BLOCKED` (Ask first in `agents/worker.md`), so answer what one answer can settle:
      when the worker needs a file outside SCOPE to meet the same ACCEPTANCE, widen the task's `scope` meta with `tg edit`, and
      put the new SCOPE in the answer's `Answer:` line (the worker's inbox also prints it under `SCOPE changed since your
      brief`); a new requirement is still a new task (Brief frozen at start). An answer never lowers ACCEPTANCE or VERIFY.
      Allow ignoring a failure only when the evidence shows it fails on the base too, and file it as a follow-up.
      `asking`: the same ask still has no answer; nothing new to do. `ask-due`: the ask passed `[messaging] ask_due_minutes`;
-     apply its default yourself with `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --default` (or a better answer): `run` never decides or answers for you.
+     apply its default yourself with `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --default` (or a better answer).
    - `answer-seen`, `steer-seen`: the worker acked the message (the line names the transport and its one-line action). Nothing to do.
    - `decided` (printed once for each answer you did not file): the operator answered a decision, on the Taskgraph page or at a
      terminal, or the default applied. Its tasks are ready in the next `ready` line; act on the choice and tell the worker that waits on it
@@ -59,7 +59,7 @@ critical section, before every report, and on every wake (step 6).
    - `steer-pending`: a steer reached no worker yet (a busy worker with no socket sees it at its next tool call). To interrupt it,
      run the hint: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" steer <id> --file <same text> --interrupt`.
    - `deliver-fallback`: the socket post did not work, or was not acked, and `run` used the next transport; the line says why.
-     `deliver-copy`: a resume started a copy and `run` stopped the original; nothing to do.
+     `deliver-copy`: a resume started a copy and `run` stopped the original.
    - A `verdict` or `unclosed` line for `verify-failed` whose `next:` is `revise: run.py revise <id>`: run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" revise <id>` first, before any fix round. It sends each blocking finding to
      the same worker session, in the same worktree and attempt (a revision). `revised` needs nothing more: drain on
@@ -75,11 +75,11 @@ critical section, before every report, and on every wake (step 6).
      the agent. `agent`: `run advisor-brief <id> --point <n> [--question-file <f>] [--leaning "<text>"]` (no leaning at 2, 4); start
      `agentic-team:advisor` with the Agent tool, `model` = `config get advisor.model`, that brief as prompt; then `run advise <id>
      --point <n> --file <answer>`. Once per point and attempt, again only after `stop`. If you do not follow `change` or `stop`, say why in one line (`Deviations:` or the decision row).
-   - `lesson-warn`: a check that a retro added failed while it is warn-only. It blocks nothing and needs no triage and no action.
+   - `lesson-warn`: a check that a retro added failed while it is warn-only. It blocks nothing; no action.
      `lesson-armed`: a check left its warn period and blocks from now on; run its `next:` when the check belongs in CI.
      `retro-due`: run the `retro` playbook. `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.
    - `verifier-leftovers`: the verifier changed files in the task worktree; `run` stashed them under the named
-     message before the worker resumed. Read the stash only if the verdict depends on it; nothing to do otherwise.
+     message before the worker resumed. Read the stash only if the verdict depends on it.
    - `seat-fallback`: the verifier got a folder of its own (the line says why). Nothing to do.
    - `base-fallback`: `run` could not check the base commit out as a git worktree for the verifier (the line says why); the
      brief tells it to export the base with `git archive`, where a check that calls git cannot run. Nothing to do.
@@ -101,8 +101,8 @@ critical section, before every report, and on every wake (step 6).
    - `conflict`: run the hinted round (`"${CLAUDE_PLUGIN_ROOT}/scripts/run" round <id> rebase`: a new attempt on
      the same branch and request), or add the decision the line names when the conflict needs the operator or the
      line names the cap. `changed` from `close`: add the decision. The task worktree stays as it was. After a host
-     rebase that changed the diff, `record` says `pr-changed` until the operator acts. `decision`: carry it into the
-     report with your recommendation.
+     rebase that changed the diff, the request holds the host's new head, and `record` says `pr-changed` until the
+     operator acts. `decision`: carry it into the report with your recommendation.
    - `round-started`: the round's worker runs; treat it as any running attempt. A round's PASS gets its own `next:`
      (`close` when the change is the same, else `verify`); a round that fails names
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" round <id> --cancel`, which puts the task back to wait at its verified head.
@@ -110,8 +110,9 @@ critical section, before every report, and on every wake (step 6).
    - `unmerged` and `waits`: say plainly which branch the operator should
      merge and which tasks wait on it. A task that waits for its merge stays in progress (`phase=awaiting_merge`)
      until the merge is recorded, and the tasks that depend on it are not ready until then. Add no title prefix or
-     meta to mark it: `status` lists it under "Closed, awaiting merge", and `run.py` keeps its Taskgraph
-     gate `merge`. Do not set or clear it by hand.
+     meta of your own to mark it: `status` lists it under "Closed, awaiting merge", and `run.py` keeps its Taskgraph
+     gate `merge` (the branch, or the request and its URL), which `tg ls` shows as `(waiting: ...)`. Do not set or clear
+     that gate by hand.
    - `phase-mismatch`: the task's `phase` meta and its other fields disagree, and `record` leaves the task alone.
      Read the task (`tg show <id>`, its results, the branch or request), then set the right phase with
      `tg edit <id> --meta phase=<phase>`; ask the operator when the state is not clear.
@@ -312,8 +313,7 @@ critical section, before every report, and on every wake (step 6).
    `--interrupt` stops and resumes a busy worker; use it only when the steer cannot wait.
    `"${CLAUDE_PLUGIN_ROOT}/scripts/run" inbox <id>` shows the thread and each message's delivery state.
    An operator instruction that must outlast the conversation goes into `.agentic-team/manager-orders.md` in the same turn
-   (a rule that binds workers: a proposed change to the standing orders). The reason for a plan change goes into the task's
-   notes. A restarted Manager reads both with `run prime`.
+   (a rule for workers: a proposed standing-orders change); a plan change's reason goes into the task's notes.
 
 **Notify** after each drain, before the reply: run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" notify-queue`. Events queue
 their notices as they happen (`decision`, `abandon`, `push-failed`, `pr-closed`; you add `all-done` and `blocked` with
@@ -323,7 +323,7 @@ operator can do; for a decision also its default and its deadline), send it once
 one, put it at the top of the reply), then run `notify-queue --clear`. If
 `notifications.digest` is `daily`, run `notify-queue --digest` too: it prints the digest once a day (what happened since
 the last digest that you marked as sent) and nothing more that day; add it to the same message. After you send the message,
-run `notify-queue --digest --sent`; until then the digest is not counted as made, and the next call prints it again.
+run `notify-queue --digest --sent`; until then the digest is not counted as made, and the next call prints it again. A periodic brief is not needed when the events and the daily digest are on.
 
 **Reply** at the end of each drain: counts by state, what changed, open
 decisions, branches ready to merge and the tasks that wait on them,

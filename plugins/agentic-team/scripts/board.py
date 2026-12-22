@@ -149,6 +149,7 @@ class Board:
         self.queue = []  # [(operation, Pending)]
         self.group = None
         self.basis = {}  # id -> the guarded meta values as the caller last saw them; it outlives the copy
+        self.readonly = False  # flush sends nothing: a read-only command keeps its edits in memory and drops them
         self.effects = 0  # outside effects and flushes that wrote, since the command started; a restart is allowed while it is 0
         self.drop()
 
@@ -436,6 +437,9 @@ class Board:
         """Send the queue as one `tg apply`, in order, and replace the changed tasks with the answer. An operation whose guard
         failed is dropped alone and the rest is sent again (a plain write or a status change queued beside it must land); the
         Conflict then names every dropped operation."""
+        if self.readonly:
+            self.queue = []
+            return
         if not self.queue:
             return
         queue, self.queue = self.queue, []

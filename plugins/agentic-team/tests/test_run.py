@@ -17629,44 +17629,195 @@ class PushCwdTest(unittest.TestCase):
 
 
 class PrimeTest(Base):
-    """`run.py prime`: the restart read of a new Manager session (hardening spec, C1)."""
+    """`run.py prime`: the restart read of a new Manager session (hardening spec, C1). The per-task lines are record's own."""
 
     SESSION = "sess-new-manager"
 
+    def prime_env(self, session=None):
+        return dict(self.env, CLAUDE_CODE_SESSION_ID=session or self.SESSION)
+
     def prime(self, *pre, env=None):
-        env = dict(env or self.env, CLAUDE_CODE_SESSION_ID=self.SESSION)
-        return self.ok("prime", pre=list(pre), env=env).stdout
+        return self.ok("prime", pre=list(pre), env=env or self.prime_env()).stdout
 
     def write_run_file(self, name, text):
         os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
         with open(os.path.join(self.root, ".agentic-team", name), "w") as fh:
             fh.write(text)
 
-    def tasks_in_each_phase(self):
-        """Task ids by phase: running, stopped, reported, verifying, failed, waiting."""
-        ids = {}
-        ids["running"] = self.add_task("Running one", start=True, attempt=1, phase="running", session="s-run")
-        ids["stopped"] = self.add_task("Stopped one", start=True, attempt=1, phase="stopped", session="s-stop")
-        self.add_result(ids["stopped"], "STOPPED", "Reason: recover\nHead: " + "a" * 40 + "\n", by="manager")
-        ids["reported"] = self.add_task("Reported one", start=True, attempt=1, phase="reported", session="s-rep", risk="high")
-        self.add_result(ids["reported"], "PASS", "Head: " + "b" * 40 + "\n")
-        ids["verifying"] = self.add_task("Verifying one", start=True, attempt=1, phase="verifying", session="s-ver")
-        self.add_result(ids["verifying"], "PASS", "Head: " + "c" * 40 + "\n")
-        ids["failed"] = self.add_task("Failed one", start=True, attempt=1, phase="verdict_failed", session="s-fail",
-                                      verdict="verify-failed", verdict_ref="d" * 40)
-        ids["waiting"] = self.add_task("Waiting one", start=True, attempt=1, phase="awaiting_merge", session="s-wait",
-                                       verdict="test-verified", verdict_ref="e" * 40)
-        return ids
+    def manager_session_file(self):
+        return os.path.join(self.root, ".agentic-team", "manager-session")
+
+    def prime_line(self, out, tid):
+        return next(l for l in out.splitlines() if l.startswith(f"#{tid} "))
+
+    # --- fixtures: one task in one state each; each returns its id
+
+    def fx_running(self):
+        task = self.running_task(phase="running")
+        self.agents(self.row(f"task-{task}"))
+        return task
+
+    def fx_session_gone(self):
+        task = self.running_task(phase="running")
+        self.agents()
+        return task
+
+    def fx_stopped(self):
+        task = self.running_task(phase="stopped")
+        self.add_result(task, "STOPPED", "Reason: recover\nHead: " + "a" * 40 + "\n", by="manager")
+        return task
+
+    def fx_reported(self):
+        task = self.running_task(phase="reported", risk="high")
+        self.add_result(task, "PASS", "Head: " + "b" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    def fx_issues(self):
+        task = self.running_task(phase="reported")
+        self.add_result(task, "ISSUES", "Head: " + "b" * 40 + "\nAsked: none: x\n")
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    def fx_gated(self):
+        task = self.fx_reported()
+        self.tg("add", "Which cache?", "--type", "decision", "--meta", "decider=operator", "--blocks", str(task))
+        return task
+
+    def fx_verifier_running(self):
+        task = self.running_task(phase="verifying", sessions=[self.entry(1), self.entry(1, kind="verify")])
+        self.add_result(task, "PASS", "Head: " + "c" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"), self.row(f"verify-{task}-1"))
+        return task
+
+    def fx_verdict_filed(self):
+        task = self.running_task(phase="verifying", sessions=[self.entry(1), self.entry(1, kind="verify")])
+        self.add_result(task, "PASS", "Head: " + "c" * 40 + "\n")
+        self.add_result(task, "PASS", "Verdict: test-verified\nHead: " + "c" * 40 + "\n", kind="verify", by=f"verify-{task}-1")
+        self.agents(self.finished(f"task-{task}"), self.finished(f"verify-{task}-1"))
+        return task
+
+    def fx_no_verdict_line(self):
+        task = self.running_task(phase="verifying", sessions=[self.entry(1), self.entry(1, kind="verify")])
+        self.add_result(task, "PASS", "Head: " + "c" * 40 + "\n")
+        self.add_result(task, "PASS", "Head: " + "c" * 40 + "\n", kind="verify", by=f"verify-{task}-1")
+        self.agents(self.finished(f"task-{task}"), self.finished(f"verify-{task}-1"))
+        return task
+
+    def fx_lost_verifier(self):
+        task = self.running_task(phase="verifying", sessions=[self.entry(1), self.entry(1, kind="verify")])
+        self.add_result(task, "PASS", "Head: " + "c" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"), self.finished(f"verify-{task}-1"))
+        return task
+
+    def fx_failed_verdict(self):
+        task = self.running_task(phase="verdict_failed", verdict="verify-failed", verdict_ref="d" * 40)
+        self.add_result(task, "PASS", "Head: " + "d" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    def fx_open_ask(self):
+        task = self.fx_running()
+        self.add_result(task, "OPEN", "Question: Which port?\nBlocking: yes\n", kind="ask", by=f"task-{task}-1")
+        return task
+
+    def fx_blocked_answered(self):
+        task = self.running_task(phase="reported")
+        decision = self.tg("add", "Q?", "--type", "decision", "--meta", "decider=operator", "--blocks", str(task))["id"]
+        self.add_result(task, "BLOCKED", "Head: " + "b" * 40 + "\n")
+        self.tg("done", str(decision))
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    def fx_manager_blocked(self):
+        task = self.running_task(phase="stopped")
+        self.add_result(task, "BLOCKED", "Session: sess-x\nReason: stuck\n", by="manager")
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    def fx_awaiting_local(self):
+        task = self.running_task()
+        self.pass_report(task)
+        self.agents(self.finished(f"task-{task}"))
+        self.ok("close", str(task), "--verdict", "test-verified", "--ran", "make test")
+        return task
+
+    def fx_conflict(self):
+        with open(os.path.join(self.root, "f.txt"), "w") as fh:
+            fh.write("one\n")
+        self.git("add", "f.txt")
+        self.git("commit", "-q", "-m", "add f")
+        task = self.running_task()
+        wt = self.worktree("task-1")
+        self.pass_report(task, wt=wt, head=self.wt_commit(wt, "f.txt", "theirs\n"))
+        self.agents(self.finished(f"task-{task}"))
+        with open(os.path.join(self.root, "f.txt"), "w") as fh:
+            fh.write("ours\n")
+        self.git("commit", "-q", "-am", "ours")
+        self.ok("close", str(task), "--verdict", "test-verified", "--ran", "make test")
+        return task
+
+    def fx_unmanaged(self):
+        return self.add_task("Loose", start=True)
+
+    STATES = ("running", "session_gone", "stopped", "reported", "issues", "gated", "verifier_running", "verdict_filed",
+              "no_verdict_line", "lost_verifier", "failed_verdict", "open_ask", "blocked_answered", "manager_blocked",
+              "awaiting_local", "conflict", "unmanaged")
+
+    def snapshot_of_state(self):
+        """Everything prime must leave as it is: Taskgraph, and each file of the run directory but the Manager's session id."""
+        files = {}
+        for folder, _, names in os.walk(os.path.join(self.root, ".agentic-team")):
+            for name in names:
+                path = os.path.join(folder, name)
+                if name != "manager-session":
+                    files[os.path.relpath(path, self.root)] = (os.path.getsize(path), os.stat(path).st_mtime_ns)
+        export = self.tg("export")
+        export.pop("exported_at", None)
+        return export, files
+
+    def test_prime_shows_record_s_events_and_next_steps_for_each_state_and_writes_nothing(self):
+        for name in self.STATES:
+            with self.subTest(state=name):
+                self.fresh()
+                tid = getattr(self, f"fx_{name}")()
+                before = self.snapshot_of_state()
+                primed = json.loads(self.prime("--json"))
+                self.assertEqual(self.snapshot_of_state(), before, "prime wrote something")
+                row = next(r for r in primed["tasks"] if r["task"] == tid)
+                recorded = [{"event": e["event"], "detail": e["detail"], "next": e["next"]}
+                            for e in self.events("record") if e["task"] == tid or (e["event"] == "unmanaged" and e["detail"] == f"#{tid}")]
+                self.assertEqual(row["events"], recorded)
+                self.assertIsNone(row["note"])
+                self.assertTrue(recorded or name in ("verifier_running",), f"record printed nothing for {name}")
+                line = self.prime_line(primed["text"], tid)
+                for e in recorded:
+                    self.assertIn(f"| {e['event']}: {e['detail']}" + (f" | next: {e['next']}" if e["next"] else ""), line)
+
+    def test_prime_leaves_the_task_alone_that_record_would_change(self):
+        self.fresh()
+        tid = self.fx_session_gone()
+        out = self.prime()
+        self.assertIn("died: filed DIED", self.prime_line(out, tid))
+        self.assertEqual([r["status"] for r in self.results(tid)], [])  # prime filed no DIED row
+        self.assertEqual(self.meta(tid)["phase"], "running")
+
+    def test_an_abandoned_task_is_not_in_flight(self):
+        gone = self.add_task("Gone", start=True, attempt=1, phase="running", abandoned="died")
+        live = self.fx_running()
+        out = self.prime()
+        self.assertIn("## Tasks in flight (1)", out)
+        self.assertNotIn(f"#{gone} ", out)
+        self.assertIn(f"#{live} ", out)
 
     def test_each_section_is_there_in_order_and_the_session_is_recorded(self):
-        ids = self.tasks_in_each_phase()
+        tid = self.fx_open_ask()
         self.tg("add", "Which cache?", "--type", "decision", "--meta", "decider=operator")
-        self.add_result(ids["running"], "OPEN", "Question: Which port?\nBlocking: yes\n", kind="ask", by="task-1-1")
         self.orders("1. Never push to main.\n")
         self.write_run_file("manager-orders.md", "1. Report in Chinese.\n")
         self.ok("record")
         out = self.prime()
-        marks = [f"## Manager session of demo\n{self.SESSION}", "## Tasks in flight (6)", "## Open decisions (1)", "## Open asks (1)",
+        marks = [f"## Manager session of demo\n{self.SESSION}", "## Tasks in flight (1)", "## Open decisions (1)", "## Open asks (1)",
                  "## Last record", "## .agentic-team/standing-orders.md\n1. Never push to main.",
                  "## .agentic-team/manager-orders.md\n1. Report in Chinese."]
         at = [out.find(m) for m in marks]
@@ -17674,69 +17825,62 @@ class PrimeTest(Base):
         self.assertEqual(at, sorted(at))
         self.assertNotIn("Pull-request queue", out)  # local mode
         self.assertIn("Which cache?", out)
-        self.assertIn("ask #", out)
+        self.assertIn(f"#{tid} ask #", out)
         self.assertIn("Which port?", out)
         self.assertRegex(out, r"## Last record\n.*\(\d+ minutes ago\)")
         with open(self.manager_session_file()) as fh:
             self.assertEqual(fh.read(), self.SESSION + "\n")
 
-    def manager_session_file(self):
-        return os.path.join(self.root, ".agentic-team", "manager-session")
-
-    def test_prime_replaces_an_earlier_manager_session_and_without_a_variable_leaves_it(self):
+    def test_prime_names_the_session_it_replaced_and_leaves_the_file_without_a_variable(self):
         self.write_run_file("manager-session", "sess-old\n")
         env = {k: v for k, v in self.env.items() if k != "CLAUDE_CODE_SESSION_ID"}
         out = self.ok("prime", env=env).stdout
         self.assertIn("sess-old", out)
-        self.prime()
+        self.assertNotIn("replaced Manager session", out)
+        out = self.prime()
+        self.assertIn(f"replaced Manager session sess-old; run `record --manager` in the Manager session to take it back", out)
         with open(self.manager_session_file()) as fh:
             self.assertEqual(fh.read(), self.SESSION + "\n")
+        self.assertNotIn("replaced Manager session", self.prime())  # the same session again replaces nothing
 
-    def test_a_task_in_each_phase_shows_the_next_hint_that_record_prints(self):
-        ids = self.tasks_in_each_phase()
+    def test_the_next_hint_waits_for_a_decision_or_adoption(self):
+        task = self.fx_gated()
+        loose = self.fx_unmanaged()
         out = self.prime()
-        line = {name: next(l for l in out.splitlines() if l.startswith(f"#{tid} ")) for name, tid in ids.items()}
-        for name, tid in ids.items():
-            self.assertIn(f"phase {'verdict_failed' if name == 'failed' else 'awaiting_merge' if name == 'waiting' else name}", line[name])
-            self.assertIn("attempt 1", line[name])
-            self.assertIn("session s-", line[name])
-            self.assertIn("waits for", line[name])
-            self.assertIn("| next: ", line[name])
-        self.assertIn(f"next: run.py wait", line["running"])
-        self.assertIn(f"next: run.py launch {ids['stopped']}", line["stopped"])
-        self.assertIn(f"next: run.py verify {ids['reported']}", line["reported"])
-        self.assertIn("next: run.py wait", line["verifying"])
-        self.assertRegex(line["failed"], r"next: (revise: run\.py revise \d+|fix round: run\.py launch \d+)")
-        self.assertIn("next: run.py record", line["waiting"])
-        # the same step that record prints for the task
-        arrived = [e for e in self.named(self.events("record"), "arrived") if e["task"] == ids["reported"]]
-        self.assertEqual(len(arrived), 1)
-        self.assertIn(arrived[0]["next"], line["reported"])
+        self.assertRegex(self.prime_line(out, task), r"gated: PASS; waits for decision #\d+")
+        self.assertRegex(self.prime_line(out, loose), r"unmanaged: .*next: run\.py adopt")
 
-    def test_a_task_that_waits_for_a_decision_or_is_not_managed_says_so(self):
-        task = self.add_task("Gated", start=True, attempt=1, phase="reported", session="s-g")
-        self.add_result(task, "PASS", "Head: " + "b" * 40 + "\n")
-        decision = self.tg("add", "Which cache?", "--type", "decision", "--meta", "decider=operator", "--blocks", str(task))["id"]
-        loose = self.add_task("Loose", start=True)
+    def test_a_step_that_acts_or_needs_the_host_is_marked_and_nothing_is_called(self):
+        self.pr_config()
+        task = self.running_task(verify_mode="ci:CI", phase="reported", pushed="f" * 40)
+        self.add_result(task, "PASS", "Head: " + "f" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"))
         out = self.prime()
-        self.assertRegex(next(l for l in out.splitlines() if l.startswith(f"#{task} ")), rf"waits for decision #{decision}")
-        self.assertRegex(next(l for l in out.splitlines() if l.startswith(f"#{loose} ")), r"attempt none.*next: run\.py adopt")
+        self.assertIn("record acts here", self.prime_line(out, task))
+        self.assertIn("next: run.py record", self.prime_line(out, task))
+        for log in ("FAKE_GH_LOG", "FAKE_GLAB_LOG"):
+            self.assertFalse(os.path.exists(self.env[log]), f"{log} was called")
 
-    def test_long_orders_are_cut_with_their_path_and_the_total_stays_under_the_cap(self):
-        self.tasks_in_each_phase()
+    def test_long_orders_and_a_crowded_state_never_clamp_the_orders(self):
+        for n in range(30):
+            t = self.add_task(f"Task {n} " + "y" * 60, start=True, attempt=1, phase="reported", session=f"s-{n}")
+            self.add_result(t, "BLOCKED", "Head: " + "b" * 40 + "\n")
+            self.add_result(t, "OPEN", "Question: " + "q" * 190 + "\nBlocking: yes\n", kind="ask", by=f"task-{t}-1")
         for n in range(40):
             self.tg("add", f"Which choice number {n} " + "x" * 80, "--type", "decision", "--meta", "decider=operator")
         self.orders("s" * 50000)
         self.write_run_file("manager-orders.md", "m" * 50000)
         out = self.prime()
-        self.assertLess(len(out), 20000)
+        self.assertLessEqual(len(out), 20000)
         for name in ("standing-orders.md", "manager-orders.md"):
             path = os.path.join(self.root, ".agentic-team", name)
             self.assertIn(f"(cut at 6000 characters; read {path} in full)", out)
+        self.assertTrue(out.rstrip().endswith("in full)"))
         self.assertNotIn("s" * 6001, out)
         self.assertNotIn("m" * 6001, out)
+        for head in ("## Tasks in flight", "## Open decisions", "## Open asks", "## Last record"):
+            self.assertIn(head, out)
         self.assertRegex(out, r"\(\d+ more; run\.py status shows them\)")
-        self.assertIn("## Open decisions (40)", out)
 
     def test_short_orders_are_inlined_whole_and_missing_ones_say_none(self):
         self.orders("1. Short rule.\n")
@@ -17749,6 +17893,20 @@ class PrimeTest(Base):
         out = self.prime()
         self.assertIn("## Tasks in flight (0)\nNone.", out)
         self.assertIn("never", out.split("## Last record")[1])
+
+    def test_a_failing_taskgraph_still_prints_the_session_and_the_orders(self):
+        failing = os.path.join(self.dir, "fail_tg.py")
+        with open(failing, "w") as fh:
+            fh.write("import sys\nsys.stderr.write('boom: database locked\\n')\nsys.exit(1)\n")
+        self.orders("1. Keep this rule.\n")
+        self.write_run_file("manager-orders.md", "1. And this one.\n")
+        out = self.run_cmd("prime", tg=failing, env=self.prime_env())
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn(self.SESSION, out.stdout)
+        self.assertIn("state unavailable: ", out.stdout)
+        self.assertIn("boom: database locked", out.stdout)
+        self.assertIn("1. Keep this rule.", out.stdout)
+        self.assertIn("1. And this one.", out.stdout)
 
     def test_pr_mode_shows_the_queue_head_and_length_not_the_file(self):
         self.pr_config()
@@ -17763,21 +17921,18 @@ class PrimeTest(Base):
         self.pr_config()
         self.assertIn("## Pull-request queue\nno queue file", self.prime())
 
-    def test_prime_calls_no_code_host(self):
+    def test_prime_calls_no_code_host_for_a_closed_task_in_pr_mode(self):
         self.pr_config()
-        ids = self.tasks_in_each_phase()
-        self.tg("edit", str(ids["waiting"]), "--meta", "pr=5")
-        self.write_run_file("pr-queue.md", "1. PR #5 task 6 \u2014 W (ready, pinned e)\n")
+        task = self.running_task(phase="awaiting_merge", verdict="test-verified", verdict_ref="e" * 40, pr=5)
         self.assertFalse(os.path.exists(self.env["FAKE_GH"]))  # the fake host answers nothing: any call exits 1
-        out = self.run_cmd("prime", env=dict(self.env, CLAUDE_CODE_SESSION_ID=self.SESSION))
+        out = self.run_cmd("prime", env=self.prime_env())
         self.assertEqual(out.returncode, 0, out.stderr)
         for log in ("FAKE_GH_LOG", "FAKE_GLAB_LOG"):
             self.assertFalse(os.path.exists(self.env[log]), f"{log} was called")
-        self.assertEqual({c[0] for c in self.calls()}, {"agents"})  # only the session list, for a failed verdict's revision check
-        self.assertIn("Waiting one", out.stdout)
+        self.assertIn(f"#{task} ", out.stdout)
 
     def test_json_carries_the_text(self):
-        out = json.loads(self.ok("prime", pre=["--json"], env=dict(self.env, CLAUDE_CODE_SESSION_ID=self.SESSION)).stdout)
+        out = json.loads(self.prime("--json"))
         self.assertEqual(out["session"], self.SESSION)
         self.assertIn("## Tasks in flight", out["text"])
 

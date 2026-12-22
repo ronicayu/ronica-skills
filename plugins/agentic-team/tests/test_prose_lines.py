@@ -26,7 +26,7 @@ class ProseLinesTest(unittest.TestCase):
     def test_worker_checks_only_what_is_needed(self):
         worker = read("agents", "worker.md")
         self.assertIn("Run the tests for what you changed once while you work, and the full gate once at the end. Do not benchmark, "
-                      "compare old and new, or rerun passing checks unless VERIFY asks. For a migration, a hard-to-reproduce bug or a "
+                      "compare old and new, or rerun passing checks unless VERIFY asks or the report's checks require it. For a migration, a hard-to-reproduce bug or a "
                       "change the brief marks risky, check as much as you need.", worker)
 
     def test_the_manager_writes_down_what_must_outlast_the_conversation(self):
@@ -37,11 +37,20 @@ class ProseLinesTest(unittest.TestCase):
         self.assertIn("goes into `.agentic-team/manager-orders.md` in the same turn", playbook)
         self.assertIn("task's notes", playbook)
 
-    def test_the_pickup_step_runs_record_manager_then_prime(self):
+    def test_the_pickup_steps_run_prime_then_record_manager(self):
         for text in (read("agents", "manager.md"), read("skills", "manager", "SKILL.md")):
-            first, second = text.find("run\" record --manager"), text.find("run\" prime")
+            first, second = text.find("run\" prime"), text.find("run\" record --manager")
             self.assertGreater(first, -1)
             self.assertGreater(second, first)
+
+    def test_h10_does_not_loosen_the_inbox_rules_and_h11_keeps_the_report_checks(self):
+        worker = read("agents", "worker.md")
+        self.assertIn("Inbox steers and finding steers still follow \"Messages from the Manager\" and \"Revision\".", worker)
+        self.assertIn("unless VERIFY asks or the report's checks require it", worker)
+        pr = read("agents", "pr-manager.md")
+        self.assertIn("From the Manager: `ready PR", pr)
+        self.assertNotIn("or new rules", pr)
+        self.assertIn("new rules go in the project file", pr)
 
     def test_the_operator_guide_has_the_restart_section(self):
         guide = read("docs", "operations.md")

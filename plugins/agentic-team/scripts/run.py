@@ -13,6 +13,9 @@ Usage:
     verify <id>    start a verifier session, in a worktree at the commit, for a
                    PASS result, or find the CI run on the pushed branch
                    (verify_mode ci:<name>)
+    prime          a new Manager session's restart read: note the session as the
+                   Manager, print each task in flight as `record` would, the open
+                   decisions and asks, and the orders; writes nothing else
     record         read the queue: results, dead and stuck sessions, merges,
                    open decisions, free slots, ready tasks
     close <id>     record the verdict and tokens, merge (local) or push the
@@ -394,8 +397,16 @@ def outside(cmd, **kw):
     return effect(sh, cmd, **kw) if changes_state(cmd) else sh(cmd, **kw)
 
 
+class ReadOnlyWrite(RuntimeError):
+    """A read-only command (`prime`) reached a step that changes state outside Taskgraph's copy: a process that writes, a
+    code host call, a file. The command takes it as "record acts here" and goes on."""
+
+
 def effect(fn=None, *args, **kw):
-    """Send the Board's queued writes, then run an outside effect (a call, or nothing: the caller does it next)."""
+    """Send the Board's queued writes, then run an outside effect (a call, or nothing: the caller does it next). A read-only
+    command (Board.readonly) refuses every outside effect, so a step of `record` that acts stops there."""
+    if ACTIVE_BOARD is not None and ACTIVE_BOARD.readonly:
+        raise ReadOnlyWrite("a step that changes state or calls the code host")
     if ACTIVE_BOARD is not None:
         ACTIVE_BOARD.flush()
         ACTIVE_BOARD.effects += 1
@@ -509,6 +520,7 @@ class Run:
         self.json = args.json
         self.events = []
         self.dry_run = bool(getattr(args, "dry_run", False))
+        self.readonly = False  # `prime` sets it (read_only): record's steps run with every write held back
         top = sh(["git", "-C", self.root, "rev-parse", "--show-toplevel"])
         if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(self.root):
             raise Refused(f"{self.root} is not a repository root; run from the repository root")
@@ -560,7 +572,14 @@ class Run:
 
     # --- tools
 
+    def read_only(self):
+        """Run what follows as `record` would, with every write held back: the Board keeps its edits in memory and never sends
+        them, an outside effect or a code host call raises ReadOnlyWrite, no notice is queued and no lock file is made."""
+        self.readonly = self.dry_run = self.board.readonly = True
+
     def tg(self, *cmd, input=None):
+        if self.readonly and tuple(cmd[:2]) not in TG_READS and cmd[0] not in TG_READS:
+            raise ReadOnlyWrite(f"tg {cmd[0]}")
         # TASKGRAPH_SETTLE=manual: this tg does not settle after its write; record settles once per drain (settle_milestones) and
         # reports what it closed. The Manager's own direct tg writes still settle automatically.
         self.board.flush()
@@ -647,6 +666,9 @@ class Run:
         Taskgraph shows on the issue comment (report_summary.summarize), unless the caller gives one."""
         if summary is None:
             summary = summarize(kind, status, body) or ""
+        if self.readonly:  # the row is not filed; the caller goes on with the row it would have got
+            return {"id": 0, "task_id": int(tid), "at": utc_stamp(), "status": status, "kind": kind,
+                    "attempt": attempt, "author": by, "body": body, "summary": summary}
         self.board.flush()  # the edits queued before it go first; a conflict in them stops here, before the row
         pending = self.board.result_add(tid, kind, attempt, by, status, body, summary)
         self.board.flush()
@@ -2561,19 +2583,21 @@ def refresh_manager_addr(run):
 
 def refresh_manager_session(run, replace):
     """Note the Manager's session id, from $CLAUDE_CODE_SESSION_ID, which only a Claude Code session's own Bash has. The
-    compaction hook gives the role and orders back only to the session this file names. A call without the variable
-    leaves the file as it is. Only `record --manager` and `notify-to` replace an id (`replace`); a plain `record`
-    writes the file only when there is none, so that an operator's `record` in another session never takes the Manager's
-    place."""
+    compaction hook speaks only to the session this file names. A call without the variable leaves the file as it is. Only
+    `record --manager`, `prime` and `notify-to` replace an id (`replace`); a plain `record` writes the file only when there is
+    none, so that an operator's `record` in another session never takes the Manager's place. Returns the id that this call
+    replaced, or None. So `prime` and `record --manager` belong in the Manager session only."""
     session = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
     if not session or "\n" in session:
-        return
+        return None
     path = os.path.join(run.run_dir, MANAGER_SESSION)
+    old = None
     try:
         with open(path, encoding="utf-8") as fh:
             current = fh.read().strip()
         if current == session or (current and not replace):  # an empty file counts as none
-            return
+            return None
+        old = current or None
     except OSError:
         pass
     try:
@@ -2581,7 +2605,8 @@ def refresh_manager_session(run, replace):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(session + "\n")
     except OSError:
-        pass  # the compaction hook then stays silent
+        return None  # the compaction hook then stays silent
+    return old
 
 
 # ----------------------------------------------------------------- the mailbox files and the brief section
@@ -2630,6 +2655,9 @@ def lock_file(run, tid):
 def task_lock(run, tid):
     """Hold the task's lock (flock) for the block, so the operator's terminal run.py and the Manager's cannot
     interleave a stop, a close or a launch with a delivery or a DIED row. It is re-entrant within one command."""
+    if run.readonly:  # nothing is written, so there is nothing to interleave
+        yield
+        return
     held = run.locks.get(tid, 0)
     if held:
         run.locks[tid] = held + 1
@@ -4812,6 +4840,8 @@ def socket_address(run, tid, attempt, s):
 
 def forget_stopped(run, sid):
     """Take a session id out of the stopped-sessions file: it was resumed, so it is not stopped any more."""
+    if run.readonly:
+        return
     path = os.path.join(run.run_dir, STOPPED_FILE)
     try:
         with stopped_file_lock(run):
@@ -4825,6 +4855,8 @@ def forget_stopped(run, sid):
 
 def touch_flag(run, tid, attempt, text):
     """Raise the attempt's pointer flag: the worker's PostToolUse hook shows its text after each tool call."""
+    if run.readonly:
+        return
     effect()
     os.makedirs(os.path.dirname(flag_file(run, tid, attempt)), exist_ok=True)
     with open(flag_file(run, tid, attempt), "w", encoding="utf-8") as fh:
@@ -4833,6 +4865,8 @@ def touch_flag(run, tid, attempt, text):
 
 def lower_flag(run, tid, attempt=None):
     """Remove the pointer flag of one attempt, or of every attempt of the task."""
+    if run.readonly:
+        return
     effect()
     folder = inbox_path(run, "")
     for name in (os.listdir(folder) if os.path.isdir(folder) else []):
@@ -5050,6 +5084,8 @@ def new_row(run, folder, since, exclude=()):
 def fill_session_ids(run, task):
     """Write the full session id of each `sessions` entry that has none, once `claude agents` lists it (a resume's new
     row can appear after the command that recorded it)."""
+    if run.readonly:
+        return
     rows = {s.sid: s for s in run.sessions()}
     found = {e["id"]: rows[e["id"]].row["sessionId"] for e in recorded_sessions(task)
              if e.get("id") and not e.get("sessionId") and e["id"] in rows and rows[e["id"]].row.get("sessionId")}
@@ -5181,6 +5217,8 @@ def mailbox_events(run, task, attempt, th, deliver_ok=True):
             if dirty:
                 save_mailbox(run, task, table)
                 dirty = False
+            if run.readonly:
+                continue  # a delivery changes the worker's session: only `record` makes it
             deliver(run, task, row)
             table = mailbox_table(task)
             entry = table.get(str(row["id"])) or entry
@@ -5626,6 +5664,8 @@ def recheck_pass(run, task, attempt, result):
     files for a report it recovers: it carries the worker's report with its Status replaced) and returns it; a pass or
     a check that cannot run here returns None. Each PASS row is checked once: its id is kept in the attempt's
     `checked` file of the inbox folder."""
+    if run.readonly:  # the checks run commands in the worktree: only `record` runs them
+        return None
     tid = task["id"]
     armed, warn = ([], []) if in_round(task) else frozen_checks(run, task, attempt)
     checks = armed + [c for c, _ in warn]
@@ -6383,69 +6423,70 @@ def cmd_record(run, args):
 # ------------------------------------------------------------------- prime
 
 PRIME_MAX = 20000  # characters in all: the Bash tool of the Manager cuts its output at about 25,000
-PRIME_STATE_MAX = 6500  # characters of the state sections; the orders (2 x PRIME_ORDER_MAX) and the headings fill the rest
 PRIME_ORDER_MAX = 6000  # characters of each orders file; a longer one is cut, and its path is given
 PRIME_QUEUE = "pr-queue.md"  # the pr-manager's queue file in the run directory: `<n>. PR #<pr> ...`, head first, then `## Notes`
-PRIME_WAITS = {"running": "the worker's report", "stopped": "a launch", "reported": "a verifier or a close",
-               "verifying": "the verifier's verdict", "verdict_failed": "a fix round or a close",
-               "awaiting_merge": "the merge", "abandoned": "nothing (abandoned)"}
+PRIME_SECTION_MIN = 60  # characters kept for a state section's heading and its "None." or cut line
 
 
-def prime_next(run, snap, task, rows):
-    """The `next:` step of a task in flight, from what `record` prints for the same state, and what the task waits for. It
-    reads the task's rows only: no session list, no host."""
-    tid, meta, attempt = task["id"], task.get("meta") or {}, wanted_attempt(task)
-    phase = task_phase(task, rows)
-    if attempt is None:
-        return None, UNMANAGED_NEXT
-    if phase == "awaiting_merge":
-        return PRIME_WAITS[phase], (f"run.py close {tid}" if run.pr_mode and not meta.get("pr") else "run.py record")
-    held = snap.waiting_decisions(task)
-    waits = PRIME_WAITS.get(phase) or "its report"
-    if held:
-        waits = f"decision #{held[0]}"
-    results = task_rows(rows, attempt)
-    if meta.get("abandoned"):
-        return waits, None
-    if meta.get("verdict"):
-        try:
-            return waits, unclosed_next(tid, meta["verdict"], attempt, verify_kind(run, task, strict=False), task, run)
-        except Refused:  # the session list that the revision check reads is not there
-            return waits, unclosed_next(tid, meta["verdict"], attempt, verify_kind(run, task, strict=False), task)
-    if not results or phase == "verifying":
-        return waits, "run.py wait"
-    latest = results[-1]
-    if latest["status"] == "STOPPED":
-        return waits, stopped_next(tid, attempt, latest, task=task)
-    if latest["status"] == "DIED":
-        return waits, retry_next(tid, attempt, "died", task=task)
-    return waits, arrived_next(run, task, attempt, latest)
+def prime_task(run, snap, task):
+    """([event dicts], note) for one task in flight: what `record` would print for it, from record's own code (record_task for a
+    task in progress, record_closed for one that waits for its merge) run with every write held back (Run.read_only). A step
+    that would act (stop a session, file a row's effect, call the code host) ends the run of the task there: note says so, and
+    the events printed before it stay."""
+    mark = len(run.events)
+    unmanaged, note = [], None
+    try:
+        if task in snap.awaiting:
+            host_guard(run, task, record_closed, run, snap, task)
+        else:
+            host_guard(run, task, record_task, run, snap, task, unmanaged)
+    except ReadOnlyWrite as exc:
+        note = f"record acts here ({exc})"
+    except Refused as exc:
+        note = f"could not be read here ({first_line(str(exc))})"
+    found = [{"event": e["event"], "detail": e["detail"], "next": e["next"]} for e in run.events[mark:] if e["task"] == task["id"]]
+    del run.events[mark:]
+    if unmanaged:
+        found.append({"event": "unmanaged", "detail": ids_text([task["id"]]), "next": UNMANAGED_NEXT})
+    return found, note
+
+
+def prime_line(task, events, note):
+    meta = task.get("meta") or {}
+    title = task["title"] if len(task["title"]) <= 60 else task["title"][:57] + "..."
+    attempt = wanted_attempt(task)
+    parts = [f'#{task["id"]} "{title}"', f"phase {stored_phase(task) or derive_phase(task) or 'none'}"
+             + (" (round)" if in_round(task) else ""),
+             f"attempt {attempt if attempt is not None else 'none'}", f"session {meta.get('session') or 'none'}"]
+    text = ", ".join(parts)
+    for e in events:
+        text += f" | {e['event']}: {e['detail']}" + (f" | next: {e['next']}" if e["next"] else "")
+    if not events and not note:
+        text += " | record prints nothing for it: its session holds it"
+    if note:
+        text += f" | {note} | next: run.py record"
+    return text
 
 
 def prime_state(run, snap):
-    """The state sections of `prime`: lists of lines, each section a (title, lines) pair."""
-    flight = sorted([t for t in snap.in_progress + snap.awaiting if not is_instance(t)], key=lambda t: t["id"])
-    tasks, asks = [], []
+    """The state sections of `prime` as (title, lines, payload rows), and the task payload."""
+    flight = sorted([t for t in snap.in_progress + snap.awaiting
+                     if not is_instance(t) and not (t.get("meta") or {}).get("abandoned")], key=lambda t: t["id"])
+    tasks, asks, rows = [], [], []
     for task in flight:
-        tid, meta = task["id"], task.get("meta") or {}
-        rows = snap.rows(tid)
-        attempt = wanted_attempt(task)
-        waits, nxt = prime_next(run, snap, task, rows)
-        if attempt is not None and not meta.get("abandoned"):
-            for ask in Thread(rows, task, attempt).unanswered():
+        tid, attempt = task["id"], wanted_attempt(task)
+        events, note = prime_task(run, snap, task)
+        tasks.append(prime_line(task, events, note))
+        rows.append({"task": tid, "events": events, "note": note})
+        if attempt is not None:
+            for ask in Thread(snap.rows(tid), task, attempt).unanswered():
                 asks.append(f"#{tid} ask #{ask['id']}: {first_line(mbx.ask_question(ask.get('body') or ''))[:200]}")
-        title = task["title"] if len(task["title"]) <= 60 else task["title"][:57] + "..."
-        parts = [f'#{tid} "{title}"', f"phase {task_phase(task, rows) or 'none'}" + (" (round)" if in_round(task) else ""),
-                 f"attempt {attempt if attempt is not None else 'none'}", f"session {meta.get('session') or 'none'}"]
-        if waits:
-            parts.append(f"waits for {waits}")
-        tasks.append(", ".join(parts) + (f" | next: {nxt}" if nxt else ""))
     decisions = []
     for d in sorted(shown_decisions(snap.decisions), key=lambda t: t["id"]):
         blocks = [b for b in d.get("blocks") or [] if b not in snap.by_id or snap.by_id[b]["status"] not in FINISHED]
         decisions.append(f'#{d["id"]} "{d["title"][:100]}" decider {(d.get("meta") or {}).get("decider") or "none"} '
                          f"by {d.get('due') or 'no date'} blocks {ids_text(blocks)}")
-    return [("Tasks in flight", tasks), ("Open decisions", decisions), ("Open asks", asks)]
+    return [("Tasks in flight", tasks), ("Open decisions", decisions), ("Open asks", asks)], rows
 
 
 def prime_queue(run):
@@ -6475,45 +6516,68 @@ def prime_orders(run, name):
     return f"{title}\n{text}"
 
 
+def prime_fit(sections, room):
+    """Text of the sections (title, lines) in `room` characters: lines are kept in order while they fit, and a section that
+    loses lines ends with a count. Every section keeps its heading."""
+    blocks, left = [], room
+    for i, (title, lines) in enumerate(sections):
+        later = PRIME_SECTION_MIN * (len(sections) - i - 1)
+        head = f"## {title} ({len(lines)})\n" if lines is not None else ""
+        shown, size = [], len(head)
+        for line in lines or []:
+            if size + len(line) + 1 > left - later - PRIME_SECTION_MIN:
+                shown.append(f"({len(lines) - len(shown)} more; run.py status shows them)")
+                break
+            shown.append(line)
+            size += len(line) + 1
+        block = head + "\n".join(shown or ["None."])
+        blocks.append(block)
+        left -= len(block) + 2
+    return "\n\n".join(blocks)
+
+
 def cmd_prime(run, args):
-    """The restart read of a new Manager session: what it needs to carry on, state first, in under PRIME_MAX characters. The
-    session id is written in main, as `record --manager` writes it. It reads Taskgraph and local files only: no code host, no
-    `claude agents`."""
-    snap = Snapshot(run, ready=False)
+    """The restart read of a new Manager session: what it needs to carry on, state first, in under PRIME_MAX characters.
+
+    Run it in the Manager session only: main() writes that session's id to `manager-session` (the same call as `record
+    --manager`; it is the only file or Taskgraph row `prime` writes) and tells which id it replaced. The per-task lines are
+    `record`'s own: record_task and record_closed run with every write held back (Run.read_only), so they take no lock, fill no
+    session id and file nothing. They read Taskgraph, local files, git and `claude agents`; they call no code host (a step that
+    needs one, or that would act, shows as `record acts here`)."""
+    session = ""
     try:
         with open(os.path.join(run.run_dir, MANAGER_SESSION), encoding="utf-8") as fh:
             session = fh.read().strip()
     except OSError:
-        session = ""
+        pass
     try:
         seen = datetime.datetime.fromtimestamp(os.stat(os.path.join(run.run_dir, RECORD_SEEN)).st_mtime, datetime.timezone.utc)
         stamp = seen.strftime("%Y-%m-%dT%H:%M:%SZ")
         last = f"{run.zone_time(stamp)} ({int(minutes_since(stamp))} minutes ago)"
     except OSError:
         last = "never (no `record` has run here)"
-    sections = [(f"Manager session of {run.project}",
-                 [session or "none recorded ($CLAUDE_CODE_SESSION_ID is not set in this shell; the compaction hook stays silent)"])]
-    state = prime_state(run, snap)
-    state_text = []
-    for title, lines in state:
-        shown, size = [], 0
-        for line in lines:
-            if size + len(line) > PRIME_STATE_MAX // 3 * (2 if title == "Tasks in flight" else 1) - 1:
-                shown.append(f"({len(lines) - len(shown)} more; run.py status shows them)")
-                break
-            shown.append(line)
-            size += len(line) + 1
-        state_text.append((f"{title} ({len(lines)})", shown or ["None."]))
-    sections += state_text
-    queue = prime_queue(run)
-    if queue is not None:
-        sections.append(("Pull-request queue", [queue]))
-    sections.append(("Last record", [last]))
-    out = "\n\n".join(f"## {title}\n" + "\n".join(lines) for title, lines in sections)
-    out += "\n\n" + prime_orders(run, "standing-orders.md") + "\n\n" + prime_orders(run, "manager-orders.md")
-    out = f"# Prime: {run.project}\n\n" + out[:PRIME_MAX - 100]
+    mine = [session or "none recorded ($CLAUDE_CODE_SESSION_ID is not set in this shell; the compaction hook stays silent)"]
+    if getattr(args, "replaced", None):
+        mine.append(f"replaced Manager session {args.replaced}; run `record --manager` in the Manager session to take it back")
+    head = f"# Prime: {run.project}\n\n## Manager session of {run.project}\n" + "\n".join(mine)
+    orders = prime_orders(run, "standing-orders.md") + "\n\n" + prime_orders(run, "manager-orders.md")
+    tail = [("Pull-request queue", None, queue)] if (queue := prime_queue(run)) is not None else []
+    tail.append(("Last record", None, last))
+    tail_text = "".join(f"\n\n## {title}\n{text}" for title, _, text in tail)
+    rows, error = [], None
+    try:
+        sections, rows = prime_state(run, Snapshot(run, ready=False))
+    except (Refused, codehost.HostError, OSError, ValueError, KeyError) as exc:
+        error, sections = first_line(str(exc)) or type(exc).__name__, []
+    fixed = len(head) + len(tail_text) + len(orders) + 4
+    if error:
+        state = f"## State\nstate unavailable: {error}"
+    else:
+        state = prime_fit(sections, PRIME_MAX - fixed - 200)
+    out = f"{head}\n\n{state}{tail_text}\n\n{orders}"
     run.text = out + "\n"
-    run.payload = {"project": run.project, "session": session or None, "text": out}
+    run.payload = {"project": run.project, "session": session or None, "replaced": getattr(args, "replaced", None),
+                   "state_error": error, "tasks": rows, "text": out}
 
 
 LESSON_SEEN = "lessons-warn-seen"  # in the run directory: `<row id>:<line number>` of each lesson-warn follow-up that a record printed
@@ -13583,8 +13647,9 @@ def build_parser():
     p.add_argument("--manager", action="store_true",
                    help="this session is the Manager: note its session id for the compaction hook, replacing an earlier one")
 
-    p = sub.add_parser("prime", help="a new Manager session's restart read: record its session id, then print the state "
-                                     "(tasks in flight, decisions, asks, queue, last record) and the orders; no host call")
+    p = sub.add_parser("prime", help="a new Manager session's restart read: record this session's id as the Manager, then print "
+                                     "the state (tasks in flight as `record` would print them, decisions, asks, queue, last "
+                                     "record) and the orders; writes nothing else, no host call. Run it only in the Manager session")
 
     p = sub.add_parser("lessons", help="the retro read: group the recorded mistakes into classes (two cases make a class) and "
                                        "report their enforcers; read only, no model")
@@ -13883,8 +13948,12 @@ def main(argv=None):
             refresh_manager_addr(run)
         if args.command in ("record", "notify-to", "prime") and not getattr(args, "dry_run", False):
             # printing the name replaces nothing
-            refresh_manager_session(run, replace=(args.command == "notify-to" and (args.name is not None or args.clear))
-                                    or (args.command == "record" and args.manager) or args.command == "prime")
+            replaced = refresh_manager_session(run, replace=(args.command == "notify-to" and (args.name is not None or args.clear))
+                                               or (args.command == "record" and args.manager) or args.command == "prime")
+            if args.command == "prime":
+                args.replaced = replaced
+            if args.command == "prime":
+                run.read_only()
         execute(run, args)
     except codehost.HostError as exc:  # Refused is one
         if run is not None:
