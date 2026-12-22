@@ -35,6 +35,7 @@ and the Manager runs `record` when the end of `wait` or a pr-manager message wak
 | [`adopt`](#runpy-adopt) | bring a branch started outside run.py under the Manager |
 | [`verify`](#runpy-verify) | start a verifier for a PASS result |
 | [`record`](#runpy-record) | read the queue and print one line per event |
+| [`prime`](#runpy-prime) | a new Manager session's restart read: record its session id, then print the state (tasks in flight, decisions, asks, queue, last record) and the orders; no host call |
 | [`lessons`](#runpy-lessons) | the retro read: group the recorded mistakes into classes (two cases make a class) and report their enforcers; read only, no model |
 | [`revise`](#runpy-revise) | after a verifier's verify-failed verdict, send its blocking findings to the same worker session, which fixes them in the same attempt (a revision) |
 | [`close`](#runpy-close) | record the verdict and tokens, merge or open a request; done once merged |
@@ -131,6 +132,14 @@ Reads the queue and prints one line per event: results that arrived, dead, stuck
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
 | `--manager` |  |  | this session is the Manager: note its session id for the compaction hook, replacing an earlier one |
+
+#### `run.py prime`
+
+```text
+run.py prime
+```
+
+The restart read of a new Manager session. It records the session id in `.agentic-team/manager-session` exactly as `record --manager` does (the only thing it writes), then prints, state first and in under 20,000 characters: the session id; each task in flight (or closed and waiting for its merge) with its phase, attempt, session, what it waits for and the `next:` step that `record` prints for the same state; the open decisions; the open asks; in `pr` mode the head and the length of the pr-manager's queue (`.agentic-team/pr-queue.md` itself is not printed); the time of the last `record`; and `standing-orders.md` and `manager-orders.md`, each cut at 6,000 characters with its path when longer. A section that is long shows how many lines it leaves out. It reads Taskgraph and local files and calls no code host (for a task whose verdict failed it reads the session list to choose between a revision and a new attempt). The skill `agentic-team:manager` runs it after `record --manager`; the compaction hook tells the Manager to run it. See [Restarting the Manager](operations.md#restarting-the-manager). `--json` prints `{project, session, text}`.
 
 #### `run.py lessons`
 

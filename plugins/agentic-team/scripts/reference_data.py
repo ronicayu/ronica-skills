@@ -343,6 +343,15 @@ COMMAND_DOCS: dict[str, str] = {
      "was answered `C`, fewer than 2 cases since), `withdrawn` (the row's Level), and `warn-period` (a check whose `Warn until` is ahead: "
      "its `lesson-warn:` hits, each with how its attempt ended: passed review, failed review or open; the Manager judges each hit). The default is every row; `--json` prints "
      "`{since, rows, tasks, classes, singles, warnings}`. See [Lessons retro](operations.md#lessons-retro)."),
+    "prime": ("The restart read of a new Manager session. It records the session id in `.agentic-team/manager-session` exactly as `record --manager` "
+     "does (the only thing it writes), then prints, state first and in under 20,000 characters: the session id; each task in flight "
+     "(or closed and waiting for its merge) with its phase, attempt, session, what it waits for and the `next:` step that `record` prints "
+     "for the same state; the open decisions; the open asks; in `pr` mode the head and the length of the pr-manager's queue "
+     "(`.agentic-team/pr-queue.md` itself is not printed); the time of the last `record`; and `standing-orders.md` and `manager-orders.md`, "
+     "each cut at 6,000 characters with its path when longer. A section that is long shows how many lines it leaves out. It reads Taskgraph "
+     "and local files and calls no code host (for a task whose verdict failed it reads the session list to choose between a revision and "
+     "a new attempt). The skill `agentic-team:manager` runs it after `record --manager`; the compaction hook tells the Manager to run it. "
+     "See [Restarting the Manager](operations.md#restarting-the-manager). `--json` prints `{project, session, text}`."),
     "record": ("Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, "
      "verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, "
      "the CI runs, and merges. For decisions it applies the deadline default of each open operator decision whose `default` "

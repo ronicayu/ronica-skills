@@ -5515,6 +5515,24 @@ def file_stuck(run, tid, attempt, kind, session, label, model=None):
     return "permission prompt" if "prompt" in str(reason).lower() else f"waiting on {reason}"
 
 
+def arrived_next(run, task, attempt, result):
+    """The next step after a worker result that arrived (record's `arrived` line, and `prime`): by its status, the verify or close
+    step of a PASS, the fix round of ISSUES, the answer or retry of BLOCKED."""
+    tid, status, meta = task["id"], result["status"], task.get("meta") or {}
+    if status == "PASS":
+        carried = round_carry(run, task, tail_or_none(HEAD_ANY.search(result.get("body") or "")))
+        always = in_round(task) and run.config["rounds"]["verify"] == "always"  # a round's change goes to a verifier
+        return (f"run.py close {tid} (the verdict of {str(meta.get('round_from'))[:7]} carries over: {carried})" if carried
+                else f"run.py verify {tid}" if always or str(meta.get("verify_mode") or "").startswith("ci:")
+                or meta.get("risk") == "high" or verify_kind(run, task, strict=False) != "code"
+                or revision_of(task) > 0  # #127: a verifier session judged this attempt; it judges the revision too
+                else f"rerun VERIFY in <Worktree:>, then run.py close {tid} --verdict L --ran \"...\"")
+    if status == "ISSUES":
+        return retry_next(tid, attempt, lead="fix round: ", task=task)
+    return (retry_next(tid, attempt, before="answer it and ", task=task) + ', or run.py add "<question>" --type decision '
+            f"--meta decider=operator {DECISION_CARD} --blocks {tid}")
+
+
 def record_arrived(run, snap, task, attempt, result):
     tid, status = task["id"], result["status"]
     held = snap.waiting_decisions(task)
@@ -5544,20 +5562,9 @@ def record_arrived(run, snap, task, attempt, result):
             status = result["status"]
     detail = f"{status} by {result.get('author') or 'unknown'} (result #{result['id']})"
     if status == "PASS":
-        carried = round_carry(run, task, tail_or_none(HEAD_ANY.search(result.get("body") or "")))
-        always = in_round(task) and run.config["rounds"]["verify"] == "always"  # a round's change goes to a verifier
-        nxt = (f"run.py close {tid} (the verdict of {str(meta.get('round_from'))[:7]} carries over: {carried})" if carried
-               else f"run.py verify {tid}" if always or str(meta.get("verify_mode") or "").startswith("ci:")
-               or meta.get("risk") == "high" or verify_kind(run, task, strict=False) != "code"
-               or revision_of(task) > 0  # #127: a verifier session judged this attempt; it judges the revision too
-               else f"rerun VERIFY in <Worktree:>, then run.py close {tid} --verdict L --ran \"...\"")
         adopted = WORKTREE_LINE.search(result.get("body") or "")
         detail += "; adopted" if adopted and adopted.group(1).strip() == "None" else ""
-    elif status == "ISSUES":
-        nxt = retry_next(tid, attempt, lead="fix round: ", task=task)
-    else:
-        nxt = (retry_next(tid, attempt, before="answer it and ", task=task) + ', or run.py add "<question>" --type decision '
-               f"--meta decider=operator {DECISION_CARD} --blocks {tid}")
+    nxt = arrived_next(run, task, attempt, result)
     run.emit("arrived", tid, attempt, None, detail, nxt)
     if is_worker_result(result):
         escalation_hint(run, task, attempt, result)
@@ -6308,6 +6315,9 @@ def read_record_seen(run):
     return found
 
 
+UNMANAGED_NEXT = "run.py adopt <id> --branch <b> --head <sha> [--pr <n>] for work to bring under run.py; the others can stay"
+
+
 def cmd_record(run, args):
     snap = Snapshot(run)
     unmanaged = []
@@ -6329,8 +6339,7 @@ def cmd_record(run, args):
             seen[task["id"]] = [r["id"] for r in run.results_for(task["id"])]  # after the rows record filed itself
     write_record_seen(run, seen)
     if unmanaged:
-        run.emit("unmanaged", None, None, None, ids_text(unmanaged), "run.py adopt <id> --branch <b> --head <sha> [--pr <n>] "
-                 "for work to bring under run.py; the others can stay")
+        run.emit("unmanaged", None, None, None, ids_text(unmanaged), UNMANAGED_NEXT)
     for task in snap.closed:
         if task["status"] == "done" and not unmerged(task):  # merged, or nothing to merge: at most the backfill and the sweep
             host_guard(run, task, record_closed, run, snap, task)
@@ -6369,6 +6378,142 @@ def cmd_record(run, args):
     ready_events(run, snap)
     lesson_events(run, snap)
     due_events(run, snap)
+
+
+# ------------------------------------------------------------------- prime
+
+PRIME_MAX = 20000  # characters in all: the Bash tool of the Manager cuts its output at about 25,000
+PRIME_STATE_MAX = 6500  # characters of the state sections; the orders (2 x PRIME_ORDER_MAX) and the headings fill the rest
+PRIME_ORDER_MAX = 6000  # characters of each orders file; a longer one is cut, and its path is given
+PRIME_QUEUE = "pr-queue.md"  # the pr-manager's queue file in the run directory: `<n>. PR #<pr> ...`, head first, then `## Notes`
+PRIME_WAITS = {"running": "the worker's report", "stopped": "a launch", "reported": "a verifier or a close",
+               "verifying": "the verifier's verdict", "verdict_failed": "a fix round or a close",
+               "awaiting_merge": "the merge", "abandoned": "nothing (abandoned)"}
+
+
+def prime_next(run, snap, task, rows):
+    """The `next:` step of a task in flight, from what `record` prints for the same state, and what the task waits for. It
+    reads the task's rows only: no session list, no host."""
+    tid, meta, attempt = task["id"], task.get("meta") or {}, wanted_attempt(task)
+    phase = task_phase(task, rows)
+    if attempt is None:
+        return None, UNMANAGED_NEXT
+    if phase == "awaiting_merge":
+        return PRIME_WAITS[phase], (f"run.py close {tid}" if run.pr_mode and not meta.get("pr") else "run.py record")
+    held = snap.waiting_decisions(task)
+    waits = PRIME_WAITS.get(phase) or "its report"
+    if held:
+        waits = f"decision #{held[0]}"
+    results = task_rows(rows, attempt)
+    if meta.get("abandoned"):
+        return waits, None
+    if meta.get("verdict"):
+        try:
+            return waits, unclosed_next(tid, meta["verdict"], attempt, verify_kind(run, task, strict=False), task, run)
+        except Refused:  # the session list that the revision check reads is not there
+            return waits, unclosed_next(tid, meta["verdict"], attempt, verify_kind(run, task, strict=False), task)
+    if not results or phase == "verifying":
+        return waits, "run.py wait"
+    latest = results[-1]
+    if latest["status"] == "STOPPED":
+        return waits, stopped_next(tid, attempt, latest, task=task)
+    if latest["status"] == "DIED":
+        return waits, retry_next(tid, attempt, "died", task=task)
+    return waits, arrived_next(run, task, attempt, latest)
+
+
+def prime_state(run, snap):
+    """The state sections of `prime`: lists of lines, each section a (title, lines) pair."""
+    flight = sorted([t for t in snap.in_progress + snap.awaiting if not is_instance(t)], key=lambda t: t["id"])
+    tasks, asks = [], []
+    for task in flight:
+        tid, meta = task["id"], task.get("meta") or {}
+        rows = snap.rows(tid)
+        attempt = wanted_attempt(task)
+        waits, nxt = prime_next(run, snap, task, rows)
+        if attempt is not None and not meta.get("abandoned"):
+            for ask in Thread(rows, task, attempt).unanswered():
+                asks.append(f"#{tid} ask #{ask['id']}: {first_line(mbx.ask_question(ask.get('body') or ''))[:200]}")
+        title = task["title"] if len(task["title"]) <= 60 else task["title"][:57] + "..."
+        parts = [f'#{tid} "{title}"', f"phase {task_phase(task, rows) or 'none'}" + (" (round)" if in_round(task) else ""),
+                 f"attempt {attempt if attempt is not None else 'none'}", f"session {meta.get('session') or 'none'}"]
+        if waits:
+            parts.append(f"waits for {waits}")
+        tasks.append(", ".join(parts) + (f" | next: {nxt}" if nxt else ""))
+    decisions = []
+    for d in sorted(shown_decisions(snap.decisions), key=lambda t: t["id"]):
+        blocks = [b for b in d.get("blocks") or [] if b not in snap.by_id or snap.by_id[b]["status"] not in FINISHED]
+        decisions.append(f'#{d["id"]} "{d["title"][:100]}" decider {(d.get("meta") or {}).get("decider") or "none"} '
+                         f"by {d.get('due') or 'no date'} blocks {ids_text(blocks)}")
+    return [("Tasks in flight", tasks), ("Open decisions", decisions), ("Open asks", asks)]
+
+
+def prime_queue(run):
+    """The pull-request queue of the pr-manager in two facts: its head line and its length. None outside pr mode."""
+    if not run.pr_mode:
+        return None
+    try:
+        with open(os.path.join(run.run_dir, PRIME_QUEUE), encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError):
+        return "no queue file (the pr-manager has not run, or keeps no queue)"
+    body = re.split(r"(?m)^#{1,6} +Notes\b", text, maxsplit=1)[0]
+    items = [m.group(1).strip() for m in re.finditer(r"(?m)^\s*\d+\. +(.+)$", body)]
+    return f"length {len(items)}; head: {items[0][:200]}" if items else "length 0 (empty)"
+
+
+def prime_orders(run, name):
+    path = os.path.join(run.run_dir, name)
+    title = f"## {os.path.basename(run.run_dir)}/{name}"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return f"{title}\n(none)"
+    if len(text) > PRIME_ORDER_MAX:
+        text = text[:PRIME_ORDER_MAX].rstrip() + f"\n(cut at {PRIME_ORDER_MAX} characters; read {path} in full)"
+    return f"{title}\n{text}"
+
+
+def cmd_prime(run, args):
+    """The restart read of a new Manager session: what it needs to carry on, state first, in under PRIME_MAX characters. The
+    session id is written in main, as `record --manager` writes it. It reads Taskgraph and local files only: no code host, no
+    `claude agents`."""
+    snap = Snapshot(run, ready=False)
+    try:
+        with open(os.path.join(run.run_dir, MANAGER_SESSION), encoding="utf-8") as fh:
+            session = fh.read().strip()
+    except OSError:
+        session = ""
+    try:
+        seen = datetime.datetime.fromtimestamp(os.stat(os.path.join(run.run_dir, RECORD_SEEN)).st_mtime, datetime.timezone.utc)
+        stamp = seen.strftime("%Y-%m-%dT%H:%M:%SZ")
+        last = f"{run.zone_time(stamp)} ({int(minutes_since(stamp))} minutes ago)"
+    except OSError:
+        last = "never (no `record` has run here)"
+    sections = [(f"Manager session of {run.project}",
+                 [session or "none recorded ($CLAUDE_CODE_SESSION_ID is not set in this shell; the compaction hook stays silent)"])]
+    state = prime_state(run, snap)
+    state_text = []
+    for title, lines in state:
+        shown, size = [], 0
+        for line in lines:
+            if size + len(line) > PRIME_STATE_MAX // 3 * (2 if title == "Tasks in flight" else 1) - 1:
+                shown.append(f"({len(lines) - len(shown)} more; run.py status shows them)")
+                break
+            shown.append(line)
+            size += len(line) + 1
+        state_text.append((f"{title} ({len(lines)})", shown or ["None."]))
+    sections += state_text
+    queue = prime_queue(run)
+    if queue is not None:
+        sections.append(("Pull-request queue", [queue]))
+    sections.append(("Last record", [last]))
+    out = "\n\n".join(f"## {title}\n" + "\n".join(lines) for title, lines in sections)
+    out += "\n\n" + prime_orders(run, "standing-orders.md") + "\n\n" + prime_orders(run, "manager-orders.md")
+    out = f"# Prime: {run.project}\n\n" + out[:PRIME_MAX - 100]
+    run.text = out + "\n"
+    run.payload = {"project": run.project, "session": session or None, "text": out}
 
 
 LESSON_SEEN = "lessons-warn-seen"  # in the run directory: `<row id>:<line number>` of each lesson-warn follow-up that a record printed
@@ -13438,6 +13583,9 @@ def build_parser():
     p.add_argument("--manager", action="store_true",
                    help="this session is the Manager: note its session id for the compaction hook, replacing an earlier one")
 
+    p = sub.add_parser("prime", help="a new Manager session's restart read: record its session id, then print the state "
+                                     "(tasks in flight, decisions, asks, queue, last record) and the orders; no host call")
+
     p = sub.add_parser("lessons", help="the retro read: group the recorded mistakes into classes (two cases make a class) and "
                                        "report their enforcers; read only, no model")
     p.add_argument("--since", metavar="WHEN", help="7d, 4w or a date such as 2026-11-01 (default: every row)")
@@ -13690,7 +13838,7 @@ COMMANDS = {"launch": cmd_launch, "adopt": cmd_adopt, "verify": cmd_verify, "rec
             "round": cmd_round, "revise": cmd_revise,
             "merged": cmd_merged, "add": cmd_add, "stop": cmd_stop, "abandon": cmd_abandon, "drop": cmd_drop, "cleanup": cmd_cleanup, "status": cmd_status,
             "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "advisor-brief": cmd_advisor_brief, "advise": cmd_advise, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox,
-            "lessons": cmd_lessons, "session": cmd_session, "decide": cmd_decide}
+            "lessons": cmd_lessons, "session": cmd_session, "decide": cmd_decide, "prime": cmd_prime}
 
 
 ADDR_COMMANDS = ("record", "launch", "round", "revise", "notify-to")  # the only commands that note the Manager's socket: the Manager runs them, and
@@ -13733,10 +13881,10 @@ def main(argv=None):
         register_provider(run)
         if args.command in ADDR_COMMANDS and not getattr(args, "dry_run", False):  # a dry run writes nothing
             refresh_manager_addr(run)
-        if args.command in ("record", "notify-to") and not getattr(args, "dry_run", False):
+        if args.command in ("record", "notify-to", "prime") and not getattr(args, "dry_run", False):
             # printing the name replaces nothing
             refresh_manager_session(run, replace=(args.command == "notify-to" and (args.name is not None or args.clear))
-                                    or (args.command == "record" and args.manager))
+                                    or (args.command == "record" and args.manager) or args.command == "prime")
         execute(run, args)
     except codehost.HostError as exc:  # Refused is one
         if run is not None:

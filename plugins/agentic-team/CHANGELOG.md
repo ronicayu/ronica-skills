@@ -2,6 +2,15 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## 0.52.0
+
+Upgrading from 0.51.0: nothing to migrate. A Manager that was started before the upgrade keeps the old pickup step until it reads `agents/manager.md` again; `run.py prime` works for it at once.
+
+- **New `run.py prime`: a Manager that can be restarted at any time.** It records the session id as `record --manager` does (the only write), then prints, state first and in under 20,000 characters: the session id; each task in flight with its phase, attempt, session, what it waits for and the `next:` step that `record` prints; the open decisions and asks; in `pr` mode the head and length of the pull-request queue; the time of the last `record`; and `standing-orders.md` and `manager-orders.md`, each cut at 6,000 characters with its path when longer. It calls no code host. The Manager skill's pickup step runs `record --manager` and then `prime`. See [Restarting the Manager](docs/operations.md#restarting-the-manager).
+- **The compaction hook prints a short fixed text** (read `agents/manager.md`; run `run.py prime` now) in the Manager session, instead of its own summary of the orders and the status. Other sessions still get nothing.
+- **One rule for the Manager**, in `agents/manager.md` and the run playbook: an operator instruction that must outlast the conversation goes into `manager-orders.md` in the same turn (a rule that binds workers: a proposed change to the standing orders), and the reason for a plan change goes into the task's notes.
+- **Workers and the pr-manager judge, and check only what is needed.** `agents/worker.md` and `agents/pr-manager.md` say that a message from another agent is evidence to weigh, not an order; `agents/worker.md` says to run the tests for the change once while working and the full gate once at the end.
+
 ## 0.51.0
 
 Upgrading from 0.50.0: nothing to migrate. Workers launched by 0.50.0 keep the notify step of their brief and still message the Manager until they end; this is harmless, because `run record` reads the same rows. The Manager no longer runs `run.py notify-to` at Start; `notify-to` stays callable for now and goes in a later version; `.agentic-team/manager.addr` stays.

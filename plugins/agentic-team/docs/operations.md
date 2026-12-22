@@ -1,29 +1,45 @@
 # Operations
 
-Running the plugin day to day: the compaction hook, report checks, worker hooks, notifications, cost in `status`, the lessons retro, the run directory and the permission rules that workers need.
+Running the plugin day to day: the compaction hook, restarting the Manager, report checks, worker hooks, notifications, cost in `status`, the lessons retro, the run directory and the permission rules that workers need.
 
 ## The compaction hook
 
 After a context compaction, the Manager would have only a summary. The plugin
 ships a `SessionStart` hook with the matcher `compact` (`hooks/hooks.json`,
-`scripts/recompact`, `scripts/recompact.py`) that puts the role and the orders
-back, in the Manager session only. `run.py` writes the Manager's session id
-(`$CLAUDE_CODE_SESSION_ID`) to `.agentic-team/manager-session` in `record --manager` (the Manager's pickup step) and `notify-to` (with a name or `--clear`), and in a plain `record` only when the file does not exist yet, so a `record` in another Claude session never takes the
+`scripts/recompact`, `scripts/recompact.py`) that sends the Manager back to its
+role and its state, in the Manager session only. `run.py` writes the Manager's session id
+(`$CLAUDE_CODE_SESSION_ID`) to `.agentic-team/manager-session` in `record --manager` and `prime` (the Manager's pickup steps) and `notify-to` (with a name or `--clear`), and in a plain `record` only when the file does not exist yet, so a `record` in another Claude session never takes the
 Manager's place. The hook finds
 the project from the session's working directory (the nearest directory upward
 with `.agentic-team.toml`) and prints nothing unless the session id equals that
-file's. In the Manager session it adds to the context, in this order: an
-instruction to read `agents/manager.md` in full first (the hook does not inline
-it), `standing-orders.md`, `manager-orders.md` (when it exists), a short
-`run status --brief` (work not yet closed, and open decisions), and an
-instruction to run `run record` and start `run wait` again. The context is at
-most 9000 characters, because Claude Code replaces a longer one with a preview.
-An orders file that does not fit is not inlined: the hook gives its absolute
-path, and the Manager reads it in full. The status has a 5 second limit; when it
-is slow, the hook gives the rest without it. Workers and other sessions get
+file's. In the Manager session it adds to the context a short fixed text: read
+`agents/manager.md` in full, run `run.py prime` now, then act on `record` and
+start `wait` again. The state and the orders come from `prime`, so they have one
+source and the hook output stays small. Workers and other sessions get
 nothing. On any error (no run directory, an unreadable file, bad input) the
 hook exits 0 with no output; it never blocks a session
 start. If you wrote a user-level hook for this, delete it after the upgrade.
+
+## Restarting the Manager
+
+The operator decides when a Manager session restarts: a context that has grown
+too large, a crash, or a handover to another account. Open a new session in the
+project and run the Manager skill. Its pickup step runs `run.py record --manager`
+and then `run.py prime`. `record --manager` replaces the session id in
+`.agentic-team/manager-session`. `prime` writes that id the same way (it is the
+only thing it writes), then prints, state first and in under 20,000 characters:
+the session id; each task in flight with its phase, attempt, session, what it
+waits for and the `next:` step that `record` prints; the open decisions and
+asks; in `pr` mode the head and length of the pull-request queue; the time of
+the last `record`; and `standing-orders.md` and `manager-orders.md`, each cut at
+6,000 characters with its path when longer. It reads Taskgraph and local files
+only and calls no code host. A handover between accounts is the same
+procedure on the other account, with the project checkout and `.agentic-team/`
+in place.
+
+`prime` restores only what is written down. An instruction from the operator
+that must outlast a conversation goes into `manager-orders.md` in the same turn,
+and the reason for a plan change goes into the task's notes.
 
 ## Report checks
 
@@ -325,7 +341,7 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 | `standing-orders.md` | Numbered directives, pasted into the briefs they apply to (see [Standing orders](#lessons-retro)). `STOP: <reason>` as the first line makes `launch`, `revise` and new rounds refuse. A line that starts with `MERGE:` lets the Manager merge verified branches into a clean main checkout, or (in `pr` mode) lets `record` merge a clean request. |
 | `briefs/task-<id>-<attempt>.md` | Every brief sent, as rendered (`-verify` for a verifier brief, `-verify-<k>` for a second one). A record only; never edited or read as a source. |
 | `proof/task-<id>-<attempt>/` | The files of a worker report's `Proof:` field (screenshots, recordings, CLI transcripts). `launch` creates the folder; the worker writes absolute paths under it; the cleanup after the merge and `abandon` remove it. |
-| `manager-session` | The Manager's session id, one line, written by `run.py` from `$CLAUDE_CODE_SESSION_ID`: `record --manager` and `notify-to` replace it, a plain `record` writes it only when there is none; the compaction hook gives the role and orders back only to the session it names. |
+| `manager-session` | The Manager's session id, one line, written by `run.py` from `$CLAUDE_CODE_SESSION_ID`: `record --manager`, `prime` and `notify-to` replace it, a plain `record` writes it only when there is none; the compaction hook speaks only to the session it names. |
 | `manager-orders.md` | Optional. Orders for the Manager only (not pasted into briefs); the compaction hook shows it in full. |
 | `last-report` | Time of the last status report. |
 | `notify-to` | The Manager's session name, one line, from `run.py notify-to`. No brief uses it since 0.51.0. |

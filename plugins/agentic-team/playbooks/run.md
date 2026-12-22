@@ -3,8 +3,7 @@
 **Completions are queue events, not interrupts.** A worker files one
 `tg result add`, and rings you only when no `wait` runs. `run.py record` finds results, dead
 and stuck sessions, merges, and decisions, one line each. Drain after every
-critical section (a launch, a verification, a decision, a plan change), before
-every report, and on every wake (step 6).
+critical section, before every report, and on every wake (step 6).
 
 1. **Drain.** Run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" record`. Read every line.
 2. **Act on each line.**
@@ -102,8 +101,8 @@ every report, and on every wake (step 6).
    - `conflict`: run the hinted round (`"${CLAUDE_PLUGIN_ROOT}/scripts/run" round <id> rebase`: a new attempt on
      the same branch and request), or add the decision the line names when the conflict needs the operator or the
      line names the cap. `changed` from `close`: add the decision. The task worktree stays as it was. After a host
-     rebase that changed the diff, the request holds the host's new head, and `record` says `pr-changed` until the
-     operator acts. `decision`: carry it into the report with your recommendation.
+     rebase that changed the diff, `record` says `pr-changed` until the operator acts. `decision`: carry it into the
+     report with your recommendation.
    - `round-started`: the round's worker runs; treat it as any running attempt. A round's PASS gets its own `next:`
      (`close` when the change is the same, else `verify`); a round that fails names
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" round <id> --cancel`, which puts the task back to wait at its verified head.
@@ -111,9 +110,8 @@ every report, and on every wake (step 6).
    - `unmerged` and `waits`: say plainly which branch the operator should
      merge and which tasks wait on it. A task that waits for its merge stays in progress (`phase=awaiting_merge`)
      until the merge is recorded, and the tasks that depend on it are not ready until then. Add no title prefix or
-     meta of your own to mark it: `status` lists it under "Closed, awaiting merge", and `run.py` keeps its Taskgraph
-     gate `merge` (the branch, or the request and its URL), which `tg ls` shows as `(waiting: ...)`. Do not set or clear
-     that gate by hand.
+     meta to mark it: `status` lists it under "Closed, awaiting merge", and `run.py` keeps its Taskgraph
+     gate `merge`. Do not set or clear it by hand.
    - `phase-mismatch`: the task's `phase` meta and its other fields disagree, and `record` leaves the task alone.
      Read the task (`tg show <id>`, its results, the branch or request), then set the right phase with
      `tg edit <id> --meta phase=<phase>`; ask the operator when the state is not clear.
@@ -313,6 +311,9 @@ every report, and on every wake (step 6).
    standing orders, and never adds a requirement (Brief frozen at start, under Task rules in the Manager index).
    `--interrupt` stops and resumes a busy worker; use it only when the steer cannot wait.
    `"${CLAUDE_PLUGIN_ROOT}/scripts/run" inbox <id>` shows the thread and each message's delivery state.
+   An operator instruction that must outlast the conversation goes into `.agentic-team/manager-orders.md` in the same turn
+   (a rule that binds workers: a proposed change to the standing orders). The reason for a plan change goes into the task's
+   notes. A restarted Manager reads both with `run prime`.
 
 **Notify** after each drain, before the reply: run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" notify-queue`. Events queue
 their notices as they happen (`decision`, `abandon`, `push-failed`, `pr-closed`; you add `all-done` and `blocked` with
@@ -322,7 +323,7 @@ operator can do; for a decision also its default and its deadline), send it once
 one, put it at the top of the reply), then run `notify-queue --clear`. If
 `notifications.digest` is `daily`, run `notify-queue --digest` too: it prints the digest once a day (what happened since
 the last digest that you marked as sent) and nothing more that day; add it to the same message. After you send the message,
-run `notify-queue --digest --sent`; until then the digest is not counted as made, and the next call prints it again. A periodic brief is not needed when the events and the daily digest are on.
+run `notify-queue --digest --sent`; until then the digest is not counted as made, and the next call prints it again.
 
 **Reply** at the end of each drain: counts by state, what changed, open
 decisions, branches ready to merge and the tasks that wait on them,
