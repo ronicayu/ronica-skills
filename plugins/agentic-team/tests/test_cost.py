@@ -24,8 +24,11 @@ def cost(out=100, verify=0, **over):
     return {"task": [out, 10, 1000, 20], "verify": [verify, 0, 0, 0], "attempts": 1, "revisions": 0, "asks": 0, "tier": "implementation", **over}
 
 
-def merged(*costs):
-    return [{"id": n, "outcome": "merged", "cost": c} for n, c in enumerate(costs, 1)]
+def merged(*costs, forced=0):
+    return [{"id": n, "outcome": "merged", "cost": c, "forced": n <= forced} for n, c in enumerate(costs, 1)]
+
+
+NO_OVERHEAD = {"manager": None, "pr_manager": None}
 
 
 class CostStatsTest(unittest.TestCase):
@@ -47,9 +50,37 @@ class CostStatsTest(unittest.TestCase):
     def test_tasks_group_by_each_dimension(self):
         tasks = merged(cost(role="ui", kind="code", model=OLD), cost(role="ui", kind="design-doc", model=NEW), cost(kind="code", model=NEW))
         for by, want in (("tier", {"implementation": 3}), ("role", {"ui": 2, "unknown": 1}), ("verify_kind", {"code": 2, "design-doc": 1}),
-                         ("model", {OLD: 1, NEW: 2})):
+                         ("model", {f"implementation / {OLD}": 1, f"implementation / {NEW}": 2})):
             with self.subTest(by):
                 self.assertEqual({g["group"]: g["merged"] for g in cst.compute(tasks, by)["groups"]}, want)
+
+    def text(self, tasks, by="model"):
+        return cst.render({**cst.compute(tasks, by), "overhead": NO_OVERHEAD}, "2026-12-01")
+
+    def test_by_model_a_group_is_one_tier_and_the_workers_own_output_stands_apart(self):
+        tasks = merged(cost(100, verify=70, model=NEW), cost(80, model=OLD), cost(60, model=NEW, tier="judgement"))
+        self.assertEqual([g["group"] for g in cst.compute(tasks, "model")["groups"]],
+                         [f"implementation / {OLD}", f"implementation / {NEW}", f"judgement / {NEW}"])
+        tokens = self.group(tasks, "model", f"implementation / {NEW}")["tokens"]
+        self.assertEqual((tokens["worker_out"]["median"], tokens["out"]["median"]), (100, 170))
+        self.assertNotIn("worker_out", self.group(tasks)["tokens"])
+
+    def test_the_note_says_only_what_applies(self):
+        few, forced, units = "Fewer than 10 measured tasks", "went to a verifier only because", "not one unit"
+        ten = [cost(model=NEW)] * 10
+        for name, tasks, by, want in (("ten of one model", merged(*ten), "model", ()), ("nine", merged(*ten[:9]), "model", (few,)),
+                                      ("forced", merged(*ten, forced=5), "model", (forced,)), ("by tier", merged(*ten, forced=5), "tier", ()),
+                                      ("two models", merged(*ten, cost(model=OLD)), "model", (few, units))):
+            with self.subTest(name):
+                text = self.text(tasks, by)
+                self.assertEqual(tuple(n for n in (few, forced, units) if n in text), want)
+        self.assertIn("5 tasks went to a verifier", self.text(merged(*ten, forced=5)))
+        self.assertIn(f"| implementation / {OLD} * | 1 |", self.text(merged(*ten, cost(model=OLD))))
+
+    def test_partial_tasks_show_their_output_as_a_lower_bound(self):
+        tasks = merged(cost(1000), cost(300, verify=20, partial=True), cost(80, partial=True))
+        self.assertIn("2 more measured in part, at least 400 output,", self.text(tasks, "tier"))
+        self.assertNotIn("measured in part", self.text(tasks[:1], "tier"))
 
     def test_by_cause_a_task_gives_each_cause_its_own_tokens(self):
         tasks = merged(cost(100), cost(100, verify=50, attempts=2, causes={"retry-issues": [60, 1, 1, 1]}))
@@ -59,7 +90,7 @@ class CostStatsTest(unittest.TestCase):
 
     def test_a_task_that_was_not_measured_is_counted_and_never_zero(self):
         result = cst.compute(merged(None, {k: v for k, v in cost().items() if k not in ("task", "verify")}, cost(5, partial=True), cost(40)), "tier")
-        self.assertEqual((result["merged"], result["not_measured"], result["partial"]), (4, 2, 1))
+        self.assertEqual((result["merged"], result["not_measured"], result["partial"]["tasks"], result["partial"]["out"]), (4, 2, 1, 5))
         self.assertEqual((result["groups"][0]["measured"], result["groups"][0]["tokens"]["out"]["median"]), (1, 40))
 
     def test_first_pass_asks_and_the_verifier_share(self):
@@ -68,7 +99,8 @@ class CostStatsTest(unittest.TestCase):
         self.assertEqual((group["first_pass"], group["asks"], group["verifier_share"]), (0.5, 0.75, 0.1))
 
     def test_the_tokens_of_an_abandoned_task_are_wasted_and_in_no_mean(self):
-        tasks = [*merged(cost(10)), {"id": 9, "outcome": "abandoned", "cost": cost(500)}, {"id": 8, "outcome": "dropped", "cost": cost(1)}]
+        tasks = [*merged(cost(10)), {"id": 9, "outcome": "abandoned", "cost": cost(500), "forced": False},
+                 {"id": 8, "outcome": "dropped", "cost": cost(1), "forced": False}]
         group = self.group(tasks)
         self.assertEqual((group["merged"], group["tokens"]["out"]["mean"], group["wasted"]["tasks"], group["wasted"]["out"]), (1, 10, 2, 501))
 
@@ -78,9 +110,10 @@ class CostStatsTest(unittest.TestCase):
         self.assertIsNone(cst.overhead([100, 0, 0, 0], 0)["per_task"])
 
     def test_a_report_of_nothing_says_so(self):
-        text = cst.render({**cst.compute([], "tier"), "overhead": None}, "2026-12-01")
+        text = cst.render({**cst.compute([], "tier"), "overhead": NO_OVERHEAD}, "2026-12-01")
         self.assertIn("0 tasks merged", text)
-        self.assertIn("Manager and pr-manager: not measured", text)
+        self.assertIn("Manager: not measured", text)
+        self.assertIn("pr-manager: not measured", text)
 
 
 class ModelWatchTest(unittest.TestCase):
@@ -105,6 +138,12 @@ class ModelWatchTest(unittest.TestCase):
                 found = self.session(*models)
                 self.assertEqual((found["model"], found["settled"]), (want, settled))
 
+    def test_a_session_starts_on_its_model_with_the_first_answer_of_that_model(self):
+        self.assertEqual(self.session(OLD, NEW, NEW)["started"], "2026-12-01T00:00:01Z")
+        state = self.seen()
+        self.assertTrue(self.see(state, OLD, NEW, NEW))
+        self.assertTrue(self.see(state, OTHER, OTHER, day=3))
+
     def test_a_first_sight_is_silent_and_a_new_alias_is_a_change(self):
         state = self.seen()
         self.assertEqual(mwatch.open_changes(state), [])
@@ -114,6 +153,16 @@ class ModelWatchTest(unittest.TestCase):
                          f"tier implementation: sonnet ({OLD}) -> opus (no session yet)")
         self.assertFalse(self.see(state, OTHER, alias="opus"))  # its first model belongs to the same change
         self.assertEqual(mwatch.checks_left(state, "implementation", "opus", OTHER), 5)
+        self.assertEqual(mwatch.describe("implementation", state["implementation"]), f"tier implementation: sonnet ({OLD}) -> opus ({OTHER})")
+
+    def test_an_alias_that_comes_back_is_no_change(self):
+        state = self.seen()
+        for alias, want in (("opus", ["implementation"]), ("sonnet", []), ("opus", [])):
+            self.assertEqual(mwatch.see_aliases(state, {"implementation": alias}, "t1"), want)
+        mwatch.acknowledge(state)
+        mwatch.see_aliases(state, {"implementation": "sonnet"}, "t2")
+        self.assertFalse(self.see(state, OLD))
+        self.assertEqual((mwatch.checks_left(state, "implementation", "sonnet", OLD), mwatch.open_changes(state)), (0, []))
 
     def test_a_model_that_a_rolling_alias_serves_anew_is_a_change_once(self):
         state = self.seen()
@@ -127,30 +176,44 @@ class ModelWatchTest(unittest.TestCase):
             with self.subTest(name):
                 state = self.seen()
                 self.assertFalse(self.see(state, *case.pop("models"), **case))
-                self.assertEqual(state["implementation"]["served"], OLD)
+                self.assertEqual(state["implementation"]["aliases"], {"sonnet": OLD})
 
     def test_a_task_from_before_the_switch_that_ends_late_is_no_switch_back(self):
         state = self.seen()
         self.assertTrue(self.see(state, NEW, day=5))
         self.assertFalse(self.see(state, OLD, day=4))
 
-    def test_five_tasks_count_each_once_and_a_new_change_starts_again(self):
+    def left(self, state, model):
+        return mwatch.checks_left(state, "implementation", "sonnet", model)
+
+    def count(self, state, model, *tids):
+        for tid in tids:
+            mwatch.count_task(state, "implementation", model, tid)
+
+    def test_five_tasks_count_each_once_for_each_new_model(self):
         state = self.seen()
         self.see(state, NEW)
-        for tid in (1, 1, 2, 3, 4):
-            mwatch.count_task(state, "implementation", tid)
-        self.assertEqual(mwatch.checks_left(state, "implementation", "sonnet", NEW), 1)
-        self.assertEqual(mwatch.checks_left(state, "implementation", "sonnet", OLD), 0)  # the old model still served this one
-        mwatch.count_task(state, "implementation", 5)
-        self.assertEqual(mwatch.checks_left(state, "implementation", "sonnet", NEW), 0)
-        self.see(state, OTHER, day=3)
-        self.assertEqual(mwatch.checks_left(state, "implementation", "sonnet", OTHER), 5)
+        self.count(state, NEW, 1, 1, 2, 3, 4)
+        self.assertEqual((self.left(state, NEW), self.left(state, OLD)), (1, 0))  # the first model needs none
+        self.count(state, NEW, 5)
+        self.assertEqual(self.left(state, NEW), 0)
+        self.assertTrue(self.see(state, OTHER, day=3))
+        self.assertEqual(self.left(state, OTHER), 5)
+
+    def test_a_tier_that_flips_between_two_models_goes_quiet(self):
+        state = self.seen()
+        self.assertTrue(self.see(state, NEW, day=2))
+        self.count(state, NEW, 1, 2)
+        for day in range(3, 9):
+            self.assertFalse(self.see(state, OLD if day % 2 else NEW, day=day))
+            self.assertEqual((self.left(state, OLD), self.left(state, NEW)), (0, 3))
+        self.assertEqual(mwatch.checked_tasks(state), {1, 2})
 
     def test_an_acknowledged_change_keeps_its_count(self):
         state = self.seen()
         self.see(state, NEW)
-        self.assertEqual((mwatch.acknowledge(state), mwatch.acknowledge(state)), (["implementation"], []))
-        self.assertEqual((mwatch.open_changes(state), mwatch.checks_left(state, "implementation", "sonnet", NEW)), ([], 5))
+        mwatch.acknowledge(state)
+        self.assertEqual((mwatch.open_changes(state), self.left(state, NEW)), ([], 5))
 
 
 class Base(T.Base):
@@ -196,12 +259,22 @@ class Base(T.Base):
         self.agents(self.finished(f"task-{task}"), self.finished(f"verify-{task}-1"))
         return task
 
+    def in_process(self, task):
+        """A Run in this process, so that a test can put a fault in the cost step."""
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True):
+            run = runner.Run(types.SimpleNamespace(root=self.root, tg=T.TG, run_dir=None, json=True, command="close"))
+            return run, run.show(task)
+
     def costs(self, *args):
         return json.loads(self.ok("cost", *args, "--json").stdout)
 
     def models_seen(self):
         with open(os.path.join(self.root, ".agentic-team", "models-seen.json")) as fh:
             return json.load(fh)
+
+    def checked(self, model=NEW):
+        """The tasks of the implementation tier that a verifier checked for `model`."""
+        return self.models_seen()["implementation"]["models"][model]
 
 
 class CostTest(Base):
@@ -219,12 +292,12 @@ class CostTest(Base):
         task = self.verified(self.passed("m1", "m2"))
         self.ok("close", str(task))
         meta = self.meta(task)
-        self.assertEqual([(e["usage"]["out"], e["served"]) for e in meta["sessions"]], [(20, OLD), (4, OTHER)])
+        self.assertEqual([e["usage"]["out"] for e in meta["sessions"]], [20, 4])
         found = meta["cost"]
         self.assertEqual((found["task"], found["verify"]), ([20, 2, 200, 4], [4, 1, 100, 2]))
-        self.assertEqual({k: found.get(k) for k in ("outcome", "by", "tier", "kind", "model", "models", "attempts", "sessions", "revisions", "asks", "partial")},
-                         {"outcome": "merged", "by": "manager", "tier": "implementation", "kind": "code", "model": OLD, "models": [OTHER, OLD],
-                          "attempts": 1, "sessions": 2, "revisions": 0, "asks": 0, "partial": None})
+        self.assertEqual({k: found.get(k) for k in ("outcome", "tier", "kind", "model", "attempts", "revisions", "asks", "partial")},
+                         {"outcome": "merged", "tier": "implementation", "kind": "code", "model": OLD, "attempts": 1, "revisions": 0,
+                          "asks": 0, "partial": None})
 
     def test_a_rerun_keeps_the_first_cost(self):
         task = self.passed()
@@ -251,15 +324,26 @@ class CostTest(Base):
         task = self.passed({"id": "m1", "advisor": 50}, {"id": "m1", "advisor": 50})
         self.assertEqual(self.closed(task)["cost"]["task"][0], 60)
 
-    def test_a_synthetic_record_names_no_model(self):
-        task = self.passed("m1", {"id": "x", "model": mwatch.SYNTHETIC, "out": 0, "read": 0})
-        meta = self.closed(task)
-        self.assertEqual((meta["cost"]["models"], meta["sessions"][0]["served"]), ([OLD], OLD))
+    def test_the_model_of_a_task_is_the_one_of_most_of_the_workers_answers(self):
+        task = self.passed("m1", "m2", {"id": "m3", "model": NEW}, {"id": "x", "model": mwatch.SYNTHETIC, "out": 0, "read": 0})
+        self.assertEqual(self.closed(task)["cost"]["model"], OLD)
 
-    def test_a_session_served_by_two_models_records_both(self):
-        task = self.passed("m1", "m2", {"id": "m3", "model": NEW})
-        meta = self.closed(task)
-        self.assertEqual((meta["cost"]["model"], meta["cost"]["models"]), (OLD, [OLD, NEW]))
+    def test_a_task_that_closes_outside_git_is_in_the_report(self):
+        task = self.passed()
+        self.ok("close", str(task), *CLOSE, "--ref", "artifact:report-v1")
+        meta = self.meta(task)
+        self.assertEqual((self.status_of(task), "merged_at" in meta, meta["cost"]["outcome"], meta["cost"]["task"][0]), ("done", False, "merged", 10))
+        self.assertEqual(meta["sessions"][0]["usage"]["out"], 10)
+        self.assertEqual((self.costs()["merged"], self.costs()["groups"][0]["measured"]), (1, 1))
+
+    def test_a_close_outside_git_that_stopped_halfway_is_measured_when_it_goes_on(self):
+        for command in (("close", "1"), ("record",)):
+            with self.subTest(command):
+                self.fresh()
+                task = self.passed()
+                self.tg("edit", str(task), "--meta", "phase=merged", "verdict=test-verified", "verdict_ref=artifact:report-v1")
+                self.ok(*command)
+                self.assertEqual((self.status_of(task), self.meta(task)["cost"]["task"][0]), ("done", 10))
 
     def test_what_makes_a_measurement_partial(self):
         def missing(task):
@@ -280,12 +364,6 @@ class CostTest(Base):
                 state(task)
                 found = self.closed(task)["cost"]
                 self.assertEqual((found["partial"], found["task"][0]), (True, 10))
-
-    def in_process(self, task):
-        """A Run in this process, so that a test can put a fault in the cost step."""
-        with unittest.mock.patch.dict(os.environ, self.env, clear=True):
-            run = runner.Run(types.SimpleNamespace(root=self.root, tg=T.TG, run_dir=None, json=True, command="close"))
-            return run, run.show(task)
 
     def measured(self, task):
         run, node = self.in_process(task)
@@ -309,6 +387,14 @@ class CostTest(Base):
         found = self.closed(task)["cost"]
         self.assertEqual((found["partial"], "task" in found, found["attempts"]), (True, False, 1))
         self.assertEqual((self.costs()["merged"], self.costs()["not_measured"]), (1, 1))
+
+    def test_a_conflict_in_the_cost_step_reaches_the_command(self):
+        def conflict(*_):
+            raise runner.brd.Conflict("another writer", 0, {}, {}, [])
+        task = self.passed()
+        with self.assertRaises(runner.brd.Conflict):
+            self.merge_in_process(task, conflict)
+        self.assertNotIn("merged_at", self.meta(task))
 
     def merge_in_process(self, task, measure=runner.measure_sessions):
         """mark_merged with `measure` as the step that reads the transcripts; its events, and "stopped" when it was killed there."""
@@ -370,6 +456,19 @@ class CostTest(Base):
         found = self.measured(task)
         self.assertEqual((found["causes"], found["attempts"], found["asks"], found["revisions"]), ({"retry-issues": [7, 1, 100, 2]}, 2, 2, 1))
 
+    def test_a_resumed_attempt_keeps_the_cause_it_started_with(self):
+        for attempt, cause in ((2, "rebase"), (1, None)):
+            with self.subTest(cause):
+                self.fresh()
+                task = self.passed()
+                first = {**self.launched(task, attempt), "sessionId": f"sid-{task}", **({"cause": cause} if cause else {})}
+                resumed = {**self.entry(task, attempt), "id": "sess-copy", "sessionId": "sid-copy", "resumed_from": first["id"], "revision": 1}
+                self.record_sessions(task, first, resumed)
+                self.tg("edit", str(task), "--meta", f"attempt={attempt}")
+                self.write_transcript("sid-copy", self.lines(f"m{task}", {"id": "n1", "out": 7}))
+                found = self.measured(task)
+                self.assertEqual((found.get("causes"), found["task"][0]), ({"rebase": [17, 2, 200, 4]} if cause else None, 17))
+
     def test_the_overhead_counts_each_manager_session_of_the_period_once(self):
         for session in ("mgr-one", "mgr-two", "mgr-two"):
             self.ok("record", "--manager", env=dict(self.env, CLAUDE_CODE_SESSION_ID=session))
@@ -377,12 +476,16 @@ class CostTest(Base):
         agent = json.dumps({"type": "agent-setting", "agentSetting": "agentic-team:pr-manager"}) + "\n"
         self.write_transcript("mgr-one", self.lines({"id": "a", "out": 5, "at": long_ago}, {"id": "b", "out": 40}, at=now), cwd=self.root)
         self.write_transcript("mgr-two", self.lines({"id": "b", "out": 40}, {"id": "c", "out": 2}, at=now), cwd=self.root)  # a resumed copy
-        self.write_transcript("prm", agent + self.lines({"id": "d", "out": 8}, at=now), cwd=self.root)
+        self.write_transcript("prm", agent + self.lines({"id": "d", "out": 8}, at=now, model=NEW), cwd=self.root)
         self.write_transcript("someone", self.lines({"id": "e", "out": 1000}, at=now), cwd=self.root)
         for n in (1, 2):
             self.closed(self.passed(title=f"Task {n}"))
         extra = self.costs()["overhead"]
-        self.assertEqual((extra["sessions"], extra["out"], extra["per_task"]["out"]), (3, 50, 25))
+        self.assertEqual({part: (e["sessions"], e["models"], e["out"], e["per_task"]["out"]) for part, e in extra.items()},
+                         {"manager": (2, [OLD], 42, 21), "pr_manager": (1, [NEW], 8, 4)})
+        text = self.ok("cost").stdout
+        self.assertIn(f"\nManager (2 sessions, {OLD}): 42 output", text)
+        self.assertIn(f"\npr-manager (1 session, {NEW}): 8 output", text)
 
     def test_a_task_from_before_the_report_is_not_measured(self):
         old = self.add_task("Old", start=True, attempt=1, phase="merged", merged_at=T.datetime.datetime.now(T.datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
@@ -396,13 +499,20 @@ class CostTest(Base):
     def test_the_commands_of_every_day_read_no_transcript_of_a_merged_task(self):
         task = self.passed()
         self.closed(task)
-        path = self.write_transcript(f"sid-{task}", self.lines("m1"), worktree=f"task-{task}")
-        os.chmod(path, 0)
-        long_ago = 1_000_000_000
-        os.utime(path, (long_ago, long_ago))
+        wrapper, log = os.path.join(self.dir, "opens.py"), os.path.join(self.dir, "opens.log")
+        with open(wrapper, "w") as fh:
+            fh.write(f"import sys\nsys.path.insert(0, {os.path.dirname(T.RUN)!r})\nimport run\nseen = []\n"
+                     "sys.addaudithook(lambda event, args: seen.append(str(args[0])) if event == 'open' else None)\n"
+                     f"try:\n    run.main()\nfinally:\n    paths = list(seen)\n    open({log!r}, 'w').write('\\n'.join(paths))\n")
         for command in ("record", "status", "cost"):
-            self.ok(command)
-        self.assertEqual(self.costs()["groups"][0]["tokens"]["out"]["median"], 10)
+            with self.subTest(command):
+                out = T.subprocess.run([T.sys.executable, wrapper, "--root", self.root, "--tg", T.TG, command], capture_output=True, text=True,
+                                       cwd=self.dir, env=self.env)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                with open(log) as fh:
+                    opened = fh.read().splitlines()
+                self.assertTrue(opened)
+                self.assertEqual([p for p in opened if f"sid-{task}" in p], [])
 
 
 class ModelChangeTest(Base):
@@ -423,7 +533,8 @@ class ModelChangeTest(Base):
 
     def test_a_first_run_is_silent(self):
         self.assertEqual(self.named(self.events("record"), "model-changed"), [])
-        self.assertEqual(self.models_seen()["implementation"], {"alias": "sonnet", "served": None, "since": None, "change": None})
+        self.assertEqual(self.models_seen()["implementation"], {"alias": "sonnet", "aliases": {"sonnet": None}, "since": None,
+                                                                "models": {}, "change": None})
         self.assertNotIn("Model changed", self.ok("status").stdout)
         self.assertEqual(self.named(self.events("record"), "model-changed"), [])
 
@@ -441,7 +552,7 @@ class ModelChangeTest(Base):
         self.ok("models", "--ack")
         self.assertNotIn("model-changed", self.ok("prime").stdout)
         self.assertNotIn("Model changed", self.ok("status").stdout)
-        self.assertIn("0 of 5 code tasks checked", self.ok("models").stdout)
+        self.assertNotIn("not acknowledged", self.ok("models").stdout)
 
     def test_a_rolling_alias_that_serves_a_new_model_sends_the_task_to_a_verifier(self):
         self.note_old_model()
@@ -454,7 +565,17 @@ class ModelChangeTest(Base):
         self.assertIn(f"run run.py verify {task}", refused.stderr)
         self.assertNotIn("merged_at", self.meta(task))
         self.ok("close", str(self.verified(task)))
-        self.assertEqual(self.models_seen()["implementation"]["change"]["tasks"], [task])
+        self.assertEqual(self.checked(), [task])
+        self.assertIn(f"{NEW}: 1 of 5 code tasks checked", self.ok("models").stdout)
+        self.assertEqual(self.costs("--by", "model")["forced_checks"], 1)
+
+    def test_a_verdict_of_ci_is_one_of_the_five_checks(self):
+        self.note_old_model()
+        task = self.new_task()
+        head = self.git("rev-parse", "HEAD", cwd=self.task_wt(task))
+        self.add_result(task, "PASS", f"Status: PASS\nVerdict: test-verified\nHead: {head}\n", kind="verify", by="ci")
+        self.ok("close", str(task))
+        self.assertEqual(self.checked(), [task])
 
     def test_a_close_without_a_record_before_it_learns_the_new_model_too(self):
         self.note_old_model()
@@ -469,7 +590,7 @@ class ModelChangeTest(Base):
             self.assertEqual(self.run_cmd("close", str(task), *CLOSE).returncode, 2, n)
             self.ok("close", str(self.verified(task)))
         self.ok("close", str(self.new_task(6)), *CLOSE)
-        self.assertEqual(len(self.models_seen()["implementation"]["change"]["tasks"]), 5)
+        self.assertEqual(len(self.checked()), 5)
 
     def test_a_task_that_fails_first_or_closes_twice_counts_once(self):
         self.orders("")
@@ -479,11 +600,11 @@ class ModelChangeTest(Base):
         self.ok("record")
         self.add_result(task, "ISSUES", "Status: ISSUES\nVerdict: verify-failed\nIssues:\n- blocking: x\n", kind="verify", by=f"verify-{task}-1")
         self.ok("close", str(task))
-        self.assertEqual(self.models_seen()["implementation"]["change"]["tasks"], [])
+        self.assertEqual(self.checked(), [])
         self.verified(task)
         self.ok("close", str(task))
         self.ok("close", str(task))
-        self.assertEqual(self.models_seen()["implementation"]["change"]["tasks"], [task])
+        self.assertEqual(self.checked(), [task])
 
     def test_a_task_of_another_tier_or_on_a_model_named_for_it_is_not_held(self):
         self.note_old_model()
@@ -494,15 +615,35 @@ class ModelChangeTest(Base):
             self.record_sessions(task, {**entry, "tier": tier, "model": "opus"})
             self.ok("close", str(task), *CLOSE)
 
-    def test_a_missing_or_broken_file_of_models_starts_again_in_silence(self):
+    def test_a_broken_file_of_models_warns_and_starts_over(self):
         self.note_old_model()
         path = os.path.join(self.root, ".agentic-team", "models-seen.json")
         for text in ("{", "[]", '{"implementation": 3}'):
             with self.subTest(text):
                 with open(path, "w") as fh:
                     fh.write(text)
-                self.assertEqual(self.named(self.events("record"), "model-changed"), [])
+                self.assertIn("Model changed: unknown, models-seen.json cannot be read", self.ok("status").stdout)
+                self.assertEqual(self.run_cmd("models").returncode, 2)
+                events = self.events("record")
+                self.assertIn("models-seen.json is broken", self.one(events, "warn")["detail"])
+                self.assertEqual(self.named(events, "model-changed"), [])
+                self.assertEqual(self.named(self.events("record"), "warn"), [])
                 self.assertEqual(self.models_seen()["implementation"]["alias"], "sonnet")
+        os.remove(path)
+        self.assertEqual(self.named(self.events("record"), "warn"), [])  # no file is a first run
+
+    def test_a_command_that_starts_over_keeps_the_change_and_repeats_nothing(self):
+        self.note_old_model()
+        task = self.new_task()
+        run, node = self.in_process(task)
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertEqual(runner.checks_due(run, node, count=True), 5)
+            self.assertEqual(run.board.effects, 0)  # so a Conflict may start the command over
+            run.reset_command()
+            run.board.restart()
+            runner.checks_due(run, run.show(task), count=True)
+        self.assertEqual(self.checked(), [task])
+        self.assertIn("Model changed", self.ok("status").stdout)
 
 
 if __name__ == "__main__":

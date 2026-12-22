@@ -10012,7 +10012,7 @@ def message_tokens(message):
 
 def measure_sessions(run, task, entries):
     """[(entry, tokens, own messages)] of the `sessions` entries that could be counted, and whether that is all of them, in full.
-    Every transcript of the task is read here, once, and each message id counts once. Fills `usage` and `served` of the entries."""
+    Every transcript of the task is read here, once, and each message id counts once. Fills the `usage` of the entries."""
     listed, seen, found, complete = {s.sid: s for s in run.sessions()}, set(), {}, True
     for e in entries:
         path = entry_transcript(run, task, e, listed)[0] if e.get("id") else None
@@ -10024,8 +10024,6 @@ def measure_sessions(run, task, entries):
             out, uncached, cached, written = (sum(m[key] for m in mine) for key in USAGE_KEYS)
             e["usage"] = {"out": out, "in": uncached, "cache_read": cached, "cache_write": written,
                           **({} if whole else {"partial": True})}
-            if served := mwatch.served_by(mine):
-                e["served"] = served["model"]
             found[e["id"]] = (e, cst.add(*(message_tokens(m) for m, _ in messages)), mine)
         elif whole:
             found[e["id"]] = (e, [0] * 4, [])
@@ -10034,42 +10032,50 @@ def measure_sessions(run, task, entries):
     return list(found.values()), complete
 
 
-def measure_cost(run, task, outcome, by=None):
-    """(cost, sessions) of a task that just ended: the `cost` meta, and its `sessions` entries with `usage` and `served` filled.
+def attempt_causes(entries):
+    """{attempt: cause}: that of its first `sessions` entry that has one. A resume adds an entry with no cause."""
+    causes = {}
+    for e in entries:
+        if e.get("kind") == "task" and e.get("cause"):
+            causes.setdefault(e.get("attempt"), e["cause"])
+    return {n: causes.get(n) or ("first" if n == 1 else cst.UNKNOWN) for n in {e.get("attempt") for e in entries if e.get("kind") == "task"}}
+
+
+def measure_cost(run, task, outcome):
+    """(cost, sessions) of a task that just ended: the `cost` meta, and its `sessions` entries with `usage` filled.
     `partial` when a session still runs, or a transcript is missing, too large or damaged; no token figures when none was read."""
     node = run.show(task["id"])
     meta, rows, entries = node.get("meta") or {}, run.results_for(task["id"]), recorded_sessions(node)
-    causes = {e.get("attempt"): e.get("cause") or ("first" if e.get("attempt") == 1 else cst.UNKNOWN)
-              for e in entries if e.get("kind") == "task"}
+    causes = attempt_causes(entries)
     counted, complete = measure_sessions(run, node, entries)
-    tokens, later, worker, models = {"task": [0] * 4, "verify": [0] * 4}, {}, [], set()
+    tokens, later, worker = {"task": [0] * 4, "verify": [0] * 4}, {}, []
     for e, spent, messages in counted:
         kind, cause = "verify" if e.get("kind") == "verify" else "task", causes.get(e.get("attempt"), cst.UNKNOWN)
         tokens[kind] = cst.add(tokens[kind], spent)
         if cause != "first":
             later[cause] = cst.add(later.get(cause, [0] * 4), spent)
         worker += messages if kind == "task" else []
-        models |= {m["model"] for m in messages if m["model"]} - {mwatch.SYNTHETIC}
     if not any(tokens["task"] + tokens["verify"]):
         tokens = {}
     main, stored = mwatch.served_by(worker), stored_choice(node) or {}
-    cost = {"at": run.now(), "outcome": outcome, "by": by, "tier": stored.get("tier") or meta.get("tier"),
+    cost = {"at": run.now(), "outcome": outcome, "tier": stored.get("tier") or meta.get("tier"),
             "role": stored.get("role") or meta.get("role"), "kind": known_kind(node) or run.config["verify"]["kind"],
-            "model": main and main["model"], "models": sorted(models) or None, "attempts": wanted_attempt(node) or 1,
-            "sessions": sum(1 for e in entries if e.get("id")),
+            "model": main and main["model"], "attempts": wanted_attempt(node) or 1,
             "revisions": sum(1 for r in rows if r["kind"] == REVISE and r.get("author") == "manager"),
             "asks": sum(1 for r in rows if r["kind"] == mbx.ASK), **tokens,
             "causes": {**{c: [0] * 4 for c in causes.values() if c != "first"}, **later} or None, "partial": not complete or None}
     return {k: v for k, v in cost.items() if v is not None}, entries
 
 
-def try_cost(run, task, outcome, by=None):
-    """measure_cost for a merge or an abandon, which it never stops: (cost or None, sessions or None). Nothing in a read-only
-    run: `prime` prints no cost and reads no transcript for one."""
+def try_cost(run, task, outcome):
+    """measure_cost for a merge or an abandon, which no failure of it stops: (cost or None, sessions or None). A Conflict goes on:
+    it is about writes that were queued before. Nothing in a read-only run: `prime` prints no cost and reads no transcript for one."""
     if run.readonly:
         return None, None
     try:
-        return measure_cost(run, task, outcome, by)
+        return measure_cost(run, task, outcome)
+    except brd.Conflict:
+        raise
     except Exception as exc:  # a merge that is made must be recorded, whatever a transcript or `claude agents` does
         run.emit("warn", task["id"], None, None,
                  f"the tokens of this task were not measured ({type(exc).__name__}: {first_line(str(exc))[:200]})")
@@ -10077,32 +10083,44 @@ def try_cost(run, task, outcome, by=None):
 
 
 MODELS_SEEN = "models-seen.json"  # in the run directory: the model that serves each tier (model_watch.py)
-MODEL_CHANGED_NEXT = "the checklist in docs/operations.md, After a model change; then run.py models --ack"
+MODEL_CHANGED_NEXT = ("report it to the owner with what you propose to change (docs/operations.md, After a model change); once the owner has "
+                      "answered, run.py models --ack")
 
 
 def read_models(run):
-    """The state of model_watch; {} (a first run) when the file is missing or broken."""
+    """The state of model_watch; {} (a first run) without a file. ValueError when the file is broken."""
     try:
         with open(os.path.join(run.run_dir, MODELS_SEEN), encoding="utf-8") as fh:
             state = json.load(fh)
-        return state if all({"alias", "served", "since", "change"} <= set(e) for e in state.values()) else {}
-    except (OSError, ValueError, AttributeError, TypeError):
+    except FileNotFoundError:
         return {}
+    if not mwatch.valid(state):
+        raise ValueError("not the state of run.py")
+    return state
 
 
 def edit_models(run, change):
-    """Call `change` on the state of model_watch under its lock, store what it changed, and return its answer; None, with a
-    `warn`, when the file cannot be locked or written. A read-only run changes a copy."""
+    """Call `change` on the state of model_watch under its lock, store what it changed, and return its answer. A broken file
+    starts over, with a `warn`; one that cannot be read, locked or written is left, with a `warn`, and the answer is None. A
+    read-only run changes a copy and tells nothing: `record` does. The write is no `effect`: a command that starts over finds
+    what it stored, and only its `model-changed` line is lost, which `status` and `prime` show all the same."""
     if run.readonly:
-        return change(read_models(run))
+        try:
+            return change(read_models(run))
+        except (OSError, ValueError):
+            return change({})
     path = os.path.join(run.run_dir, MODELS_SEEN)
     try:
         with mbx.locked(os.path.join(run.run_dir, "locks", "models-seen.lock"), mbx.lock_seconds(10)):
-            state = read_models(run)
-            before = json.dumps(state)
+            try:
+                state = read_models(run)
+                before = json.dumps(state)
+            except ValueError as exc:
+                run.emit("warn", None, None, None, f"{MODELS_SEEN} is broken ({first_line(str(exc))}) and starts over: a model change since "
+                         "the last `record` is not noticed, and the tasks that a verifier checked are forgotten")
+                state, before = {}, None
             answer = change(state)
             if json.dumps(state) != before:
-                effect()  # the line that tells of it is printed once, so the command must not start over
                 temp = f"{path}.{os.getpid()}.tmp"
                 with open(temp, "w", encoding="utf-8") as fh:
                     json.dump(state, fh, indent=1)
@@ -10155,7 +10173,7 @@ def checks_due(run, task, count=False):
         text = mwatch.describe(tier, state[tier]) if mwatch.see_served(state, tier, alias, served, run.now()) else None
         left = mwatch.checks_left(state, tier, alias, served["model"]) if code else 0
         if count and left:
-            mwatch.count_task(state, tier, task["id"])
+            mwatch.count_task(state, tier, served["model"], task["id"])
         return text, left
 
     text, left = edit_models(run, look) or (None, 0)
@@ -10166,37 +10184,44 @@ def checks_due(run, task, count=False):
 
 def model_changes(run):
     """The model changes that nobody has acknowledged, one text each, for `status` and `prime`."""
-    state = read_models(run)
+    try:
+        state = read_models(run)
+    except (OSError, ValueError) as exc:
+        return [f"unknown, {MODELS_SEEN} cannot be read ({first_line(str(exc))})"]
     return [mwatch.describe(t, state[t]) for t in mwatch.open_changes(state)]
 
 
 def cmd_models(run, args):
-    """`models [--ack]`: the model that serves each tier, and the checks after a change. `--ack` takes the change out of `status`;
-    the tasks that are left still go to a verifier."""
+    """`models [--ack]`: the models that served each tier, and the checks of each new one. `--ack` takes the change out of
+    `status`; the tasks that are left still go to a verifier."""
     if args.ack:
         edit_models(run, mwatch.acknowledge)
-    state = read_models(run)
+    try:
+        state = read_models(run)
+    except (OSError, ValueError) as exc:
+        raise Refused(f"{MODELS_SEEN} cannot be read ({first_line(str(exc))}); a broken file starts over at the next run.py record") from None
     lines = []
     for tier, entry in state.items():
-        text, change = f"{tier}: {mwatch.name_of(entry)}", entry["change"]
-        if change:
-            text += (f"; was {change['from']} until {run.zone_time(change['at'])}; "
-                     f"{min(len(change['tasks']), mwatch.CHECKED_TASKS)} of {mwatch.CHECKED_TASKS} code tasks checked by a verifier"
-                     + ("" if change["acked"] else "; not acknowledged (run.py models --ack)"))
-        lines.append(text)
+        lines.append(f"{tier}: {mwatch.name_of(entry)}")
+        if change := entry["change"]:
+            lines.append(f"  changed {run.zone_time(change['at'])}: {change['from']} -> {change['to']}"
+                         + ("" if change["acked"] else "; not acknowledged (run.py models --ack)"))
+        lines += [f"  {model}: {len(checked)} of {mwatch.CHECKED_TASKS} code tasks checked" for model, checked in entry["models"].items()
+                  if checked is not None]
     run.text = "\n".join(lines or ["No model seen yet; run.py record notes them."]) + "\n"
     run.payload = {"tiers": state}
 
 
 MANAGER_SESSIONS = "manager-sessions"  # in the run directory: the id of every Manager session that `record` found, one per line
-MANAGER_AGENTS = ("agentic-team:manager", "agentic-team:pr-manager")
+MANAGER_AGENTS = {"agentic-team:manager": "manager", "agentic-team:pr-manager": "pr_manager"}  # agent -> its part of the overhead
 AGENT_LINES = 20  # the first lines of a transcript, one of which names the session's agent
 
 
 def note_manager_session(run):
     path, session = os.path.join(run.run_dir, MANAGER_SESSIONS), manager_session_id(run)
-    if session and session not in read_lines(path):
-        append_lines(path, [session])
+    if session and session not in read_lines(path):  # no `effect`: a command that starts over finds the line
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{session}\n")
 
 
 def session_agent(path):
@@ -10210,35 +10235,44 @@ def session_agent(path):
 
 
 def manager_tokens(run, since):
-    """(tokens, sessions) of the Manager and pr-manager sessions of this repository from `since` on, by the time of each
-    message: one session can run for weeks. The Manager sessions are those that `record` noted and those started with its agent."""
+    """{"manager" and "pr_manager": (tokens, sessions, models) or None} of this repository from `since` on, by the time of each
+    message: one session can run for weeks. A session is of the agent it was started with; one that `record` noted and that
+    names no agent is a Manager's, which took the role with the skill."""
     ids = read_lines(os.path.join(run.run_dir, MANAGER_SESSIONS)) | ({manager_session_id(run)} - {""})
-    paths = {path for sid in ids if (path := find_transcript(run, run.root, sid, {"sessionId": sid})[0])}
-    paths |= {p for p in glob.glob(os.path.join(glob.escape(transcript_folder(run.root)), "*.jsonl")) if session_agent(p) in MANAGER_AGENTS}
-    start, seen, total, sessions = since.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), set(), [0] * 4, 0
-    for path in sorted(paths):
-        if os.path.getmtime(path) < since.timestamp():
+    noted = {path for sid in ids if (path := find_transcript(run, run.root, sid, {"sessionId": sid})[0])}
+    start, seen, found = since.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), set(), {}
+    for path in sorted(noted | set(glob.glob(os.path.join(glob.escape(transcript_folder(run.root)), "*.jsonl")))):
+        part = MANAGER_AGENTS.get(session_agent(path)) or ("manager" if path in noted else None)
+        if not part or os.path.getmtime(path) < since.timestamp():
             continue
-        spent = [message_tokens(m) for m, _ in own_messages(path, seen)[0] if m["at"] and m["at"] >= start]
-        total, sessions = cst.add(total, *spent), sessions + bool(spent)
-    return total, sessions
+        spent = [(m, inside) for m, inside in own_messages(path, seen)[0] if m["at"] and m["at"] >= start]
+        if spent:
+            total, sessions, models = found.get(part, ([0] * 4, 0, set()))
+            found[part] = (cst.add(total, *(message_tokens(m) for m, _ in spent)), sessions + 1,
+                           models | {m["model"] for m, inside in spent if m["model"] and not inside} - {mwatch.SYNTHETIC})
+    return {part: found.get(part) for part in MANAGER_AGENTS.values()}
 
 
 def cmd_cost(run, args):
     """`cost [--since 30d] [--by tier] [--json]`: the tokens of each task merged in the period, from the `cost` meta that the
-    merge wrote, and the Manager's share. Read only; no transcript of a task is read."""
+    merge wrote, and the Manager's and pr-manager's share. Read only; no transcript of a task is read."""
     since, tasks = parse_since(args.since, run.run_dir), []
+    try:
+        checked = mwatch.checked_tasks(read_models(run))
+    except (OSError, ValueError):  # `status` says so
+        checked = set()
     for task in run.listing(("task",), STAGE_STATUSES):
         meta = task.get("meta") or {}
         cost = meta.get("cost") if isinstance(meta.get("cost"), dict) else None
-        ended = bool(meta.get("abandoned")) or task["status"] == "dropped"
+        ended = bool(meta.get("abandoned")) or task["status"] in FINISHED  # a task that closed outside git has no merged_at
         outcome = "merged" if meta.get("merged_at") else cost["outcome"] if cost and ended else None
         at = stamp_of(meta.get("merged_at") or (cost or {}).get("at"))
         if outcome and at and at >= since:
-            tasks.append({"id": task["id"], "outcome": outcome, "cost": cost})
+            forced = task["id"] in checked and meta.get("risk") != "high" and not str(meta.get("verify_mode") or "").startswith("ci:")
+            tasks.append({"id": task["id"], "outcome": outcome, "cost": cost, "forced": forced})
     result = cst.compute(tasks, args.by)
-    tokens, sessions = manager_tokens(run, since)
-    result["overhead"] = {"sessions": sessions, **cst.overhead(tokens, result["merged"])} if sessions else None
+    result["overhead"] = {part: found and {"sessions": found[1], "models": sorted(found[2]), **cst.overhead(found[0], result["merged"])}
+                          for part, found in manager_tokens(run, since).items()}
     run.payload = {"since": since.isoformat(), **result}
     run.text = cst.render(result, since.date().isoformat())
 
@@ -11107,7 +11141,7 @@ def mark_merged(run, task, by, unset=(), landed=None, **extra):
     unset = (*unset, *(("merge_requested",) if "merge_requested" in meta else ()))
     sessions = None
     if not meta.get("merged_at"):
-        cost, sessions = try_cost(run, task, "merged", by)
+        cost, sessions = try_cost(run, task, "merged")
         fields = {"merged_at": run.now(), "merged_by": by, **({"cost": cost} if cost else {}), **extra}
         if meta.get("abandoned"):
             run.write_meta(task, unset=unset, **fields)  # an abandoned task keeps its phase
@@ -11122,18 +11156,24 @@ def mark_merged(run, task, by, unset=(), landed=None, **extra):
 
 
 def finish_merged(run, task):
-    """phase merged, clear the merge gate, then `tg done`. A command that stops between them leaves phase merged on a task
-    in progress or with its gate, and record calls this again. The task may be done already: a code host can close its
-    issue, and `tg done` then keeps done_at and removes the tg:in-progress label the close left on the GitHub backend."""
+    """phase merged (with the `cost` of a task that closed outside git, which has no merge record), clear the merge gate, then
+    `tg done`. A command that stops between them leaves phase merged on a task in progress or with its gate, and record calls
+    this again. The task may be done already: a code host can close its issue, and `tg done` then keeps done_at and removes the
+    tg:in-progress label the close left on the GitHub backend."""
+    meta, cost, sessions = task.get("meta") or {}, None, None
+    if not (meta.get("merged_at") or meta.get("cost") or meta.get("abandoned") or task["status"] == "done"):
+        cost, sessions = try_cost(run, task, "merged")
     with run.board.together():
-        if not (task.get("meta") or {}).get("abandoned"):
-            transition(run, task, "merged")
+        if not meta.get("abandoned"):
+            transition(run, task, "merged", **({"cost": cost} if cost else {}))
         if merge_gate(task):
             clear_merge_gate(run, task)
         run.board.done(task["id"])
     if task["status"] != "done":
         task["status"] = "done"
         run.marked_done.append(task["id"])
+    if sessions:
+        run.set_meta(task, sessions=sessions)
     open_approval(run, task)
 
 
@@ -15120,8 +15160,8 @@ def build_parser():
     p.add_argument("--by", choices=tuple(cst.BY), default="tier", help="the groups (default tier)")
     p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print the figures as one JSON object")
 
-    p = sub.add_parser("models", help="the model that serves each tier, and the checks that a change of it started")
-    p.add_argument("--ack", action="store_true", help="the checklist is done: status stops showing the change")
+    p = sub.add_parser("models", help="the models that served each tier, and how many tasks a verifier checked for each new one")
+    p.add_argument("--ack", action="store_true", help="the owner has answered: status stops showing the change")
 
     p = sub.add_parser("revise", help="after a verifier's verify-failed verdict, send its blocking findings to the same "
                                       "worker session, which fixes them in the same attempt (a revision)")

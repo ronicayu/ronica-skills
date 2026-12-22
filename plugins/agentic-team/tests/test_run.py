@@ -18216,7 +18216,8 @@ class PrimeTest(Base):
         """A passed low-risk task whose session a new model served."""
         task = self.running_task(phase="reported", sessions=[self.launched(1, sessionId="sid-1")])
         self.write_run_file("models-seen.json", json.dumps({"implementation": {
-            "alias": "sonnet", "served": "claude-sonnet-1", "since": "2020-01-01T00:00:00Z", "change": None}}))
+            "alias": "sonnet", "aliases": {"sonnet": "claude-sonnet-1"}, "since": "2020-01-01T00:00:00Z",
+            "models": {"claude-sonnet-1": None}, "change": None}}))
         path = os.path.join(self.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", self.wt_path("task-1")), "sid-1.jsonl")
         os.makedirs(os.path.dirname(path))
         with open(path, "w") as fh:
