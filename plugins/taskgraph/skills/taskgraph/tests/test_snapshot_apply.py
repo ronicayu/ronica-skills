@@ -178,7 +178,7 @@ def test_results_open_holds_live_tasks_decisions_and_full_ids_and_all_holds_the_
     assert set(opened) == {str(a), str(d)} or set(opened) == {a, d}
     rows = {int(k): v for k, v in opened.items()}
     assert rows[a][0]["body"] == "live body" and rows[d][0]["body"] == "decision body"
-    assert list(rows[a][0]) == ["id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary"]
+    assert list(rows[a][0]) == ["id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary", "key"]
     with_full = {int(k) for k in snapshot(cli, "--full", str(old))["results"]}
     assert with_full == {a, d, old}
     everything = {int(k) for k in snapshot(cli, "--results", "all")["results"]}

@@ -148,19 +148,28 @@ def parse_comment(comment):
     return found if found["voids"] or "claim" in found else None
 
 
-def join_parts(parsed):
-    """Results from parsed result comments, ordered by id: one per key, parts joined in order."""
+def earliest_parts(parsed):
+    """Result comments grouped by key, then by part number: {key: {part: the earliest comment of that pair}}.
+    A race or a rerun may post the same key or the same part twice; the earliest comment is the one that counts."""
     groups = {}
     for p in parsed:
         if "result" in p:
-            groups.setdefault(p["result"]["key"], []).append(p)
+            parts = groups.setdefault(p["result"]["key"], {})
+            part = p["result"]["part"]
+            if part not in parts or p["id"] < parts[part]["id"]:
+                parts[part] = p
+    return groups
+
+
+def join_parts(parsed):
+    """Results from parsed result comments, ordered by id: one per key, parts joined in order."""
     out = []
-    for parts in groups.values():
-        parts.sort(key=lambda p: p["result"]["part"])
+    for key, by_part in earliest_parts(parsed).items():
+        parts = [by_part[n] for n in sorted(by_part)]
         first = parts[0]["result"]
         body = "".join(p["result"]["text"] for p in parts)
-        if len(parts) != first["parts"]:
+        if sorted(by_part) != list(range(1, first["parts"] + 1)):
             body += f"\n[incomplete: {len(parts)} of {first['parts']} parts]"
         out.append({"id": parts[0]["id"], "at": parts[0]["at"], "status": first["status"], "kind": first.get("kind") or "task",
-                    "attempt": first.get("attempt"), "author": first.get("by"), "body": body, "summary": first.get("summary") or ""})
+                    "attempt": first.get("attempt"), "author": first.get("by"), "body": body, "summary": first.get("summary") or "", "key": key})
     return sorted(out, key=lambda r: r["id"])

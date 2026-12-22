@@ -408,19 +408,36 @@ class GitHubRemote:
         return pushed
 
     def post_result(self, number, row):
+        # With a key, the comments GitHub holds now (a fresh read, not the cache) decide what is still to post: a complete row is returned
+        # as it is, and a row that stopped halfway gets only the parts it lacks.
         at = now()
-        parts = cm.render_result(row, at)
-        posted = []
+        parts = cm.render_result(row, at, key=row.key)
+        have = {}
+        if row.key:
+            have = cm.earliest_parts(self.read_comments(number)).get(row.key, {})
+            if have:
+                size = next(iter(have.values()))["result"]["parts"]
+                if size != len(parts):
+                    raise StoreError(f"result key {row.key!r} is already on #{number} as {size} comments; this body makes {len(parts)}. Use another key for a different body.")
+        posted = {}
 
-        def op(text):
+        def op(n, text):
             def go():
-                posted.append(self.gh.post(f"{self.base}/issues/{number}/comments", {"body": text}).body)
-                return f"comment {len(posted)} of {len(parts)}"
+                posted[n] = self.gh.post(f"{self.base}/issues/{number}/comments", {"body": text}).body
+                return f"comment {n} of {len(parts)}"
             return go
 
-        self.run([(f"result comment {i} of {len(parts)}", op(t)) for i, t in enumerate(parts, 1)])
-        return {"id": posted[0]["id"], "task_id": number, "at": posted[0]["created_at"], "status": row.status, "kind": row.kind, "attempt": row.attempt,
-                "author": row.author, "body": row.body, "summary": row.summary}
+        self.run([(f"result comment {n} of {len(parts)}", op(n, text)) for n, text in enumerate(parts, 1) if n not in have])
+        if have:
+            both = [*have.values(), *(cm.parse_comment(c) for c in posted.values())]
+            out = {"task_id": number, **cm.join_parts(both)[0], "existing": not posted}
+            return out
+        first = posted[1]
+        out = {"id": first["id"], "task_id": number, "at": first["created_at"], "status": row.status, "kind": row.kind, "attempt": row.attempt,
+               "author": row.author, "body": row.body, "summary": row.summary, "key": row.key}
+        if row.key:
+            out["existing"] = False
+        return out
 
 
     # -- claim (spec 8, with the rules of the model check) ----------------------------------------------------------

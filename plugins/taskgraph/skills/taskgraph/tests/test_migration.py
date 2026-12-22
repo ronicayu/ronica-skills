@@ -99,7 +99,9 @@ def fill(conn):
 
 def rows(path):
     with closing(sqlite3.connect(path)) as conn:
-        return {t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY 1, 2")] for t in TABLES}
+        # the columns every release since 1.26 has; the nullable results.key of 1.29.0 is checked in test_results_key.py
+        names = {t: ", ".join(r[1] for r in conn.execute(f"PRAGMA table_info({t})") if r[1] != "key" or t != "results") for t in TABLES}
+        return {t: [tuple(r) for r in conn.execute(f"SELECT {names[t]} FROM {t} ORDER BY 1, 2")] for t in TABLES}
 
 
 def definition(path):

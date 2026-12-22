@@ -27,7 +27,7 @@ def test_result_marker_round_trip():
     assert first == '<!-- taskgraph:result v1 {"at":"2026-11-08T09:00:00Z","attempt":2,"by":"task-12-2","key":"9f2c1d0e7a4b","kind":"task","part":1,"parts":1,"status":"PASS"} -->'
     assert rest == row.body
     [out] = results([body])
-    assert out == {"id": 100, "at": "2026-11-08T09:00:00Z", "status": "PASS", "kind": "task", "attempt": 2, "author": "task-12-2", "body": row.body, "summary": ""}
+    assert out == {"id": 100, "at": "2026-11-08T09:00:00Z", "status": "PASS", "kind": "task", "attempt": 2, "author": "task-12-2", "body": row.body, "summary": "", "key": "9f2c1d0e7a4b"}
 
 
 def test_result_without_attempt_or_author_or_body():

@@ -5,7 +5,7 @@ from contextlib import closing, contextmanager, suppress
 from glob import escape as glob_escape
 from pathlib import Path
 
-from tgstore.base import Capabilities, StoreError, now
+from tgstore.base import Capabilities, StoreError, check_key, now
 from tgstore.changes import changeset, event_rows
 
 DB_TIMEOUT = 30  # seconds a writer waits for the lock; background agents add results concurrently
@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS results (
   attempt INTEGER,
   author TEXT,
   body TEXT NOT NULL DEFAULT '',
-  summary TEXT NOT NULL DEFAULT ''
+  summary TEXT NOT NULL DEFAULT '',
+  key TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_results_task ON results(task_id, id);
 """
@@ -201,6 +202,9 @@ def rebuild_once(conn, after, seen):
 def migrate(conn, backup=True, after_rebuild=None):
     add_column(conn, "tasks", "parent_id", "INTEGER REFERENCES tasks(id)")
     add_column(conn, "results", "summary", "TEXT NOT NULL DEFAULT ''")
+    add_column(conn, "results", "key", "TEXT")
+    with conn:
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_results_key ON results(task_id, key) WHERE key IS NOT NULL")
     rebuild_tasks(conn, backup, after_rebuild)
 
 
@@ -316,14 +320,25 @@ class SqliteStore:
     def add_result(self, conn, task_id, row):
         # One statement: it checks the task and inserts in the same transaction, and reads nothing it later writes.
         # Inside a write of the caller (tg apply) the row joins that transaction.
+        # With a key, the unique index on (task_id, key) decides a race: the loser's insert fails and it returns the winner's row.
+        key = check_key(row.key)
         with joined(conn):
-            cur = conn.execute(
-                "INSERT INTO results (task_id, at, status, kind, attempt, author, body, summary) SELECT id, ?, ?, ?, ?, ?, ?, ? FROM tasks WHERE id=?",
-                (now(), row.status, row.kind, row.attempt, row.author, row.body, row.summary, task_id),
-            )
+            try:
+                cur = conn.execute(
+                    "INSERT INTO results (task_id, at, status, kind, attempt, author, body, summary, key) SELECT id, ?, ?, ?, ?, ?, ?, ?, ? FROM tasks WHERE id=?",
+                    (now(), row.status, row.kind, row.attempt, row.author, row.body, row.summary, key, task_id),
+                )
+            except sqlite3.IntegrityError:
+                if key is None:
+                    raise
+                found = conn.execute("SELECT * FROM results WHERE task_id=? AND key=?", (task_id, key)).fetchone()
+                if found is None:
+                    raise
+                return {**dict(found), "existing": True}
             if cur.rowcount == 0:
                 raise StoreError(f"no such task: {task_id}")
-            return dict(conn.execute("SELECT * FROM results WHERE id=?", (cur.lastrowid,)).fetchone())
+            out = dict(conn.execute("SELECT * FROM results WHERE id=?", (cur.lastrowid,)).fetchone())
+            return {**out, "existing": False} if key else out
 
     def claim(self, conn, task_id):
         pass
