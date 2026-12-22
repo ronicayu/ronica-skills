@@ -379,4 +379,4 @@ workers). The phase-edges test passes (`TransitionTest.test_the_table_has_the_ed
 
 | Prediction | Result |
 |---|---|
-| `check-hold.cfg` and `check-hold-pr.cfg` hold every rule; `regress-hold.cfg` breaks `HeldMergeNeedsApproval`; with `HOLDS` off every other config answers as before. | Confirmed (Java 27): 130,558 and 675,520 distinct states, no error; `regress-hold.cfg` breaks `HeldMergeNeedsApproval`; the 36 other Lifecycle configs give their expected result. A held diff that was approved does reach merged (checked once with a temporary invariant). |
+| `check-hold.cfg` and `check-hold-pr.cfg` hold every rule; `regress-hold.cfg` breaks `HeldMergeNeedsApproval`; with `HOLDS` off every other config answers as before. | Confirmed (Java 27): 312,746 and 1,383,686 distinct states, no error, with the owner sending a change back; `regress-hold.cfg` breaks `HeldMergeNeedsApproval`; the other Lifecycle configs give their expected result, and `phase-edges.json` gains one edge, `awaiting_merge, send_back, verdict_failed`. A held diff that was approved does reach merged (checked once with a temporary invariant). |

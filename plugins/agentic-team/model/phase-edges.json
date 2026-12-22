@@ -1,8 +1,9 @@
 {
-  "about": "The steps between phases of Lifecycle.tla in check.cfg, check-pr.cfg, overview-revise.cfg and escalate.cfg, as [from, event, to] of phase-view.mjs (\"none\" is run.py's None). Written by phase-edges.mjs; tests/test_run.py checks them against TRANSITIONS.",
+  "about": "The steps between phases of Lifecycle.tla in check.cfg, check-pr.cfg, overview-revise.cfg, escalate.cfg and check-hold.cfg, as [from, event, to] of phase-view.mjs (\"none\" is run.py's None). Written by phase-edges.mjs; tests/test_run.py checks them against TRANSITIONS.",
   "edges": [
     ["awaiting_merge","merged","merged"],
     ["awaiting_merge","round","running"],
+    ["awaiting_merge","send_back","verdict_failed"],
     ["none","launch","running"],
     ["reported","abandon","abandoned"],
     ["reported","close_waits","awaiting_merge"],

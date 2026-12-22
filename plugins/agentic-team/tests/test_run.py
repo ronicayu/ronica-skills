@@ -680,6 +680,11 @@ class Base(unittest.TestCase):
     def brief(self, task_id, *extra, **kw):
         return self.ok("launch", str(task_id), "--dry-run", *extra, **kw).stdout
 
+    def verifier_settings(self):
+        """The --settings JSON of a verifier: the deny rules of a worker and nothing else."""
+        permissions = json.loads(self.worker_settings(1, 1))["permissions"]
+        return json.dumps({"permissions": permissions}, separators=(",", ":"))
+
     def task_wt(self, task_id=1):
         """The task's one worktree, created on first use."""
         path = self.wt_path(f"task-{task_id}")
@@ -2174,7 +2179,8 @@ class RunTest(Base):
         self.ok("verify", str(task))
         argv = self.calls("--bg")[0]
         self.assertEqual(argv[:-1], ["--bg", "--worktree", "verify-1-1", "--agent", "agentic-team:worker",
-                                     "--model", "opus", "--permission-mode", "auto", "--name", "verify-1-1"])
+                                     "--model", "opus", "--permission-mode", "auto", "--name", "verify-1-1",
+                                     "--settings", self.verifier_settings()])
         with open(os.path.join(self.root, ".agentic-team", "briefs", "task-1-1-verify.md")) as fh:
             self.assertEqual(fh.read(), argv[-1])
         self.assertEqual(self.meta(task), {**before, "sessions": before["sessions"] + [self.entry(task, 1, "verify")],
@@ -10421,8 +10427,9 @@ class MessagingTest(Base):
         self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
         self.agents(self.finished("task-1"))
         self.ok("verify", str(task))
-        self.assertNotIn("--settings", self.calls("--bg")[0])
-        brief = self.calls("--bg")[0][-1]
+        argv = self.calls("--bg")[0]
+        self.assertEqual(argv[argv.index("--settings") + 1], self.verifier_settings())
+        brief = argv[-1]
         self.assertIn("## MAILBOX\n\nNone. You file no question and take no message", brief)
         self.assertNotIn("mailbox.py", self.section(brief, "REPORT").split("check-report")[0])
         self.assertNotIn("--mailbox", brief)
@@ -12126,7 +12133,8 @@ class DeliveryTest(Base):
         self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
         self.agents(self.finished("task-1"))
         self.ok("verify", str(task))
-        self.assertNotIn("--settings", self.calls("--bg")[0])
+        argv = self.calls("--bg")[0]
+        self.assertEqual(argv[argv.index("--settings") + 1], self.verifier_settings())  # deny rules only
 
     def test_h6_a_resume_with_the_full_session_id_passes_no_flag_and_the_saved_settings_keep_the_hooks(self):
         self.write_config(self.HOOKS_ON, sessions="max_parallel = 3\n")

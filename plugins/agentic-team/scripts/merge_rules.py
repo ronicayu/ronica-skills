@@ -10,7 +10,7 @@ import json
 import os
 import re
 
-HOLD_PATHS = ["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", "**/migrations/**", ".agentic-team.toml",
+HOLD_PATHS = ["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", "**/migrations/**", "**/.gitattributes", ".agentic-team.toml",
               ".agentic-team.local.toml", ".agentic-team/**"]
 TEST_GLOBS = ["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/tests/**", "**/__tests__/**", "**/*_test.go",
               "**/*.test.{ts,tsx,js}", "**/*.spec.{ts,tsx,js}", "**/__snapshots__/**", "**/fixtures/**", "**/testdata/**"]
@@ -98,6 +98,12 @@ def count_lines(raw):
         if len(fields) == 3:  # a rename's two paths follow as records of their own, with no tab
             total += sum(int(f) for f in fields[:2] if f.isdigit())
     return total
+
+
+def normalised_patch(patch):
+    """A diff without what a moved base changes: the blob ids and the line numbers of the hunks."""
+    kept = [b"@@" if line.startswith(b"@@ ") else line for line in patch.split(b"\n") if not line.startswith(b"index ")]
+    return b"\n".join(kept)
 
 
 def hits(rules, entries, lines, allowed=()):

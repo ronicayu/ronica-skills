@@ -349,7 +349,7 @@ COMMAND_DOCS: dict[str, str] = {
      "`Head` to the scratch branch `ci-<id>-<attempt>` for the verifier to judge its CI runs; pr mode), `--dry-run`. "
      "In CI mode (`verify_mode = ci:<name>`) it pushes the branch and finds or starts the CI run instead of a "
      "session."),
-    "revise": ("After a verifier session's `verify-failed` verdict with `blocking:` lines, files a `revise` row, sets "
+    "revise": ("After a verifier session's `verify-failed` verdict with `blocking:` lines, or a held change the owner sent back, files a `revise` row, sets "
      "`revision`, moves the phase to `running` with no verdict, files one `finding` steer that lists the blocking "
      "lines as `F1` to `Fn` and wakes the attempt's own worker session: a revision (see "
      "[Revisions](lifecycle.md#revisions-fix-in-place)). Refused while `record` shows a `premise-hint` and neither `--premise` nor `--no-premise` is given (`--premise` adds a `P0: premise: ...` "

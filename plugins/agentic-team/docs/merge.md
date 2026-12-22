@@ -366,7 +366,8 @@ flowchart LR
     R -- no --> M[merge path]
     R -- yes --> H[held: decision for the owner]
     H -- approve --> M
-    H -- back --> W[abandon and launch the next attempt]
+    H -- back --> W[verify-failed: revise, verify, close]
+    W --> R
     M --> R2{same diff and hits at merge time?}
     R2 -- yes --> D[merged]
     R2 -- no --> H
@@ -379,8 +380,19 @@ merge, `record`'s merge of a request, and `pr-merge`.
 A held change gets `held for owner: <rules>` on its merge gate and an operator decision (`approve` or `back`; it holds
 until answered). In `pr` mode the verdict comment says **Held** and the request gets the label `agentic-team:hold`. The
 owner answers with `run.py decide <id> --choice approve`, or on the Taskgraph page. The approval is for the
-`git patch-id --stable` of the diff and the rules it hit: an update-branch that leaves the task's own diff as it is keeps
-it; a changed diff or a new hit asks again. `patch-id` ignores whitespace, so a change of indentation alone keeps it too.
+`git patch-id --verbatim` of the diff and the rules it hit: an update-branch that leaves the task's own diff as it is keeps
+it; a changed diff, a change of whitespace alone included, or a new hit asks again. `--verbatim` needs git 2.39 or later;
+with an older git `run.py` hashes the diff itself, without its blob ids and line numbers.
+
+**Sent back** (`run.py decide <id> --choice back --note-file <why>`), the change stays in its attempt. The next `record`
+files the owner's words and the rules hit as a verify row with verdict `verify-failed`, and hints `run.py revise <id>`:
+the same worker session fixes it, then `verify` and `close` run the rules on the new diff. This revision needs only the
+worker's transcript and worktree. It works after the sessions were stopped, without a verifier, and past
+`[verify] revisions_per_attempt`, though it counts toward that number for later verifier findings. A `STOP` order holds
+it. When the worker's conversation cannot be resumed, the hint is the usual fix round.
+
+In a batch, hit tests and size limits are checked for each member's own diff, not for the combined diff. The check of the
+batch diff itself covers hold paths, by path only: it refuses a hold path that no approved member changes.
 
 A task stacked on an unmerged one also waits for that task before `run.py` merges it anywhere that lacks the parent.
 A change that merged without its approval (on the host, or by hand) is one `merged-past-hold` line.
@@ -399,7 +411,7 @@ block for them; add it to the repository and turn on "require review from code o
   `orders-approved`, so that a running project does not stop.
 - The prose of the standing orders is not gated.
 
-The settings of a worker deny edits of `standing-orders.md`, `approved-orders.json` and both config files. A shell write
+The settings of a worker and of a verifier deny edits of `standing-orders.md`, `approved-orders.json` and both config files. A shell write
 is not stopped, so `record` prints `files-changed` for them, and the approved values hold whatever the files say.
 
 **The limit.** Code cannot stop the Manager from approving: on one machine under one user it runs the same `run.py decide`

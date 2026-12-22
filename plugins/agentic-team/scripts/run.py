@@ -1115,6 +1115,7 @@ def is_worker_result(r):
 
 
 RECORD_KINDS = ("check", "triage")  # rows that record a Manager's step; they are no work of the task, so status's "last" skips them
+OWNER = "owner"  # the author of the verify row that holds what the owner sent back
 REVISE = "revise"  # the row kind that run.py revise files: the rows of the attempt after it are its revision (#127)
 
 
@@ -1211,7 +1212,7 @@ def unlabelled_failure(row):
     """The first problem that keeps a verifier row's verify-failed verdict from opening a fix round, or None. The
     findings rule (verifier_problems) holds for the row: an ISSUES report with no `blocking:` line is not a failure.
     A CI row and a Manager row carry no Issues lines and are never judged."""
-    if row.get("author") in ("ci", "manager") or verdict_of(row) != "verify-failed":
+    if row.get("author") in ("ci", "manager", OWNER) or verdict_of(row) != "verify-failed":
         return None
     body = row.get("body") or ""
     status = STATUS_LINE.search(body)
@@ -1273,6 +1274,8 @@ def stopped_next(tid, attempt, row, before="", task=None):
         return f"{before}run.py launch {tid} after the pause"
     if stop_reason(row) == "escalated":  # the launch waits for the stage that the escalation added, and uses no attempt
         return f"{before}run.py launch {tid} once the stage that the escalation added is merged and approved"
+    if stop_reason(row) == "close" and task is not None and (task.get("meta") or {}).get("verdict") == "verify-failed":
+        return f"{before}run.py record"  # a held change sent back: the verdict is what moves the task on, not the stop
     return retry_next(tid, attempt, before=before, task=task)
 
 
@@ -1337,6 +1340,7 @@ TRANSITIONS: dict[tuple[str | None, str], str] = {
     **{(p, "verify"): "verifying" for p in OPEN},
     **{(p, "close_failed"): "verdict_failed" for p in OPEN},
     **{(p, "close_waits"): "awaiting_merge" for p in OPEN},
+    ("awaiting_merge", "send_back"): "verdict_failed",  # the owner sent a held change back
     **{(p, "close_merged"): "merged" for p in OPEN},
     **{(p, "merged"): "merged" for p in (None, "awaiting_merge", "merged") + ROUND},
     **{(p, "abandon"): "abandoned" for p in OPEN + ("awaiting_merge", "abandoned")},
@@ -1509,7 +1513,7 @@ def failure_rows(rows):
     `record` filed when a PASS failed the report checks."""
     found = []
     for r in sorted(rows, key=lambda r: r["id"]):
-        if r["kind"] == "verify" and r.get("author") not in ("manager", "ci") and verdict_of(r) == "verify-failed":
+        if r["kind"] == "verify" and r.get("author") not in ("manager", "ci", OWNER) and verdict_of(r) == "verify-failed":
             cats = {m.group(1) or "uncategorised" for line in issue_lines(r.get("body") or "") if (m := BLOCKING_LINE.match(line))}
             found.append((r["id"], "verify", cats or {"uncategorised"}))
         elif is_worker_result(r) and r["status"] == "ISSUES" and RECORD_FILED not in (r.get("body") or "") and not timebox_stop(r):
@@ -1676,11 +1680,11 @@ def newest_entry(task, kind, attempt):
     return found[-1] if found else None
 
 
-def kept_reason(run, task, kind, rows):
+def kept_reason(run, task, kind, rows, stopped_too=False):
     """Why the attempt's session of `kind` (task or verify) cannot be resumed for a revision, or None when it is kept: its
     entry has a full session id; its row is not live, failed or stopped by run.py (a row that is gone is fine while its
     transcript stays); its transcript and its folder exist; and its newest row of the current revision is younger than
-    [verify] keep_sessions_minutes."""
+    [verify] keep_sessions_minutes. With `stopped_too` a stopped session of any age will do: its conversation resumes."""
     attempt = wanted_attempt(task)
     entry = newest_entry(task, kind, attempt)
     word = "worker" if kind == "task" else "verifier"
@@ -1690,16 +1694,18 @@ def kept_reason(run, task, kind, rows):
         return f"the {word} session {entry['id']} has no full session id on file"
     row = next((s for s in run.sessions() if s.sid == entry["id"]), None)
     # a verifier still in its turn after its row is kept: revise waits for it (busy_rows)
-    if row is not None and (row.state in ("failed", "stopped")
+    if row is not None and (row.state in (("failed",) if stopped_too else ("failed", "stopped"))
                             or (row.live and (row.stuck if kind == "verify" else not turn_ended(row, rows, attempt)))):
         return f"the {word} session {row.describe()} is {'still running' if row.live else row.state}"
-    if entry["id"] in stopped_ids(run):
+    if not stopped_too and entry["id"] in stopped_ids(run):
         return f"the {word} session {entry['id']} was stopped"
     folder = os.path.join(run.wt_dir, entry.get("worktree") or f"task-{task['id']}")
     if not os.path.isdir(folder):
         return f"the {word}'s folder {os.path.basename(folder)} is gone"
     if not find_transcript(run, folder, entry["id"], {"sessionId": entry["sessionId"], "id": entry["id"]})[0]:
         return f"the {word} session {entry['id']} has no transcript"
+    if stopped_too:
+        return None
     own = [r for r in task_rows(rows, attempt, kind) if kind == "task" and is_worker_result(r)
            or kind == "verify" and r.get("author") == (entry.get("name") or entry.get("worktree"))]
     if not own:
@@ -1730,12 +1736,26 @@ def revise_findings(task, rows):
     return row, lines
 
 
+def owner_sent_back(rows, task):
+    row, _ = revise_findings(task, rows)
+    return row is not None and row.get("author") == OWNER
+
+
 def revision_possible(run, task, rows=None):
     """(True, "") when a verify-failed verdict can be fixed in place by `run.py revise`, else (False, why). The guard of
     revise and the switch of the verify-failed hint: below the cap, a verifier session's verdict with blocking lines only,
-    verify_mode session, both sessions kept (kept_reason), no STOP order, not abandoned."""
+    verify_mode session, both sessions kept (kept_reason), no STOP order, not abandoned. When the finding is the owner's (a held change sent back), no cap applies and only the
+    worker's conversation is needed, however long ago it was stopped."""
     meta = task.get("meta") or {}
     cap = revision_cap(run, task)
+    if meta.get("verdict") == "verify-failed" and not meta.get("abandoned"):
+        rows = run.results_for(task["id"]) if rows is None else rows
+        if owner_sent_back(rows, task):
+            fill_session_ids(run, task)
+            why = kept_reason(run, task, "task", rows, stopped_too=True)
+            if not why and run.orders().stop:
+                why = "the standing orders say STOP"
+            return not why, why or ""
     if cap <= 0:
         return False, "revisions are off ([verify] revisions_per_attempt = 0, or the task's revisions = 0)"
     if revision_of(task) >= cap:
@@ -2223,7 +2243,7 @@ def stage_dict(task, rows, decisions):
     categories of the blocking findings that failed it, and the outcome of its approval. Everything comes from Taskgraph."""
     meta = task.get("meta") or {}
     rows = sorted(rows, key=lambda r: r["id"])
-    verifiers = [r for r in rows if r["kind"] == "verify" and r.get("author") not in ("manager", "ci")]
+    verifiers = [r for r in rows if r["kind"] == "verify" and r.get("author") not in ("manager", "ci", OWNER)]
     verdicts = [v for v in (verdict_of(r) for r in verifiers) if v]
     failed = [(m.group(1) or "uncategorised") for r in verifiers if verdict_of(r) == "verify-failed"
               for line in issue_lines(r.get("body") or "") if (m := BLOCKING_LINE.match(line))]
@@ -2804,14 +2824,25 @@ def hook_entry(script, *args, timeout):
             "timeout": timeout}
 
 
+def owner_file_rules(run):
+    """The permission rules of every task session: no edit of the files whose values or rules the owner sets."""
+    # an Edit rule covers every file-editing tool; `//` is an absolute path
+    paths = dict.fromkeys(p for path in watched_files(run) for p in (os.path.abspath(path), os.path.realpath(path)))
+    return {"deny": [f"Edit(/{path})" for path in paths]}
+
+
+def verifier_settings(run):
+    """A verifier gets the deny rules and no hooks: it must see the raw output it judges."""
+    return json.dumps({"permissions": owner_file_rules(run)}, separators=(",", ":"))
+
+
 def worker_settings(run, tid, attempt):
     """The --settings JSON of a worker: the SessionStart hook that writes its socket address, the PostToolUse hook that
     shows the pointer flag, and, for a worker in bypassPermissions, crossSessionInbound accept (that mode holds a
     peer message for approval otherwise; a doorbell has no authority, so accepting it is safe). Commands are in exec
     form with absolute paths. The pointer hook runs after every tool call, so it starts Python without `site`. With
     [hooks] enabled it adds the worker hooks (scripts/hooks/): the output reducer and the compaction pins. A resume
-    with the full session id wakes the session with these saved settings, so only a start passes them; a verifier
-    gets none, because it must see the raw output it judges."""
+    with the full session id wakes the session with these saved settings, so only a start passes them."""
     script, py = mailbox_script(), sys.executable
     settings = {"hooks": {
         "SessionStart": [{"matcher": "startup|resume", "hooks": [{"type": "command", "command": py, "args": [
@@ -2826,9 +2857,7 @@ def worker_settings(run, tid, attempt):
         if hooks["compact_pins"]:
             settings["hooks"]["PreCompact"] = [{"hooks": [hook_entry("compact.py", *cfg, timeout=30)]}]
             settings["hooks"]["SessionStart"].append({"matcher": "compact", "hooks": [hook_entry("compact.py", *cfg, timeout=30)]})
-    # an Edit rule covers every file-editing tool; `//` is an absolute path
-    paths = dict.fromkeys(p for path in watched_files(run) for p in (os.path.abspath(path), os.path.realpath(path)))
-    settings["permissions"] = {"deny": [f"Edit(/{path})" for path in paths]}
+    settings["permissions"] = owner_file_rules(run)
     if run.config["sessions"]["permission_mode"] == "bypassPermissions":
         settings["crossSessionInbound"] = "accept"
     return json.dumps(settings, separators=(",", ":"))
@@ -3314,7 +3343,7 @@ def session_args(run, worktree, name, model, effort, settings=None):
     if advisor_mode(run) == "builtin":  # a resume of a rowless session passes these args again; a resume with a job keeps its saved flags
         cmd += ["--advisor", run.config["advisor"]["model"]]
     cmd += ["--permission-mode", run.config["sessions"]["permission_mode"], "--name", name]
-    return cmd + (["--settings", settings] if settings else [])  # a verifier gets none: it has no hooks
+    return cmd + (["--settings", settings] if settings else [])
 
 
 def claude_line(run, worktree, name, model, effort, settings=None):
@@ -4472,7 +4501,7 @@ def cmd_verify(run, args):
     vbase = verify_base(run, task, ref) if is_sha(ref) else None
     text = render(run, task, "verify", attempt, name, ref=ref, worker=worker, role=role, seat=folder, vbase=vbase)
     if args.dry_run:
-        print(claude_line(run, folder, name, model, effort), file=sys.stderr)
+        print(claude_line(run, folder, name, model, effort, verifier_settings(run)), file=sys.stderr)
         if run.json:
             run.emit("dry-run", tid, attempt, name, text)
         else:
@@ -4499,7 +4528,7 @@ def cmd_verify(run, args):
         mark_launching(run, task, "verify", {"kind": "verify", "attempt": attempt, "name": name, "worktree": folder,
                                              "model": model, **plugin_field(), **({"revision": revision} if revision else {})})
         called = time.time()
-        said = start_session(run, folder, name, model, effort, text)
+        said = start_session(run, folder, name, model, effort, text, verifier_settings(run))
     except Exception as exc:
         if base_path:
             drop_base(run, base_path)
@@ -6430,6 +6459,14 @@ def closed_branch(snap, task):
     return (tail_or_none(BRANCH_LINE.search(worker["body"])) if worker else None) or task_branch(task["id"])
 
 
+def landed_already(run, task):
+    """True when the change that waits for its merge is in its target already, or its request is not open any more."""
+    meta = task["meta"]
+    if run.pr_mode:
+        return bool(meta.get("pr")) and run.host().pr(int(meta["pr"])).state != "OPEN"
+    return merged_into(run, task, str(meta["verdict_ref"]))
+
+
 def record_closed(run, snap, task):
     """A task closed by run.py: done, or in progress while it waits for its merge."""
     tid, meta = task["id"], task.get("meta") or {}
@@ -6441,6 +6478,8 @@ def record_closed(run, snap, task):
         finish_merged(run, task)
         run.emit("merged", tid, None, None, f"recorded {meta.get('merged_at') or 'with nothing to merge'}, but {why}")
         cleanup(run, task)
+    elif unmerged(task) and not run.dry_run and (answer := sent_back(run, task)) and not landed_already(run, task):
+        send_back(run, task, *answer)
     elif unmerged(task) and run.pr_mode:
         if not meta.get("pr"):
             if not merge_gate(task):  # closed before 0.19.0 had the gate, or a close that stopped before it
@@ -6511,6 +6550,11 @@ def host_guard(run, task, fn, *args):
         run.emit("transition-error", tid, wanted_attempt(task), None, str(exc),
                  f"check #{tid}; if its phase is wrong, tg edit {tid} --meta phase=<the right phase> and run.py record, "
                  "else report the bug in run.py")
+
+
+def record_or_merged(run, snap, task, unmanaged):
+    if not merged_while_sent_back(run, task):
+        record_task(run, snap, task, unmanaged)
 
 
 def record_task(run, snap, task, unmanaged):
@@ -6696,7 +6740,7 @@ def cmd_record(run, args):
             task["meta"] = node.get("meta") or {}
             snap.results[task["id"]] = run.results_for(task["id"])
             run._sessions = None
-            host_guard(run, task, record_task, run, snap, task, unmanaged)
+            host_guard(run, task, record_or_merged, run, snap, task, unmanaged)
             seen[task["id"]] = [r["id"] for r in run.results_for(task["id"])]  # after the rows record filed itself
     write_record_seen(run, seen)
     if unmanaged:
@@ -6771,7 +6815,7 @@ def prime_task(run, snap, task):
         elif task in snap.awaiting:
             host_guard(run, task, record_closed, run, snap, task)
         else:
-            host_guard(run, task, record_task, run, snap, task, unmanaged)
+            host_guard(run, task, record_or_merged, run, snap, task, unmanaged)
     except ReadOnlyWrite as exc:
         stop = f"record acts here ({exc})"
     except Exception as exc:  # whatever breaks in one task must not take the others and the orders with it
@@ -10073,7 +10117,7 @@ def close_no_change(run, task, attempt, ref, base):
 PR_QUEUE = "pr-queue.md"
 FILES_SEEN = "files-seen.json"  # the digests of the owner's files at the last record
 HOLD_LABEL = "agentic-team:hold"
-APPROVE_OPTIONS = [{"key": "approve", "label": "Approve this diff"}, {"key": "back", "label": "Send it back to the worker"}]
+APPROVE_OPTIONS = [{"key": "approve", "label": "Approve this diff"}, {"key": "back", "label": "Send it back to the worker (say why in the note)"}]
 ORDERS_OPTIONS = [{"key": "approve", "label": "Approve the new values"}, {"key": "keep", "label": "Keep the approved values"}]
 DIFF_CONFIG = ("-c", "core.fsmonitor=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false")
 DIFF_FLAGS = ("--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", "-M")
@@ -10303,10 +10347,10 @@ def stacked_parent(run, task, target):
     for dep in task.get("depends_on") or []:
         found = run.show(dep["id"])
         meta = found.get("meta") or {}
-        if not unmerged(found):
+        if meta.get("abandoned") or found["status"] == "done" and not unmerged(found):
             continue
-        for key in ("pushed", "verdict_ref"):
-            head = commit_of(run, str(meta.get(key) or ""))
+        for named in (meta.get("pushed"), meta.get("verdict_ref"), (meta.get("merge_hold") or {}).get("head")):
+            head = commit_of(run, str(named or ""))
             if head and run.git("merge-base", "--is-ancestor", base, head, check=False).returncode == 0:
                 return dep["id"], head
     return None
@@ -10324,9 +10368,17 @@ def merge_rule_hits(run, task, ref, target_branch=None, base=None):
     rules = run.orders().rules
     hits = mrules.hits(rules, entries, lines, mrules.tests_allowed((task.get("meta") or {}).get("tests_may_change", "")))
     patch = diff_output(run, base, ref, "--full-index", "-U3", "--diff-algorithm=myers", "--src-prefix=a/", "--dst-prefix=b/")
-    out = subprocess.run(["git", "-C", run.root, "patch-id", "--stable"], input=patch, capture_output=True)
+    return hits, patch_id(run, patch, base, ref)
+
+
+def patch_id(run, patch, base, ref):
+    """An id of the change that stays when the base moves, and changes with any edit, whitespace included."""
+    out = subprocess.run(["git", "-C", run.root, "patch-id", "--verbatim"], input=patch, capture_output=True)
     words = out.stdout.split()
-    return hits, words[0].decode() if words else hashlib.sha256(patch).hexdigest()
+    if out.returncode == 0 and words:
+        return words[0].decode()
+    # a git before 2.39 has no --verbatim; --binary puts a binary file's content in the text that is hashed
+    return hashlib.sha256(mrules.normalised_patch(diff_output(run, base, ref, "--binary", "-U3"))).hexdigest()
 
 
 def hits_text(hits, shown=3):
@@ -10393,12 +10445,64 @@ def check_hold(run, task, ref, target_branch=None):
         return hold
     run.held_told.add((tid, patch))
     if hold["state"] == "back":
-        run.emit("held", tid, None, None, f"sent back by {who}: {hits_text(hits)}",
-                 f"{redo_text(task)}; give it the owner's note")
+        run.emit("held", tid, None, None, f"sent back by {who}: {hits_text(hits)}", "run.py record")
     else:
         run.emit("held", tid, None, None, f"held for owner: {hits_text(hits)}",
                  f"the owner answers: run.py decide {hold['decision']} --choice approve, or --choice back")
     return hold
+
+
+def sent_back(run, task):
+    """(who, why) when the owner sent the held change of this task back, else None."""
+    hold = (task.get("meta") or {}).get("merge_hold")
+    if not run.orders().rules["enabled"] or not isinstance(hold, dict) or not hold.get("decision"):
+        return None
+    answer = owner_answer(run, hold["decision"], task["id"], hold.get("patch_id"))
+    if not answer or answer[0] != "back":
+        return None
+    winner = winning_row(decision_rows(run, hold["decision"]))
+    note = parse_answer(winner.get("body"))["note"] if winner else None
+    return answer[1], " ".join((note or "").split()) or "no reason given"
+
+
+def send_back(run, task, who, why):
+    """Turn the owner's "send back" into a failed verdict of the same attempt, which `revise` takes to the worker."""
+    tid, attempt, hold = task["id"], wanted_attempt(task) or 1, task["meta"]["merge_hold"]
+    body = (f"Verdict: verify-failed\nRan: nothing; the owner's decision #{hold['decision']}\nHead: {hold['head']}\n"
+            f"Issues:\n- blocking: the owner sent this change back: {why}\n"
+            + "".join(f"- blocking: the merge rule it hit: {h}\n" for h in hold["hits"]))
+    earlier = task_rows(run.results_for(tid), attempt, "verify")
+    if not (earlier and earlier[-1].get("body") == body):
+        run.add_result(tid, "verify", attempt, OWNER, "ISSUES", body)
+    run.write_meta(task, merge_hold={**hold, "state": "back"})  # pr-merge and a merge by hand are judged against it
+    transition(run, task, "send_back", unset=("verdict_ref", "merge_requested"), verdict="verify-failed")
+    clear_merge_gate(run, task)
+    run.emit("held", tid, attempt, None, f"sent back by {who}: {why}; {hits_text(hold['hits'])}",
+             unclosed_next(tid, "verify-failed", attempt, verify_kind(run, task, strict=False), task, run))
+
+
+def merged_while_sent_back(run, task):
+    """record: a change the owner sent back that was merged all the same while its attempt works on it."""
+    meta = task.get("meta") or {}
+    hold = meta.get("merge_hold")
+    if not isinstance(hold, dict) or hold.get("state") != "back" or task["status"] != "in_progress" or awaiting(task):
+        return False
+    if run.pr_mode and meta.get("pr"):
+        p = run.host().pr(int(meta["pr"]))
+        if p.state != "MERGED":
+            return False
+        head, landed, where = p.head, landed_of(run, task, p), f"{run.host().label(p.number)} merged"
+    else:
+        head, landed = str(hold.get("head")), None
+        if not merged_into(run, task, head):
+            return False
+        where = f"{head} is in HEAD"
+    stop_live(run, task, wanted_attempt(task), task_branch(task["id"]))
+    by = merged_by_of(task, head)
+    mark_merged(run, task, by, landed=landed)
+    run.emit("merged", task["id"], None, None, f"{where}; recorded merged_by={by}")
+    cleanup(run, task)
+    return True
 
 
 def sync_label(run, task):

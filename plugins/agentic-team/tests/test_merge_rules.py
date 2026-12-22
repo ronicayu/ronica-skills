@@ -3,6 +3,7 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)""
 
 import json
 import os
+import re
 import signal
 import subprocess
 import unittest
@@ -58,6 +59,15 @@ class HitsTest(unittest.TestCase):
         self.assertEqual(mrules.count_lines("2\t1\ta\0-\t-\tbin\0" "3\t0\t\0old\0new\0"), 6)
 
 
+    def test_the_fallback_patch_text_ignores_a_moved_base_and_keeps_whitespace(self):
+        def diff(blob, line, added):
+            return f"diff --git a/f b/f\nindex {blob}..{blob} 100644\n--- a/f\n+++ b/f\n@@ -{line} +{line} @@ def f():\n+{added}\n".encode()
+
+        first = mrules.normalised_patch(diff("aaa", 1, "x = 1"))
+        self.assertEqual(mrules.normalised_patch(diff("bbb", 9, "x = 1")), first)
+        self.assertNotEqual(mrules.normalised_patch(diff("aaa", 1, "    x = 1")), first)
+
+
 class Base(T.Base):
     advance_main = T.PrTest.advance_main
 
@@ -80,6 +90,15 @@ class Base(T.Base):
 
     def answer(self, did, choice="approve"):
         self.ok("decide", str(did), "--choice", choice)
+
+    def resumable(self, task):
+        """Give the task's worker session the full id and the transcript that a resume needs."""
+        self.record_sessions(task, {**self.entry(task), "sessionId": "sid-worker"})
+        folder = os.path.join(self.home, ".claude", "projects",
+                              re.sub(r"[^A-Za-z0-9]", "-", self.wt_path(f"task-{task}")))
+        os.makedirs(folder)
+        with open(os.path.join(folder, "sid-worker.jsonl"), "w") as fh:
+            fh.write(T.transcript(10))
 
     def approved_values(self):
         with open(os.path.join(self.root, ".agentic-team", "approved-orders.json")) as fh:
@@ -123,16 +142,71 @@ class LocalHoldTest(Base):
         self.assertTrue(self.on_main("db/migrations/0001.sql"))
         self.assertEqual(self.named(events, "merged-past-hold"), [])
 
-    def test_a_change_that_is_sent_back_stays_held(self):
-        task, _ = self.closed_task()
-        self.answer(self.decision_of(task), "back")
+    def sendable(self, **kw):
+        """A held task whose worker session can be resumed, its row idle and alive as a kept session is."""
+        self.env["FAKE_CLAUDE_STOP_CLEARS_STATUS"] = "1"
+        task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")), **kw)
+        self.resumable(task)
+        wt = self.task_wt(task)
+        head = self.put(wt, "db/migrations/0001.sql")
+        self.pass_report(task, wt=wt, head=head)
+        self.agents(self.row(f"task-{task}", status="idle", state="working", pid=4242, sessionId="sid-worker"))  # close stops it
+        return task, wt
+
+    def send_back(self, task, why="name the column user_id"):
+        note = os.path.join(self.root, ".agentic-team", "note.txt")
+        with open(note, "w") as fh:
+            fh.write(why)
+        self.ok("decide", str(self.decision_of(task)), "--choice", "back", "--note-file", note)
+
+    def test_a_change_that_is_sent_back_is_revised_by_the_same_worker_and_judged_again(self):
+        self.write_config(ON + "[verify]\nrevisions_per_attempt = 0\n")  # the owner's finding needs no cap
+        task, wt = self.sendable()
+        self.events("close", str(task), *CLOSE)
+        first = self.decision_of(task)
+        self.send_back(task)
+
         events = self.events("record")
         held = self.one(events, "held")
-        self.assertIn("sent back by operator", held["detail"])
-        self.assertIn(f"run.py abandon {task}", held["next"])
+        self.assertIn("name the column user_id", held["detail"])
+        self.assertEqual(held["next"], f"revise: run.py revise {task}")
+        self.assertEqual((self.meta(task)["phase"], self.meta(task)["verdict"]), ("verdict_failed", "verify-failed"))
+        self.assertNotIn("gates", self.meta(task))
+        rows = [r["body"] for r in self.tg("result", "ls", str(task)) if r["status"] == "STOPPED"]
+        self.assertIn("Reason: close", rows[-1])
+        for _ in range(2):  # the pause that close left is committed first, and never turns into a new attempt
+            events = self.events("record")
+            self.assertEqual([e for e in events if "run.py launch" in str(e.get("next"))], [])
+        self.assertEqual(self.one(events, "unclosed")["next"], f"revise: run.py revise {task}")
+
+        events = self.events("revise", str(task))
+        self.one(events, "revised")
+        self.assertEqual((self.meta(task)["attempt"], self.meta(task)["revision"]), (1, 1))
+        self.assertEqual(self.calls("--bg")[-1][:3], ["--bg", "--resume", "sid-worker"])
+        steer = [r for r in self.tg("result", "ls", str(task)) if r["kind"] == "steer"][-1]["body"]
+        self.assertIn("name the column user_id", steer)
+        self.assertIn("hold path db/migrations/0001.sql", steer)
+
+        head = self.put(wt, "db/migrations/0001.sql", "user_id\n")
+        self.pass_report(task, wt=wt, head=head)
+        self.agents()
+        events = self.events("close", str(task), *CLOSE)
+        self.one(events, "held")
+        self.assertNotEqual(self.decision_of(task), first)
         self.assertFalse(self.on_main("db/migrations/0001.sql"))
-        self.events("abandon", str(task), "operator", "--why", "redo")
-        self.assertNotIn("merge_hold", self.meta(task))
+        self.answer(self.decision_of(task))
+        self.one(self.events("record"), "merged")
+        self.assertTrue(self.on_main("db/migrations/0001.sql"))
+
+    def test_a_sent_back_change_that_is_merged_all_the_same_is_recorded(self):
+        task, _ = self.sendable()
+        self.events("close", str(task), *CLOSE)
+        self.send_back(task)
+        self.events("record")
+        self.git("merge", "-q", "--no-ff", "-m", "by hand", f"worktree-task-{task}")
+        events = self.events("record")
+        self.one(events, "merged-past-hold")
+        self.assertEqual(self.status_of(task), "done")
 
     def test_a_changed_diff_asks_again(self):
         task, _ = self.closed_task()
@@ -144,6 +218,19 @@ class LocalHoldTest(Base):
         self.one(events, "held")
         self.assertNotEqual(self.decision_of(task), first)
         self.assertFalse(self.on_main("db/migrations/0001.sql"))
+
+    def test_a_change_of_whitespace_alone_asks_again(self):
+        task, _ = self.closed_task(files=("db/migrations/0001.py",))
+        first = self.decision_of(task)
+        self.answer(first)
+        self.orders(MERGE + "STOP: not now\n", approved=False)
+        self.put(self.wt_path(f"task-{task}"), "db/migrations/0001.py", "    x\n")
+        self.one(self.events("record"), "held")
+        self.assertNotEqual(self.decision_of(task), first)
+
+    def test_a_file_that_can_hide_lines_from_the_count_is_held(self):
+        _, events = self.closed_task(files=("src/.gitattributes",))
+        self.assertIn("hold path src/.gitattributes", self.one(events, "held")["detail"])
 
     def test_an_existing_test_is_held_unless_the_task_may_change_it(self):
         self.commit_file("test_a.py", "assert True\n")
@@ -242,6 +329,13 @@ class OrdersTest(Base):
         for name in (".agentic-team/standing-orders.md", ".agentic-team/approved-orders.json", ".agentic-team.toml",
                      ".agentic-team.local.toml"):
             self.assertIn(f"Edit(/{os.path.join(self.root, name)})", denied)
+        self.pass_report(task)
+        self.agents(self.finished("task-1"))
+        self.ok("verify", str(task))
+        verifier = self.calls("--bg")[-1]
+        settings = json.loads(verifier[verifier.index("--settings") + 1])
+        self.assertEqual(settings, {"permissions": {"deny": denied}})
+
         worktree = self.wt_path(f"task-{task}")
         for rule in denied:
             self.assertTrue(rule.startswith("Edit(//") and "*" not in rule, rule)
@@ -305,6 +399,29 @@ class PrMergeTest(Base):
         self.one(events, "merged")
         self.assertEqual(len(self.merge_calls()), 1)
         self.assertTrue(self.host_calls("api", "-X", "DELETE"))
+
+    def test_a_request_that_is_sent_back_is_revised_on_the_same_request(self):
+        self.orders(MERGE)
+        task, wt, head = self.published()
+        self.resumable(task)
+        self.fake(head)
+        self.events("record")
+        self.ok("decide", str(self.decision_of(task)), "--choice", "back")
+        events = self.events("record")
+        self.assertIn("no reason given", self.one(events, "held")["detail"])
+        self.assertEqual(self.meta(task)["phase"], "verdict_failed")
+        self.assertEqual(self.merge_calls(), [])
+        self.refused("#1", "1", "--head", head)
+
+        self.events("revise", str(task))
+        fixed = self.put(wt, "db/migrations/0001.sql", "fixed\n")
+        self.pass_report(task, wt=wt, head=fixed)
+        self.agents()
+        self.fake(head)
+        self.events("close", str(task), *CLOSE)
+        self.assertEqual(self.git("ls-remote", "origin", f"refs/heads/task-{task}").split()[0], fixed)
+        self.assertEqual((self.meta(task)["pr"], self.meta(task)["pushed"], self.meta(task)["merge_hold"]["state"]),
+                         (1, fixed, "pending"))
 
     def test_the_base_is_the_target_as_it_is_now(self):
         task, wt, head = self.published(files=("a.txt",))

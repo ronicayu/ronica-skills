@@ -81,6 +81,7 @@ import merge_rules  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRACKED = ".agentic-team.toml"
+PATCH_ID_GIT = (2, 39)
 LOCAL = ".agentic-team.local.toml"
 TODO = "TODO"
 VERIFY_KINDS = ("code", "schema", "design-doc")
@@ -929,6 +930,21 @@ def manager_bypasses(config):
     return False
 
 
+def merge_rules_warnings(config):
+    """A warning when [merge_rules] is on and git is too old for `patch-id --verbatim`."""
+    if not config["merge_rules"]["enabled"]:
+        return []
+    try:
+        said = subprocess.run(["git", "version"], capture_output=True, text=True).stdout
+    except OSError:
+        return []
+    found = re.search(r"(\d+)\.(\d+)", said)
+    if not found or (int(found.group(1)), int(found.group(2))) >= PATCH_ID_GIT:
+        return []
+    return [f"merge_rules: use git {'.'.join(map(str, PATCH_ID_GIT))} or later (this is {found.group(0)}), which has "
+            "`patch-id --verbatim`; run.py hashes the diff itself until then"]
+
+
 def messaging_warnings(config):
     """Warnings for [messaging]. A Manager in bypassPermissions holds a peer message for approval, so the socket
     doorbell cannot wake it (workers still reach it through `run.py wait`)."""
@@ -1315,7 +1331,8 @@ def main(argv=None):
             if not getattr(config, "missing", False) and config["advisor"]["mode"] == "builtin":
                 notes.append("advisor.mode = builtin: the advisor model must rank at or above each tier's model, or Claude Code "
                              "starts the session without the advisor (a background session never fails for this)")
-            warnings = messaging_warnings(config) + taskgraph_warnings(config) + app_warnings
+            warnings = (messaging_warnings(config) + merge_rules_warnings(config) + taskgraph_warnings(config)
+                        + app_warnings)
             if not getattr(config, "missing", False):
                 warnings += orders_warnings(args.root)
             for warning in warnings:

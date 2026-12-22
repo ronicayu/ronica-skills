@@ -353,7 +353,8 @@ than `[verify] keep_sessions_minutes`), and when the verdict is not a verifier
 session's (a CI run's, or the Manager's `close --verdict`). `record` stops a
 kept session once its keep time ends, or once a failed verdict can have no
 revision (`kept-session-stopped`); `launch`, a passing `close` and `abandon`
-stop them too. An idle kept session holds no slot: one with state `done`, and,
+stop them too. A held change that the owner sent back is revised under other
+conditions: see [Merge rules](merge.md#merge-rules). An idle kept session holds no slot: one with state `done`, and,
 while revisions are on for the task, one that reads `idle/working` once its work
 of its revision is filed. With revisions off nothing stops the latter, so it
 keeps its slot. The two sessions take turns
