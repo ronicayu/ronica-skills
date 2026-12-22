@@ -58,7 +58,7 @@ always_pause = []           # decisions that always need the operator
 # hold_paths = [...]        # a list here replaces the defaults: CODEOWNERS, CI workflows, migrations, git hooks, .claude, the agentic-team files
 # max_files = 25            # 0 turns the limit off
 # max_lines = 800           # added plus deleted; 0 turns the limit off
-# test_globs = [...]        # existing tests no task may bend without meta tests_may_change; a list here replaces the defaults (test config such as conftest.py is always held)
+# test_globs = [...]        # existing tests; a list here replaces the defaults. Test config such as conftest.py is held whatever the list says. The task meta tests_may_change lifts both
 
 [messaging]
 # asks_per_attempt = 3      # asks a worker may file per attempt; 0 forbids them (a task's `asks` meta overrides; the mechanical tier defaults to 0)

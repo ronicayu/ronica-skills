@@ -2,6 +2,21 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
+## Upgrading to 0.54.0 from 0.49 to 0.51
+
+Do these steps in order; the entries below give the details. A running Manager writes the versioned plugin path in every command, so it keeps calling the old `run.py`: it must end. Workers and verifiers may keep running.
+
+1. **Coming from 0.49 only**, still on the old version: stop every session that runs under another profile. Finish each task that follows another task's request through `repoint`, or clear its `pr` and `pr_branch` meta. Remove `[profiles]` and every `profile = ...` key from both config files.
+2. Let the pr-manager, if there is one, finish the batch at the head of its queue. Then stop its session.
+3. Update taskgraph to 1.29.0, then agentic-team. Keep the old plugin folders in `~/.claude/plugins/cache/` until every session that started before the upgrade has ended: their commands and hooks name those folders.
+4. From the repository root, run the new version's `scripts/config check` by its full path, and fix what it names. In `pr` mode it needs git 2.38 or later.
+5. With a pr-manager: in the project files that name `gh pr merge`, use the `pr-merge` forms (steps 1 and 2 of the 0.53.0 entry). Add the permission rule `Bash(/Users/<you>/.claude/plugins/cache/ronica-skills/agentic-team/*/scripts/run pr-merge *)`, and keep `Bash(gh pr merge:*)` until one `pr-merge` has passed without a prompt. Write no `MERGE:` line: a pr-manager with a queue file keeps its permission.
+6. Stop the old Manager's `run wait`, and end that session. Open a new Manager session. It runs `run prime`, then `run record --manager`.
+7. Start the pr-manager again with its usual command. It takes over from the queue file.
+8. Workers whose brief is older than 0.51.0 ring the socket of the Manager that ended. Until they have ended, keep a `run wait` running in the new session, or run `run record` yourself.
+
+**Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. The merge rules stop: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
+
 ## 0.54.0
 
 Upgrading from 0.53.0: nothing to migrate and no new setting. The first `record` notes the model of each tier in silence. Tasks merged before this version show as "not measured" in `run.py cost`.
@@ -22,12 +37,12 @@ Upgrading from 0.52.0: `config.py check` now needs git 2.38 or later in `pr` mod
    - a single request, before `gh pr merge <n> --squash`, now `<run> pr-merge <n> --head <pin> --method squash`.
 
    The full SHAs are required. The batch branch must hold the target plus `git merge --squash <pin>` of each member and nothing else: no fix-up commit, no hand-made conflict resolution.
-2. In `.claude/settings.local.json`, add `"Bash(/Users/<you>/.claude/plugins/cache/ronica-skills/agentic-team/*/scripts/run pr-merge *)"` to `permissions.allow`, and remove `Bash(gh pr merge:*)` when nothing else uses it. End the rule with ` *`: `:*` does not match after a `*` in the path. The rule survives plugin updates.
+2. In `.claude/settings.local.json`, add `"Bash(/Users/<you>/.claude/plugins/cache/ronica-skills/agentic-team/*/scripts/run pr-merge *)"` to `permissions.allow`, and remove `Bash(gh pr merge:*)` once a `pr-merge` has passed without a prompt and nothing else uses it. End the rule with ` *`: `:*` does not match after a `*` in the path. The rule survives plugin updates.
 3. Stop the running pr-manager session and start it again with the usual command (see [A PR manager session](docs/merge.md#a-pr-manager-session)): a running session keeps the old instructions. It takes over from the queue file.
 
 - **Fixed merge rules** (`[merge_rules] enabled = true`): a change to a hold path, over `max_files` or `max_lines`, to an existing test or to test configuration is held until the owner approves that diff (whitespace counts). The newest answer of the owner counts until the merge. Sent back, the change is revised in the same attempt, and is a new question when it returns. New events `held`, `hold-approved`, `merged-past-hold`; request label `agentic-team:hold`; task meta `tests_may_change`. See [Merge rules](docs/merge.md#merge-rules).
 - **The owner approves a loosening.** A new `MERGE:` line or a looser `[merge_rules]` opens a decision; `STOP` and tighter values apply at once. The approved values are in Taskgraph, not in a file. A `warn` line names a decision about them that `run.py` did not open. New events `orders-changed`, `orders-approved`. Code cannot stop the Manager from answering that decision; `record` says who did.
-- **New `run.py pr-merge`**, the one way the pr-manager merges: one request or a batch. It checks the permission, that each task waits for its merge with a passing verdict at that head, the rules for each member's own change, and that a batch holds its members merged in order and nothing else. It settles a crashed launch of a member task first, and keeps `merge_requested` when the host cannot say whether it merged. `run.py merged` then records `merged_by=pr-manager`.
+- **New `run.py pr-merge`**, the one way the pr-manager merges: one request or a batch. It checks the permission, that each task waits for its merge with a passing verdict at that head, the rules for each member's own change, and that a batch holds its members merged in order and nothing else. It settles a crashed launch of a member task first, and keeps `merge_requested` when the host cannot say whether it merged. The next `record` records the task of each member as merged, `merged_by=pr-manager`, though the member's own request stays open or is closed.
 - **`record` waits 2 seconds, not 120, for a task that another command holds**, and goes on with the others.
 - **New `config.py codeowners`** prints a CODEOWNERS block for the hold paths.
 - **Model**: every step keeps its action name in TLC's graph again, the operator's drop of a task with a crashed launch is reachable, and `phase-edges.json` is regenerated (from `phase-pr.cfg` and `phase-hold.cfg` among others, so that Node can read the dumps).
@@ -35,7 +50,7 @@ Upgrading from 0.52.0: `config.py check` now needs git 2.38 or later in `pr` mod
 
 ## 0.52.0
 
-Upgrading from 0.51.0: install taskgraph 1.29.0 first (`config.py check` refuses an older one; agentic-team now requires `^1.29`). Nothing to migrate. A Manager that was started before the upgrade keeps the old pickup step until it reads `agents/manager.md` again; `run.py prime` works for it at once.
+Upgrading from 0.51.0: install taskgraph 1.29.0 first (`config.py check` refuses an older one; agentic-team now requires `^1.29`). Nothing to migrate. End a Manager that was started before the upgrade and open a new session: the running one calls the old version's `run.py` by its full path.
 
 - **New `run.py prime`: a Manager that can be restarted at any time.** Run it first in a new Manager session, then `record --manager`. It writes the session id as `record --manager` does (and says which id it replaced), then prints, state first and in under 20,000 characters: the session id; each task in flight exactly as `record` prints it (the same events and `next:` steps: `record`'s own per-task code runs with every write held back); the open decisions and asks; in `pr` mode the head and length of the pull-request queue; the time of the previous `record`; and `standing-orders.md` and `manager-orders.md`, each cut at 6,000 characters with its path when longer (the state is cut to fit, never the orders). It writes nothing but the session id: it takes no lock, files and deletes nothing, fetches from no remote and calls no code host. A task for which `record` still has something to write says ``not recorded yet; run `run.py record` ``, one where `record` would act says `record acts here`, and one that cannot be read says why without hiding the others. When Taskgraph cannot be read it still prints the session and the orders. See [Restarting the Manager](docs/operations.md#restarting-the-manager).
 - **The compaction hook prints a short fixed text** (read `agents/manager.md`; run `run.py prime` now) in the Manager session, instead of its own summary of the orders and the status. Other sessions still get nothing.

@@ -49,7 +49,14 @@ class HitsTest(unittest.TestCase):
             self.assertEqual(self.hits(self.change(status, "tests/test_a.py")), ["existing test tests/test_a.py"])
         self.assertEqual(self.hits(self.change("R", "test_a.py", "a.py")), ["existing test test_a.py"])
         self.assertEqual(self.hits(self.change("A", "test_new.py")), [])
-        self.assertEqual(self.hits(self.change("M", "ui/x.spec.tsx")), ["existing test ui/x.spec.tsx"])
+
+    def test_the_default_test_globs_cover_every_js_and_ts_extension(self):
+        for name in ("test", "spec"):
+            for ext in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"):
+                path = f"ui/x.{name}.{ext}"
+                with self.subTest(path):
+                    self.assertEqual(self.hits(self.change("M", path)), [f"existing test {path}"])
+        self.assertEqual(self.hits(self.change("M", "ui/spec.ts"), self.change("M", "ui/x.test.json")), [])
 
     def test_test_configuration_hits_when_it_is_added_or_changed(self):
         for path in ("conftest.py", "tests/conftest.py", "pytest.ini", "tox.ini", "web/jest.config.js", "vitest.config.mts",
@@ -166,6 +173,23 @@ class LocalHoldTest(Base):
         self.one(events, "merged")
         self.assertTrue(self.on_main("db/migrations/0001.sql"))
         self.assertEqual(self.named(events, "merged-past-hold"), [])
+
+    def test_prime_says_that_record_acts_on_an_approved_hold(self):
+        task, events = self.closed_task()
+        self.answer(self.decision_of(task))
+        before = self.meta(task)
+        out = self.ok("prime").stdout
+        for text in ("hold-approved", "not recorded yet", "record acts here"):
+            self.assertIn(text, out)
+        self.assertNotIn("ready to merge", out)
+        self.assertEqual(self.meta(task), before)
+        self.assertFalse(self.on_main("db/migrations/0001.sql"))
+
+    def test_the_hints_of_owner_questions_hold_no_ready_answer(self):
+        task, events = self.closed_task()
+        did = self.decision_of(task)
+        self.assertEqual(self.one(events, "held")["next"], "wait for the owner; only when they said approve or back for "
+                         f"#{did}: run.py decide {did} --choice <their word>")
 
     def sendable(self, **kw):
         """A held task whose worker session can be resumed, its row idle and alive as a kept session is."""
@@ -292,7 +316,7 @@ class LocalHoldTest(Base):
         events = self.events("close", str(task), *CLOSE)
         second = self.decision_of(task)
         self.assertNotEqual(second, first)
-        self.assertIn(f"run.py decide {second} --choice approve", self.one(events, "held")["next"])
+        self.assertIn(f"run.py decide {second} ", self.one(events, "held")["next"])
         self.answer(second)
         self.one(self.events("record"), "merged")
 
@@ -929,11 +953,14 @@ class PrMergeTest(Base):
         tasks, heads = zip(*(self.member(number, name) for number, name in enumerate(files, 2)))
         return tasks, heads, self.combine(*heads)
 
-    def fake_batch(self, heads, top, state="OPEN", **kw):
+    def fake_batch(self, heads, top, members="OPEN", batch="OPEN", base="main", **kw):
+        """The requests of a batch: number 1 is the batch, in state `batch` on `base`; the others are its members, in state
+        `members`."""
+        rows = [(1, top, "batch", batch, base), *[(i, h, f"task-{i - 1}", members, "main") for i, h in enumerate(heads, 2)]]
         views = {f"pr view {number} --json": {"stdout": json.dumps(
-            {"number": number, "state": state, "headRefOid": head, "headRefName": name, "baseRefName": "main",
-             "mergeStateStatus": "CLEAN"}), "exit": 0}
-            for number, head, name in [(1, top, "batch"), *[(i, h, f"task-{i - 1}") for i, h in enumerate(heads, 2)]]}
+            {"number": number, "state": state, "headRefOid": head, "headRefName": name, "baseRefName": into,
+             "mergeStateStatus": "CLEAN", "mergeCommit": {"oid": top} if state == "MERGED" else None}), "exit": 0}
+            for number, head, name, state, into in rows}
         self.fake(top, branch="batch", extra=views, **kw)
 
     def members(self, heads):
@@ -947,29 +974,109 @@ class PrMergeTest(Base):
         self.one(events, "launch-reset")
         self.one(events, "pr-merged")
         for task, head in zip(tasks, heads):
-            self.assertEqual(self.meta(task)["merge_requested"], {"head": head, "by": "pr-manager"})
+            self.assertEqual(self.meta(task)["merge_requested"],
+                             {"head": head, "by": "pr-manager", "batch": {"number": 1, "head": top}})
         (call,) = self.merge_calls()
         self.assertEqual(call[2:], ["1", "--rebase", "--match-head-commit", top])
 
-    def test_the_members_of_a_merged_batch_are_recorded_as_the_pr_managers_merge(self):
-        tasks, heads, top = self.batch("a.txt", "b.txt", "c.txt")
+    def record_landed_batch(self, state):
+        """A batch of two that pr-merge merged; its members' own requests are in `state` when record runs."""
+        tasks, heads, top = self.batch("a.txt", "b.txt")
         self.merge_batch(heads, top)
-        self.fake_batch(heads, top, state="CLOSED")
-        self.events("record")  # the closed requests of the members do not take the mark off
-        for task, by in zip(tasks, ((), ("--by", "operator"), ("--by", "operator"))):
-            event = self.one(self.events("merged", str(task), *by), "merged")
-            self.assertIn("merged_by=pr-manager", event["detail"])
-            self.assertEqual(self.meta(task)["merged_by"], "pr-manager")
-            self.assertNotIn("merge_requested", self.meta(task))
+        self.squash_batch(heads)
+        self.fake_batch(heads, top, members=state, batch="MERGED")
+        events = self.events("record")
+        self.assertEqual([e["task"] for e in self.named(events, "merged")], list(tasks))
+        for name in ("ready-to-merge", "pr-closed", "merge-failed"):
+            self.assertEqual(self.named(events, name), [])
+        for task in tasks:
+            meta = self.meta(task)
+            self.assertEqual((meta["merged_by"], meta["phase"], self.tg("show", str(task))["status"]), ("pr-manager", "merged", "done"))
+            self.assertNotIn("merge_requested", meta)
+        self.assertEqual(len(self.merge_calls()), 1)  # the batch itself
 
-    def test_a_record_that_cannot_merge_a_member_again_keeps_who_merged_it(self):
+    def test_record_marks_the_open_members_of_a_merged_batch_merged(self):
+        self.orders("MERGE: pr-manager\n")
+        self.record_landed_batch("OPEN")
+
+    def test_record_marks_the_closed_members_of_a_merged_batch_merged(self):
+        self.orders("MERGE: pr-manager\n")
+        self.record_landed_batch("CLOSED")
+
+    def test_a_record_that_may_merge_does_not_merge_a_member_again(self):
         self.orders(MERGE)
+        self.record_landed_batch("OPEN")
+
+    def test_a_batch_that_did_not_merge_as_marked_records_no_member(self):
+        self.orders("MERGE: pr-manager\n")
+        tasks, heads, top = self.batch("a.txt", "b.txt")
+        self.merge_batch(heads, top)
+        for why, at, fake in (("open", top, {}), ("closed", top, {"batch": "CLOSED"}),
+                              ("another base", top, {"batch": "MERGED", "base": "release"}),
+                              ("another head", "0" * 40, {"batch": "MERGED"})):
+            with self.subTest(why):
+                self.fake_batch(heads, at, **fake)
+                events = self.events("record")
+                self.assertEqual(self.named(events, "merged"), [])
+                self.assertEqual(len(self.named(events, "ready-to-merge")), 2)
+                self.assertNotIn("merged_at", self.meta(tasks[0]))
+
+    def test_a_batch_that_the_host_refused_records_no_member(self):
+        (task,), heads, top = self.batch("a.txt")
+        self.fake_batch(heads, top, merge="not mergeable")
+        out = self.run_cmd("pr-merge", "1", "--head", top, *self.members(heads), "--method", "rebase")
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.fake_batch(heads, top, members="CLOSED")
+        self.one(self.events("record"), "pr-closed")
+        self.assertNotIn("merged_at", self.meta(task))
+
+    def test_a_member_whose_request_moved_after_the_batch_is_not_recorded(self):
         (task,), heads, top = self.batch("a.txt")
         self.merge_batch(heads, top)
-        self.fake_batch(heads, top, merge="not mergeable")
-        self.one(self.events("record"), "merge-failed")
-        self.events("merged", str(task), "--by", "operator")
-        self.assertEqual(self.meta(task)["merged_by"], "pr-manager")
+        self.fake_batch(["1" * 40], top, batch="MERGED")
+        self.one(self.events("record"), "pr-changed")
+        self.assertNotIn("merged_at", self.meta(task))
+
+    def test_close_and_round_leave_a_member_of_a_merged_batch_to_its_record(self):
+        tasks, heads, top = self.batch("a.txt", "b.txt")
+        self.merge_batch(heads, top)
+        self.squash_batch(heads)
+        self.fake_batch(heads, top, batch="MERGED")
+        self.assertIn("run.py record records it", self.run_cmd("round", str(tasks[0]), "rebase").stderr)
+        self.one(self.events("close", str(tasks[0])), "merged")
+        self.assertEqual(self.meta(tasks[0])["merged_by"], "pr-manager")
+
+    def test_a_round_drops_the_mark(self):
+        (task,), heads, top = self.batch("a.txt")
+        self.merge_batch(heads, top)
+        self.put(self.root, "a.txt", "main\n")
+        self.git("push", "-q", "origin", "main")
+        self.one(self.events("round", str(task), "rebase"), "round-started")
+        self.assertNotIn("merge_requested", self.meta(task))
+
+    def test_a_new_pushed_head_drops_the_mark_of_the_old_one_and_keeps_its_own(self):
+        task, wt, old = self.published(files=("a.txt",))
+        self.put(self.root, "b.txt")
+        self.git("push", "-q", "origin", "main")
+        self.git("rebase", "-q", "main", cwd=wt)
+        new = self.git("rev-parse", "HEAD", cwd=wt)
+        self.git("push", "-q", "-f", "origin", f"HEAD:task-{task}", cwd=wt)
+        self.git("reset", "-q", "--hard", old, cwd=wt)
+        self.fake(new, "UNKNOWN")
+        for head, kept in ((old, False), (new, True)):
+            with self.subTest(kept=kept):
+                self.tg("edit", str(task), "--meta", f"pushed={old}", f"verdict_ref={old}",
+                        "merge_requested=" + json.dumps({"head": head, "by": "pr-manager"}))
+                self.one(self.events("record"), "rebased")
+                self.assertEqual(self.meta(task)["pushed"], new)
+                self.assertEqual("merge_requested" in self.meta(task), kept)
+
+    def squash_batch(self, heads):
+        """What the host does with the batch: its members land on the target as new commits."""
+        for head in heads:
+            self.git("merge", "-q", "--squash", head)
+            self.git("commit", "-q", "-m", f"landed {head[:7]}")
+        self.git("push", "-q", "origin", "main")
 
     def merge_batch(self, heads, top):
         self.fake_batch(heads, top)

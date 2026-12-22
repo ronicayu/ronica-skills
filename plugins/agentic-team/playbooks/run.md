@@ -81,13 +81,10 @@ critical section (a launch, a verification, a decision, a plan change), before e
    - `model-changed`: work through "After a model change" in `docs/operations.md`, then `run models --ack`.
    - `verifier-leftovers`: the verifier changed files in the task worktree; `run` stashed them under the named
      message before the worker resumed. Read the stash only if the verdict depends on it.
-   - `seat-fallback`: the verifier got a folder of its own (the line says why).
-   - `base-fallback`: `run` could not check the base commit out as a git worktree for the verifier (the line says why); the
-     brief tells it to export the base with `git archive`, where a check that calls git cannot run. Nothing to do.
-   - `kept-session-stopped`: `run` stopped a worker or verifier kept idle for a revision (its keep time ended, or
-     no revision can follow). Nothing to do.
-   - `stopped-idle`: a session of the task was idle, or waited on a prompt, with its work filed, so `launch`
-     (or `record`, for a verifier after its verdict) stopped it and went on. Nothing to do.
+   - `seat-fallback`, `base-fallback`, `kept-session-stopped`, `stopped-idle`: the line says what `run` did. Nothing to do.
+   - `held`, `orders-changed`: the owner decides, never you; report the question and go on with other work.
+     `merged-past-hold`: tell the operator at once. `launching`, `launch-reset`, `hold-approved`, `orders-approved`:
+     nothing to do beyond the `next:`.
    - `unknown`: read `claude logs <sid>` for the session state only, and drain again later. If the
      session has stopped working, follow the rest of the `next:`: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" stop <id>`, then
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" record`, then `"${CLAUDE_PLUGIN_ROOT}/scripts/run" launch <id>`. This stop is a recovery
@@ -214,7 +211,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
      After a `kept` line about untracked files, delete only files your rerun
      created, then run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" merged <id>`. A `kept` line that says `ignored files that may be data`, `used by docker` or `docker did not answer` is the operator's: tell them what it says. Never delete any other file a `kept` line names, stop a container, or change `[merge] disposable` yourself. Rerun a `close` that stopped.
    - **PR manager.** When the project runs the merge queue through the `agentic-team:pr-manager`
-     agent (docs/merge.md, "A PR manager session"), `standing-orders.md` says `MERGE: pr-manager`, so
+     agent (docs/merge.md, "A PR manager session"), `standing-orders.md` has no `MERGE:` line, or exactly `MERGE: pr-manager`, so
      `record` never merges; it records the pr-manager's merges at each drain. After a passing
      `close` (for a `held` change only after `hold-approved`), send `ready PR #<n> task <id>` to the address in `.agentic-team/pr-manager.addr`;
      before a fix or rebase round on a published request, send `fixing PR #<n>`. When a send fails,
