@@ -44,8 +44,8 @@ critical section (a launch, a verification, a decision, a plan change), before e
      put the new SCOPE in the answer's `Answer:` line (the worker's inbox also prints it under `SCOPE changed since your
      brief`); a new requirement is still a new task (Brief frozen at start). An answer never lowers ACCEPTANCE or VERIFY.
      Allow ignoring a failure only when the evidence shows it fails on the base too, and file it as a follow-up.
-     `asking`: the same ask still has no answer; nothing new to do. `ask-due`: the ask passed `[messaging] ask_due_minutes`;
-     apply its default yourself with `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --default` (or a better answer).
+     `asking`: the same ask still has no answer. `ask-due`: the ask passed `[messaging] ask_due_minutes`;
+     apply its default yourself with `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --default` (or a better answer): `run` never decides or answers for you.
    - `answer-seen`, `steer-seen`: the worker acked the message (the line names the transport and its one-line action). Nothing to do.
    - `decided` (printed once for each answer you did not file): the operator answered a decision, on the Taskgraph page or at a
      terminal, or the default applied. Its tasks are ready in the next `ready` line; act on the choice and tell the worker that waits on it
@@ -80,7 +80,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
      `retro-due`: run the `retro` playbook. `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.
    - `verifier-leftovers`: the verifier changed files in the task worktree; `run` stashed them under the named
      message before the worker resumed. Read the stash only if the verdict depends on it.
-   - `seat-fallback`: the verifier got a folder of its own (the line says why). Nothing to do.
+   - `seat-fallback`: the verifier got a folder of its own (the line says why).
    - `base-fallback`: `run` could not check the base commit out as a git worktree for the verifier (the line says why); the
      brief tells it to export the base with `git archive`, where a check that calls git cannot run. Nothing to do.
    - `kept-session-stopped`: `run` stopped a worker or verifier kept idle for a revision (its keep time ended, or

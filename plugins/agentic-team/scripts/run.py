@@ -339,6 +339,21 @@ SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `s
 ACTIVE_BOARD = None  # the Board of this command; `sh` checks it under tests (AGENTIC_TEAM_TEST_EFFECT_CHECK)
 
 
+GIT_REMOTE = ("fetch", "ls-remote")  # reads for `changes_state`, but they ask the remote
+
+
+def git_args(args):
+    """The argv after `git`, without the global options in front of the subcommand."""
+    while args and args[0].startswith("-"):
+        args = args[2:] if args[0] in GIT_OPTION_ARGS else args[1:]
+    return args
+
+
+def git_subcommand(cmd):
+    args = git_args(list(cmd[1:])) if os.path.basename(str(cmd[0])) == "git" else []
+    return args[0] if args else None
+
+
 def changes_state(cmd):
     """True when the argv is a git or claude command that changes something outside Taskgraph: a push, a merge, a worktree or
     branch change, `claude --bg`, `claude stop`. A command that is neither git nor claude is not one."""
@@ -347,8 +362,7 @@ def changes_state(cmd):
         return bool(args) and args[0] not in CLAUDE_READS
     if program != "git":
         return False
-    while args and args[0].startswith("-"):
-        args = args[2:] if args[0] in GIT_OPTION_ARGS else args[1:]
+    args = git_args(args)
     if not args:
         return False
     sub, rest = args[0], args[1:]
@@ -393,8 +407,14 @@ def sh(cmd, cwd=None, input=None, env=None):
 
 
 def outside(cmd, **kw):
-    """`sh` for a git or claude command: one that changes state sends the Board's writes first."""
+    """`sh` for a git or claude command: one that changes state sends the Board's writes first. A read-only command asks no
+    remote either."""
+    if ACTIVE_BOARD is not None and ACTIVE_BOARD.readonly and git_subcommand(cmd) in GIT_REMOTE:
+        raise ReadOnlyWrite(f"git {git_subcommand(cmd)}")
     return effect(sh, cmd, **kw) if changes_state(cmd) else sh(cmd, **kw)
+
+
+HELD_ROW_ID = 10 ** 15  # above every row id of a store
 
 
 class ReadOnlyWrite(RuntimeError):
@@ -524,7 +544,12 @@ class Run:
         top = sh(["git", "-C", self.root, "rev-parse", "--show-toplevel"])
         if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(self.root):
             raise Refused(f"{self.root} is not a repository root; run from the repository root")
-        self.tg_path = self.find_tg(args.tg)
+        try:
+            self.tg_path = self.find_tg(args.tg)
+        except Refused:
+            if args.command != "prime":
+                raise
+            self.tg_path = os.path.join(self.root, "tg.py-not-found")  # prime then says the state is unavailable
         if not os.path.isfile(os.path.join(self.root, ".agentic-team.toml")):
             raise Refused(f"no .agentic-team.toml in {self.root}; run from the repository root or pass --root <dir>")
         self.config = load(self.root)
@@ -558,6 +583,8 @@ class Run:
         self.payload = None  # `status` prints this instead of the events
         self.text = None
         self.workflow_held = False
+        self.held_rows = []  # read-only: the ids of the result rows that were held back
+        self.checks_skipped = False  # read-only: the report checks of a PASS were due and did not run
 
     def find_tg(self, given):
         if given:
@@ -666,8 +693,10 @@ class Run:
         Taskgraph shows on the issue comment (report_summary.summarize), unless the caller gives one."""
         if summary is None:
             summary = summarize(kind, status, body) or ""
-        if self.readonly:  # the row is not filed; the caller goes on with the row it would have got
-            return {"id": 0, "task_id": int(tid), "at": utc_stamp(), "status": status, "kind": kind,
+        if self.readonly:  # the row is not filed; the caller goes on with the row it would have got, newer than every real one
+            self.board.held = True
+            self.held_rows.append(HELD_ROW_ID + len(self.held_rows))
+            return {"id": self.held_rows[-1], "task_id": int(tid), "at": utc_stamp(), "status": status, "kind": kind,
                     "attempt": attempt, "author": by, "body": body, "summary": summary}
         self.board.flush()  # the edits queued before it go first; a conflict in them stops here, before the row
         pending = self.board.result_add(tid, kind, attempt, by, status, body, summary)
@@ -5217,8 +5246,8 @@ def mailbox_events(run, task, attempt, th, deliver_ok=True):
             if dirty:
                 save_mailbox(run, task, table)
                 dirty = False
-            if run.readonly:
-                continue  # a delivery changes the worker's session: only `record` makes it
+            if run.readonly:  # a delivery changes the worker's session: only `record` makes it
+                raise ReadOnlyWrite("a message waits for delivery")
             deliver(run, task, row)
             table = mailbox_table(task)
             entry = table.get(str(row["id"])) or entry
@@ -5495,12 +5524,15 @@ def drop_mailbox(run, task, history=True):
     if gone:
         run.unset_meta(task, *gone)
     folder = inbox_path(run, "")
-    for name in (os.listdir(folder) if os.path.isdir(folder) else []):
-        if re.fullmatch(rf"{tid}-\d+\.(addr|ctx\.json)|task-{tid}-\d+\.flag", name):
-            try:
-                os.remove(os.path.join(folder, name))
-            except OSError:
-                pass
+    names = [n for n in (os.listdir(folder) if os.path.isdir(folder) else [])
+             if re.fullmatch(rf"{tid}-\d+\.(addr|ctx\.json)|task-{tid}-\d+\.flag", n)]
+    if names:
+        effect()
+    for name in names:
+        try:
+            os.remove(os.path.join(folder, name))
+        except OSError:
+            pass
 
 
 # ------------------------------------------------------------------ record
@@ -5602,6 +5634,7 @@ def record_arrived(run, snap, task, attempt, result):
     if status == "PASS":
         adopted = WORKTREE_LINE.search(result.get("body") or "")
         detail += "; adopted" if adopted and adopted.group(1).strip() == "None" else ""
+        detail += "; report checks not run" if run.checks_skipped else ""
     nxt = arrived_next(run, task, attempt, result)
     run.emit("arrived", tid, attempt, None, detail, nxt)
     if is_worker_result(result):
@@ -5664,8 +5697,6 @@ def recheck_pass(run, task, attempt, result):
     files for a report it recovers: it carries the worker's report with its Status replaced) and returns it; a pass or
     a check that cannot run here returns None. Each PASS row is checked once: its id is kept in the attempt's
     `checked` file of the inbox folder."""
-    if run.readonly:  # the checks run commands in the worktree: only `record` runs them
-        return None
     tid = task["id"]
     armed, warn = ([], []) if in_round(task) else frozen_checks(run, task, attempt)
     checks = armed + [c for c, _ in warn]
@@ -5677,6 +5708,9 @@ def recheck_pass(run, task, attempt, result):
     except OSError:
         pass
     if not checks:
+        return None
+    if run.readonly:  # the checks run commands in the worktree: only `record` runs them
+        run.checks_skipped = True
         return None
     path, body = task_worktree(run, tid), result.get("body") or ""
     head = tail_or_none(HEAD_ANY.search(body))
@@ -6425,62 +6459,98 @@ def cmd_record(run, args):
 PRIME_MAX = 20000  # characters in all: the Bash tool of the Manager cuts its output at about 25,000
 PRIME_ORDER_MAX = 6000  # characters of each orders file; a longer one is cut, and its path is given
 PRIME_QUEUE = "pr-queue.md"  # the pr-manager's queue file in the run directory: `<n>. PR #<pr> ...`, head first, then `## Notes`
-PRIME_SECTION_MIN = 60  # characters kept for a state section's heading and its "None." or cut line
+PRIME_SECTION_MIN = 60  # characters kept for a state section's cut line
+PRIME_SHARES = (0.25, 0.2)  # of the state's room, kept for the open decisions and the open asks
+PRIME_DETAIL_MAX = 160  # characters of one event's detail in a task line
+PRIME_LINE_MAX = 900  # a task line over this keeps its events and next steps and drops the details
 
 
 def prime_task(run, snap, task):
-    """([event dicts], note) for one task in flight: what `record` would print for it, from record's own code (record_task for a
-    task in progress, record_closed for one that waits for its merge) run with every write held back (Run.read_only). A step
-    that would act (stop a session, file a row's effect, call the code host) ends the run of the task there: note says so, and
-    the events printed before it stay."""
+    """([event dicts], stop, held) for one task in flight: what `record` would print for it, from record's own code (record_task
+    for a task in progress, record_closed for one that waits for its merge) run with every write held back (Run.read_only). A
+    step that would act (stop a session, send a message, call the code host) ends the run of the task there: `stop` says so,
+    and the events printed before it stay. `held`: record would write something here, so what the events report as done is
+    not recorded yet. An error of any kind is this task's `stop`, so that one bad task hides nothing else."""
     mark = len(run.events)
-    unmanaged, note = [], None
+    unmanaged, stop = [], None
+    run.board.held, run.held_rows, run.checks_skipped = False, [], False
     try:
         if task in snap.awaiting:
             host_guard(run, task, record_closed, run, snap, task)
         else:
             host_guard(run, task, record_task, run, snap, task, unmanaged)
     except ReadOnlyWrite as exc:
-        note = f"record acts here ({exc})"
-    except Refused as exc:
-        note = f"could not be read here ({first_line(str(exc))})"
-    found = [{"event": e["event"], "detail": e["detail"], "next": e["next"]} for e in run.events[mark:] if e["task"] == task["id"]]
+        stop = f"record acts here ({exc})"
+    except Exception as exc:  # whatever breaks in one task must not take the others and the orders with it
+        stop = f"could not be read here ({type(exc).__name__}: {first_line(str(exc))[:200]})"
+    found = []
+    for e in run.events[mark:]:
+        if e["task"] != task["id"]:
+            continue
+        detail, nxt = e["detail"], e["next"]
+        for row in run.held_rows:
+            detail = detail.replace(f"#{row}", "(not filed yet)")
+            nxt = nxt and nxt.replace(f"#{row}", "(not filed yet)")
+        found.append({"event": e["event"], "detail": detail, "next": nxt})
     del run.events[mark:]
     if unmanaged:
         found.append({"event": "unmanaged", "detail": ids_text([task["id"]]), "next": UNMANAGED_NEXT})
-    return found, note
+    return found, stop, run.board.held
 
 
-def prime_line(task, events, note):
-    meta = task.get("meta") or {}
+PRIME_NOT_RECORDED = "not recorded yet; run `run.py record`"
+
+
+def prime_head(task, rows):
+    """The first part of a task's line. Read before record's code runs on the task: that code changes the copy it holds."""
+    meta, attempt = task.get("meta") or {}, wanted_attempt(task)
     title = task["title"] if len(task["title"]) <= 60 else task["title"][:57] + "..."
-    attempt = wanted_attempt(task)
-    parts = [f'#{task["id"]} "{title}"', f"phase {stored_phase(task) or derive_phase(task) or 'none'}"
-             + (" (round)" if in_round(task) else ""),
-             f"attempt {attempt if attempt is not None else 'none'}", f"session {meta.get('session') or 'none'}"]
-    text = ", ".join(parts)
-    for e in events:
-        text += f" | {e['event']}: {e['detail']}" + (f" | next: {e['next']}" if e["next"] else "")
-    if not events and not note:
-        text += " | record prints nothing for it: its session holds it"
-    if note:
-        text += f" | {note} | next: run.py record"
-    return text
+    return ", ".join([f'#{task["id"]} "{title}"', f"phase {task_phase(task, rows) or 'none'}" + (" (round)" if in_round(task) else ""),
+                      f"attempt {attempt if attempt is not None else 'none'}", f"session {meta.get('session') or 'none'}"])
+
+
+def prime_line(head, events, stop, held):
+    """The line of one task. Each event's detail is cut at PRIME_DETAIL_MAX, and a line that is still over PRIME_LINE_MAX
+    drops the details; a `next:` command is never cut (only the worker's Default text that trails one)."""
+    def text(details):
+        out = head
+        for e in events:
+            detail = e["detail"] if len(e["detail"]) <= PRIME_DETAIL_MAX else e["detail"][:PRIME_DETAIL_MAX - 3] + "..."
+            nxt = e["next"] and re.sub(r"(?s)(\(the worker's Default: .{%d}).+\)$" % PRIME_DETAIL_MAX, r"\1...)", e["next"])
+            out += f" | {e['event']}" + (f": {detail}" if details else "") + (f" | next: {nxt}" if nxt else "")
+        if not events and not stop:
+            out += " | record prints nothing for it: its session holds it"
+        if stop:
+            out += f" | {stop} | next: run.py record"
+        if held:
+            out += f" | {PRIME_NOT_RECORDED}"
+        return out
+
+    line = text(True)
+    return line if len(line) <= PRIME_LINE_MAX else text(False)
 
 
 def prime_state(run, snap):
-    """The state sections of `prime` as (title, lines, payload rows), and the task payload."""
+    """The state sections of `prime` as (title, lines), and the task payload."""
     flight = sorted([t for t in snap.in_progress + snap.awaiting
                      if not is_instance(t) and not (t.get("meta") or {}).get("abandoned")], key=lambda t: t["id"])
     tasks, asks, rows = [], [], []
     for task in flight:
-        tid, attempt = task["id"], wanted_attempt(task)
-        events, note = prime_task(run, snap, task)
-        tasks.append(prime_line(task, events, note))
+        tid = task["id"]
+        try:
+            head, attempt = prime_head(task, snap.rows(tid)), wanted_attempt(task)
+            events, stop, held = prime_task(run, snap, task)
+            line = prime_line(head, events, stop, held)
+            if attempt is not None:
+                for ask in Thread(snap.rows(tid), task, attempt).unanswered():
+                    asks.append(f"#{tid} ask #{ask['id']}: {first_line(mbx.ask_question(ask.get('body') or ''))[:200]}")
+        except Exception as exc:  # as in prime_task: a task whose meta or rows cannot be read is one line, not the end
+            events, held = [], False
+            stop = f"could not be read here ({type(exc).__name__}: {first_line(str(exc))[:200]})"
+            line = f"#{tid} | {stop} | next: run.py record"
+        tasks.append(line)
+        note = "; ".join(n for n in (stop, PRIME_NOT_RECORDED if held else None) if n) or None
         rows.append({"task": tid, "events": events, "note": note})
-        if attempt is not None:
-            for ask in Thread(snap.rows(tid), task, attempt).unanswered():
-                asks.append(f"#{tid} ask #{ask['id']}: {first_line(mbx.ask_question(ask.get('body') or ''))[:200]}")
     decisions = []
     for d in sorted(shown_decisions(snap.decisions), key=lambda t: t["id"]):
         blocks = [b for b in d.get("blocks") or [] if b not in snap.by_id or snap.by_id[b]["status"] not in FINISHED]
@@ -6516,23 +6586,32 @@ def prime_orders(run, name):
     return f"{title}\n{text}"
 
 
-def prime_fit(sections, room):
-    """Text of the sections (title, lines) in `room` characters: lines are kept in order while they fit, and a section that
-    loses lines ends with a count. Every section keeps its heading."""
-    blocks, left = [], room
-    for i, (title, lines) in enumerate(sections):
-        later = PRIME_SECTION_MIN * (len(sections) - i - 1)
-        head = f"## {title} ({len(lines)})\n" if lines is not None else ""
-        shown, size = [], len(head)
-        for line in lines or []:
-            if size + len(line) + 1 > left - later - PRIME_SECTION_MIN:
-                shown.append(f"({len(lines) - len(shown)} more; run.py status shows them)")
-                break
+def prime_block(title, lines, room):
+    """One section in about `room` characters: the lines that fit, in order (one that does not is skipped, not the end), and a
+    count of the others."""
+    head = f"## {title} ({len(lines)})\n"
+    shown, size = [], len(head)
+    for line in lines:
+        if size + len(line) + 1 <= room - PRIME_SECTION_MIN:
             shown.append(line)
             size += len(line) + 1
-        block = head + "\n".join(shown or ["None."])
+    if len(shown) < len(lines):
+        shown.append(f"({len(lines) - len(shown)} more; run.py status shows them)")
+    return head + "\n".join(shown or ["None."])
+
+
+def prime_fit(sections, room):
+    """Text of the sections (title, lines) in `room` characters. The first section (tasks) leaves each later one its share of
+    PRIME_SHARES, or what that one needs when it is less; what a section does not use goes to the next. Every section keeps its
+    heading."""
+    room -= 2 * len(sections)
+    need = [len(f"## {t} ({len(ls)})\n") + sum(len(x) + 1 for x in ls) + PRIME_SECTION_MIN for t, ls in sections]
+    reserve = [0] + [min(need[i], int(room * PRIME_SHARES[i - 1])) for i in range(1, len(sections))]
+    blocks, left = [], room
+    for i, (title, lines) in enumerate(sections):
+        block = prime_block(title, lines, left - sum(reserve[i + 1:]))
         blocks.append(block)
-        left -= len(block) + 2
+        left -= len(block)
     return "\n\n".join(blocks)
 
 
@@ -6542,8 +6621,8 @@ def cmd_prime(run, args):
     Run it in the Manager session only: main() writes that session's id to `manager-session` (the same call as `record
     --manager`; it is the only file or Taskgraph row `prime` writes) and tells which id it replaced. The per-task lines are
     `record`'s own: record_task and record_closed run with every write held back (Run.read_only), so they take no lock, fill no
-    session id and file nothing. They read Taskgraph, local files, git and `claude agents`; they call no code host (a step that
-    needs one, or that would act, shows as `record acts here`)."""
+    session id and file nothing. They read Taskgraph, local files, git (no fetch or ls-remote) and `claude agents`; they call
+    no code host (a step that needs one, or that would act, shows as `record acts here`)."""
     session = ""
     try:
         with open(os.path.join(run.run_dir, MANAGER_SESSION), encoding="utf-8") as fh:
@@ -7455,6 +7534,7 @@ def save_sweep_cache(run):
     """Best effort: a cache that cannot be written only costs the next `record` its git calls."""
     cache = {k: v for k, v in sweep_cache(run).items() if os.path.isdir(k)}
     temp = os.path.join(run.run_dir, f".sweep-cache.json.{os.getpid()}")
+    effect()
     try:
         os.makedirs(run.run_dir, exist_ok=True)
         with open(temp, "w", encoding="utf-8") as fh:
@@ -7811,6 +7891,7 @@ def drop_proof(run, task, folder_gone=True):
     run._sessions = None
     if any(s.live and not s.ghost for s in own_sessions(run, tid)):
         return
+    effect()
     for name in names:
         with contextlib.suppress(OSError):
             rmtree_force(os.path.join(root, name))
@@ -7834,6 +7915,8 @@ def cleanup(run, task, sweep=False):
     `claude rm` of the folder's owner deletes the folder with its ignored files.
     `sweep` is `record` coming back to a task that was merged earlier: it prints a folder's `kept` line only when
     the reason differs from the last one stored in the task's `cleanup_kept` meta."""
+    if run.readonly:
+        raise ReadOnlyWrite("the cleanup after a merge")
     tid = task["id"]
     if (task.get("meta") or {}).get("abandoned"):
         return
@@ -13943,6 +14026,8 @@ def main(argv=None):
     run = None
     try:
         run = Run(args)
+        if args.command == "prime":  # before anything can write: the session id below is its one write
+            run.read_only()
         register_provider(run)
         if args.command in ADDR_COMMANDS and not getattr(args, "dry_run", False):  # a dry run writes nothing
             refresh_manager_addr(run)
@@ -13952,8 +14037,6 @@ def main(argv=None):
                                                or (args.command == "record" and args.manager) or args.command == "prime")
             if args.command == "prime":
                 args.replaced = replaced
-            if args.command == "prime":
-                run.read_only()
         execute(run, args)
     except codehost.HostError as exc:  # Refused is one
         if run is not None:

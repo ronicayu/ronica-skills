@@ -150,6 +150,7 @@ class Board:
         self.group = None
         self.basis = {}  # id -> the guarded meta values as the caller last saw them; it outlives the copy
         self.readonly = False  # flush sends nothing: a read-only command keeps its edits in memory and drops them
+        self.held = False  # a write was queued while readonly: the caller reads and resets it
         self.effects = 0  # outside effects and flushes that wrote, since the command started; a restart is allowed while it is 0
         self.drop()
 
@@ -430,6 +431,7 @@ class Board:
     def _queue(self, op):
         pending = Pending()
         pending.group = self.group
+        self.held = self.held or self.readonly
         self.queue.append((op, pending))
         return pending
 

@@ -29,11 +29,14 @@ project and run the Manager skill. Its pickup steps run `run.py prime` and then
 the session id to `.agentic-team/manager-session`, as `record --manager` does,
 and prints `replaced Manager session <old>` when it replaced a different id.
 That file and the Manager's own session are all it changes: it files no row,
-writes no Taskgraph meta, takes no lock and calls no code host. It then prints,
+writes no Taskgraph meta, deletes nothing, takes no lock, fetches from no remote
+and calls no code host. It then prints,
 state first and in under 20,000 characters: the session id; each task in flight
 as `record` would print it (the same events and `next:` steps, from the same
 code with every write held back; a step that would act, or that needs the code
-host, shows as `record acts here` with `next: run.py record`); the open
+host, shows as `record acts here` with `next: run.py record`; a task for which
+`record` still has something to write says `not recorded yet`, and one that
+cannot be read says why, without hiding the others); the open
 decisions and asks; in `pr` mode the head and length of the pull-request queue;
 the time of the previous `record` (which is why `prime` goes first); and
 `standing-orders.md` and `manager-orders.md`, each cut at 6,000 characters with

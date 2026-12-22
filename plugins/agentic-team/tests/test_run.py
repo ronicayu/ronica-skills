@@ -17337,7 +17337,7 @@ class EffectTest(Base):
         board = types.SimpleNamespace(flush=lambda: None, effects=0)
         saved, self.runner.ACTIVE_BOARD = self.runner.ACTIVE_BOARD, board
         self.addCleanup(setattr, self.runner, "ACTIVE_BOARD", saved)
-        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"))
+        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"), readonly=False)
         self.runner.write_record_seen(run, {1: [4, 5]})
         self.assertEqual(board.effects, 0)
         self.assertEqual(self.runner.read_record_seen(run), {1: {4, 5}})
@@ -17365,7 +17365,7 @@ class EffectTest(Base):
         self.assertEqual(self.meta(task)["sessions"], ["a", "b"])
 
     def test_files_that_another_process_reads_are_written_after_the_queued_writes_are_sent(self):
-        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"))
+        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"), readonly=False)
         os.makedirs(os.path.join(run.run_dir, "inbox"))
         self.runner.lower_flag(run, 1)
         self.runner.append_lines(os.path.join(self.dir, "lines.txt"), ["x"])
@@ -17628,6 +17628,79 @@ class PushCwdTest(unittest.TestCase):
         self.assertIsNone(self.runner.push_cwd(self.run_, 2, self.head))
 
 
+# run.py under an audit hook that is on for the whole command: it records, and after the command writes to the log, each
+# file opened for writing, each change to the file system, each signal or connection and each process that is not a known
+# read. The one write that is allowed is the Manager's session id. It records and does not raise: run.py could catch the error.
+AUDIT_WRAPPER = """
+import json, os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, {scripts!r})
+import run
+
+GIT_READS = {{"rev-parse", "log", "show", "diff", "status", "merge-base", "merge-tree", "cat-file", "ls-files", "ls-tree",
+             "for-each-ref", "rev-list", "show-ref", "cherry", "symbolic-ref", "check-ref-format", "check-ignore"}}
+GIT_LISTS = {{("config", "--get"), ("worktree", "list"), ("branch", "--list"), ("branch", "--show-current"),
+             ("remote", "get-url")}}
+TG_READS = {{"show", "ls", "ready", "report", "version", "graph-data", "changes", "agenda", "export", "snapshot"}}
+CHANGES = {{"os.remove", "os.rename", "os.rmdir", "shutil.rmtree", "os.truncate", "os.link", "os.symlink", "os.chmod",
+           "os.utime", "socket.connect", "socket.bind", "os.system"}}
+
+
+def read_command(argv):
+    name, rest = os.path.basename(argv[0]), argv[1:]
+    if name == "git":
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
+        if not rest:
+            return False
+        return (rest[0] in GIT_READS and not (rest[0] == "symbolic-ref" and len([a for a in rest[1:] if a[:1] != "-"]) > 1)
+                or tuple(rest[:2]) in GIT_LISTS)
+    if name == "claude":
+        return rest[:1] in (["agents"], ["logs"])
+    if "--db" in rest and "--json" in rest:  # one Taskgraph command
+        words = rest[rest.index("--json") + 1:]
+        return words[0] in TG_READS or words[:2] == ["result", "ls"]
+    return name in ("ps", "lsof")
+
+
+found = []
+
+
+def hook(event, args):
+    if not on:
+        return
+    if event == "open":
+        path, mode, flags = args
+        writes = set(mode or "") & set("wax+") or (flags or 0) & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)
+        if writes and not isinstance(path, int) and path != os.devnull and "manager-session" not in os.fsdecode(path):
+            found.append(f"open for writing {{os.fsdecode(path)}}")
+    elif event == "os.mkdir":
+        if not os.path.isdir(args[0]) and os.path.basename(os.fsdecode(args[0])) != ".agentic-team":  # holds the session id
+            found.append(f"mkdir {{args[0]}}")
+    elif event == "os.kill":
+        if args[1] != 0:
+            found.append(f"kill {{args}}")
+    elif event in CHANGES:
+        if not any("manager-session" in str(a) for a in args):
+            found.append(f"{{event}} {{args}}")
+    elif event == "subprocess.Popen":
+        argv = [os.fsdecode(a) for a in args[1]]
+        if not read_command(argv):
+            found.append("process " + " ".join(argv)[:300])
+
+
+on = False
+sys.addaudithook(hook)
+try:
+    on = True
+    run.main()
+finally:
+    on = False
+    with open({log!r}, "a") as fh:
+        fh.write("".join(json.dumps(line) + "\\n" for line in found))
+"""
+
+
 class PrimeTest(Base):
     """`run.py prime`: the restart read of a new Manager session (hardening spec, C1). The per-task lines are record's own."""
 
@@ -17635,6 +17708,19 @@ class PrimeTest(Base):
 
     def prime_env(self, session=None):
         return dict(self.env, CLAUDE_CODE_SESSION_ID=session or self.SESSION)
+
+    def run_cmd(self, *args, pre=(), tg=TG, env=None, root=None):
+        """Every `prime` of these tests runs under the audit hook (AUDIT_WRAPPER) and may write only the session id."""
+        if args[:1] != ("prime",):
+            return super().run_cmd(*args, pre=pre, tg=tg, env=env, root=root)
+        wrapper, log = os.path.join(self.dir, "audit_run.py"), os.path.join(self.dir, "audit.log")
+        with open(wrapper, "w") as fh:
+            fh.write(AUDIT_WRAPPER.format(scripts=os.path.dirname(RUN), log=log))
+        cmd = [sys.executable, wrapper, "--root", root or self.root] + (["--tg", tg] if tg else [])
+        out = subprocess.run(cmd + list(pre) + list(args), capture_output=True, text=True, cwd=self.dir, env=env or self.env)
+        with open(log) as fh:
+            self.assertEqual([json.loads(line) for line in fh], [], "prime changed something")
+        return out
 
     def prime(self, *pre, env=None):
         return self.ok("prime", pre=list(pre), env=env or self.prime_env()).stdout
@@ -17760,9 +17846,60 @@ class PrimeTest(Base):
     def fx_unmanaged(self):
         return self.add_task("Loose", start=True)
 
-    STATES = ("running", "session_gone", "stopped", "reported", "issues", "gated", "verifier_running", "verdict_filed",
+    def fx_merged_local(self):
+        task = self.fx_awaiting_local()
+        self.git("merge", "-q", "--no-edit", f"worktree-task-{task}")
+        self.git("worktree", "remove", "--force", self.wt_path(f"task-{task}"))
+        self.agents()
+        for name in (f"proof/task-{task}-1/shot.png", f"inbox/{task}-1.addr", f"inbox/task-{task}-1.flag"):
+            os.makedirs(os.path.dirname(os.path.join(self.root, ".agentic-team", name)), exist_ok=True)
+            self.write_run_file(name, "x")
+        return task
+
+    def fx_salvaged_verifier(self):
+        task = self.running_task()
+        self.record_sessions(task, self.entry(task), self.entry(task, kind="verify"))
+        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nCheckpoint: {CHECKPOINT}\n")
+        self.agents(self.finished(f"verify-{task}-1"))
+        path = os.path.join(self.wt_path(f"verify-{task}-1"), ".agentic-team", f"report-verify-{task}-1.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(RunTest.VERIFIER_REPORT)
+        return task
+
+    def fx_pending_steer(self):
+        task = self.running_task(phase="running")
+        self.agents(self.finished(f"task-{task}"))
+        row = self.add_result(task, "SENT", "Steer: x\nKind: info\n", kind="steer", by="manager")["id"]
+        sent = "2026-01-01T00:00:00Z"
+        DeliveryTest.set_mailbox(self, task, {str(row): {"kind": "steer", "attempt": 1, "via": "pending", "filed": sent,
+                                                        "at": sent, "tries": 0}})
+        return task
+
+    def fx_stuck(self):
+        task = self.running_task(phase="running")
+        self.agents(self.row(f"task-{task}", status="waiting", waitingFor="Bash permission"))
+        return task
+
+    def fx_paused_uncommitted(self):
+        task = self.running_task(phase="stopped")
+        with open(os.path.join(self.worktree(f"task-{task}"), "wip.txt"), "w") as fh:
+            fh.write("x")
+        self.add_result(task, "STOPPED", "Reason: pause\n", by="manager")
+        self.agents()
+        return task
+
+    STATES = ("merged_local", "salvaged_verifier", "pending_steer", "stuck", "paused_uncommitted", "running", "session_gone", "stopped", "reported", "issues", "gated", "verifier_running", "verdict_filed",
               "no_verdict_line", "lost_verifier", "failed_verdict", "open_ask", "blocked_answered", "manager_blocked",
               "awaiting_local", "conflict", "unmanaged")
+
+    NOT_RECORDED = "not recorded yet; run `run.py record`"
+    ACTS = "record acts here (a step that changes state or calls the code host)"
+    # the note of a state's task: what record still has to write, or why prime stopped before its end
+    NOTES = {"merged_local": "record acts here (the cleanup after a merge); " + NOT_RECORDED, "salvaged_verifier": NOT_RECORDED,
+             "pending_steer": "record acts here (a message waits for delivery)", "stuck": ACTS, "paused_uncommitted": ACTS,
+             "session_gone": NOT_RECORDED, "open_ask": NOT_RECORDED}
+    STOPS_FIRST = ("pending_steer", "stuck", "paused_uncommitted")  # prime stops before the first line record prints
 
     def snapshot_of_state(self):
         """Everything prime must leave as it is: Taskgraph, and each file of the run directory but the Manager's session id."""
@@ -17787,9 +17924,14 @@ class PrimeTest(Base):
                 row = next(r for r in primed["tasks"] if r["task"] == tid)
                 recorded = [{"event": e["event"], "detail": e["detail"], "next": e["next"]}
                             for e in self.events("record") if e["task"] == tid or (e["event"] == "unmanaged" and e["detail"] == f"#{tid}")]
-                self.assertEqual(row["events"], recorded)
-                self.assertIsNone(row["note"])
                 self.assertTrue(recorded or name in ("verifier_running",), f"record printed nothing for {name}")
+                if name in self.STOPS_FIRST:
+                    recorded = []
+                if name == "salvaged_verifier":  # prime files no row, so it has no id to show
+                    for e in recorded:
+                        e["detail"] = re.sub(r"result #\d+", "result (not filed yet)", e["detail"])
+                self.assertEqual(row["events"], recorded)
+                self.assertEqual(row["note"], self.NOTES.get(name))
                 line = self.prime_line(primed["text"], tid)
                 for e in recorded:
                     self.assertIn(f"| {e['event']}: {e['detail']}" + (f" | next: {e['next']}" if e["next"] else ""), line)
@@ -17801,6 +17943,87 @@ class PrimeTest(Base):
         self.assertIn("died: filed DIED", self.prime_line(out, tid))
         self.assertEqual([r["status"] for r in self.results(tid)], [])  # prime filed no DIED row
         self.assertEqual(self.meta(tid)["phase"], "running")
+
+    def test_a_merged_task_keeps_its_files_until_record(self):
+        self.fresh()
+        tid = self.fx_merged_local()
+        files = [os.path.join(self.root, ".agentic-team", name)
+                 for name in (f"proof/task-{tid}-1/shot.png", f"inbox/{tid}-1.addr", f"inbox/task-{tid}-1.flag")]
+        line = self.prime_line(self.prime(), tid)
+        self.assertEqual([os.path.isfile(f) for f in files], [True] * 3)
+        self.assertIn("record acts here (the cleanup after a merge) | next: run.py record | " + self.NOT_RECORDED, line)
+
+    def test_an_error_in_one_task_hides_no_other_task(self):
+        import run as runner
+        tasks = [{"id": n, "title": f"T{n}", "status": "in_progress", "meta": {"attempt": 1}} for n in (1, 2)]
+        snap = types.SimpleNamespace(in_progress=tasks, awaiting=[], decisions=[], by_id={}, rows=lambda tid: [])
+        run = types.SimpleNamespace(events=[], board=types.SimpleNamespace(held=False))
+
+        def record_task(run, snap, task, unmanaged):
+            if task["id"] == 1:
+                raise KeyError("sid")
+            run.events.append({"task": 2, "event": "running", "detail": "fine", "next": None})
+
+        with unittest.mock.patch.object(runner, "record_task", record_task):
+            sections, rows = runner.prime_state(run, snap)
+        first, second = sections[0][1]
+        self.assertIn("could not be read here (KeyError: 'sid') | next: run.py record", first)
+        self.assertIn("running: fine", second)
+        self.assertEqual([r["note"] is None for r in rows], [False, True])
+
+    def test_a_long_question_and_a_long_task_hide_no_other_task(self):
+        first = self.fx_running()
+        self.add_result(first, "OPEN", "Question: " + "q" * 9000 + "\nBlocking: yes\n", kind="ask", by=f"task-{first}-1")
+        second = self.add_task("Second", start=True, attempt=1, phase="reported")
+        self.add_result(second, "PASS", "Head: " + "b" * 40 + "\n")
+        self.orders("s" * 50000)
+        self.write_run_file("manager-orders.md", "m" * 50000)
+        out = self.prime()
+        self.assertLessEqual(len(self.prime_line(out, first)), 900)
+        self.assertIn("next: run.py answer", self.prime_line(out, first))
+        self.assertIn("arrived: PASS", self.prime_line(out, second))
+
+    def test_many_tasks_leave_room_for_the_decisions_and_the_asks(self):
+        for n in range(25):
+            task = self.add_task(f"Task {n}", start=True, attempt=1, phase="reported")
+            self.add_result(task, "BLOCKED", "Head: " + "b" * 40 + "\n")
+            self.add_result(task, "OPEN", f"Question: port {n}?\nBlocking: yes\n", kind="ask", by=f"task-{task}-1")
+        questions = ["Ship the billing change before the freeze or after it?", "Which cache backend does the sync service use?",
+                     "Drop the old export format in this release?"]
+        for question in questions:
+            self.tg("add", question, "--type", "decision", "--meta", "decider=operator")
+        self.orders("s" * 50000)
+        self.write_run_file("manager-orders.md", "m" * 50000)
+        out = self.prime()
+        self.assertLessEqual(len(out), 20000)
+        for question in questions:
+            self.assertIn(question, out)
+        self.assertIn("port 0?", out.split("## Open asks")[1])
+        self.assertRegex(out, r"\(\d+ more; run\.py status shows them\)")
+
+    def test_a_missing_taskgraph_script_still_prints_the_orders(self):
+        self.orders("1. Keep this rule.\n")
+        out = self.run_cmd("prime", tg=os.path.join(self.dir, "nowhere", "tg.py"), env=self.prime_env())
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("state unavailable: ", out.stdout)
+        self.assertIn("1. Keep this rule.", out.stdout)
+
+    def test_a_pass_whose_report_checks_are_due_says_they_did_not_run(self):
+        config_path = os.path.join(self.root, ".agentic-team.toml")
+        with open(config_path, "a") as fh:
+            fh.write('\n[report]\nchecks = ["true"]\n')
+        task = self.running_task()
+        self.pass_report(task)
+        self.agents(self.finished(f"task-{task}"))
+        self.assertIn("report checks not run", self.prime_line(self.prime(), task))
+
+    def test_prime_asks_no_remote(self):
+        import run as runner
+        board = types.SimpleNamespace(readonly=True, dirty=False)
+        with unittest.mock.patch.object(runner, "ACTIVE_BOARD", board):
+            for command in ("fetch", "ls-remote"):
+                with self.assertRaises(runner.ReadOnlyWrite):
+                    runner.outside(["git", "-C", self.root, command, "origin"])
 
     def test_an_abandoned_task_is_not_in_flight(self):
         gone = self.add_task("Gone", start=True, attempt=1, phase="running", abandoned="died")
