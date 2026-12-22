@@ -9,8 +9,9 @@ import re
 
 HOLD_PATHS = ["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", "**/migrations/**", "**/.gitattributes", ".agentic-team.toml",
               ".agentic-team.local.toml", ".agentic-team/**", ".claude/**", ".githooks/**", ".husky/**"]
+JS_FAMILY = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
 TEST_GLOBS = ["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/tests/**", "**/__tests__/**", "**/*_test.go",
-              "**/*.test.{ts,tsx,js}", "**/*.spec.{ts,tsx,js}", "**/__snapshots__/**", "**/fixtures/**", "**/testdata/**"]
+              f"**/*.test.{JS_FAMILY}", f"**/*.spec.{JS_FAMILY}", "**/__snapshots__/**", "**/fixtures/**", "**/testdata/**"]
 TEST_CONFIG = ["**/conftest.py", "**/pytest.ini", "**/tox.ini", "**/{jest,vitest,playwright}.config.*"]  # one that is added bends tests too
 MAX_FILES, MAX_LINES = 25, 800
 LIMITS = ("max_files", "max_lines")

@@ -599,6 +599,7 @@ class Run:
         self.held_told = set()  # (task, patch) whose `held` line this command printed
         self.reread = set()  # what `read_past_cache` read again for this command
         self.served = {}  # session id -> the model that served it (attempt_model)
+        self.batches = {}  # number -> the combined request, read once for all its members (landed_in_batch)
 
     def find_tg(self, given):
         if given:
@@ -4009,7 +4010,7 @@ def cmd_launch(run, args):
     run.emit("launched", tid, nxt, session, detail)
 
 
-LAUNCH_UNSET = ("verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", *ROUND_FIELDS)
+LAUNCH_UNSET = ("verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", "merge_requested", *ROUND_FIELDS)
 SETTLE_EVENTS = {"launch": "launched", "round": "round-started", "verify": "verifying"}  # the event each one prints
 RECORD_LOCK_SECONDS = 2  # record goes on with the other tasks when a command holds one
 LAUNCHING_FRESH_SECONDS = 60  # a launch mark this young with no session row may still be starting
@@ -4073,7 +4074,7 @@ def settle_launch(run, task):
     tid, mark = task["id"], launch_mark(raw)
     if mark is None:
         run.unset_meta(task, "launching")
-        run.emit("launch-reset", tid, None, None, "cleared a launch mark that cannot be read")
+        run.emit("launch-reset", tid, None, None, "cleared a launch mark that cannot be read", "run.py record")
         return "cleared"
     entry, attempt = mark["entry"], mark["attempt"]
     found = likely_sessions(launch_sessions(run, mark), entry)
@@ -4092,8 +4093,10 @@ def settle_launch(run, task):
                                            or commit_of(run, f"refs/heads/{task_branch(tid)}")):
             kept = remove_worktree(run, f"task-{tid}", mark["base"])
         run.unset_meta(task, "launching")
+        again = f"round {tid} {entry.get('round') or '<kind>'}" if mark["event"] == "round" else f"{mark['event']} {tid}"
         run.emit("launch-reset", tid, attempt, None, f"an earlier {mark['event']} left no session"
-                 + (f"; kept .claude/worktrees/task-{tid}: {kept}" if kept else ""))
+                 + (f"; kept .claude/worktrees/task-{tid}: {kept}" if kept else ""),
+                 f"unless this command starts it again: run.py {again}")
         return "cleared"
     sid = found[0].sid if found else None
     full = found[0].row.get("sessionId") if found else None
@@ -4328,7 +4331,7 @@ def cmd_adopt(run, args):
     with run.board.together():
         if task["status"] == "open":
             run.board.start(tid)
-        run.write_meta(task, unset=("verdict", "verdict_ref", "abandoned", "abandoned_why", "cost"), attempt=nxt, session="adopted",
+        run.write_meta(task, unset=("verdict", "verdict_ref", "abandoned", "abandoned_why", "cost", "merge_requested"), attempt=nxt, session="adopted",
                        started_at=now, base=base, sessions=sessions, phase=phase, **extra)
     run.add_result(tid, "task", nxt, "manager", "PASS",
                    f"Task: {tid}\nStatus: PASS\nBranch: {branch}\nHead: {head}\nWorktree: None\nRan: not stated (adopted)\n"
@@ -6469,8 +6472,27 @@ def landed_already(run, task):
     """True when the change that waits for its merge is in its target already, or its request is not open any more."""
     meta = task["meta"]
     if run.pr_mode:
-        return bool(meta.get("pr")) and run.host().pr(int(meta["pr"])).state != "OPEN"
+        p = run.host().pr(int(meta["pr"])) if meta.get("pr") else None
+        return p is not None and (p.state != "OPEN" or landed_in_batch(run, task, p) is not None)
     return merged_into(run, task, str(meta["verdict_ref"]))
+
+
+def landed_in_batch(run, task, p):
+    """The merged batch that brought the member request `p` into its target, else None. The host leaves a member open, or a person
+    closes it, and a squash leaves no trace of its head in the target. The proof is the mark: `pr-merge` writes it only
+    after the batch's tree was what its members give, and the batch merged at that head. A batch that can no longer do that
+    takes the mark with it, so that later commands do not ask for it again."""
+    mark = task["meta"].get("merge_requested")
+    batch = mark.get("batch") if isinstance(mark, dict) else None
+    if not isinstance(batch, dict) or p.state == "MERGED" or p.head != mark.get("head"):
+        return None
+    number = int(batch["number"])
+    b = run.batches[number] = run.batches.get(number) or run.host().pr(number)
+    if b.state == "MERGED" and b.head == batch.get("head") and b.base_branch == p.base_branch:
+        return b
+    if b.state != "OPEN" and not run.dry_run:
+        run.unset_meta(task, "merge_requested")
+    return None
 
 
 def record_closed(run, snap, task):
@@ -6516,7 +6538,7 @@ def record_closed(run, snap, task):
                 if check_hold(run, task, commit_of(run, branch) or sha):
                     return
                 orders = run.orders()
-                if hold_of(task).get("state") == "approved" and orders.merge and not orders.stop and not run.dry_run:
+                if hold_of(task).get("state") == "approved" and orders.merge and not orders.stop and (run.readonly or not run.dry_run):
                     merge_branch(run, task, branch)  # the approval is what the merge waited for
                     return
             waits = [b for b in task.get("blocks") or [] if b in snap.by_id and snap.by_id[b]["status"] not in FINISHED]
@@ -8780,7 +8802,7 @@ def publish(run, task, branch, head, catch_up=False, stop=False):
                 return False
             pushed_now = result == "pushed"  # "already": the host may show the head, but this close still reads the request
         else:
-            run.set_meta(task, pushed=head)
+            pin_head(run, task, head)
             run.emit("pushed", tid, attempt, None, f"{head[:7]} to {remote}/{pr_branch}", "run.py record")
             pushed_now = True
     target, number = run.target(task), meta.get("pr")
@@ -8796,6 +8818,9 @@ def publish(run, task, branch, head, catch_up=False, stop=False):
         request_gate(run, task, number, request.url)
     if catch_up and not pushed_now:  # right after a push the host may still show the old head
         p = host.pr(int(number))
+        if landed_in_batch(run, task, p):
+            pr_status(run, None, task, p)
+            return True
         if p.state != "MERGED":
             request_gate(run, task, number, p.url)
         if p.state == "OPEN" and p.head != meta["pushed"] and meta.get("host_rebase") == meta["pushed"]:
@@ -9017,7 +9042,13 @@ def move_head(run, task, branch, new):
     tip = commit_of(run, f"refs/heads/{branch}")
     held = commit_of(run, str(meta.get("pushed") or ""))
     keep = {"caught_up_from": tip} if tip and tip == held and tip == commit_of(run, str(meta.get("verdict_ref") or "")) else {}
-    run.set_meta(task, verdict_ref=new, pushed=new, **keep)
+    pin_head(run, task, new, verdict_ref=new, **keep)
+
+
+def pin_head(run, task, head, **meta):
+    """Record `head` as the pushed head. A `merge_requested` mark of another head goes: that head is not what merges now."""
+    stale = "merge_requested" in task["meta"] and not merged_by_of(task, head, None)
+    run.write_meta(task, unset=("merge_requested",) if stale else (), pushed=head, **meta)
 
 
 def take_host_head(run, task, branch, new, p):
@@ -9096,7 +9127,7 @@ def already_pushed(run, task, head):
     """The remote branch already holds `head` (an earlier push got there, or a push was reported as failed after it
     landed): record it as pushed. Returns "already"."""
     remote, pr_branch = run.config["merge"]["remote"], request_branch(run, task)
-    run.set_meta(task, pushed=head)
+    pin_head(run, task, head)
     run.emit("pushed", task["id"], wanted_attempt(task) or 1, None, f"{head[:7]} is already on {remote}/{pr_branch}",
              "run.py record")
     return "already"
@@ -9118,7 +9149,7 @@ def push_over_foreign(run, task, branch, head, pushed, why):
             return accept_foreign(run, task, branch, at)
         ok, why = run.host().push(f"refs/heads/{branch}", pr_branch, at, push_cwd(run, task["id"], head))
         if ok:
-            run.set_meta(task, pushed=head)
+            pin_head(run, task, head)
             run.emit("pushed", task["id"], wanted_attempt(task) or 1, None,
                      f"{head[:7]} to {remote}/{pr_branch}, over the rebase of someone else at {at[:7]}", "run.py record")
             return "pushed"
@@ -9169,7 +9200,7 @@ def rebase_branch(run, task, branch, head, p):
     if not ok:
         push_over_foreign(run, task, branch, new, meta["pushed"], why)
         return
-    run.set_meta(task, pushed=new)
+    pin_head(run, task, new)
     run.emit("pushed", tid, attempt, None, f"{new[:7]} to {remote}/{meta['pr_branch']}")
 
 
@@ -9189,6 +9220,13 @@ def pr_status(run, snap, task, p):
     host = run.host()
     label, target, pushed = host.label(p.number), p.base_branch, meta.get("pushed")
     held = None
+    if batch := landed_in_batch(run, task, p):
+        by = merged_by_of(task, p.head)
+        mark_merged(run, task, by, pushed=p.head)
+        run.emit("merged", tid, None, None, f"{label} merged in the batch {host.label(batch.number)} at "
+                 f"{batch.merge_commit or 'unknown commit'}; recorded merged_by={by}")
+        cleanup(run, task)
+        return
     if p.state == "OPEN" and pushed and p.head == pushed and run.orders().rules["enabled"]:
         if not commit_of(run, str(pushed)) and not run.dry_run:
             run.git("fetch", run.config["merge"]["remote"], f"refs/heads/{request_branch(run, task)}", check=False)
@@ -9240,7 +9278,7 @@ def pr_status(run, snap, task, p):
                      "the pr-manager merges it (run.py pr-merge)" if orders.level == "pr-manager" or orders.pr_manager
                      else "merge it on the host, then run.py record")
         else:
-            theirs = merged_by_of(task, str(pushed)) == "pr-manager"  # pr-merge asked for it, perhaps in a batch that landed
+            theirs = merged_by_of(task, str(pushed)) == "pr-manager"  # pr-merge asked for it and could not tell what came of it
             if not theirs:
                 request_merge(run, task, str(pushed), "manager")
             ok, why, landed = try_merge(run, host, p.number, method, str(pushed))
@@ -9443,7 +9481,7 @@ def start_round(run, args):
                           f"{start[:7]}; run.py close {tid} publishes it")
         p = run.host().pr(int(meta["pr"]))
         label = run.host().label(p.number)
-        if p.state == "MERGED":
+        if p.state == "MERGED" or landed_in_batch(run, task, p):
             raise Refused(f"{label} is merged; run.py record records it")
         if p.state == "CLOSED":
             raise Refused(f"{label} is closed without a merge; reopen it on the host, then run.py record")
@@ -9530,7 +9568,7 @@ def start_round(run, args):
         withdraw_question(run, hold_of(task)["decision"], f"a {kind} round changes the diff")
     extra = {**choice.stored, "round": kind, **({"cause": kind} if kind in LAUNCH_CAUSES else {})}
     keep = [meta_arg(k, v) for k, v in fields.items()]
-    unset = ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision"]
+    unset = ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision", "merge_requested"]
     mark_launching(run, task, "round", {"kind": "task", "attempt": nxt, "name": session, "worktree": f"task-{tid}",
                                         "model": model, **plugin_field(), **extra}, keep, unset)
     path, said, drift, entry, id_note = start_worker(run, view, nxt, session, text, model, effort, start, asks, False)
@@ -10518,7 +10556,7 @@ def ask_owner(run, title, notes, options, default, **key):
         return did
     did = add_owner_question(run, title, notes, options, default, **key)
     queue_notice(run, "decision", did, None, decision_line(run, did, title),
-                 "answer it: run.py decide " + f"{did} --choice " + "|".join(o["key"] for o in options), default)
+                 "the owner answers: run.py decide " + f"{did} --choice " + "|".join(o["key"] for o in options), default)
     return did
 
 
@@ -10570,7 +10608,7 @@ def read_orders(run):
         if node["meta"].get("opened_by") != "run.py" and (holds or not answer and node["status"] not in FINISHED):
             foreign = foreign or (f"run.py did not open decision #{node['id']} about the orders"
                                   + (f", whose values are in force: approved by {answer.by}" if holds else ""),
-                                  f"tell the owner; run.py decide {node['id']} --choice keep{' --override' if holds else ''} refuses it")
+                                  f"tell the owner; when they refuse it: run.py decide {node['id']} --choice keep{' --override' if holds else ''}")
         if holds:
             values = node["meta"].get("hold_values")
             approved = values if mrules.valid(values) else mrules.strictest()
@@ -10640,6 +10678,11 @@ def sync_orders(run):
     return write
 
 
+def owner_only(did, *choices):
+    """The next step of a question that only the owner answers: no command that a Manager could run as it stands."""
+    return f"wait for the owner; only when they said {' or '.join(choices)} for #{did}: run.py decide {did} --choice <their word>"
+
+
 def pending_orders(state):
     """(what waits for the owner, the next step) of a loosening that is not in force."""
     what, asked = loosening_text(state.pending), state.asked
@@ -10649,7 +10692,7 @@ def pending_orders(state):
         return (f"{what}: the owner did not approve it ({asked['answer'].by}); the approved values stay",
                 "set the files back to the approved values")
     return (f"{what}: not in force; decision #{asked['id']} asks the owner",
-            f"the owner answers: run.py decide {asked['id']} --choice approve, or --choice keep")
+            owner_only(asked["id"], APPROVE, "keep"))
 
 
 @contextlib.contextmanager
@@ -10752,7 +10795,8 @@ def check_hold(run, task, ref, target_branch=None):
         if not sha:
             raise Refused(f"{str(ref)[:12]} is not in this clone")
         if parent := waits_for_parent(run, task, target):
-            run.emit("held", tid, None, None, f"waits for #{parent}: it is stacked on that change, which has not merged")
+            run.emit("held", tid, None, None, f"waits for #{parent}: it is stacked on that change, which has not merged",
+                     f"nothing for #{tid}; record goes on when #{parent} is merged")
             return {"hits": [f"waits for #{parent}"], "state": "waits"}
         before, after = change_of(run, target, sha)
         hits, patch = merge_rule_hits(run, task, before, after)
@@ -10779,7 +10823,7 @@ def check_hold(run, task, ref, target_branch=None):
         if did != old.get("decision"):
             hold = {"hits": hits, "patch_id": patch, "head": sha, "decision": did, "labelled": bool(old.get("labelled"))}
     hold["state"] = {APPROVE: "approved", "back": "back"}.get(answer.choice if answer else None, "pending")
-    if not run.dry_run and hold != old:
+    if (run.readonly or not run.dry_run) and hold != old:
         run.write_meta(task, merge_hold=hold)
         refresh_gate(run, task)
     if hold["state"] == "approved":
@@ -10792,7 +10836,7 @@ def check_hold(run, task, ref, target_branch=None):
             run.emit("held", tid, None, None, f"sent back by {answer.by}: {hits_text(hits)}", "run.py record")
         else:
             run.emit("held", tid, None, None, f"held for owner: {hits_text(hits)}",
-                     f"the owner answers: run.py decide {hold['decision']} --choice approve, or --choice back")
+                     owner_only(hold["decision"], APPROVE, "back"))
     return hold
 
 
@@ -10870,6 +10914,8 @@ def sync_label(run, task):
 def withdraw_hold(run, task, why):
     """The task's change is another one now, or gone: close the question, take the label off and drop the hold."""
     hold = hold_of(task)
+    if hold and run.readonly:
+        run.board.held = True
     if not hold or run.dry_run:
         return
     if hold.get("decision"):
@@ -10973,6 +11019,9 @@ def check_members(run, p, members, batch):
         if not unmerged(task):
             raise Refused(f"#{tid} does not wait for its merge (phase {task_phase(task) or 'none'}, verdict "
                           f"{(task.get('meta') or {}).get('verdict') or 'none'}); {label} is not ready")
+        if batch and (base := host.pr(number).base_branch) != p.base_branch:
+            raise Refused(f"{label} of #{tid} goes into {base}, and the batch {host.label(p.number)} into {p.base_branch}; "
+                          "build the batch again without it")
         if not commit_of(run, sha):
             run.git("fetch", remote, f"refs/heads/{request_branch(run, task)}", check=False)
             if not commit_of(run, sha):
@@ -11024,7 +11073,7 @@ def cmd_pr_merge(run, args):
         lock_members(run, stack, members)
         tasks = check_members(run, p, members, batch)
         for task, (_, sha) in zip(tasks, members):
-            request_merge(run, task, sha, "pr-manager")
+            request_merge(run, task, sha, "pr-manager", {"number": number, "head": head} if batch else None)
         ok, why, landed = try_merge(run, host, number, method, head)
         named = " ".join(f"#{t['id']}" for t in tasks)
         if ok:
@@ -11110,10 +11159,11 @@ def clear_merge_gate(run, task):
     tg_gate(run, task, clear=True)
 
 
-def request_merge(run, task, head, by):
+def request_merge(run, task, head, by, batch=None):
     """Write `merge_requested = {head, by}` before a merge that a host or git call makes: a crash between the merge and the
-    merge record then still tells `record` who merged. `pr-merge` calls it with its own `by`."""
-    run.write_meta(task, merge_requested={"head": head, "by": by})
+    merge record then still tells `record` who merged. `batch` is the {number, head} of the combined request that `pr-merge`
+    merges for a member; the member's own request never shows that merge."""
+    run.write_meta(task, merge_requested={"head": head, "by": by, **({"batch": batch} if batch else {})})
     run.board.flush()
 
 

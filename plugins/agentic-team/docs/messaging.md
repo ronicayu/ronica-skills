@@ -139,7 +139,7 @@ every 5 seconds). When no `wait` of the Manager's session runs (nothing holds th
 `agentic-team: task <id> attempt <n> <kind> filed <STATUS>; run record`. A failed post is silent; `record` reads every
 row at the next wake. A row filed during the Manager's own turn, between `record` and the next `wait`, may wake it twice (the ring, then the first check of `wait`). A worker kept from before 0.51.0 has an old ctx and gets no ring until relaunched; run `wait` to cover it. A brief rendered before 0.51.0 may still tell its worker to send one line to the Manager
 (`run.py notify-to`); that stays harmless until the worker ends. Only `record`,
-`launch` and `notify-to`, when they run in the Manager's own Bash (not `--dry-run`), refresh `manager.addr` from
+`launch`, `round`, `revise` and `notify-to`, when they run in the Manager's own Bash (not `--dry-run`), refresh `manager.addr` from
 `$CLAUDE_CODE_MESSAGING_SOCKET`.
 
 **Hooks.** `launch` passes one `--settings` JSON to a worker, and a resume keeps it (saved options): a `SessionStart` hook

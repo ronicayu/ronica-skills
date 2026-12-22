@@ -156,7 +156,7 @@ the operator's standing permission for `run.py` to push task branches to
    unmerged head, so cleanup keeps it with a `kept` line. `launch` and `adopt`
    refuse a task in a round; `abandon` drops it, and a later `launch` starts a
    plain fix round.
-6. **Combined requests.** To put the changes of several tasks into one request, combine the requests by hand, then run `run.py merged <id> --by operator` for each task once the combined request is merged.
+6. **Combined requests.** To put the changes of several tasks into one request, combine the requests by hand, then run `run.py merged <id> --by operator` for each task once the combined request is merged. A batch that `pr-merge` merged needs no `merged` (below).
 7. `run.py close` posts the verdict on the request as one comment: the level, whether it closes the task, the verified head, the kind, the attempt, who filed it, and the evidence from that verify result (its `Ran:`, `Issues:` and `Follow-ups:` lines; for CI, `Run:` and `Conclusion:`; for an override, `Overrides:` and `Reason:`). A hidden marker is the comment's first line; a later verdict on the task edits that comment instead of adding one. A verdict that does not close the task is posted too, when a request exists; before any push there is none, and nothing is posted. A failed post is one `comment-failed` line with the next step, and `close` still exits 0. GitHub: `gh api` on the issue-comments resource. GitLab: `glab api` on the merge request notes.
 
 ## A PR manager session
@@ -218,18 +218,20 @@ there is a `conflict` line from `record`, not from the agent.
 the agent push: build the batch in a separate worktree or clone, never in the main checkout, from the target, with
 `git merge --squash <pinned head>` and one commit for each member. The agent merges it with
 `run.py pr-merge <b> --head <sha> --method rebase --member <a>:<sha> --member <c>:<sha>`, the members in the order in which
-the branch merged them, and sends the Manager `batch PR #<b> members #a #b`. The Manager runs `run.py merged <id>` for each
-member's task (item 6), which records `merged_by=pr-manager`.
+the branch merged them. The members' own requests stay open on the host, or are closed by hand. The next `record` reads the batch
+and records each member's task as merged, `merged_by=pr-manager`, as long as the member's request is still at the head that the batch took.
+Two cases stay unrecorded: the member's head moved after the batch merged, or an older batch merged after a newer `pr-merge` had
+replaced its mark. Check that the target holds the change, then run `run.py merged <id>`.
 
 `pr-merge` computes what a batch must hold: from the fork point of the target and the batch, it merges each member's sha
 in the order given (`git merge-tree`, no checkout). The result must be the batch's tree. Anything else in the batch, a
 rewritten member, a wrong order or a conflict refuses it and names the files; build the batch again from the pinned heads,
-without a member that conflicts. A target that moved on after the batch was
+without a member that conflicts. A member whose request goes into another branch than the batch is refused too. A target that moved on after the batch was
 built does not matter.
 
 **What `pr-merge` writes to Taskgraph:** `merge_requested = {head, by: pr-manager}` on the task of each request it is about
-to merge, removed again when the host refuses the merge. When a `launch` or `round` of the task crashed, it settles that first, as every
-command does (see [Launch](lifecycle.md#launch)). It writes nothing else: `record` (or `run.py merged`) records the merge.
+to merge, for a member with the number and head of the batch, removed again when the host refuses the merge. When a `launch` or `round` of the task crashed, it settles that first, as every
+command does (see [Launch](lifecycle.md#launch)). It writes nothing else: `record` records the merge.
 
 Its state is the queue file `.agentic-team/pr-queue.md`, GitHub and the project file, so a new session
 picks up where the last one stopped. A session can end on its own; when a send to its address fails,
@@ -376,7 +378,8 @@ enabled = true
 With the table on, `run.py` holds a change that hits a rule until the owner approves that diff. The rules are:
 
 - a path in `hold_paths` changes (a rename counts by its old and its new path). The default list has `CODEOWNERS`, the CI
-  workflows, migrations, `.gitattributes`, `.claude`, git hooks (`.githooks`, `.husky`) and the agentic-team files. It leaves out
+  workflows, migrations, `.gitattributes`, `.claude/**`, git hooks (`.githooks`, `.husky`) and the agentic-team files. So a task that
+  edits the project's Claude Code settings or skills, its roles, `lessons.md` or `pr-manager.md` is held. The list leaves out
   `CLAUDE.md` and `pyproject.toml`, which most tasks may change: to hold them too, list the defaults and add them;
 - more than `max_files` files, or more than `max_lines` added plus deleted lines;
 - an existing file in `test_globs` is modified, deleted or renamed. An added test is no hit;
@@ -410,7 +413,7 @@ merge, `record`'s merge of a request, and `pr-merge`.
 
 A held change gets `held for owner: <rules>` on its merge gate and an operator decision, `approve` or `back`, which holds
 until answered. In `pr` mode the verdict comment says **Held** and the request gets the label `agentic-team:hold`. The
-owner answers with `run.py decide <id> --choice approve`, or on the Taskgraph page, and puts words in the note; an answer
+owner answers with `run.py decide <id> --choice approve` or `--choice back`, or on the Taskgraph page, and puts words in the note; an answer
 without a choice is refused. The newest answer counts, so `decide <id> --override --choice back` takes an approval back until the merge. A command reads
 the answers once, past the cache of a GitHub-backed Taskgraph; `record` therefore sees a later answer at its next run.
 

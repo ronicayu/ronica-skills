@@ -89,13 +89,14 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "`sessions` key lost it with this machine's cache (see [When the local cache is "
       "lost](github-backend.md#when-the-local-cache-is-lost)).")),
     (("launching",), "`launch`, `round`, `verify`",
-     ("`{\"attempt\", \"at\", \"event\", \"entry\", \"keep\", \"unset\", \"base\"}`: written before a session starts, removed by the write "
-      "that records it. It stays when the command died in between: the next command on the task, or `record`, settles it (see "
+     ("`{\"attempt\", \"at\", \"event\", \"entry\", \"keep\", \"unset\", \"base\", \"seen\", \"failed\"}`: written before a session starts, "
+      "removed by the write that records it. `seen` has the attempt's result rows at that time; `failed` says that the start failed. It stays when the command died in between: the next command on the task, or `record`, settles it (see "
       "[Launch](lifecycle.md#launch)).")),
     (("merge_requested",), "`close`, `record`, `pr-merge`",
      ("`{\"head\", \"by\"}`: written before a merge that `run.py` makes, so that a crash before the merge record does not read as the "
-      "operator's merge. `by` is `manager` or `pr-manager`. The merge record and a failed merge of the same "
-      "command remove it.")),
+      "operator's merge. `by` is `manager` or `pr-manager`. A member of a batch also has `batch`, the `{\"number\", \"head\"}` of "
+      "the combined request: when that is merged at that head, `record` records the member as merged. The merge record, a "
+      "refused merge of the same command, a new attempt and a new pushed head remove it.")),
     (("merge_hold",), "`close`, `record`",
      ("`{\"hits\", \"patch_id\", \"head\", \"decision\", \"state\"}`, with `labelled` and `posted` for the request: a merge rule holds "
       "the change. `state` is `pending`, `approved`, `back`, or `past` for a change that merged without the approval. The approval "
