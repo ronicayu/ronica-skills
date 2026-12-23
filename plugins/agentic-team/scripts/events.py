@@ -79,9 +79,6 @@ EVENTS: dict[str, str] = {
     "tokens": "The tokens of the attempt's sessions, summed from the transcripts, or why none were found.",
     "model-changed": "The config gave a tier an alias that it never had, or its alias is served by a model that never served the tier. Printed once; `status` shows it until `run.py models --ack`, and the first 5 code tasks of the tier on the new model go to a verifier.",
     "model-checked": "`close` counted the last of the 5 code tasks that a verifier checks on a tier's new model: once they are merged, compare the two models and report to the owner. Printed once; `run.py models` shows it.",
-    "lesson-warn": "A warn-only check of the lessons table failed: a `lesson-warn:` follow-up arrived (its class, and how many hits since the row's `Since`), or `record` ran a warn-only report check that the worker had not run. It blocks nothing.",
-    "lesson-armed": "A check of the lessons table left its warn period and blocks from now on: its enforcer, the date, and how many warn hits passed review, failed review or are open. Printed once.",
-    "retro-due": "The last `run.py lessons --mark` is older than `[maintenance] lessons_days`, or there is none: the retro playbook is due.",
     "maintenance-due": "A maintenance task of the project is due (the verify skill, `[maintenance] verify_skill_days`); the next step is the `run.py add` that creates it.",
     # queue overview
     "unmanaged": "Tasks in progress that run.py did not start.",

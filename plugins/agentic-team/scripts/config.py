@@ -92,6 +92,8 @@ RULE_KEYS = ("name", "match_paths", "match_area", "require_stage", "approval", "
 RISK_LEVELS = ("low", "medium", "high")
 ON_TIMEOUT = ("approve", "hold")
 REMOVED_PROFILES = ("remove [profiles] from {source}: one Manager runs all sessions under its own account (0.50.0)")
+REMOVED_LESSONS = ("remove [lessons] from {source}: a new [report] check blocks at once; the retro playbook replaces the lessons table (0.55.0)")
+REMOVED_LESSONS_DAYS = ("remove lessons_days from [maintenance] in {source}: the operator asks for a retro (0.55.0)")
 REMOVED_PROFILE_KEY = ("remove profile from {where} in {source}: one Manager runs all sessions under its own account (0.50.0)")
 REMOVED_DOORBELL = ("remove doorbell from [messaging] in {source}: a doorbell is always a socket post first, then stop plus resume (0.55.0)")
 
@@ -279,9 +281,7 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
     "compat": {"external_users": ("bool", False)},
     "maintenance": {
         "verify_skill_days": ("nonneg", 30),
-        "lessons_days": ("nonneg", 30),
     },
-    "lessons": {"warn_days": ("nonneg", 14)},
 }
 
 TYPE_NAMES = {
@@ -564,14 +564,6 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
         "verify_skill_days": ("When `.claude/skills/verify/SKILL.md` exists and no task with meta `maintenance=verify-skill` was done "
          "within this many days, `record` prints `maintenance-due verify-skill` with the `run.py add` command for the monthly "
          "maintenance task. `0` is off."),
-        "lessons_days": ("`record` prints `retro-due` when `.agentic-team/last-retro` is older than this many days, or missing "
-         "in a project with finished tasks. `run.py lessons --mark` writes the file. `0` is off."),
-    },
-    "lessons": {
-        "warn_days": ("The warn period of a check that a retro adds: the retro task writes `Warn until` = the report date + "
-         "`warn_days` into `.claude/agentic-team/lessons.md`. During it a failure is a `lesson-warn:` follow-up and blocks "
-         "nothing. `0` writes `-`: the check blocks at once. Existing rows keep their date when the key changes. See "
-         "[Lessons retro](operations.md#lessons-retro)."),
     },
 }
 
@@ -635,6 +627,9 @@ def unknown_keys(raw, source):
         if section == "profiles":
             found.append(REMOVED_PROFILES.format(source=source))
             continue
+        if section == "lessons":
+            found.append(REMOVED_LESSONS.format(source=source))
+            continue
         if section == RULES:
             if not (isinstance(body, list) and all(isinstance(r, dict) for r in body)):
                 found.append(f"{source}: {section} must be an array of tables ([[{section}]])")
@@ -651,6 +646,8 @@ def unknown_keys(raw, source):
         for key in body:
             if (section, key) == ("messaging", "doorbell"):
                 found.append(REMOVED_DOORBELL.format(source=source))
+            if (section, key) == ("maintenance", "lessons_days"):
+                found.append(REMOVED_LESSONS_DAYS.format(source=source))
             elif key not in SCHEMA[section]:
                 dotted = f"{section}.{key}"
                 found.append(f"{source}: unknown key {dotted}{suggest(dotted, ALL_KEYS)}")
@@ -1245,17 +1242,6 @@ def workflow_check(config, root):
     return run.workflow_problems(types.SimpleNamespace(root=os.path.abspath(root), config=config))
 
 
-def lessons_notes(config, root):
-    """Notes on `.claude/agentic-team/lessons.md`: a malformed row, and a `report.checks` row whose command is not in [report] (the
-    check does not run). Empty while the config itself is broken or there is no table."""
-    if getattr(config, "missing", False) or problems(config):
-        return []
-    import lessons  # noqa: PLC0415 - the module beside this one
-    table = lessons.load_table(root)
-    return list(table.warnings) + lessons.unregistered(table, {"checks": config["report"]["checks"],
-                                                               "checks_by_kind": config["report"]["checks_by_kind"]})
-
-
 def orders_warnings(root, run_dir=None):
     """Warnings on the standing-orders file: orders with no scope tag or no source and date, orders over several lines, near-duplicates
     of worker.md or a role, and a brief that would hold more than the budget (scripts/orders.py). Never an error."""
@@ -1357,7 +1343,6 @@ def main(argv=None):
             older = taskgraph_version_problems()  # an older Taskgraph says that, and nothing more
             found = problems(config) + git_problems(config) + older + ([] if older else taskgraph_app_problems())
             app_warnings, notes = taskgraph_app_notes(config)
-            notes = notes + lessons_notes(config, args.root)
             if not getattr(config, "missing", False) and config["advisor"]["mode"] == "builtin":
                 notes.append("advisor.mode = builtin: the advisor model must rank at or above each tier's model, or Claude Code "
                              "starts the session without the advisor (a background session never fails for this)")

@@ -40,7 +40,7 @@ class HitsTest(unittest.TestCase):
                 self.assertEqual(self.hits(self.change("M", path)), [f"hold path {path}"])
         self.assertEqual(self.hits(self.change("R", "tmp/a", ".githooks/a")), ["hold path .githooks/a"])
         self.assertEqual(self.hits(self.change("R", ".githooks/a", "tmp/a")), ["hold path .githooks/a"])
-        for path in ("db/migrations/0001.sql", ".claude/skills/verify/SKILL.md", ".claude/agentic-team/lessons.md", "tests/test_a.py", "docs/CODEOWNERS.md"):
+        for path in ("db/migrations/0001.sql", ".claude/skills/verify/SKILL.md", ".claude/agentic-team/roles/x.md", "tests/test_a.py", "docs/CODEOWNERS.md"):
             with self.subTest(path):
                 self.assertEqual(self.hits(self.change("M", path)), [])
 

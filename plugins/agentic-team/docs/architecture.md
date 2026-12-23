@@ -86,7 +86,7 @@ run `npm install -g pele` once, then
 | `skills/standing-orders/` | The format of a standing order, read by path |
 | `skills/manager/` | `/agentic-team:manager`, which makes a running session act as the Manager |
 | `skills/setup/` | `/agentic-team:setup`, which creates the project config |
-| `templates/` | Project config (`agentic-team.toml`), the brief, the verifier method per kind (`verify-<kind>.md`), the task roles (`roles/<name>.md`), the project verify skill skeletons (`project-verify-skill-{code,document}.md`), the monthly verify-skill maintenance task (`maintenance-verify-skill.md`), the lessons table (`lessons.md`), the workflows (`workflows/`) and standing orders |
+| `templates/` | Project config (`agentic-team.toml`), the brief, the verifier method per kind (`verify-<kind>.md`), the task roles (`roles/<name>.md`), the project verify skill skeletons (`project-verify-skill-{code,document}.md`), the monthly verify-skill maintenance task (`maintenance-verify-skill.md`), the workflows (`workflows/`) and standing orders |
 | `assets/diagrams/` | Mermaid sources for the diagrams in `docs/`, their SVGs, and `render.mjs` (Pele) |
 | `scripts/run`, `scripts/config`, `scripts/tg` | Wrappers that run `run.py`, `config.py`, and `tg.py` with a Python 3.11 or later, from any directory. Prompts use these and never a variable. |
 | `hooks/hooks.json`, `scripts/recompact`, `scripts/recompact.py` | The `SessionStart` (`compact`) hook that gives the Manager its role and orders again after a compaction |
@@ -96,7 +96,6 @@ run `npm install -g pele` once, then
 | `scripts/mailbox.py` | The worker's mailbox commands (`ask`, `inbox`, `ack`, and the `checkin` and `hook` commands that the `--settings` hooks run) and the row helpers that `run.py` shares |
 | `scripts/host.py` | The code host seam: GitHub through `gh`, GitLab through `glab` |
 | `scripts/run.py` | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports |
-| `scripts/lessons.py` | The lessons retro as pure functions: the parse of `.claude/agentic-team/lessons.md`, the cases, classes and statuses that `run.py lessons` prints |
 | `scripts/orders.py` | The standing-orders format as pure functions: the parse of a scoped line, the filter that a brief applies, and the checks of `config.py check` |
 | `scripts/cost_stats.py` | The figures of `run.py cost` as pure functions: groups, median, percentile, shares |
 | `scripts/model_watch.py` | Which model serves each tier, as pure functions: what counts as a change, and the tasks a verifier must check after one |

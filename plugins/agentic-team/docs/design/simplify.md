@@ -142,11 +142,11 @@ Lines: about −90, not the −570 of the first estimate: the checks are the par
 
 ### B5. Smaller cuts
 
-| Cut | Lines | What is lost |
-| --- | --- | --- |
-| Lesson retro becomes a playbook that reads the rows; the premise gate after two same-category failures stays (honest-router wrote 34 premises) | −760 | The no-model class counting |
-| Cost: keep token sums per session, drop the price table | −180 | Dollar estimates in `status` (decision D6) |
-| CLI text, `config.py`, `reference_data.py`, `events.py` shrink with the removed features | −1,600 | Nothing beyond the features |
+| Cut | What is lost |
+| --- | --- |
+| `run.py lessons`, the `lessons.md` table with its warn period, and `retro-due`. The retro is a playbook that reads the rows when the operator asks for it. The premise gate stays | The no-model class counting; a check that warns before it blocks |
+| The price table. `run.py cost` keeps the token sums | Dollar estimates in `status` (decision D6) |
+| The config keys, events, help texts and docs of the features that B2 to B5 remove | Nothing beyond the features |
 
 ## 5. Invariants every step keeps
 

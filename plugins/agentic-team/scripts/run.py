@@ -70,9 +70,6 @@ Usage:
                    model or cause, with the Manager's share; read only
     models         the model that serves each tier; `--ack` ends the
                    `model-changed` line of `status`
-    lessons        group the recorded mistakes into classes (two cases make a
-                   class) with the status of each class's enforcer in
-                   .claude/agentic-team/lessons.md; read only, no model
 
 Run from the repository root. Taskgraph is the only source of task content;
 this script copies it and never invents it. Only `wait` and the host
@@ -154,7 +151,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import host as codehost  # noqa: E402
 import workflows as wfl  # noqa: E402
 import workflow_stats as wst  # noqa: E402
-import lessons as lsn  # noqa: E402
 import merge_rules as mrules  # noqa: E402
 import cost_stats as cst  # noqa: E402
 import model_watch as mwatch  # noqa: E402
@@ -242,7 +238,7 @@ diagram edge that no later task depends on); on a task that is not `risk=high` (
 concern about a change that works today and can be reverted. A finding that fits neither list is blocking. Report `ISSUES` only when at least one blocking finding exists; with only \
 non-blocking findings, report `PASS` and list them under `Follow-ups:`. `check-report --verifier` refuses an `ISSUES` \
 report whose `Issues:` lines do not all start with `blocking:`."""
-FOLLOW_UP_LABELS = ("caller", "doc", "test", "other", "found", "split", "flake", "decision", "nonblocking", "design", "lesson-warn")  # decision, nonblocking: a verifier's lines; design: a design question that an earlier stage should answer (a workflow stage: the escalation-hint); lesson-warn: a warn-only check of the lessons table failed (the Manager does not triage it)
+FOLLOW_UP_LABELS = ("caller", "doc", "test", "other", "found", "split", "flake", "decision", "nonblocking", "design")  # decision, nonblocking: a verifier's lines; design: a design question that an earlier stage should answer (a workflow stage: the escalation-hint)
 BLOCKING_CATEGORIES = ("stale-ref", "claim", "test", "scope", "shots", "behaviour", "evidence", "design")  # the optional category of a `blocking[...]:` line
 BLOCKING_LINE = re.compile(r"blocking(?:\[(" + "|".join(BLOCKING_CATEGORIES) + r")\])?:")  # `blocking:` or `blocking[claim]:`, at the start of an Issues line
 FOLLOW_UP_BULLET = re.compile(r"^[-*]\s+")  # a list marker in front of a Follow-ups line
@@ -343,7 +339,7 @@ SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `s
     "merge_hold", "hold_for", "hold_patch", "hold_values", "merge_requested", "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "opened_by", "options", "phase", "pr", "pr_branch", "premise", "pushed",
     "recommended", "replanned_at", "replanned_row", "revision",
     "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
-    "stage_part", "stage_state", "premise_for", "ask", "lesson_class", "approval_stage", "approved_by", "approval_outcome", "answered_at",
+    "stage_part", "stage_state", "premise_for", "ask", "approval_stage", "approved_by", "approval_outcome", "answered_at",
     "opened_at", "skipped_why", "split_declined", "replaced_by", "decided_at", "estimate", "started_at", "target", "tier", "tokens", "verdict", "verdict_ref", "verify", "verify_kind",
     "verify_mode", "workflow", "workflow_notes", "workflow_record", "launching")
 ACTIVE_BOARD = None  # the Board of this command; `sh` checks it under tests (AGENTIC_TEAM_TEST_EFFECT_CHECK)
@@ -2306,30 +2302,6 @@ def workflow_stats_command(run, args):
         run.text = wst.render(stats, proposals, label)
 
 
-def collect_lessons(run):
-    """The data of `lessons.compute`: every result row of the project, and every task and decision. One snapshot, whatever the
-    number of tasks."""
-    rows = run.all_rows()
-    return {"rows": rows, "tasks": run.listing(("task", "decision"), STAGE_STATUSES)}
-
-
-def cmd_lessons(run, args):
-    """`lessons [--since 30d|4w|<date>] [--json] [--mark]`: the retro read of the recorded mistakes, grouped into classes. Read
-    only, deterministic, no model; `--mark` writes `.agentic-team/last-retro`."""
-    since = parse_since(args.since, run.run_dir) if args.since else None
-    result = lsn.compute(collect_lessons(run), lsn.load_table(run.root), lesson_today(run), since,
-                         {"checks": run.config["report"]["checks"], "checks_by_kind": run.config["report"]["checks_by_kind"]},
-                         ZoneInfo(run.config["sessions"]["timezone"]))
-    if run.json:
-        run.payload = result
-    else:
-        run.text = lsn.render(result)
-    if args.mark:
-        os.makedirs(run.run_dir, exist_ok=True)
-        with open(os.path.join(run.run_dir, LAST_RETRO), "w", encoding="utf-8") as fh:
-            fh.write(run.now() + "\n")
-
-
 def cmd_workflows(run, args):
     """List every workflow with its source, description and stages. Read only. Exits 1 when a file is broken. With --check
     only the problems are printed; with --pick-prompt, the pick prompt."""
@@ -2772,9 +2744,9 @@ def write_ctx(run, task, attempt, session, cap):
     """Write the attempt's context file for mailbox.py, and drop a socket address that an earlier session of the same
     attempt number left."""
     tid = task["id"]
-    armed, warn = ([], []) if in_round(task) else split_checks(run, verify_kind(run, task, strict=False))  # frozen with the brief
+    checks = [] if in_round(task) else report_checks(run.config, verify_kind(run, task, strict=False))  # frozen with the brief
     ctx = {"python": sys.executable, "tg": run.tg_path, "db": run.db, "project": run.project, "task": tid,
-           "report_checks": {"armed": armed, "warn": [list(w) for w in warn]},
+           "report_checks": {"armed": checks},
            "attempt": attempt, "by": session, "asks_cap": cap, "lock": lock_file(run, tid), "run_dir": run.run_dir,
            "scope": str((task.get("meta") or {}).get("scope", "")).strip(),
            "inbox_dir": os.path.join(run.run_dir, INBOX_DIR)}
@@ -3066,12 +3038,9 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
     if kind != "verify":
         for prefix in ([] if in_round(task) else config["report"]["require_ran"].get(verify_kind(run, task, strict=False), [])):
             worker_args += f" --require-ran {quote(prefix)}"
-        armed, warn = ([], []) if in_round(task) else split_checks(run, verify_kind(run, task, strict=False))
-        checks = armed + [c for c, _ in warn]
-        for command in armed:
+        checks = [] if in_round(task) else report_checks(config, verify_kind(run, task, strict=False))
+        for command in checks:
             worker_args += f" --check={quote(command)}"
-        for command, key in warn:
-            worker_args += f" --warn-check={quote(command)} --warn-class={quote(key)}"
         if premise_now(task, worker_rows) and not in_round(task):
             worker_args += f" --require-ran {quote('premise:')}"
         if checks:
@@ -3083,9 +3052,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                            "seconds of margin), or in the background and watch it with Monitor"
                            + ("; Bash allows 600 seconds in the foreground at most, so use the background here" if wait > 600 else "")
                            + ". It also refuses a `PASS` while the worktree has uncommitted changes, before the checks "
-                           "run (commit first) and after them (a check left files behind)."
-                           + (" A warn-only check (`--warn-check`) never refuses the `PASS`, but when it fails the report needs "
-                              "the `lesson-warn:` follow-up line that the command prints." if warn else ""))
+                           "run (commit first) and after them (a check left files behind).")
         if own_base := task_own_base(run, task, base):
             worker_args += f" --base {own_base}"
             if target := check_target(run, task):
@@ -3099,7 +3066,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
         "TIMEZONE": config["sessions"]["timezone_label"] or config["sessions"]["timezone"],
         "TASKGRAPH_COMMAND": tg_cmd,
         "ACCEPTANCE": "\n".join(f"- {item}" for item in acceptance),
-        "VERIFY": str(meta["verify"]).strip() + retro_verify_text(run, verify_kind(run, task, strict=False)),
+        "VERIFY": str(meta["verify"]).strip(),
         "TIMEBOX": timebox,
         "FORBIDDEN": "\n".join(forbidden) or "None beyond the worker rules.",
         "ROLE": role_section(role, kind, {"TASK_ID": str(tid), "TASK_TITLE": task["title"], "PROJECT": run.project,
@@ -3210,7 +3177,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                 [{"head": f"### Worker report ({describe_result(worker)})", "row": worker, "task": tid, "rank": 0,
                   "keep": ("Deviations",), "only": None, "always": True, "label": ""}],
                 config["brief"]["carried_report_bytes"], config["brief"]["carried_total_bytes"], tg_cmd)),
-            "VERIFY": values["VERIFY"] + "\n\n" + skill + retro_skill_text(run) + "\n\n" + method + "\n\n" + VERIFIER_FINDINGS + (
+            "VERIFY": values["VERIFY"] + "\n\n" + skill + "\n\n" + method + "\n\n" + VERIFIER_FINDINGS + (
                 f"\n\n### Adjacent changes\n\nThe project allows these changes outside SCOPE, nothing more: "
                 f"{adjacent_text(config)}. Check that each `adjacent: <kind>: <path>` line under the worker's "
                 "`Deviations:` is of an allowed kind and the change does only that. Any other change outside SCOPE "
@@ -5881,14 +5848,13 @@ def escalation_hint(run, task, attempt, row):
 
 
 def frozen_checks(run, task, attempt):
-    """([armed commands], [(warn-only command, class)]) of the attempt as its brief froze them (the `report_checks` of its context
-    file), so a check that armed since the launch applies from the next launch only. Today's split when the file has none."""
+    """The report checks of the attempt as its brief froze them (the `report_checks` of its context file), so a check added to
+    [report] since the launch applies from the next launch only. Today's checks when the file has none."""
     try:
         with open(attempt_file(run, task["id"], attempt, "ctx.json"), encoding="utf-8") as fh:
-            frozen = json.load(fh)["report_checks"]
-        return list(frozen["armed"]), [tuple(w) for w in frozen["warn"]]
+            return list(json.load(fh)["report_checks"]["armed"])
     except (OSError, ValueError, KeyError, TypeError):
-        return split_checks(run, verify_kind(run, task, strict=False))
+        return report_checks(run.config, verify_kind(run, task, strict=False))
 
 
 def recheck_pass(run, task, attempt, result):
@@ -5899,8 +5865,7 @@ def recheck_pass(run, task, attempt, result):
     a check that cannot run here returns None. Each PASS row is checked once: its id is kept in the attempt's
     `checked` file of the inbox folder."""
     tid = task["id"]
-    armed, warn = ([], []) if in_round(task) else frozen_checks(run, task, attempt)
-    checks = armed + [c for c, _ in warn]
+    checks = [] if in_round(task) else frozen_checks(run, task, attempt)
     marker = attempt_file(run, tid, attempt, "checked")
     try:
         with open(marker, encoding="utf-8") as fh:
@@ -5926,14 +5891,8 @@ def recheck_pass(run, task, attempt, result):
         run.emit("checks-skipped", tid, attempt, None, f"result #{result['id']}: {reason}, so the report checks did not run")
         return None
     timeout = run.config["report"]["check_timeout_seconds"]
-    problems = check_problems(armed, path, timeout) if armed else []
+    problems = check_problems(checks, path, timeout)
     if not problems:
-        written = [re.sub(r"^[-*]\s+", "", line.strip()) for label, line in follow_ups(body) if label == lsn.WARN_LABEL]
-        for command, key in warn:  # a warn-only check never files ISSUES; a failure the worker did not report is a lesson-warn line
-            code, tail = run_check(command, path, timeout)
-            if code != 0 and not any(line.startswith(f"{lsn.WARN_LABEL}: {key}:") for line in written):
-                run.emit("lesson-warn", tid, attempt, None, f"{key}: warn-only report check failed at {str(head)[:7]}, and the "
-                         f"worker's report does not list it: `{command}`: {first_failing_line(code, tail, timeout)}")
         with contextlib.suppress(OSError):
             os.makedirs(os.path.dirname(marker), exist_ok=True)
             with open(marker, "w", encoding="utf-8") as fh:
@@ -6719,7 +6678,6 @@ def cmd_record(run, args):
     run._sessions = None  # cleanup kept the list it read earlier; count live sessions as they are now
     run.emit("slots", None, None, None, f"{live_count(run)}/{run.config['sessions']['max_parallel']} live")
     ready_events(run, snap)
-    lesson_events(run, snap)
     due_events(run, snap)
 
 
@@ -6936,10 +6894,7 @@ def cmd_prime(run, args):
                    "state_error": error, "tasks": rows, "text": out}
 
 
-LESSON_SEEN = "lessons-warn-seen"  # in the run directory: `<row id>:<line number>` of each lesson-warn follow-up that a record printed
-LESSON_ARMED = "lessons-armed"  # in the run directory: `<class>@<Warn until>` of each check whose `lesson-armed` line was printed
-LAST_RETRO = "last-retro"  # in the run directory: when `run.py lessons --mark` last ran (ISO time, UTC); the first `record` writes it
-LAST_MAINTENANCE = "last-maintenance-verify-skill"  # the same for the verify-skill maintenance: the first `record` with a skill writes it
+LAST_MAINTENANCE = "last-maintenance-verify-skill"  # in the run directory: when the verify-skill interval starts (ISO time, UTC); the first `record` with a skill writes it
 
 
 def read_lines(path):
@@ -6950,109 +6905,19 @@ def read_lines(path):
         return set()
 
 
-def append_lines(path, lines):
-    if lines:
-        effect()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write("".join(f"{line}\n" for line in lines))
-
-
-def snapshot_rows(snap):
-    return sorted((r for rows in snap.results.values() for r in rows), key=lambda r: r["id"])
-
-
-def lesson_hits(snap, table):
-    """The `lesson-warn:` follow-ups of the worker and verifier rows, oldest first: [(row, line number among them, class key, hit
-    dict of lessons.outcome_of)]. A line whose class cannot be read is left out."""
-    found = []
-    for r in snapshot_rows(snap):
-        if r["kind"] not in ("task", "verify") or r.get("author") in ("manager", "ci"):
-            continue
-        number = 0
-        for label, line in lsn.follow_ups(r.get("body") or ""):
-            if label != lsn.WARN_LABEL:
-                continue
-            if key := lsn.hit_class(line, table.keys()):
-                found.append((r, number, key, {"task": r["task_id"], "attempt": r.get("attempt"), "row": r["id"], "at": r.get("at")}))
-            number += 1
-    return found
-
-
-def lesson_events(run, snap):
-    """record: one `lesson-warn` line for each new `lesson-warn:` follow-up (kept in LESSON_SEEN), and one `lesson-armed` line when
-    a check of lessons.md leaves its warn period (kept in LESSON_ARMED). Nothing here blocks."""
-    table = lsn.load_table(run.root)
-    seen_path, armed_path = os.path.join(run.run_dir, LESSON_SEEN), os.path.join(run.run_dir, LESSON_ARMED)
-    seen, counted, fresh = read_lines(seen_path), {}, []
-    for text in table.warnings:  # a malformed row is printed once, so that its warn-only check is not a silent surprise
-        if f"warn:{text}" not in seen:
-            fresh.append(f"warn:{text}")
-            run.emit("warn", None, None, None, text, "fix .claude/agentic-team/lessons.md")
-    if not table.rows and not any("lesson-warn" in (r.get("body") or "") for rows in snap.results.values() for r in rows):
-        append_lines(seen_path, fresh)
-        return
-    tz = ZoneInfo(run.config["sessions"]["timezone"])
-    found = lesson_hits(snap, table)
-    for r, number, key, _ in found:
-        row = table.row_of(key)
-        since = row["since"] if row else None
-        stamp = lsn.parse_time(r.get("at"))
-        if since is None or (stamp is not None and stamp >= lsn.day_start(since, tz)):
-            counted[key] = counted.get(key, 0) + 1
-        mark = f"{r['id']}:{number}"
-        if mark not in seen:
-            fresh.append(mark)
-            run.emit("lesson-warn", r["task_id"], r.get("attempt"), None,
-                     f"{key}: hit {counted.get(key, 0)} since {since.isoformat() if since else 'the start'}")
-    append_lines(seen_path, fresh)
-    today, done, marks = lesson_today(run), read_lines(armed_path), []
-    rows_by_task = {}
-    for r in snapshot_rows(snap):
-        rows_by_task.setdefault(r["task_id"], []).append(r)
-    for row in table.rows:
-        if row["level"] != "check" or row["warn_until"] is None or row["warn_until"] > today:
-            continue
-        mark = f"{row['class']}@{row['warn_until'].isoformat()}"
-        if mark in done:
-            continue
-        mine = [h for r, _, key, h in found if key == row["class"]]
-        outcomes = [lsn.outcome_of(rows_by_task, snap.by_id.get(h["task"]), h) for h in mine]
-        wired = row["kind"] in ("report.checks", "report.checks_by_kind")
-        run.emit("lesson-armed", None, None, None,
-                 f"{row['class']}: {row['enforcer'].strip('`')} blocks from {row['warn_until'].isoformat()} "
-                 f"({len(mine)} warn hits: {outcomes.count('passed review')} passed review, {outcomes.count('failed review')} failed review, "
-                 f"{outcomes.count('open')} open)",
-                 f'run.py add "lesson: wire {row["class"]} into CI" --meta lesson_class={row["class"]} --independent "retro lesson" '
-                 "(when the check is a test or lint that belongs in CI)" if wired else None)
-        marks.append(mark)
-    append_lines(armed_path, marks)
-
-
 def due_events(run, snap):
-    """record: `retro-due` when the last `lessons --mark` is older than `[maintenance] lessons_days`, and `maintenance-due
-    verify-skill` when the project has a verify skill and no task with meta `maintenance=verify-skill` is open or was done within
-    `[maintenance] verify_skill_days`. `0` turns each off. The first drain that finds no clock writes it (the interval starts then),
-    so an upgraded project is not told "never" at every drain."""
+    """record: `maintenance-due verify-skill` when the project has a verify skill and no task with meta `maintenance=verify-skill`
+    is open or was done within `[maintenance] verify_skill_days` (`0` is off). The first drain that finds no clock writes it (the
+    interval starts then), so an upgraded project is not told "never" at every drain."""
     now = datetime.datetime.now(datetime.timezone.utc)
     maintenance = run.config["maintenance"]
-    if maintenance["lessons_days"]:
-        path = os.path.join(run.run_dir, LAST_RETRO)
-        last = lsn.parse_time(next(iter(read_lines(path)), ""))
-        if last is None:
-            os.makedirs(run.run_dir, exist_ok=True)
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(run.now() + "\n")
-        elif now - last >= datetime.timedelta(days=maintenance["lessons_days"]):
-            run.emit("retro-due", None, None, None, f"(last {last.date().isoformat()})",
-                     f"run the retro playbook ({os.path.join(PLUGIN_ROOT, 'playbooks', 'retro.md')})")
     if maintenance["verify_skill_days"] and os.path.isfile(os.path.join(run.root, VERIFY_SKILL)):
         mine = [t for t in snap.by_id.values() if (t.get("meta") or {}).get("maintenance") == "verify-skill"
                 and not (t.get("meta") or {}).get("abandoned")]
         if any(t["status"] not in FINISHED for t in mine):
             return
         path = os.path.join(run.run_dir, LAST_MAINTENANCE)
-        times = [m for t in mine if (m := lsn.parse_time(t.get("done_at")))] + [m for m in [lsn.parse_time(next(iter(read_lines(path)), ""))] if m]
+        times = [m for t in mine if (m := stamp_of(t.get("done_at")))] + [m for m in [stamp_of(next(iter(read_lines(path)), ""))] if m]
         last = max(times, default=None)
         if last is None:
             os.makedirs(run.run_dir, exist_ok=True)
@@ -9602,77 +9467,6 @@ def transcript_usage(path, skip=frozenset()):
     return tuple(sum(u[key] for u in usage) for key in USAGE_KEYS)
 
 
-# platform.claude.com/docs/en/about-claude/pricing, fetched 2026-11-20. USD per million tokens, by model family and
-# version: (input, cache write, cache read, output). Cache write is the 5-minute price (1.25x input); transcripts do not
-# say which TTL was used. Cache read is 0.1x input, except Fable 5.1 and later (0.025x) and Opus 5.5 and Sonnet 5.5
-# (0.05x). Haiku 5.5 is the price for prompts up to 100k tokens; it pays $0.50/$0.625/$0.05/$2.50 above that, which a
-# summed usage cannot tell. A version that is not listed has no price: the cost shows the `+` marker.
-MODEL_PRICES = {
-    "fable": {(5, 2): (8.0, 10.0, 0.20, 40.0), (5, 1): (10.0, 12.5, 0.25, 50.0), (5, 0): (10.0, 12.5, 1.0, 50.0)},
-    "opus": {(5, 5): (4.0, 5.0, 0.20, 20.0), **{v: (5.0, 6.25, 0.50, 25.0) for v in ((5, 0), (4, 8), (4, 7), (4, 6), (4, 5))},
-             (4, 1): (15.0, 18.75, 1.50, 75.0), (4, 0): (15.0, 18.75, 1.50, 75.0)},
-    "sonnet": {(5, 5): (2.0, 2.5, 0.10, 10.0), (5, 0): (2.0, 2.5, 0.20, 10.0), (4, 6): (3.0, 3.75, 0.30, 15.0),
-               (4, 5): (3.0, 3.75, 0.30, 15.0), (4, 0): (3.0, 3.75, 0.30, 15.0)},
-    "haiku": {(5, 5): (0.10, 0.125, 0.01, 0.50), (4, 5): (1.0, 1.25, 0.10, 5.0)},
-}
-# A bare alias names the family's current model.
-CURRENT_MODEL = {"fable": (5, 2), "opus": (5, 5), "sonnet": (5, 5), "haiku": (5, 5)}
-MODEL_VERSION = re.compile(r"(?:(\d{1,2})-(\d{1,2})-)?(fable|opus|sonnet|haiku)(?:[-. ]?(\d{1,2})(?:[-.](\d{1,2})(?!\d))?)?")
-
-
-def model_version(model):
-    """(family, (major, minor)) of a model alias or id: `opus[1m]` is the family's current model, `claude-sonnet-5-5` is
-    (sonnet, (5, 5)), `claude-opus-4-20250514` is (opus, (4, 0)), `claude-3-5-haiku-20241022` is (haiku, (3, 5)). None
-    when it names no family."""
-    found = MODEL_VERSION.search(str(model or "").lower())
-    if not found:
-        return None
-    old_major, old_minor, family, major, minor = found.groups()
-    if old_major:
-        return family, (int(old_major), int(old_minor))
-    if major is None:
-        return family, CURRENT_MODEL[family]
-    return family, (int(major), int(minor or 0))
-
-
-def model_price(model):
-    """The (input, cache write, cache read, output) price of a model alias or id, or None for a family or version that
-    MODEL_PRICES does not list."""
-    found = model_version(model)
-    return MODEL_PRICES[found[0]].get(found[1]) if found else None
-
-
-def usage_cost(usage, model):
-    """The estimated USD of a `sessions` entry's `usage` at the list price of its model, or None for an unknown model."""
-    price = model_price(model)
-    if price is None:
-        return None
-    return (usage.get("in", 0) * price[0] + usage.get("cache_write", 0) * price[1]
-            + usage.get("cache_read", 0) * price[2] + usage.get("out", 0) * price[3]) / 1e6
-
-
-def task_cost(task):
-    """(USD, complete) of a task: the `usage` of every `sessions` entry that has one (each message id once, see
-    fill_usage), priced by the entry's model. `complete` is False when an entry with usage has a model that has no price,
-    and it adds nothing. None when no entry has usage."""
-    total, known, complete = 0.0, False, True
-    for e in recorded_sessions(task):
-        usage = e.get("usage")
-        if not isinstance(usage, dict):
-            continue
-        known = True
-        cost = usage_cost(usage, e.get("model"))
-        if cost is None:
-            complete = False
-        else:
-            total += cost
-    return (total, complete) if known else None
-
-
-def cost_text(cost):
-    return None if cost is None else f"${cost[0]:.2f}" + ("" if cost[1] else "+")
-
-
 def entry_transcript(run, task, e, listed=None):
     """(path of the transcript of a `sessions` entry, None), or (None, the reason there is none). `listed` is the rows
     of `claude agents` by id: its row knows the full session id when the entry does not."""
@@ -11342,10 +11136,8 @@ def advisor_question(run, task, rows, point, given):
         return (f"Is the plan of #{tid} safe to cross its one-way door? SCOPE: {meta.get('scope') or 'none recorded'}. "
                 "Judge the plan, the rehearsal and the rollback.\n- proceed: cross it as planned\n"
                 "- change: a different plan, rehearsal or rollback\n- stop: do not cross it")
-    keys = sorted({c["key"] for c in lsn.collect(rows, [task])[0]})
-    return ("Are the retro proposals sound, before the decision cards go to the operator?"
-            + (f" Classes of this task: {', '.join(keys)}." if keys else "")
-            + "\n- proceed: send the cards as written\n- change: reword or drop a proposal\n- stop: send none")
+    return ("Are the retro proposals sound, before the decision cards go to the operator?\n- proceed: send the cards as written\n"
+            "- change: reword or drop a proposal\n- stop: send none")
 
 
 def advisor_heads(rows):
@@ -11410,11 +11202,6 @@ def advisor_brief_text(run, task, point, question_file, leaning):
     specs = list(dict.fromkeys(m.rstrip(".") for m in SPEC_PATH.findall(notes)))
     out.append("- Spec or design doc the task cites: " + (", ".join(f"`{p}`" for p in specs) if specs else "none cited"))
     out.append(f"- Standing orders: `{os.path.join(run.run_dir, 'standing-orders.md')}`")
-    table = lsn.load_table(run.root)
-    keys = sorted({c["key"] for c in lsn.collect(rows, [task])[0]})
-    lines = [f"line {r['line']} ({r['class']})" for r in table.rows if r["class"] in keys]
-    out.append(f"- Lessons table `{os.path.join(run.root, lsn.LESSONS_FILE)}`, rows of this task's classes: "
-               + (", ".join(lines) if lines else "none"))
     out += ["", "## EVIDENCE", ""]
     findings = advisor_findings(rows)
     out += [f"- result #{r['id']} ({r['kind']} {r['status']}, attempt {r.get('attempt')}): {line}" for r, line in findings] or ["- none recorded"]
@@ -13452,10 +13239,6 @@ def cmd_check_report(args):
                             "path, or say on that line that it was deleted or removed")
     if args.check and not args.verifier and status and status.group(1) == "PASS" and not problems:
         problems += check_problems(args.check, os.getcwd(), args.check_timeout)
-    if len(args.warn_check) != len(args.warn_class):
-        problems.append("each --warn-check needs a --warn-class, in the same order")
-    elif args.warn_check and not args.verifier and status and status.group(1) == "PASS" and not problems:
-        problems += warn_problems(args.warn_check, args.warn_class, body, os.getcwd(), args.check_timeout)
     waiting, rows = unacked_steers_of(args.mailbox)
     for row in waiting:
         problems.append(f"{mbx.unacked_text(row, rows)}: run the inbox command in MAILBOX, act on it and ack it, "
@@ -13478,52 +13261,6 @@ def report_checks(config, kind):
     """The [report] commands that check-report runs before it accepts a PASS of a task of verify kind `kind`: checks,
     then checks_by_kind[kind]."""
     return list(config["report"]["checks"]) + list(config["report"]["checks_by_kind"].get(kind, []))
-
-
-def lesson_today(run):
-    """Today in `sessions.timezone`: the day that `Warn until` of lessons.md is compared with. From that date's 00:00 a check blocks."""
-    return datetime.datetime.now(ZoneInfo(run.config["sessions"]["timezone"])).date()
-
-
-def split_checks(run, kind):
-    """([armed commands], [(warn-only command, class key)]) of the [report] checks of verify kind `kind`. A command is warn-only
-    while lessons.md has a check-level row for it (report.checks or report.checks_by_kind.<kind>, the command text identical) whose
-    `Warn until` is after today; a `withdrawn` row, no row, and a date that has come all leave it armed. A command that only a
-    malformed row names (a bad cell count, an unknown Level) is warn-only too, until the row is fixed; `record` prints the warning."""
-    commands = report_checks(run.config, kind)
-    today, warn = lesson_today(run), {}
-    table = lsn.load_table(run.root)
-    for row in lsn.warn_rows(table, today, "report.checks", "report.checks_by_kind"):
-        if row["target"] in commands and row["arg"] in (None, kind):
-            warn.setdefault(row["target"], row["class"])
-    for command in commands:  # a row that cannot be read leaves its check warn-only (the owner chose warn first), not blocking
-        if command not in warn and not any(r["target"] == command for r in table.rows if r["level"] != "withdrawn") \
-                and (broken := table.broken_for(command)):
-            warn[command] = broken["class"]
-    return [c for c in commands if c not in warn], [(c, warn[c]) for c in commands if c in warn]
-
-
-def retro_verify_text(run, kind):
-    """The VERIFY lines that lessons.md adds for verify kind `kind` (`verify-line.<kind>` rows): each command, with the
-    warn-only note while the row's `Warn until` is ahead. "" when there is none."""
-    today, lines = lesson_today(run), []
-    for row in lsn.load_table(run.root).rows:
-        if row["level"] == "check" and row["kind"] == "verify-line" and row["arg"] == kind:
-            note = (f" (warn-only until {row['warn_until']}: a failure is a `lesson-warn:` follow-up, not `ISSUES`)"
-                    if lsn.warn_only(row, today) else "")
-            lines.append(f"- `{row['target']}`: class `{row['class']}`{note}")
-    return ("\n\n### Retro checks\n\nRun each of these as well, at the head commit:\n" + "\n".join(lines)) if lines else ""
-
-
-def retro_skill_text(run):
-    """The verifier brief's list of verify-skill Checks that only warn: a failure is a `lesson-warn:` follow-up, never `blocking:`."""
-    today = lesson_today(run)
-    rows = [r for r in lsn.warn_rows(lsn.load_table(run.root), today, "verify-skill")]
-    if not rows:
-        return ""
-    return ("\n\n### Warn-only Checks\n\nThese Checks of the project verify skill only warn for now. When one fails, add a "
-            "`lesson-warn: <class>: <Check name>: <first failing line>` follow-up; it is never a `blocking:` finding and never "
-            "changes the verdict:\n" + "\n".join(f"- `{r['target']}`: class `{r['class']}`, warn-only until {r['warn_until']}" for r in rows))
 
 
 COMPAT_TEXT = {False: "no external users: apply principles:no-compat-layers everywhere",
@@ -13637,33 +13374,6 @@ def check_problems(commands, cwd, timeout):
                     "change nothing that git does not ignore. Fix the check, or add the files to .gitignore, "
                     "then run check-report again"]
     return []
-
-
-def first_failing_line(code, tail, timeout):
-    """The line of a failed check's output that the `lesson-warn:` follow-up quotes: the first that names an error, else the first."""
-    if code is None:
-        return f"timed out after {timeout} seconds"
-    lines = [" ".join(line.split()) for line in tail.splitlines() if line.strip()]
-    named = [line for line in lines if re.search(r"(?i)\b(error|fail|failed|assert\w*|traceback|exception)\b", line)]
-    return ((named or lines or [f"exited {code}"])[0])[:LESSON_LINE_CUT]
-
-
-LESSON_LINE_CUT = 160
-
-
-def warn_problems(commands, classes, body, cwd, timeout):
-    """The warn-only checks of a worker PASS (`--warn-check`): each runs; a failure never refuses the PASS, but the report must
-    carry its `lesson-warn: <class>: <command>: <first failing line>` follow-up. One problem for each failed check whose line is
-    missing, naming the line to add. A passing check needs nothing."""
-    written = [re.sub(r"^[-*]\s+", "", line.strip()) for label, line in follow_ups(body) if label == lsn.WARN_LABEL]
-    found = []
-    for command, key in zip(commands, classes):
-        code, tail = run_check(command, cwd, timeout)
-        if code == 0 or any(line.startswith(f"{lsn.WARN_LABEL}: {key}:") for line in written):
-            continue
-        found.append(f"warn-only check `{command}` (class {key}) failed. It does not block the PASS, but report it: add the "
-                     f"line `{lsn.WARN_LABEL}: {key}: {command}: {first_failing_line(code, tail, timeout)}` under `Follow-ups:`")
-    return found
 
 
 SELF_REVIEW = {
@@ -13876,7 +13586,6 @@ def cmd_status(run, args):
         raise Refused(f"project '{run.project}' has no tasks (check the name with `tg projects`)")
     summary = {} if args.brief else run.tg("report", "--since", since.date().isoformat()) or {}  # brief: no report
     done, in_flight, waiting, failed, closing, unmerged_rows, attempts = [], [], [], [], [], [], []
-    costs = {}  # "#<id>" -> estimated cost text of each task whose usage is known; the tables show the column when any is
     gitlab = (run.pr_mode and any(unmerged(t) and (t.get("meta") or {}).get("pr") for t in snap.closed)
               and run.host_class()[0].prefix == "!")
     for task in [] if args.brief else snap.done:  # brief: done work is not computed
@@ -13890,7 +13599,6 @@ def cmd_status(run, args):
             if attempt:
                 attempts.append(attempt)
             verifiers = task_rows(snap.rows(task["id"]), attempt, "verify")
-            costs[tid] = cost_text(task_cost(task))
             tokens = " / ".join(str(meta["tokens"]).split("/", 1)) if meta.get("tokens") else None
             done.append((tid, task["title"], run.zone_time(meta.get("started_at")), run.zone_time(task.get("done_at")), tokens,
                          meta.get("verdict"), verifiers[-1]["author"] if verifiers else None))
@@ -13903,7 +13611,6 @@ def cmd_status(run, args):
     for task in snap.in_progress:
         meta = task.get("meta") or {}
         tid = f"#{task['id']}"
-        costs[tid] = cost_text(task_cost(task))
         rows = snap.rows(task["id"])
         listed = [r for r in rows if r["kind"] not in RECORD_KINDS]
         last = result_label(listed[-1]) if listed else None
@@ -13948,11 +13655,6 @@ def cmd_status(run, args):
     limit = args.limit
     flight_headers = ["Task", "Title", "Session", "Model", "Attempt", "Started", "Last result", "Checkpoint"]
     done_headers = ["Task", "Title", "Started", "Done", "Tokens out / in", "Verdict", "Verified by"]
-    if any(costs.values()):  # a project whose usage is unknown keeps its tables as they were
-        done_headers.append("Est. cost")
-        done = [(*row, costs.get(row[0])) for row in done]
-        flight_headers.append("Est. cost")
-        in_flight = [(*row, costs.get(row[0])) for row in in_flight]
     picks = [] if args.brief else workflow_picks(run, since, snap)
     sections = [
         ("done", "Done since last report", done_headers, done),
@@ -13990,9 +13692,7 @@ def cmd_status(run, args):
         items = summary.get(key) or []
         if items:
             out.append(f"Taskgraph {key}: {len(items)}. See `tg report`.")
-    out.append("Token counts cover each session's own transcript only, not its sub-agents; run.py cost counts them too."
-               + (" Est. cost prices each session's tokens at the list price of its model family (MODEL_PRICES in run.py); "
-                  "a `+` means a session with no known price is left out." if any(costs.values()) else ""))
+    out.append("Token counts cover each session's own transcript only, not its sub-agents; run.py cost counts them too.")
     run.text = "\n".join(out) + "\n"
     run.payload = {"project": run.project, "overall": overall, "since": since.isoformat(), "changes": changes,
                    **({"model_changes": changed} if changed else {}),
@@ -14998,7 +14698,7 @@ def build_parser():
     parser.add_argument("--tg", help="path to tg.py (default: $TASKGRAPH_TG, else scripts/tg-path.sh)")
     parser.add_argument("--run-dir", help="default: <root>/.agentic-team")
     parser.add_argument("--json", action="store_true", help="print events as one JSON array")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,lessons,cost,models,session,decide,pr-merge}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,cost,models,session,decide,pr-merge}")
 
     p = sub.add_parser("launch", help="start a worker for a task")
     p.add_argument("id", type=int, help="the task id")
@@ -15039,11 +14739,6 @@ def build_parser():
     p = sub.add_parser("prime", help="a new Manager session's restart read: record this session's id as the Manager, then print "
                                      "the state (tasks in flight as `record` would print them, decisions, asks, queue, last "
                                      "record) and the orders; writes nothing else, no host call. Run it only in the Manager session")
-
-    p = sub.add_parser("lessons", help="the retro read: group the recorded mistakes into classes (two cases make a class) and "
-                                       "report their enforcers; read only, no model")
-    p.add_argument("--since", metavar="WHEN", help="7d, 4w or a date such as 2026-11-01 (default: every row)")
-    p.add_argument("--mark", action="store_true", help="write .agentic-team/last-retro, so that retro-due waits for the next interval")
 
     p = sub.add_parser("cost", help="the tokens per merged task, by group, with the Manager's share; read only, no money")
     p.add_argument("--since", metavar="WHEN", default="30d", help="7d, 4w or a date such as 2026-11-01 (default 30d)")
@@ -15242,11 +14937,6 @@ def build_parser():
                    "a `Ran:` line that starts with PREFIX (repeat it; the brief passes [report] require_ran)")
     p.add_argument("--check", action="append", default=[], metavar="COMMAND", help="a worker PASS report needs this "
                    "command to exit 0 in the worktree (repeat it; the brief passes [report] checks)")
-    p.add_argument("--warn-check", action="append", default=[], metavar="COMMAND", help="a warn-only check (a lessons.md row in its "
-                   "warn period): it runs after the --check commands; a failure does not refuse a PASS, but the report needs the "
-                   "`lesson-warn:` follow-up line that this command prints (repeat it, with one --warn-class each)")
-    p.add_argument("--warn-class", action="append", default=[], metavar="CLASS", help="the class key of the --warn-check before it "
-                   "in the same position")
     p.add_argument("--check-timeout", type=int, default=SCHEMA["report"]["check_timeout_seconds"][1], metavar="SECONDS",
                    help="the time each --check command may take (default: the [report] check_timeout_seconds default; "
                    "the brief passes the project's value)")
@@ -15307,7 +14997,7 @@ COMMANDS = {"launch": cmd_launch, "adopt": cmd_adopt, "verify": cmd_verify, "rec
             "round": cmd_round, "revise": cmd_revise,
             "merged": cmd_merged, "add": cmd_add, "stop": cmd_stop, "abandon": cmd_abandon, "drop": cmd_drop, "cleanup": cmd_cleanup, "status": cmd_status,
             "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "advisor-brief": cmd_advisor_brief, "advise": cmd_advise, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox,
-            "lessons": cmd_lessons, "cost": cmd_cost, "models": cmd_models, "session": cmd_session, "decide": cmd_decide, "prime": cmd_prime,
+            "cost": cmd_cost, "models": cmd_models, "session": cmd_session, "decide": cmd_decide, "prime": cmd_prime,
             "pr-merge": cmd_pr_merge}
 
 

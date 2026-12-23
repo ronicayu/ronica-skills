@@ -2,20 +2,33 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see the [README](README.md) and [docs/](docs/).
 
-## Upgrading to 0.54.0 from 0.49 to 0.51
+## Upgrading to 0.55.0 from 0.49 to 0.54
 
 Do these steps in order; the entries below give the details. A running Manager writes the versioned plugin path in every command, so it keeps calling the old `run.py`: it must end. Workers and verifiers may keep running.
 
 1. **Coming from 0.49 only**, still on the old version: stop every session that runs under another profile. Finish each task that follows another task's request through `repoint`, or clear its `pr` and `pr_branch` meta. Remove `[profiles]` and every `profile = ...` key from both config files.
 2. Let the pr-manager, if there is one, finish the batch at the head of its queue. Then stop its session.
 3. Update taskgraph to 1.29.0, then agentic-team. If you use the Taskgraph app, install 1.0.4 (`install/install.sh`): an older one lists the merge rules that `run.py` files for itself as an answered decision. Keep the old plugin folders in `~/.claude/plugins/cache/` until every session that started before the upgrade has ended: their commands and hooks name those folders.
-4. From the repository root, run the new version's `scripts/config check` by its full path, and fix what it names. In `pr` mode it needs git 2.38 or later.
-5. With a pr-manager: in the project files that name `gh pr merge`, use the `pr-merge` forms (steps 1 and 2 of the 0.53.0 entry). Add the permission rule `Bash(/Users/<you>/.claude/plugins/cache/ronica-skills/agentic-team/*/scripts/run pr-merge *)`, and keep `Bash(gh pr merge:*)` until one `pr-merge` has passed without a prompt. Write no `MERGE:` line: a pr-manager with a queue file keeps its permission.
+4. From the repository root, run the new version's `scripts/config check` by its full path, and fix what it names: 0.55.0 refuses `[messaging] doorbell`, `[lessons]` and `[maintenance] lessons_days`. In `pr` mode it needs git 2.38 or later.
+5. **Coming from 0.52 or older**, with a pr-manager: in the project files that name `gh pr merge`, use the `pr-merge` forms (steps 1 and 2 of the 0.53.0 entry). Add the permission rule `Bash(/Users/<you>/.claude/plugins/cache/ronica-skills/agentic-team/*/scripts/run pr-merge *)`, and keep `Bash(gh pr merge:*)` until one `pr-merge` has passed without a prompt. Write no `MERGE:` line: a pr-manager with a queue file keeps its permission.
 6. Stop the old Manager's `run wait`, and end that session. Open a new Manager session. It runs `run prime`, then `run record --manager`.
 7. Start the pr-manager again with its usual command. It takes over from the queue file.
 8. Workers whose brief is older than 0.51.0 ring the socket of the Manager that ended. Until they have ended, keep a `run wait` running in the new session, or run `run record` yourself.
 
-**Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. The merge rules stop: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
+**Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
+
+## 0.55.0
+
+Upgrading from 0.54.0: remove the config keys `[messaging] doorbell`, `[lessons]` and `[maintenance] lessons_days` (`config check` names each one), end the Manager and pr-manager sessions and start them again. Workers that run may finish: keep the old plugin folder until they end, because their hooks call it. A message that an older version left waiting is delivered once.
+
+This version removes mechanisms that a month of use in a real project never needed; the counts are in [simplify.md](docs/design/simplify.md). The scripts are about 1,170 lines shorter.
+
+- **Messages: one post, then one resume.** An answer or a steer is posted once to the worker's socket. With no ack within `pending_minutes`, or with no running process, the session is stopped and resumed once; after that `record` prints `steer-pending` and delivers nothing more. A busy worker is stopped only with `--interrupt`. The pointer flag is gone, and with it the hook that ran after every tool call of a worker. See [Messaging](docs/messaging.md).
+- **Fixed: two `DIED` rows for one attempt**, when a delivery during `record` found the conversation gone.
+- **Lost reports: the report file only.** `record` files a report that a session wrote to its report file and did not file. It no longer searches the transcript or `claude logs`.
+- **Worktree cleanup through `claude rm`**, after one check for what a removal would lose. A folder that this account's `claude rm` cannot remove (a handover from another account) goes with a plain `git worktree remove`. `record` tries kept folders again at most once in 30 minutes; `run.py merged <id>` retries one task at once.
+- **The retro is a playbook.** `run.py lessons`, the `lessons.md` table, its warn period, `retro-due`, and `check-report --warn-check` and `--warn-class` are gone. Every `[report]` check blocks at once. When you want a retro, ask the Manager for one: it reads the failed rows and proposes at most five enforcers. The premise gate stays.
+- **No dollar estimates in `status`.** The `Est. cost` column and the price table are gone; `run.py cost` shows tokens.
 
 ## 0.54.0
 
@@ -378,8 +391,8 @@ Version 0.30.0 adds the quality gate before verify, the cost defaults and event-
 - **A revision verifier no longer runs the whole method again.** The revision brief (and `agents/worker.md`) now says: rerun every VERIFY command and every `Checks` command of the project verify skill at the new head, then check each fixed finding and the code that the revision diff touched. This changes what a verifier does on a revision; there is no setting for it.
 - **`[models.verifier_by_tier]`.** A new optional table. `verify` picks the model as: `--model`, then `verifier_by_tier[<the attempt's tier>]`, then `verifier`, then a model that differs from the worker's. The shipped default is an empty table, so a project that sets nothing keeps the 0.28.2 verifier. Recommended: `implementation = "sonnet"`, `judgement = "opus"`. See [Verifier model per tier](docs/configuration.md#verifier-model-per-tier).
 - **Judgement-tier brief.** A worker brief for a `judgement` task gains one line: read or search code through a non-fork Sonnet subagent. See [Judgement-tier brief](docs/roles-and-briefs.md#judgement-tier-brief).
-- **Cost in `status`.** `Est. cost` column, shown only when usage is known. See [Cost in status](docs/operations.md#cost-in-status).
-- **Quality-gate fixes.** `record` now runs the `[report] checks` of a worker `PASS` itself and files `ISSUES` when they fail; `check-report` refuses a `PASS` on a dirty tree before or after the checks, reads each check's output from a temp file and kills a check's whole process tree on a timeout, SIGTERM or SIGINT; `MODEL_PRICES` is per model version; a config command with a newline is an error; a resumed revision verifier prints a note that it keeps its model. A `[models.overrides]` key on Opus or Fable gets the judgement brief. See [Report checks](docs/operations.md#report-checks) and [Cost in status](docs/operations.md#cost-in-status).
+- **Cost in `status`.** `Est. cost` column, shown only when usage is known.
+- **Quality-gate fixes.** `record` now runs the `[report] checks` of a worker `PASS` itself and files `ISSUES` when they fail; `check-report` refuses a `PASS` on a dirty tree before or after the checks, reads each check's output from a temp file and kills a check's whole process tree on a timeout, SIGTERM or SIGINT; `MODEL_PRICES` is per model version; a config command with a newline is an error; a resumed revision verifier prints a note that it keeps its model. A `[models.overrides]` key on Opus or Fable gets the judgement brief. See [Report checks](docs/operations.md#report-checks).
 - **Documentation restructure.** The README is a quickstart of under 150 lines. The reference (commands, options, configuration keys, events, task metadata and result kinds) is `docs/reference.md`, generated from the code by `scripts/gen_reference.py`; a test fails when it is out of date. The guides moved to `docs/` (lifecycle, merge, messaging, operations, briefs and roles, GitHub backend, configuration, architecture) and the upgrade notes moved here. `Run.emit` now refuses an event name that is not in `scripts/events.py`. A link to a README section now points to one of these files. No setting or behaviour changed.
 
 ## 0.29.0

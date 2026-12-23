@@ -75,9 +75,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
      the agent. `agent`: `run advisor-brief <id> --point <n> [--question-file <f>] [--leaning "<text>"]` (no leaning at 2, 4); start
      `agentic-team:advisor` with the Agent tool, `model` = `config get advisor.model`, that brief as prompt; then `run advise <id>
      --point <n> --file <answer>`. Once per point and attempt, again only after `stop`. If you do not follow `change` or `stop`, say why in one line (`Deviations:` or the decision row).
-   - `lesson-warn`: a check that a retro added failed while it is warn-only. It blocks nothing; no action.
-     `lesson-armed`: a check left its warn period and blocks from now on; run its `next:` when the check belongs in CI.
-     `retro-due`: run the `retro` playbook. `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.
+   - `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.
    - `model-changed`, `model-checked`: tell the operator (`docs/operations.md`, "After a model change"). Answered: `run models --ack`.
    - `verifier-leftovers`: the verifier changed files in the task worktree; `run` stashed them under the named
      message before the worker resumed. Read the stash only if the verdict depends on it.
@@ -191,7 +189,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
      decision (see Escalation in the Manager index); it does not lower the verdict.
    - Before `close`, the operator must have confirmed every step that needs a
      person. A request a person must send is not done until they send it.
-   - Before you close a task, triage every `Follow-ups:` line of its reports, and every verifier `Issues:` line that no new attempt fixes: a new task, the tail of a later task's notes, or won't-fix with a one-line reason in the task's notes. Never leave one untriaged. Record each `Follow-ups:` line's outcome as a row: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" triage <id> --row <result id>#<line> --to task <id> | issue <n> | dismissed --why "<reason>"` (`<line>` counts the report's `Follow-ups:` lines from 1). A `flake:` line becomes a task to fix the flaky check, or won't-fix with a reason; it never opens a fix round of this task. A `nonblocking:` follow-up (a verifier's finding that does not block; the verifier reports `PASS` with it) is triaged the same way and never opens a fix round. A `lesson-warn:` line is not triaged: `record` counts it.
+   - Before you close a task, triage every `Follow-ups:` line of its reports, and every verifier `Issues:` line that no new attempt fixes: a new task, the tail of a later task's notes, or won't-fix with a one-line reason in the task's notes. Never leave one untriaged. Record each `Follow-ups:` line's outcome as a row: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" triage <id> --row <result id>#<line> --to task <id> | issue <n> | dismissed --why "<reason>"` (`<line>` counts the report's `Follow-ups:` lines from 1). A `flake:` line becomes a task to fix the flaky check, or won't-fix with a reason; it never opens a fix round of this task. A `nonblocking:` follow-up (a verifier's finding that does not block; the verifier reports `PASS` with it) is triaged the same way and never opens a fix round.
    - `close` accepts a rebased branch when the change is the same, records the
      verdict and tokens, and then follows `merge.mode`. The task is done only
      when its change is merged; until then it stays in progress with

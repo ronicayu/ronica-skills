@@ -2,6 +2,8 @@
 
 Status: draft for owner review, 2026-12-03. Base: 0.36.2. Input: owner decisions of 2026-12-03 (items 1–6; `why` and `how` as two small skills). One branch, one PR.
 
+Status note, 2026-12-23: `run.py lessons`, the table `lessons.md`, the warn period and `retro-due` are removed. [Retro](../operations.md#retro) describes the current retro.
+
 ## 1. What ships
 
 1. **Lessons retro.** `run.py lessons` groups recorded mistakes into classes with no model. The new `retro` playbook proposes one enforcer per class at the strongest level, the owner approves a batch of decision cards once per retro, and each approved class becomes one task. A tracked rule→enforcer table. A new check is warn-only for 14 days, then blocks by itself (5.1). Principle `encode-lessons-in-structure`.

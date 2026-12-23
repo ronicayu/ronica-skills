@@ -128,7 +128,3 @@ always_pause = []           # decisions that always need the operator
 
 [maintenance]
 # verify_skill_days = 30    # `record` prints maintenance-due when no verify-skill maintenance task was done within this many days; 0 is off
-# lessons_days = 30         # `record` prints retro-due when `run.py lessons --mark` is older than this; 0 is off
-
-[lessons]
-# warn_days = 14            # days a check from a retro only warns (`Warn until` in .claude/agentic-team/lessons.md); 0 blocks at once

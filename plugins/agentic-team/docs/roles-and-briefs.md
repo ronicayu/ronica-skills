@@ -6,7 +6,7 @@ What a worker brief holds, and how task roles shape it.
 
 [templates/task-brief.md](../templates/task-brief.md) is the one brief template.
 Its sections are GOAL, SCOPE, CONTEXT, ACCEPTANCE, VERIFY, TIMEBOX, FORBIDDEN,
-AUTONOMY, ROLE (the role's Method in a worker brief and its Review in a verifier brief; `None.` for a task with no role; see [Roles](#roles)), STANDING ORDERS (only the orders whose scope matches the task: its verify kind, SCOPE paths and role; an order with no scope tag goes to every brief; see [Lessons retro](operations.md#lessons-retro)), MAILBOX (the `inbox`, `ack` and `ask` commands, the asks cap, and the rule that the pointer line means "run inbox"; a verifier's says None), and REPORT (the `check-report` command, and the command that files the report). The
+AUTONOMY, ROLE (the role's Method in a worker brief and its Review in a verifier brief; `None.` for a task with no role; see [Roles](#roles)), STANDING ORDERS (only the orders whose scope matches the task: its verify kind, SCOPE paths and role; an order with no scope tag goes to every brief; see [Standing orders](operations.md#standing-orders)), MAILBOX (the `inbox`, `ack` and `ask` commands, the asks cap, and the rule that the pointer line means "run inbox"; a verifier's says None), and REPORT (the `check-report` command, and the command that files the report). The
 report format lives in the worker agent. `run.py` fills the template from
 Taskgraph, the config, and the run directory. Task content is copied from
 Taskgraph, never written by hand: GOAL is the title plus the prose in the
@@ -17,7 +17,7 @@ checkpoint, the previous report of a fix round, and the latest report of each
 task this one depends on (see "Carried reports" below). A code task's CONTEXT also has a COMPAT line, from `[compat] external_users`
 (`false`: "no external users: apply principles:no-compat-layers everywhere"; `true`: the documented public interface keeps the old
 form for one release, everything else follows the principle), and, after two failures on one blocking category, a PREMISE line
-that the Manager wrote with `launch --premise` (see [Lessons retro](operations.md#lessons-retro)). To change the brief for every task, edit the
+that the Manager wrote with `launch --premise` (see [Attack the premise](operations.md#attack-the-premise)). To change the brief for every task, edit the
 template. `run.py verify` fills the same template, with verifier values in
 GOAL, SCOPE, SETUP, UPSTREAM, and AUTONOMY, and a `Verdict:` line request in
 REPORT. `run.py verify` fills VERIFY with the task's VERIFY meta, then a `### Project verify skill` note (where `.claude/skills/verify/SKILL.md` is, or that it is missing), then
