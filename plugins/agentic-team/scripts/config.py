@@ -35,9 +35,7 @@ answer while `check` reports problems.
 
 [messaging] sets how the Manager and a worker message each other: the asks per
 attempt, the minutes before an unanswered ask is due and before an unacked
-message counts as undelivered, the doorbell ("socket" posts to the receiver's
-inbox socket and falls back to stop plus resume; "resume" only stops and
-resumes), and the seconds between two reads of Taskgraph in `run.py wait`.
+message counts as undelivered, and the seconds between two reads of Taskgraph in `run.py wait`.
 
 [brief] caps the reports that a brief carries (the previous attempt, the upstream
 reports, the worker report in a verify brief): the UTF-8 bytes of one report and of
@@ -95,6 +93,7 @@ RISK_LEVELS = ("low", "medium", "high")
 ON_TIMEOUT = ("approve", "hold")
 REMOVED_PROFILES = ("remove [profiles] from {source}: one Manager runs all sessions under its own account (0.50.0)")
 REMOVED_PROFILE_KEY = ("remove profile from {where} in {source}: one Manager runs all sessions under its own account (0.50.0)")
+REMOVED_DOORBELL = ("remove doorbell from [messaging] in {source}: a doorbell is always a socket post first, then stop plus resume (0.55.0)")
 
 # [scope] adjacent: the kinds of change outside a task's SCOPE that a worker may make without reporting BLOCKED.
 # The worker brief and the verifier brief name the kinds that the project allows.
@@ -242,7 +241,6 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
         "asks_per_attempt": ("nonneg", 3),
         "ask_due_minutes": ("posint", 60),
         "pending_minutes": ("posint", 10),
-        "doorbell": ("choice:socket,resume", "socket"),
         "tg_poll_seconds": ("posint", 5),
     },
     "brief": {
@@ -497,12 +495,9 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "`mechanical` tier defaults to `0`."),
         "ask_due_minutes": ("An ask with no answer after this long prints `ask-due` at each `record`, with the hint `run.py answer <id> "
          "--default`."),
-        "pending_minutes": ("A message that was posted to a socket and has no ack after this long goes back to pending, and the next "
-         "delivery resumes the session. A message that a busy worker has not seen after this long prints "
-         "`steer-pending`."),
-        "doorbell": ("`\"socket\"`: post the doorbell to the worker's inbox socket, and fall back to stop plus resume. `\"resume\"`: "
-         "always stop plus resume. `config.py check` warns when it is `\"socket\"` and a settings file puts the Manager "
-         "in `bypassPermissions`."),
+        "pending_minutes": ("A message that was posted to a socket and has no ack after this long is delivered once more, by "
+         "stopping and resuming the session when the worker is not busy. `steer-pending` is printed when a message has "
+         "no ack this long after a resume, or a busy worker has not received or acked it after this long."),
         "tg_poll_seconds": "The default of `run.py wait --tg-interval`.",
     },
     "brief": {
@@ -654,7 +649,9 @@ def unknown_keys(raw, source):
             found.append(f"{source}: {section} must be a table ([{section}])")
             continue
         for key in body:
-            if key not in SCHEMA[section]:
+            if (section, key) == ("messaging", "doorbell"):
+                found.append(REMOVED_DOORBELL.format(source=source))
+            elif key not in SCHEMA[section]:
                 dotted = f"{section}.{key}"
                 found.append(f"{source}: unknown key {dotted}{suggest(dotted, ALL_KEYS)}")
         if section == "models":
@@ -917,23 +914,6 @@ def manager_version():
         return None
 
 
-def manager_bypasses(config):
-    """True when a settings file that the Manager's session reads sets permissions.defaultMode to bypassPermissions:
-    the project's .claude/settings.json and settings.local.json, and the user settings of CLAUDE_CONFIG_DIR (else
-    ~/.claude). A session started with a flag is not visible here. Only a hint for `check`."""
-    user = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    for path in (os.path.join(config.root, ".claude", "settings.json"),
-                 os.path.join(config.root, ".claude", "settings.local.json"), os.path.join(user, "settings.json")):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                mode = (json.load(fh).get("permissions") or {}).get("defaultMode")
-        except (OSError, ValueError, AttributeError):
-            continue
-        if mode == "bypassPermissions":
-            return True
-    return False
-
-
 def git_problems(config):
     """The merge rules and pr-merge read merges that no checkout made (`git merge-tree --write-tree`)."""
     if not config["merge_rules"]["enabled"] and config["merge"]["mode"] != "pr":
@@ -947,15 +927,6 @@ def git_problems(config):
         return []
     return [f"git: [merge_rules] and [merge] mode = \"pr\" need git {'.'.join(map(str, GIT_NEEDED))} or later; this is "
             f"{found.group(0) if found else 'no git'}"]
-
-
-def messaging_warnings(config):
-    """Warnings for [messaging]. A Manager in bypassPermissions holds a peer message for approval, so the socket
-    doorbell cannot wake it (workers still reach it through `run.py wait`)."""
-    if config["messaging"]["doorbell"] == "socket" and manager_bypasses(config):
-        return ["messaging.doorbell is \"socket\" but the Manager runs in bypassPermissions, which holds a peer "
-                "message for approval; workers' doorbells will not wake it, run.py wait still does"]
-    return []
 
 
 def taskgraph_file(root, env=None):
@@ -1390,7 +1361,7 @@ def main(argv=None):
             if not getattr(config, "missing", False) and config["advisor"]["mode"] == "builtin":
                 notes.append("advisor.mode = builtin: the advisor model must rank at or above each tier's model, or Claude Code "
                              "starts the session without the advisor (a background session never fails for this)")
-            warnings = (messaging_warnings(config) + taskgraph_warnings(config) + app_warnings)
+            warnings = taskgraph_warnings(config) + app_warnings
             if not getattr(config, "missing", False):
                 warnings += orders_warnings(args.root)
             for warning in warnings:

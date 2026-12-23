@@ -94,7 +94,8 @@ A worker may ask the Manager, and the Manager may answer or steer it (`answer`, 
 Taskgraph result row (kind ask, answer, steer, ack); the row id is the message id. `run.py` lists the id of each
 answer and steer row it files in the task's `mailbox` meta, with its delivery state, and the worker acts only on listed
 ids. A doorbell wakes the receiver and carries no instructions: a socket post to the worker's inbox socket (when its
-process runs and its session id is matched), else `claude stop` plus `claude --bg --resume <sessionId>`, else a flag file that the worker's PostToolUse hook shows. Only the worker's ack row proves
+process runs and its session id is matched), else `claude stop` plus `claude --bg --resume <sessionId>`. A busy worker is
+resumed only with --interrupt; its message stays pending until a post works. Only the worker's ack row proves
 delivery. A worker that waits for an answer is `asking` in `record`, never `stuck` or `DIED`. Attempts stay fresh
 sessions: a resume happens only inside an attempt, through `answer` and `steer`.
 
@@ -280,7 +281,7 @@ RECORD_SEEN = "record-seen.json"  # in the run directory: the result row ids of 
 WAIT_PID = mbx.WAIT_PID  # in the run directory: the pid of a running `wait`
 MANAGER_ADDR = "manager.addr"  # in the run directory: the Manager's inbox socket
 HOOKS_DIR = "hooks"  # in the run directory: each attempt's worker-hooks config
-INBOX_DIR = "inbox"  # in the run directory: each attempt's context file and socket address, each task's pointer flag
+INBOX_DIR = "inbox"  # in the run directory: each attempt's context file and socket address
 STOPPED_FILE = "stopped-sessions"  # in the run directory: the session ids that run.py stopped, one per line
 NOTIFY_NAME = re.compile(r"[^\x00-\x1f\x7f`]{1,200}")  # one line, no backtick: the brief shows it in backticks
 NOTIFY_REF = re.compile(r" \[[^\]]*\]$")  # a ListAgents [ref] after the name; a session that did not list it cannot use it
@@ -589,7 +590,6 @@ class Run:
         self.resumed = set()  # (task, attempt) that this command resumed: the CLI's rows may lag, so it holds for the rest of the command
         self.marked_done = []  # the tasks this command marked done after their merge: `tg ready` changed
         self.locks = {}  # task id -> how deep this command holds the task's lock (task_lock)
-        self.socket_failures, self.socket_off = 0, False  # failed socket posts of this command; two turn them off
         self.exit_code = 0  # a command that ends with a code of its own (`decide`) sets it; main exits with it after the output
         self.payload = None  # `status` prints this instead of the events
         self.text = None
@@ -2708,16 +2708,6 @@ def attempt_file(run, tid, attempt, ext):
     return inbox_path(run, f"{tid}-{attempt}.{ext}")
 
 
-def flag_file(run, tid, attempt):
-    """The pointer flag of one attempt: while it exists, that worker's PostToolUse hook shows its text after each tool
-    call. It is per attempt, so a flag of an ended attempt can never reach the next attempt's worker."""
-    return inbox_path(run, f"task-{tid}-{attempt}.flag")
-
-
-def doorbell_prefix(tid, attempt):
-    return f"agentic-team: task {tid} attempt {attempt} "
-
-
 def lock_file(run, tid):
     """The lock of one task: every run.py command that changes the task, and the worker's report command, hold it."""
     return os.path.join(run.run_dir, "locks", f"task-{tid}.lock")
@@ -2842,18 +2832,15 @@ def verifier_settings(run):
 
 
 def worker_settings(run, tid, attempt):
-    """The --settings JSON of a worker: the SessionStart hook that writes its socket address, the PostToolUse hook that
-    shows the pointer flag, and, for a worker in bypassPermissions, crossSessionInbound accept (that mode holds a
-    peer message for approval otherwise; a doorbell has no authority, so accepting it is safe). Commands are in exec
-    form with absolute paths. The pointer hook runs after every tool call, so it starts Python without `site`. With
-    [hooks] enabled it adds the worker hooks (scripts/hooks/): the output reducer and the compaction pins. A resume
-    with the full session id wakes the session with these saved settings, so only a start passes them."""
+    """The --settings JSON of a worker: the SessionStart hook that writes its socket address, and, for a worker in
+    bypassPermissions, crossSessionInbound accept (that mode holds a peer message for approval otherwise; a doorbell
+    has no authority, so accepting it is safe). Commands are in exec form with absolute paths. With [hooks] enabled it
+    adds the worker hooks (scripts/hooks/): the output reducer and the compaction pins. A resume with the full session
+    id wakes the session with these saved settings, so only a start passes them."""
     script, py = mailbox_script(), sys.executable
     settings = {"hooks": {
         "SessionStart": [{"matcher": "startup|resume", "hooks": [{"type": "command", "command": py, "args": [
-            script, "--ctx", attempt_file(run, tid, attempt, "ctx.json"), "checkin"]}]}],
-        "PostToolUse": [{"hooks": [{"type": "command", "command": py, "args": [
-            "-S", script, "hook", "--flag", flag_file(run, tid, attempt), "--match", doorbell_prefix(tid, attempt)]}]}]}}
+            script, "--ctx", attempt_file(run, tid, attempt, "ctx.json"), "checkin"]}]}]}}
     hooks = run.config["hooks"]
     if hooks["enabled"]:
         cfg = ["--config", hooks_config_file(run, tid, attempt)]
@@ -4253,7 +4240,6 @@ def attempt_edit(run, task, attempt, session, model, entry, event, keep, unset):
     left = {k: v for k, v in table.items() if isinstance(v, dict) and (v.get("attempt") or 0) >= attempt}
     if left != table and left:
         keep = keep + [meta_arg("mailbox", left)]
-    lower_flag(run, tid)
     run.edit_args(tid, [meta_arg("session", session), meta_arg("model", model), meta_arg("attempt", attempt),
                         meta_arg("started_at", run.now()), meta_arg("sessions", recorded_sessions(task) + [entry]),
                         meta_arg("phase", phase), *keep], [*unset, *(["mailbox"] if table and not left else [])])
@@ -4956,7 +4942,6 @@ def emit_verified(run, tid, attempt, row, kind, task=None):
 
 RESUME_POLLS = 20  # reads of `claude agents` after a stop, at most, before a resume
 RESUME_WAIT = 0.5  # seconds between two of those reads
-SOCKET_FAILURES_MAX = 2  # failed socket posts in one run.py command; after that it posts no more
 
 DOORBELL = "agentic-team: task {tid} attempt {attempt} has message #{row} ({kind}). Run: {inbox}"
 
@@ -5082,54 +5067,20 @@ def resume_id(task, s):
     return s.row.get("sessionId") or next((e.get("sessionId") for e in recorded_sessions(task) if e.get("id") == s.sid), None)
 
 
-def registry_socket(run, s, session_id):
-    """The socket of a session from Claude Code's own session registry. Used only when the check-in file is missing
-    or stale. The file format is internal to Claude Code and was observed on CLI 2.1.319: <config dir>/sessions/<pid>.json
-    holds `messagingSocketPath` and `sessionId`. The path is returned only when that file's sessionId equals the
-    agents row's, so a reused pid never gets a post."""
-    pid = s.row.get("pid")
-    if not isinstance(pid, int):
-        return None
-    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    try:
-        with open(os.path.join(base, "sessions", f"{pid}.json"), encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    path = data.get("messagingSocketPath") if isinstance(data, dict) else None
-    return path if isinstance(path, str) and path and data.get("sessionId") == session_id else None
-
-
-def names_pid(path, pid):
-    """True when a socket path is `<something>/<pid>.sock` for this pid. Claude Code names each session's socket after
-    its process, so a socket named for another pid belongs to another process: a pid that was reused."""
-    match = re.search(r"(?:^|/)(\d+)\.sock$", str(path))
-    return bool(match) and isinstance(pid, int) and int(match.group(1)) == pid
-
-
 def socket_address(run, tid, attempt, s):
-    """(path, token, why): where to post a doorbell for session `s`, or why there is no address. The row must have a
-    pid; the socket path must name that pid; the check-in file of the attempt counts when its session id equals the
-    row's sessionId and it is not older than the row's start; otherwise the registry is read (registry_socket). A
-    socket is never used for a session id that was not matched, nor for a pid that the path does not name."""
-    session_id, pid = s.row.get("sessionId"), s.row.get("pid")
+    """(path, token, why): where to post a doorbell for session `s`, or why there is no address. The attempt's check-in
+    file counts only when its session id equals the row's sessionId and it is not older than the row's start: a wake
+    starts a new process with a new socket, and changes the row's start."""
+    session_id, started = s.row.get("sessionId"), s.row.get("startedAt")
     if not session_id:
         return None, None, "the agents row has no sessionId"
-    if not isinstance(pid, int):
-        return None, None, "the agents row has no pid"
     addr = mbx.read_addr(attempt_file(run, tid, attempt, "addr"))
-    started = s.row.get("startedAt")
-    fresh = not isinstance(started, (int, float)) or (addr or {}).get("at", 0) >= started / 1000 - 1
-    if addr and addr.get("session_id") == session_id and addr.get("socket") and fresh:
-        if names_pid(addr["socket"], pid):
-            return addr["socket"], addr.get("token"), None
-        return None, None, f"the check-in socket {addr['socket']} does not name pid {pid}"
-    path = registry_socket(run, s, session_id)
-    if path:
-        if names_pid(path, pid):
-            return path, None, None
-        return None, None, f"the registry socket {path} does not name pid {pid}"
-    return None, None, ("the check-in file is stale or for another session" if addr else "no check-in file")
+    if not addr:
+        return None, None, "no check-in file"
+    fresh = not isinstance(started, (int, float)) or addr.get("at", 0) >= started / 1000 - 1
+    if addr.get("session_id") != session_id or not addr.get("socket") or not fresh:
+        return None, None, "the check-in file is stale or for another session"
+    return addr["socket"], addr.get("token"), None
 
 
 def forget_stopped(run, sid):
@@ -5145,28 +5096,6 @@ def forget_stopped(run, sid):
                 fh.write("".join(f"{line}\n" for line in kept))
     except (OSError, mbx.Fail):
         pass
-
-
-def touch_flag(run, tid, attempt, text):
-    """Raise the attempt's pointer flag: the worker's PostToolUse hook shows its text after each tool call."""
-    if run.readonly:
-        return
-    effect()
-    os.makedirs(os.path.dirname(flag_file(run, tid, attempt)), exist_ok=True)
-    with open(flag_file(run, tid, attempt), "w", encoding="utf-8") as fh:
-        fh.write(text + "\n")
-
-
-def lower_flag(run, tid, attempt=None):
-    """Remove the pointer flag of one attempt, or of every attempt of the task."""
-    if run.readonly:
-        return
-    effect()
-    folder = inbox_path(run, "")
-    for name in (os.listdir(folder) if os.path.isdir(folder) else []):
-        m = re.fullmatch(rf"task-{tid}-(\d+)\.flag", name)
-        if m and (attempt is None or int(m.group(1)) == attempt):
-            os.remove(os.path.join(folder, name))
 
 
 def wait_for_exit(run, s):
@@ -5189,65 +5118,66 @@ def file_died(run, task, attempt, s, why):
 
 
 def deliver(run, task, row, interrupt=False, name=None):
-    """Hand a message row to its worker. Returns the word for the event line: "socket", "resume", "hook" (the pointer
-    flag is up), "copy", "pending" (nothing worked yet; record tries again) or "died". Steps, best first:
-    1. a socket post, when the process runs and its address is matched (doorbell = "socket");
-    2. `claude stop` plus `claude --bg --resume <sessionId> "<doorbell>"` for a worker that is idle, parked or
-       stopped, and for --interrupt;
-    3. the pointer flag, for a busy worker with no socket: its hook shows the line at the next tool call.
-    A post that succeeds proves nothing: only the worker's ack does (record turns a post with no ack back to pending).
-    `name` is the session name of a revision's resume (#127): it is passed with --name, and the new session id that the
-    resume makes is recorded as the next entry of the chain."""
+    """Hand a message row to its worker. Returns the word for the event line: "socket", "resume", "copy", "pending" (record
+    tries again), "died" or "carried". The entry's `via` in the `mailbox` meta is the whole delivery state:
+    - `pending`: post the doorbell to the socket of the attempt's check-in file (`socket`); with no address or a failed
+      post, resume a worker that is not busy (`resume`), and leave the row pending for a busy one.
+    - `socket`: a post that the worker did not ack in time. It is not posted again: the worker is resumed, once it is not
+      busy.
+    `interrupt` posts nothing and resumes at once, also a busy worker. A post that succeeds proves nothing: only the
+    worker's ack does. `name` is the session name of a revision's resume (#127): it is passed with --name, and the new
+    session id that the resume makes is recorded as the next entry of the chain."""
     tid, table = task["id"], mailbox_table(task)
-    entry = table.setdefault(str(row["id"]), {"kind": row["kind"], "attempt": row["attempt"], "filed": utc_stamp()})
+    entry = table.setdefault(str(row["id"]), {"kind": row["kind"], "attempt": row["attempt"], "via": "pending", "filed": utc_stamp()})
     attempt, text = entry["attempt"], doorbell_text(run, tid, entry["attempt"], row)
     if attempt != wanted_attempt(task) or task_rows(run.results_for(tid), attempt):
         # the message's own attempt has ended: it is carried, and never rung into a later attempt's session
         entry["carried"] = True
         save_mailbox(run, task, table)
-        lower_flag(run, tid, attempt)
         return "carried"
     s = worker_session(run, tid, attempt, task)
-    if s is not None and s.state == "failed":  # a failed session is never resumed: record ends the attempt
+    if s is None:
+        run.emit("deliver-fallback", tid, attempt, None, f"#{row['id']}: no session row for attempt {attempt}; record tries again")
+        return "pending"
+    if s.state == "failed":  # a failed session is never resumed: record ends the attempt
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: session {s.sid} failed; "
                  "record ends the attempt", f"run.py launch {tid}, or run.py abandon {tid}")
         return "pending"
-
-    def settle(via, word):
-        entry.update(via=via, at=utc_stamp())
-        save_mailbox(run, task, table)
-        return word
-
-    if s is None:
-        run.emit("deliver-fallback", tid, attempt, None, f"#{row['id']}: no session row for attempt {attempt}; record tries again")
-        return settle("pending", "pending")
     if s.live and s.waiting:
         # the worker waits on a permission prompt: a post would not reach it, and a stop or resume would lose the prompt. The
         # row stays pending; record stops a stuck worker once and files BLOCKED.
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: the worker waits on a permission prompt "
                  f"({s.waiting}); no doorbell, no stop and no resume until it is answered", f"claude attach {s.sid}")
         return "pending"
+
+    def settle(via, word):
+        entry.update(via=via, at=utc_stamp())
+        if via == "resume":  # a woken worker's inbox prints every open row, so one resume delivers them all
+            for other in table.values():
+                if other.get("attempt") == attempt and other.get("via") in ("pending", "socket") and not other.get("seen"):
+                    other.update(via=via, at=entry["at"])
+        save_mailbox(run, task, table)
+        return word
+
     alive = bool(s.row.get("pid"))
     busy = s.live and alive and s.status in ("busy", "waiting") and not s.stuck  # waiting with no waitingFor still works
-    if (run.config["messaging"]["doorbell"] == "socket" and not interrupt and not run.socket_off
-            and not entry.get("socket_failed") and s.live and alive):
+    posted, why = entry.get("via") == "socket", None
+    if not posted and not interrupt and s.live and alive:
         path, token, why = socket_address(run, tid, attempt, s)
         if path:
-            entry["tries"] = entry.get("tries", 0) + 1  # a socket post is a try; a flag touch is not
             effect()
             ok, why = mbx.post_line(path, text, token)
             if ok:
                 return settle("socket", "socket")
-            run.socket_failures += 1
-            run.socket_off = run.socket_failures >= SOCKET_FAILURES_MAX
-            entry["socket_failed"] = True  # only a post that failed turns the socket off for this row; a missing or stale
-            # address skips it for this try, and a fresh check-in makes the next delivery use it
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: the socket post did not work ({why}); "
-                 + ("the pointer flag shows it at the next tool call" if busy else "resuming the session"))
+        why = f"the socket post did not work ({why})"
     if busy and not interrupt:
-        touch_flag(run, tid, attempt, text)
-        entry["hook"] = True
-        return settle("pending", "hook")
+        if why:
+            run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: {why}; the worker is busy, so record tries again")
+        return "pending"
+    if posted:
+        why = f"no ack {run.config['messaging']['pending_minutes']} minutes after the socket post"
+    if why:
+        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: {why}; resuming the session")
     return resume_with(run, task, entry, row, s, text, settle, name)
 
 
@@ -5276,32 +5206,32 @@ GONE_CONVERSATION = re.compile(r"(?i)no (such )?(conversation|session)|(conversa
 def resume_with(run, task, entry, row, s, text, settle, name=None):
     """Stop the session when its process still runs, then `claude --bg --resume` it in its worktree with the doorbell
     as the prompt. DIED is filed only when the conversation cannot be resumed (its transcript is gone, or the CLI says the
-    session or conversation is not found): any other failure, an account out of credit for one, leaves the row pending."""
+    session or conversation is not found): any other failure, an account out of credit for one, leaves the
+    entry's `via` as it is, and record tries again."""
     tid, attempt = task["id"], entry["attempt"]
     session_id = resume_id(task, s)
     wt = task_worktree(run, tid)
     if not session_id:
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: no full session id on file to resume; "
                  "record tries again")
-        return settle("pending", "pending")
+        return "pending"
     try:
         ignore_scratch(run)  # before the stop: a refusal leaves the process as it is
     except Refused as exc:
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: {exc}; record tries again")
-        return settle("pending", "pending")
+        return "pending"
     if s.row.get("pid"):
         stop_session(run, s.sid, check=False)
-        if not wait_for_exit(run, s):  # not a try: a process that never exits must not spend the cap
+        if not wait_for_exit(run, s):
             run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: the process (pid {s.row.get('pid')}) did not "
                      "exit after claude stop; record tries again", f"run.py stop {tid}")
-            return settle("pending", "pending")
+            return "pending"
     if not find_transcript(run, wt, s.sid, s.row)[0]:  # after the stop: DIED is never filed over a live process
         file_died(run, task, attempt, s, "the conversation cannot be resumed: its transcript is gone")
         return "died"
     if not os.path.isdir(wt):  # a resume outside the worktree would run the worker in the main checkout
         file_died(run, task, attempt, s, "the conversation cannot be resumed: its worktree is gone")
         return "died"
-    entry["tries"] = entry.get("tries", 0) + 1  # a resume is a try
     # No flag after --resume: on CLI 2.1.319 a flag (--settings, --name ...) starts a copy under a new id, and without
     # flags the same command wakes the same session with its saved options, hooks included.
     effect()
@@ -5319,13 +5249,12 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
             file_died(run, task, attempt, s, f"claude --resume failed: {said}")
             return "died"
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: claude --resume failed ({said}); record tries again")
-        return settle("pending", "pending")  # one try is counted; the cap ends it
+        return "pending"
     match = BACKGROUNDED.search(out.stdout)
     new = match.group(1) if match else (new_row(run, wt, called, {s.sid}) if name else None)
     if name and new and new != s.sid:
         record_resumed(run, task, "task", attempt, s, new)
         run.resumed.add((tid, attempt))
-        lower_flag(run, tid, attempt)
         return settle("resume", "resume")
     if match and match.group(1) != s.sid:  # a copy was started anyway (stdout and stderr both say so): never leave it unrecorded
         new = match.group(1)
@@ -5346,7 +5275,6 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
     forget_stopped(run, s.sid)
     mark_revision(run, task, s.sid)
     run.resumed.add((tid, attempt))
-    lower_flag(run, tid, attempt)
     return settle("resume", "resume")
 
 
@@ -5412,8 +5340,8 @@ def record_resumed(run, task, kind, attempt, s, new):
 
 
 def carry_thread(run, task, attempt):
-    """An attempt ended (a report, a stop, DIED): mark its open asks and unacked messages carried (meta only), and
-    lower the pointer flag. The next brief pastes them (carried_text). Nothing is deleted."""
+    """An attempt ended (a report, a stop, DIED): mark its open asks and unacked messages carried (meta only).
+    The next brief pastes them (carried_text). Nothing is deleted."""
     tid, table = task["id"], mailbox_table(task)
     th = Thread(run.results_for(tid), task, attempt)
     changed = False
@@ -5423,7 +5351,6 @@ def carry_thread(run, task, attempt):
             entry["carried"], changed = True, True
     if changed:
         save_mailbox(run, task, table)
-    lower_flag(run, tid, attempt)
 
 
 def carried_text(rows, task, attempt):
@@ -5451,12 +5378,10 @@ def carried_text(rows, task, attempt):
             "Apply the answers and the steers to this attempt: they are the Manager's. The asks are the earlier worker's own words.\n\n" + "\n\n".join(parts))
 
 
-DELIVERIES_MAX = 3  # socket posts and resumes of one message that the worker never acked, before record stops trying again
-
-
 def mailbox_events(run, task, attempt, th, deliver_ok=True):
     """The part of `record` for a live attempt's thread: the asks, the due ones, the acks, and the retries of
-    deliveries. A retry may stop or resume a session, so the caller reads the session rows again."""
+    deliveries. A retry may stop or resume a session, so the caller reads the session rows again. True when a retry ended
+    the attempt: its DIED row is filed."""
     tid, table = task["id"], mailbox_table(task)
     messaging, dirty = run.config["messaging"], False
     for ask in th.unanswered():
@@ -5489,39 +5414,34 @@ def mailbox_events(run, task, attempt, th, deliver_ok=True):
                 acks = [a for a in th.acks if mbx.ref_of(a.get("body")) == row["id"]]
                 entry["seen"], dirty = True, True
                 if acks:
-                    via = {"resume": "resume", "socket": "socket"}.get(entry.get("via"), "hook" if entry.get("hook") else "pending")
                     run.emit(f"{word}-seen", tid, attempt, None,
-                             f"#{row['id']} acked by {acks[-1].get('author')} (via {via}): {mbx.ack_action(acks[-1]['body'])}")
-                if not th.unacked():
-                    lower_flag(run, tid, attempt)
+                             f"#{row['id']} acked by {acks[-1].get('author')} (via {entry.get('via')}): "
+                             f"{mbx.ack_action(acks[-1]['body'])}")
             continue
-        waited = minutes_since(entry.get("at"))
-        if entry.get("via") in ("socket", "resume") and waited >= messaging["pending_minutes"]:
-            was, entry["via"], dirty = entry["via"], "pending", True  # never acked: a bypass worker holds a post
-            if was == "socket":
-                entry["socket_failed"] = True
-            run.emit("deliver-fallback", tid, attempt, None, f"#{row['id']}: no ack {messaging['pending_minutes']} minutes "
-                     f"after the {'socket post' if was == 'socket' else 'resume'}; trying again")
-        if entry.get("via") == "pending" and deliver_ok:
-            if entry.get("tries", 0) >= DELIVERIES_MAX:
-                run.emit("steer-pending", tid, attempt, None,
-                         f"#{row['id']} ({row['kind']}) was delivered {entry['tries']} times and never acked",
-                         f"run.py stop {tid} and look at the session; the message stays in the thread")
-                continue
+        late = minutes_since(entry.get("at")) >= messaging["pending_minutes"]
+        if entry.get("via") == "resume" and late:
+            run.emit("steer-pending", tid, attempt, None, f"#{row['id']} ({row['kind']}) has no ack {messaging['pending_minutes']} "
+                     "minutes after the resume; it is not delivered again",
+                     f"run.py stop {tid} and look at the session; the message stays in the thread")
+        elif deliver_ok and (entry.get("via") == "pending" or (entry.get("via") == "socket" and late)):
             if dirty:
                 save_mailbox(run, task, table)
                 dirty = False
             if run.readonly:  # a delivery changes the worker's session: only `record` makes it
                 raise ReadOnlyWrite("a message waits for delivery")
-            deliver(run, task, row)
+            if deliver(run, task, row) == "died":
+                return True
             table = mailbox_table(task)
             entry = table.get(str(row["id"])) or entry
-            if entry.get("via") == "pending" and minutes_since(entry.get("filed")) >= messaging["pending_minutes"]:
+            since = entry.get("filed" if entry.get("via") == "pending" else "at")
+            if entry.get("via") in ("pending", "socket") and not entry.get("carried") and minutes_since(since) >= messaging["pending_minutes"]:
+                state = "is not delivered after" if entry["via"] == "pending" else "was posted and has no ack after"
                 run.emit("steer-pending", tid, attempt, None,
-                         f"#{row['id']} ({row['kind']}) is not delivered after {messaging['pending_minutes']} minutes",
+                         f"#{row['id']} ({row['kind']}) {state} {messaging['pending_minutes']} minutes",
                          f"run.py steer {tid} --file <same text> --interrupt, to stop and resume the worker")
     if dirty:
         save_mailbox(run, task, table)
+    return False
 
 
 def refuse_ended(task, rows, attempt):
@@ -5562,7 +5482,7 @@ def file_message(run, task, attempt, kind, by, status, body, rows=None):
     row = unlisted_message(rows, task, attempt, kind, by, body) if rows is not None and kind == mbx.ANSWER else None
     row = row or run.add_result(task["id"], kind, attempt, by, status, body)
     table = mailbox_table(task)
-    table[str(row["id"])] = {"kind": kind, "attempt": attempt, "via": "pending", "filed": utc_stamp(), "at": utc_stamp(), "tries": 0}
+    table[str(row["id"])] = {"kind": kind, "attempt": attempt, "via": "pending", "filed": utc_stamp(), "at": utc_stamp()}
     ids = {k: list(v) for k, v in ((task.get("meta") or {}).get("mailbox_ids") or {}).items()}
     ids.setdefault(str(attempt), []).append(row["id"])  # kept after the prune: later briefs read the thread from these
     run.set_meta(task, mailbox=table, mailbox_ids=ids)
@@ -5573,7 +5493,6 @@ DELIVERED = {"carried": "its attempt has ended; the next brief carries it",
              "socket": "posted to its socket; the worker's ack proves delivery",
              "resume": "the session was resumed with the doorbell",
              "copy": "the resume started a copy (the original is stopped)",
-             "hook": "the worker is busy and has no socket: the pointer flag shows it at its next tool call",
              "pending": "not delivered yet; run.py record tries again",
              "died": "the session could not be resumed; filed DIED"}
 
@@ -5786,7 +5705,7 @@ def cmd_inbox(run, args):
         if r["kind"] in (mbx.ANSWER, mbx.STEER):
             acked = r["id"] in mbx.acked_ids(rows, r.get("attempt"))
             state = f" [{'acked' if acked else entry.get('via', 'not listed by run.py')}"
-            state += (f", {entry['tries']} tries" if entry.get("tries") else "") + (", carried" if entry.get("carried") else "") + "]"
+            state += (", carried" if entry.get("carried") else "") + "]"
         elif r["kind"] == mbx.ASK:
             state = "" if not entry.get("carried") else " [carried]"
         run.emit("message", tid, r.get("attempt"), None,
@@ -5804,7 +5723,7 @@ def drop_mailbox(run, task, history=True):
         run.unset_meta(task, *gone)
     folder = inbox_path(run, "")
     names = [n for n in (os.listdir(folder) if os.path.isdir(folder) else [])
-             if re.fullmatch(rf"{tid}-\d+\.(addr|ctx\.json)|task-{tid}-\d+\.flag", n)]
+             if re.fullmatch(rf"{tid}-\d+\.(addr|ctx\.json)", n)]
     if names:
         effect()
     for name in names:
@@ -6281,7 +6200,9 @@ def record_in_progress(run, snap, task, unmanaged):
             # A failed session (an account out of credit, say) ends the attempt even while the thread holds: it is never
             # resumed, and the DIED step below carries the thread.
             failed = any(s.state == "failed" for s in mine)
-            mailbox_events(run, task, attempt, th, deliver_ok=not prompt and not failed)
+            if mailbox_events(run, task, attempt, th, deliver_ok=not prompt and not failed):
+                transition(run, task, "died")
+                return
             mine = own_sessions(run, tid, "task", attempt)  # a delivery may have stopped or resumed the session
             table = mailbox_table(task)
             # With no session row at all, the attempt still holds while its transcript and its worktree exist: `claude rm`

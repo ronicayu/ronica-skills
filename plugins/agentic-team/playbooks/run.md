@@ -56,9 +56,9 @@ critical section (a launch, a verification, a decision, a plan change), before e
      `decision-repaired`: an answer was recorded and its state was not written; `record` wrote it. `decision-replanned`: the re-plan is filed.
      `decision-closed-unanswered`: someone closed the decision with `tg done`, so no answer is recorded; ask again with a new decision if the
      tasks still need one.
-   - `steer-pending`: a steer reached no worker yet (a busy worker with no socket sees it at its next tool call). To interrupt it,
-     run the hint: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" steer <id> --file <same text> --interrupt`.
-   - `deliver-fallback`: the socket post did not work, or was not acked, and `run` used the next transport; the line says why.
+   - `steer-pending`: an answer or a steer has no ack, and `run` does not stop the worker by itself. Run the hint of the line:
+     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" steer <id> --file <same text> --interrupt` for a busy worker, or `stop <id>` after a resume that brought no ack.
+   - `deliver-fallback`: the socket post did not work, or was not acked; the line says why, and whether `run` resumed the session or tries again at the next `record`.
      `deliver-copy`: a resume started a copy and `run` stopped the original.
    - A `verdict` or `unclosed` line for `verify-failed` whose `next:` is `revise: run.py revise <id>`: run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" revise <id>` first, before any fix round. It sends each blocking finding to

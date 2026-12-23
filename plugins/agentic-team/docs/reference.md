@@ -750,12 +750,12 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `asked` | A worker asked the Manager a question. |
 | `asking` | A worker waits for an answer to an ask. |
 | `ask-due` | An ask has had no answer for `messaging.ask_due_minutes`. |
-| `answered` | `answer` filed an answer row and delivered the doorbell. |
+| `answered` | `answer` filed an answer row; the line says how its doorbell was delivered. |
 | `answer-seen` | The worker acknowledged an answer. |
-| `steered` | `steer` filed a steer row and delivered the doorbell. |
+| `steered` | `steer` filed a steer row; the line says how its doorbell was delivered. |
 | `steer-seen` | The worker acknowledged a steer. |
-| `steer-pending` | A steer was delivered several times and never acknowledged. |
-| `deliver-fallback` | The doorbell could not reach the session; record ends the attempt. |
+| `steer-pending` | An answer or a steer has no ack after `messaging.pending_minutes`, and run.py does not resume the session by itself; the line says why. |
+| `deliver-fallback` | A doorbell was not delivered in the first way, or not at all; the line says why and what happens next. |
 | `deliver-copy` | A resume started a copy of the session; run.py stopped the original. |
 | `inbox` | `inbox` found no messages for the task. |
 | `message` | One message of a task, as `inbox` shows it. |
@@ -831,7 +831,7 @@ and optionally `require_stage`, `approval` (a table of stage = level, for exampl
 owner with no deadline). See [Workflows](roles-and-briefs.md#workflows). How agents read the config, and what `check`
 reports, is in [Configuration](configuration.md).
 
-The config has 22 sections and 79 keys.
+The config has 22 sections and 78 keys.
 
 ### `[taskgraph]`
 
@@ -952,8 +952,7 @@ The grant never overrides safety rules, required approvals, or constraints. See 
 |---|---|---|---|
 | `asks_per_attempt` | an integer that is 0 or more | `3` | How many asks a worker may file in one attempt. `0` forbids asks. A task's `asks` meta overrides it; the `mechanical` tier defaults to `0`. |
 | `ask_due_minutes` | a positive integer | `60` | An ask with no answer after this long prints `ask-due` at each `record`, with the hint `run.py answer <id> --default`. |
-| `pending_minutes` | a positive integer | `10` | A message that was posted to a socket and has no ack after this long goes back to pending, and the next delivery resumes the session. A message that a busy worker has not seen after this long prints `steer-pending`. |
-| `doorbell` | one of "socket", "resume" | `"socket"` | `"socket"`: post the doorbell to the worker's inbox socket, and fall back to stop plus resume. `"resume"`: always stop plus resume. `config.py check` warns when it is `"socket"` and a settings file puts the Manager in `bypassPermissions`. |
+| `pending_minutes` | a positive integer | `10` | A message that was posted to a socket and has no ack after this long is delivered once more, by stopping and resuming the session when the worker is not busy. `steer-pending` is printed when a message has no ack this long after a resume, or a busy worker has not received or acked it after this long. |
 | `tg_poll_seconds` | a positive integer | `5` | The default of `run.py wait --tg-interval`. |
 
 ### `[brief]`
@@ -1058,7 +1057,7 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `ci_refs` | `verify`, `close`, `abandon`, `round --cancel`, merge | A JSON list `[{"ref", "head", "attempt"}]` of the scratch branches that `verify --ci-ref` pushed for CI runs. A passing `close`, `abandon`, `round --cancel` and a recorded merge delete the branches on the remote and the key; one that could not be deleted stays listed. |
 | `pr` | publish, `adopt` | The request number (GitHub PR number, GitLab MR `iid`). |
 | `pr_branch` | publish, `adopt` | The branch on the remote that the request's head is. Default: `[merge] branch` filled in for the task. |
-| `mailbox` | `answer`, `steer`, `record` | A JSON object `{"<row id>": {"kind", "attempt", "via" (socket, resume or pending), "filed", "at", "tries", ...}}` for each `answer` and `steer` row that `run.py` filed, plus `{"kind": "ask", "seen": true}` for an ask that `record` printed. The delivery state of a message is meta, not a row, so a retry adds no row. `launch` drops the entries of earlier attempts; `cleanup` of a merged task and `abandon` remove the key. |
+| `mailbox` | `answer`, `steer`, `record` | A JSON object `{"<row id>": {"kind", "attempt", "via" (socket, resume or pending), "filed", "at", ...}}` for each `answer` and `steer` row that `run.py` filed, plus `{"kind": "ask", "seen": true}` for an ask that `record` printed. The delivery state of a message is meta, not a row, so a retry adds no row. `launch` drops the entries of earlier attempts; `cleanup` of a merged task and `abandon` remove the key. |
 | `mailbox_ids` | `answer`, `steer` | `{"<attempt>": [row ids]}`: the answer and steer rows that `run.py` filed, which nothing prunes. A later brief pastes only these from an earlier attempt, so a row that a worker filed `--by manager` is never carried as the Manager's. `abandon` keeps it; the cleanup of a merged task removes it. |
 | `cleanup_kept` | `cleanup` | A JSON object `{folder: reason}` for the worktree folders of a merged task that `run.py` kept, so `record` repeats a `kept` line only when its reason changes. |
 | `pushed` | publish, `adopt`, `record` | The request head SHA as `run.py` last pushed it or last saw it merged. The lease for every later push and the guard for every merge. |
@@ -1098,7 +1097,7 @@ writes, and its class. The block to add to `.taskgraph.toml`, and what happens w
 | `session` | local | The newest worker session's name: this machine's report file name and the `status` line. |
 | `cleanup_kept` | local | Why this machine kept a worktree folder; it only stops `record` from repeating a `kept` line. |
 | `host_rebase` | local | A host rebase that this machine's `close` asked for and has not seen end; most `close` runs set and remove it. |
-| `mailbox` | local | The delivery state of each answer and steer (socket, resume, pending, tries); it changes at each delivery try. |
+| `mailbox` | local | The delivery state of each answer and steer (socket, resume, pending); it changes at each delivery. |
 | `mailbox_ids` | local | Which answer and steer rows this machine's `run.py` filed. Only this machine's `run.py` and its workers, which read the same cache, check it. |
 | `tokens` | deferred | Shown by `status` and the report; nothing acts on it. |
 | `model` | deferred | The current attempt's model, for `status` and for the verifier's model; read on this machine, where the cache already holds it. |

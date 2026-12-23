@@ -132,7 +132,7 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
     (("pr_branch",), "publish, `adopt`",
      "The branch on the remote that the request's head is. Default: `[merge] branch` filled in for the task."),
     (("mailbox",), "`answer`, `steer`, `record`",
-     ("A JSON object `{\"<row id>\": {\"kind\", \"attempt\", \"via\" (socket, resume or pending), \"filed\", \"at\", \"tries\", "
+     ("A JSON object `{\"<row id>\": {\"kind\", \"attempt\", \"via\" (socket, resume or pending), \"filed\", \"at\", "
       "...}}` for each `answer` and `steer` row that `run.py` filed, plus `{\"kind\": \"ask\", \"seen\": true}` for an ask "
       "that `record` printed. The delivery state of a message is meta, not a row, so a retry adds no row. `launch` "
       "drops the entries of earlier attempts; `cleanup` of a merged task and `abandon` remove the key.")),
@@ -224,7 +224,7 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
     (("host_rebase",),
      "A host rebase that this machine's `close` asked for and has not seen end; most `close` runs set and remove it."),
     (("mailbox",),
-     "The delivery state of each answer and steer (socket, resume, pending, tries); it changes at each delivery try."),
+     "The delivery state of each answer and steer (socket, resume, pending); it changes at each delivery."),
     (("mailbox_ids",),
      ("Which answer and steer rows this machine's `run.py` filed. Only this machine's `run.py` and its workers, which "
       "read the same cache, check it.")),
