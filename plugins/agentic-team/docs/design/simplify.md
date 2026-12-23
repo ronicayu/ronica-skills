@@ -124,7 +124,7 @@ Add the hook later if `DIED` rows of sessions that ended by themselves (`done`, 
 
 ### B3. One message transport
 
-The mailbox rows, their ids and the ack check stay. A message is posted once to the socket that the worker's check-in file names. With no ack in time, or with no process, the session is stopped and resumed once (`claude --bg --resume`). After that `record` tells the Manager and delivers nothing more. A busy worker is stopped only with `--interrupt`. The state of a delivery is one word in the entry (`pending`, `socket`, `resume`). The registry lookup, the pointer flag with its hook after every tool call, the try counter and `[messaging] doorbell` go.
+The mailbox rows, their ids and the ack check stay. A message is posted once to the socket that the worker's check-in file names. With no ack in time, or with no process, the session is stopped and resumed once (`claude --bg --resume`). After that `record` tells the Manager and delivers nothing more; a resume that did not start is tried again at the next `record`. A busy worker is stopped only with `--interrupt`. The state of a delivery is one word in the entry (`pending`, `socket`, `resume`). The registry lookup, the pointer flag with its hook after every tool call, the try counter and `[messaging] doorbell` go.
 
 The model in `model/mailbox` was rerun on the changed delivery: every rule holds, except for one known limit (a running session that has no row), and each sensitivity config breaks as it must.
 
@@ -132,7 +132,7 @@ The model in `model/mailbox` was rerun on the changed delivery: every rule holds
 
 One function removes a folder, after a merge and after a verdict:
 
-1. **Check what a removal would lose:** a live session, a container's bind mount (#40), an uncommitted change, an ignored file outside the disposable list, or a HEAD that is not merged and that no branch holds. Any of these keeps the folder, with one line that says why.
+1. **Check what a removal would lose:** a live session, a container's bind mount (#40), an uncommitted change, an ignored file outside the disposable list, or a HEAD or branch tip that is not merged and that no other branch holds. For a verifier folder before the merge also a lock or a process. Any of these keeps the folder, with one line that says why.
 2. **`claude rm`** for each session of the folder. Its `--discard-unpushed` is passed only for a commit that is merged or that another branch holds.
 3. **If the folder is still there**, check sessions, lock and processes again, then a plain `git worktree remove`. This is the path for a folder whose session belongs to another account (I7).
 

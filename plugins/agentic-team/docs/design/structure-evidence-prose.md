@@ -1,5 +1,7 @@
 # Spec: structure, proof and prose for agentic-team 0.38.0
 
+Status note, 2026-12-23: `run.py lessons`, the table `lessons.md` and the warn period are removed. [Retro](../operations.md#retro) describes the current retro.
+
 Status: draft for owner review, 2026-12-06. Base: 0.37.0. Input: owner decision of 2026-12-06 (do A, B and C on one branch, as one PR), from Lauren's talk "make the right behaviour the easiest path". The app goes to taskgraph-app 1.0.3.
 
 ## 1. What ships

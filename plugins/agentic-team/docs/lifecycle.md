@@ -101,7 +101,7 @@ a failure gives a `base-fallback` line and the brief tells the verifier to expor
 The base worktree goes with the verifier's folder or scratch.
 A verifier folder goes when its verdict is recorded:
 `close`, the next `launch`, `round`, `round --cancel` and `abandon` remove each
-clean `verify-*` folder that no session uses and whose `HEAD` and branch tip are
+clean `verify-*` folder that no session or process uses and whose `HEAD` and branch tip are
 the `Head` of a worker or `STOPPED` row, with its branch; else one `kept` line
 names the cause. `verify --again` reuses a clean verifier folder at the same
 commit instead of creating `-<k>`. `claude --bg`

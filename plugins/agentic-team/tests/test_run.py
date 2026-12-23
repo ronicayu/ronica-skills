@@ -4447,7 +4447,7 @@ class RunTest(Base):
         self.assertNotIn("worktree-task-1", self.worktree_state()[1])
         self.assertIn("worktree-verify-1-1", self.worktree_state()[1])
 
-    def test_70_a_branch_whose_tip_is_not_merged_stays_when_the_folder_goes(self):
+    def test_70_a_branch_whose_tip_is_not_merged_keeps_the_folder_until_another_branch_holds_it(self):
         task = self.merged_task()
         wt = self.worktree("task-1")
         tip = self.wt_commit(wt)
@@ -4455,10 +4455,14 @@ class RunTest(Base):
         self.agents(self.finished("task-1"))
         self.rows_only("sess-task-1-1")
         events = self.events("merged", str(task))
-        self.assertEqual(len(self.named(events, "removed")), 2)
         self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         [f"worktree-task-1: branch stays, commit {tip[:7]} is not merged"])
-        self.assertEqual(self.worktree_state()[1].split()[-1], "worktree-task-1")
+                         [f"task-1: commit {tip[:7]} of branch worktree-task-1 is not merged, and no other branch holds it"])
+        self.assertEqual((self.calls("rm"), os.path.isdir(wt)), ([], True))
+        self.git("branch", "saved", tip)
+        events = self.events("merged", str(task))
+        self.assertEqual(len(self.named(events, "removed")), 2)
+        self.assertFalse(os.path.exists(wt))
+        self.assertEqual(self.git("rev-parse", "saved"), tip)
 
     def test_70_git_refusing_the_removal_keeps_the_folder_and_its_lock_without_force(self):
         sub = os.path.join(self.dir, "sub")
@@ -11300,6 +11304,17 @@ class DeliveryTest(Base):
         self.ok("stop", str(task))  # the hint works, and the thread goes on
         self.assertTrue(all(e["carried"] for e in self.mailbox_meta(task).values()))
 
+    def test_a_resume_that_never_starts_is_tried_at_each_record_and_the_hint_names_stop(self):
+        task = self.worker(status=None, state="done")
+        self.ask()
+        broken = dict(self.env, FAKE_CLAUDE_RESUME_FAIL="Credit balance is too low")
+        self.ok("answer", str(task), "--file", self.text_file("v2"), env=broken)
+        self.late(task, 30)
+        pending = self.one(self.events("record", env=broken), "steer-pending")
+        self.assertEqual(pending["next"], f"run.py stop {task} and look at the session; the message stays in the thread")
+        self.ok("record")  # the account works again
+        self.assertEqual({e["via"] for e in self.mailbox_meta(task).values() if e["kind"] == "answer"}, {"resume"})
+
     def test_fix06_a_settled_older_answer_is_not_delivered_again(self):
         task = self.worker(status=None, state="done")
         ask = self.ask()
@@ -14251,6 +14266,38 @@ class FolderFixTest(Base):
                          [f"verify-1-1: HEAD {side[:7]} is not the Head: of a worker result of the task"])
         self.assertTrue(os.path.isdir(self.wt_path("verify-1-1")))
         self.assertEqual(self.calls("rm"), [])
+
+    def test_verifier_folder_whose_branch_holds_a_commit_that_head_left_is_kept_at_close(self):
+        task, wt, head = self.failed_verdict()
+        folder = self.wt_path("verify-1-1")
+        side = self.wt_commit(folder, "probe.txt")
+        self.git("checkout", "-q", "--detach", head, cwd=folder)
+        events = self.events("close", str(task))
+        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
+                         [f"verify-1-1: commit {side[:7]} of branch worktree-verify-1-1 is not merged, and no other branch holds it"])
+        self.assertEqual(self.git("rev-parse", "worktree-verify-1-1"), side)
+        self.assertEqual(self.calls("rm"), [])
+
+    def test_verifier_folder_that_a_process_or_a_lock_uses_is_kept_at_close_before_any_claude_rm(self):
+        if not shutil.which("lsof"):
+            self.skipTest("lsof is not installed")
+        task, wt, head = self.failed_verdict()
+        self.rows_only()  # here `claude rm` would delete the folder
+        folder = self.wt_path("verify-1-1")
+        child = subprocess.Popen(["sleep", "60"], cwd=folder)
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        events = self.events("close", str(task))
+        self.assertEqual([e["detail"] for e in self.named(events, "kept")], [f"verify-1-1: process {child.pid} (sleep) uses it"])
+        child.kill()
+        child.wait()
+        self.fresh()
+        task, wt, head = self.failed_verdict()
+        self.rows_only()
+        self.git("worktree", "lock", "--reason", "keep me", self.wt_path("verify-1-1"))
+        events = self.events("close", str(task))
+        self.assertEqual([e["detail"] for e in self.named(events, "kept")], ["verify-1-1: locked (keep me)"])
+        self.assertEqual(self.calls("rm"), [])
+        self.assertTrue(os.path.isdir(self.wt_path("verify-1-1")))
 
     def test_verifier_folder_removed_at_the_next_launch_and_at_abandon(self):
         task, wt, head = self.failed_verdict()

@@ -202,8 +202,8 @@ critical section (a launch, a verification, a decision, a plan change), before e
      says a branch is merged and `record` cannot see it, run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" merged <id> --by operator`. Run it too when a first publish was refused because
      the target already holds the head (someone merged it by hand); a task with no verdict needs `close` first.
-     After a merge, `run` removes the task's worktrees and sessions by itself, only when no session,
-     process or Docker container uses them, the tree is clean, every ignored file is on the disposable
+     After a merge, `run` removes the task's worktrees and sessions by itself, only when no live
+     session or Docker container uses them, the tree is clean, every ignored file is on the disposable
      list, and its `HEAD` is merged, and it never forces; if `merge.remove_worktrees` is `false`, it
      removes nothing. A `kept` line names what stayed and why; what stays is the operator's to decide.
      After a `kept` line about untracked files, delete only files your rerun

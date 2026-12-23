@@ -5084,6 +5084,11 @@ def file_died(run, task, attempt, s, why):
     run.emit("died", tid, attempt, s.sid, f"filed DIED ({why})", retry_next(tid, attempt, "died", task=task))
 
 
+def working(s):
+    """True while the session's process runs a turn; `waiting` with no waitingFor still works."""
+    return bool(s.live and s.row.get("pid") and s.status in ("busy", "waiting") and not s.stuck)
+
+
 def deliver(run, task, row, interrupt=False, name=None):
     """Hand a message row to its worker. Returns the word for the event line: "socket", "resume", "copy", "pending" (record
     tries again), "died" or "carried". The entry's `via` in the `mailbox` meta is the whole delivery state:
@@ -5126,8 +5131,7 @@ def deliver(run, task, row, interrupt=False, name=None):
         save_mailbox(run, task, table)
         return word
 
-    alive = bool(s.row.get("pid"))
-    busy = s.live and alive and s.status in ("busy", "waiting") and not s.stuck  # waiting with no waitingFor still works
+    alive, busy = bool(s.row.get("pid")), working(s)
     posted, why = entry.get("via") == "socket", None
     if not posted and not interrupt and s.live and alive:
         path, token, why = socket_address(run, tid, attempt, s)
@@ -5403,9 +5407,11 @@ def mailbox_events(run, task, attempt, th, deliver_ok=True):
             since = entry.get("filed" if entry.get("via") == "pending" else "at")
             if entry.get("via") in ("pending", "socket") and not entry.get("carried") and minutes_since(since) >= messaging["pending_minutes"]:
                 state = "is not delivered after" if entry["via"] == "pending" else "was posted and has no ack after"
+                s = worker_session(run, tid, attempt, task)
                 run.emit("steer-pending", tid, attempt, None,
                          f"#{row['id']} ({row['kind']}) {state} {messaging['pending_minutes']} minutes",
-                         f"run.py steer {tid} --file <same text> --interrupt, to stop and resume the worker")
+                         f"run.py steer {tid} --file <same text> --interrupt, to stop and resume the worker" if s and working(s)
+                         else f"run.py stop {tid} and look at the session; the message stays in the thread")
     if dirty:
         save_mailbox(run, task, table)
     return False
@@ -7737,7 +7743,8 @@ def rm_session(run, task, s, heads, merged=True):
 def remove_folder(run, task, folder, rows, heads, merged=True):
     """Remove one worktree folder of a task with the session rows that name it (`rows`, in the order of their `claude rm`).
     Returns (None, None), or (why it stays, session id). First what a removal would lose: a live session, a container's
-    mount, a change, an ignored file that may be data, a HEAD that nothing else holds. Then `claude rm` of each row. A folder
+    mount, a change, an ignored file that may be data, a HEAD or a branch tip that nothing else holds, and before the merge a
+    lock or a process. After a merge `claude rm` ends the session's own processes. Then `claude rm` of each row. A folder
     that is still there (no session of this account owns it, or the CLI refused) goes with a plain `git worktree remove`."""
     tid, path = task["id"], os.path.realpath(os.path.join(run.wt_dir, folder))
     if path not in registered_worktrees(run, cached=True):
@@ -7759,6 +7766,14 @@ def remove_folder(run, task, folder, rows, heads, merged=True):
         holder = held_by_branch(run, head)
         if not holder:
             return f"{not_merged_reason(run, task, head)}, and no branch holds it", None
+    branch = f"worktree-{folder}"  # `claude rm` may delete it with the folder
+    tip = commit_of(run, f"refs/heads/{branch}")
+    if tip and tip != head and not lossless(run, task, folder, tip, heads, merged) and not held_by_branch(run, tip, but=branch):
+        return f"commit {tip[:7]} of branch {branch} is not merged, and no other branch holds it", None
+    if not merged:  # the sessions of a judged attempt are stopped, so a lock or a process here belongs to somebody else
+        why, sid = in_use(run, folder, path)
+        if why:
+            return why, sid
     if wt_kind(folder)[0] == "verify":  # run.py's base worktree inside the folder goes first
         drop_base(run, os.path.join(path, SCRATCH_DIR, "base"))
     mine = [s for s in rows if s.sid and (s.wtname == folder or cwd_in(s.cwd, path))]
