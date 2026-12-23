@@ -581,8 +581,8 @@ class Run:
 
     def reset_command(self):
         """The state that one run of the command builds up: it starts empty, and a restart after a Conflict empties it again."""
-        self._sessions = self._users = self._worktrees = self._sweep_cache = None
-        self.sweep_dirty = False
+        self._sessions = self._worktrees = None
+        self.sweep = False  # cleanup tries the folders of tasks that merged earlier again (sweep_due)
         self.host_failed = False
         self.warned = set()  # role problems already printed as a warn event by this command
         self.settled = None  # what settle_launch did for this command's task
@@ -6452,7 +6452,7 @@ def record_closed(run, snap, task):
             waits = [b for b in task.get("blocks") or [] if b in snap.by_id and snap.by_id[b]["status"] not in FINISHED]
             run.emit("unmerged", tid, None, None,
                      f"branch {branch} at {sha} is ready to merge; blocks {ids_text(waits)}")
-    elif meta.get("merged_at"):
+    elif meta.get("merged_at") and run.sweep:
         cleanup(run, task, sweep=True)
 
 
@@ -6680,6 +6680,7 @@ def cmd_record(run, args):
             host_guard(run, task, record_or_merged, run, snap, task, unmanaged)
             seen[task["id"]] = [r["id"] for r in run.results_for(task["id"])]  # after the rows record filed itself
     write_record_seen(run, seen)
+    run.sweep = sweep_due(run)
     if unmanaged:
         run.emit("unmanaged", None, None, None, ids_text(unmanaged), UNMANAGED_NEXT)
     for task in snap.closed:
@@ -7531,6 +7532,10 @@ def task_folders(run, tid):
     return [e for e in entries if (wt_kind(e) or (None, None))[1] == tid]
 
 
+def present_folders(run, tid):
+    return [f for f in task_folders(run, tid) if os.path.isdir(os.path.join(run.wt_dir, f))]
+
+
 def merge_refs(run, task):
     """The refs that hold merged work. Local mode: the local branch the task merges into (its `target` meta, else
     merge.base, else the branch the main checkout is on); a detached or unknown target gives none, so nothing
@@ -7610,13 +7615,6 @@ def pid_alive(pid):
     except PermissionError:
         return True
     return True
-
-
-def cwd_users_once(run):
-    """cwd_users(), read at most once per run.py command: one `lsof` for every folder cleanup checks."""
-    if run._users is None:
-        run._users = (cwd_users(),)
-    return run._users[0]
 
 
 def cwd_users():
@@ -7760,7 +7758,7 @@ def container_reason(run, path):
     if found is None:
         return None
     if isinstance(found, str):
-        return f"docker did not answer ({found}); start Docker and run run.py record again"
+        return f"docker did not answer ({found}); start Docker"
     uses = []
     for name, status, where, how in found:
         if not cwd_in(where, path):
@@ -7772,70 +7770,23 @@ def container_reason(run, path):
     return f"used by docker: {files_text(uses, limit=3)}" if uses else None
 
 
-SWEEP_RECHECK_SECONDS = 1800  # a reused `kept` reason is checked with git again after this long, changed or not
+SWEEP_SECONDS = 1800  # `record` comes back to the kept folders of merged tasks at most this often
+LAST_SWEEP = "last-sweep"  # in the run directory: its modification time is when `record` last did
 
 
-def folder_stamp(path):
-    """The modification times of a worktree folder, its HEAD and its index, or None: a new or deleted top-level file,
-    a checkout or a `git add` moves one of them."""
-    try:
-        with open(os.path.join(path, ".git"), encoding="utf-8") as fh:
-            line = fh.read().strip()
-        if not line.startswith("gitdir: "):
-            return None
-        gitdir = os.path.join(path, line[len("gitdir: "):])
-        return [os.stat(p).st_mtime_ns if os.path.exists(p) else 0
-                for p in (path, os.path.join(gitdir, "HEAD"), os.path.join(gitdir, "index"))]
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
-def sweep_cache(run):
-    """{folder path: {"stamp", "at", "why", "ignored"}}: the last `git status` check of each folder `record`'s sweep
-    kept, from .agentic-team/sweep-cache.json. Local run state, never in Taskgraph; a file that cannot be read or does
-    not have this shape reads as empty."""
-    if run._sweep_cache is None:
-        try:
-            with open(os.path.join(run.run_dir, "sweep-cache.json"), encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
-            data = {}
-        run._sweep_cache = {k: v for k, v in data.items() if isinstance(v, dict) and isinstance(v.get("stamp"), list)
-                            and isinstance(v.get("at"), (int, float)) and isinstance(v.get("why"), (str, type(None)))
-                            and isinstance(v.get("ignored"), list)} if isinstance(data, dict) else {}
-    return run._sweep_cache
-
-
-def save_sweep_cache(run):
-    """Best effort: a cache that cannot be written only costs the next `record` its git calls."""
-    cache = {k: v for k, v in sweep_cache(run).items() if os.path.isdir(k)}
-    temp = os.path.join(run.run_dir, f".sweep-cache.json.{os.getpid()}")
-    effect()
-    try:
+def sweep_due(run):
+    """True when this `record` tries the folders of merged tasks again; it notes the time, so that the records of the next
+    SWEEP_SECONDS do not. `run.py merged <id>` tries the folders of one task at once."""
+    path = os.path.join(run.run_dir, LAST_SWEEP)
+    with contextlib.suppress(OSError):
+        if 0 <= time.time() - os.stat(path).st_mtime < SWEEP_SECONDS:
+            return False
+    if not (run.readonly or run.dry_run):
+        effect()
         os.makedirs(run.run_dir, exist_ok=True)
-        with open(temp, "w", encoding="utf-8") as fh:
-            json.dump(cache, fh)
-        os.replace(temp, os.path.join(run.run_dir, "sweep-cache.json"))
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.remove(temp)
-
-
-def swept_status(run, path, sweep):
-    """status_reason(), or in a sweep its last result while the folder's stamp is unchanged and the result is younger
-    than SWEEP_RECHECK_SECONDS. A reused result never removes a folder: cleanup checks again, uncached, before it does."""
-    if not sweep:
-        return status_reason(run, path)
-    cache, stamp = sweep_cache(run), folder_stamp(path)
-    entry = cache.get(path)
-    if (stamp is not None and entry and entry["stamp"] == stamp
-            and 0 <= time.time() - entry["at"] < SWEEP_RECHECK_SECONDS):
-        return entry["why"], entry["ignored"]
-    why, ignored = status_reason(run, path)
-    if stamp is not None:
-        cache[path] = {"stamp": stamp, "at": time.time(), "why": why, "ignored": ignored}
-        run.sweep_dirty = True
-    return why, ignored
+        with open(path, "w", encoding="utf-8"):
+            pass
+    return True
 
 
 def recorded_heads(run, rows):
@@ -7850,139 +7801,170 @@ def recorded_heads(run, rows):
     return found
 
 
-def held_by_branch(run, head):
-    """The local branch that holds commit `head` and that cleanup does not delete (a worktree-verify-* branch may go), or
-    None."""
-    out = run.git("for-each-ref", "--contains", head, "--format=%(refname:short)", "refs/heads/", check=False)
-    found = [b for b in out.stdout.split() if not b.startswith("worktree-verify-")]
-    return found[0] if found else None
+def held_by_branch(run, commit, but=None):
+    """A local branch that holds `commit` and that cleanup does not delete, or None: never a worktree-verify-* branch, nor
+    the branch `but`."""
+    out = run.git("for-each-ref", "--contains", commit, "--format=%(refname:short)", "refs/heads/", check=False)
+    return next((b for b in out.stdout.split() if b != but and not b.startswith("worktree-verify-")), None)
 
 
-def verifier_at_head(run, folder, head, heads):
-    """True for a verifier folder whose HEAD, and its branch tip when the branch exists, is the Head: of a worker or
-    STOPPED row of the task: a verifier commits nothing, so the folder and its branch hold no work of their own."""
-    if (wt_kind(folder) or (None,))[0] != "verify" or head not in heads:
-        return False
-    tip = commit_of(run, f"refs/heads/worktree-{folder}")
-    return tip is None or tip in heads
+def lossless(run, task, folder, commit, heads, merged=True):
+    """True when nothing is lost with `commit` in this folder: it is the Head: of a worker or STOPPED row (`heads`) and the
+    folder is a verifier's, which commits nothing; or the task is merged (`merged`) and so is the commit."""
+    if commit in heads and (wt_kind(folder) or (None,))[0] == "verify":
+        return True
+    return merged and not_merged_reason(run, task, commit) is None
 
 
-def folder_check(run, task, folder, path, registered, live, locks, users, sweep=False, heads=frozenset(), merged=True):
-    """Why a worktree folder is not safe to remove, else None. The checks, in this order: no live session,
-    process or Docker container uses it; `git status` shows no change; every ignored path is disposable; then its
-    HEAD commit. For a merged task (`merged`) the HEAD may be merged, a verifier's HEAD may be a recorded worker
-    Head (`heads`), or a branch that stays may hold it (a rebase or squash merge, or a task completed with nothing to
-    merge, leaves it off the target; the folder goes and the branch keeps the commits). Before the merge only a
-    verifier folder at a recorded worker Head goes. A lock must be Claude Code's own for a session that has ended.
-    Returns (reason, session, head, ignored paths, how): how is "merged", "worker-head" or "held"."""
-    if path not in registered:
-        return "not a registered git worktree; inspect it and remove it yourself if you do not need it", None, None, [], None
-    for s in live:
-        if s.wtname == folder or cwd_in(s.cwd, path):
-            return "still running", s.sid, None, [], None
-    lock = locks.get(path)
+def in_use(run, folder, path):
+    """(why, session id) when a live session, a lock or a process keeps a worktree folder, else (None, None). It reads all
+    three now. Only Claude Code's own lock for a session that has ended does not count; the lock also shows a session of
+    another account, which `claude agents` does not list."""
+    run._sessions = run._worktrees = None
+    if live := live_in(run, folder, path):
+        return "still running", live.sid
+    lock = worktree_locks(run).get(path)
     if lock is not None:
         m = re.match(rf"claude session {re.escape(folder)} \(pid (\d+)\b", lock)
         if not m:
-            return f"locked ({lock or 'no reason'})", None, None, [], None
+            return f"locked ({lock or 'no reason'})", None
         if pid_alive(int(m.group(1))):
-            return f"still running (pid {m.group(1)} holds its lock)", None, None, [], None
-    for pid, command, cwd in users or []:
+            return f"still running (pid {m.group(1)} holds its lock)", None
+    for pid, command, cwd in cwd_users() or []:
         if cwd_in(cwd, path):
-            return f"process {pid} ({command}) uses it", None, None, [], None
-    why = container_reason(run, path)
+            return f"process {pid} ({command}) uses it", None
+    return None, None
+
+
+def live_in(run, folder, path):
+    """A live session of the folder, else None."""
+    return next((s for s in run.sessions() if s.live and not s.ghost and (s.wtname == folder or cwd_in(s.cwd, path))), None)
+
+
+def rm_session(run, task, s, heads, merged=True):
+    """`claude rm` of one session row, which also deletes the worktree of the session that owns it. None when the row is
+    gone, else what the CLI said. It refuses commits that no remote holds; they are discarded only when nothing is lost with
+    them (lossless), or when a branch other than the folder's own holds them."""
+    tid = task["id"]
+    out = run.claude("rm", s.sid, check=False)
+    if out.returncode == 0 or no_such_session(out):
+        run.emit("removed", tid, None, s.sid, f"session {s.sid} worktree {s.wtname}"
+                 + (" (the CLI no longer had the session)" if out.returncode else ""))
+        return None
+    said = f"claude rm said: {first_line((out.stderr + chr(10) + out.stdout).strip())}"
+    m = re.search(r"--discard-unpushed\s+([0-9A-Za-z]+)@(\S+)", f"{out.stderr}\n{out.stdout}")
+    if not m:
+        return said
+    commit = commit_of(run, m.group(1))
+    if commit and lossless(run, task, s.wtname or "", commit, heads, merged):
+        why = "which is merged" if merged else "the Head of a worker result"
+    elif commit and (holder := held_by_branch(run, commit, but=f"worktree-{s.wtname}")):
+        why = f"which branch {holder} holds"
+    else:
+        return f"claude rm would lose commit {m.group(1)[:7]}, which is not merged"
+    again = run.claude("rm", s.sid, "--discard-unpushed", f"{m.group(1)}@{m.group(2)}", check=False)
+    if again.returncode != 0:
+        return f"claude rm said: {first_line(again.stderr or again.stdout)}"
+    run.emit("removed", tid, None, s.sid, f"session {s.sid} worktree {s.wtname} (discarded {m.group(1)}, {why})")
+    return None
+
+
+def remove_folder(run, task, folder, rows, heads, merged=True):
+    """Remove one worktree folder of a task with the session rows that name it (`rows`, in the order of their `claude rm`).
+    Returns (None, None), or (why it stays, session id). First what a removal would lose: a live session, a container's
+    mount, a change, an ignored file that may be data, a HEAD that nothing else holds. Then `claude rm` of each row. A folder
+    that is still there (no session of this account owns it, or the CLI refused) goes with a plain `git worktree remove`."""
+    tid, path = task["id"], os.path.realpath(os.path.join(run.wt_dir, folder))
+    if path not in registered_worktrees(run, cached=True):
+        return "not a registered git worktree; inspect it and remove it yourself if you do not need it", None
+    if live := live_in(run, folder, path):
+        return "still running", live.sid
+    if why := container_reason(run, path):
+        return why, None
+    why, ignored = status_reason(run, path)
     if why:
-        return why, None, None, [], None
-    why, ignored = swept_status(run, path, sweep)
-    if why:
-        return why, None, None, [], None
+        return why, None
     head = run.git("rev-parse", "HEAD", cwd=path, check=False).stdout.strip()
     if not head:
-        return "cannot read its HEAD commit", None, None, [], None
-    if verifier_at_head(run, folder, head, heads):
-        return None, None, head, ignored, "worker-head"
-    if not merged:
-        return f"HEAD {head[:7]} is not the Head: of a worker result of the task", None, head, [], None
-    why = not_merged_reason(run, task, head)
-    if not why:
-        return None, None, head, ignored, "merged"
-    if held_by_branch(run, head):
-        return None, None, head, ignored, "held"
-    return f"{why}, and no branch holds it", None, None, [], None
-
-
-def remove_folder(run, task, folder, path, locks, head, ignored, rows, gone, note, how="merged"):
-    """Remove one safe folder: unlock (a lock of an ended Claude session, checked by folder_check), a plain
-    `git worktree remove` (never forced), the branch when its tip is merged (a verifier's branch also when its tip is
-    a recorded worker Head, how "worker-head"), then the session rows that name the folder. Says `removed` for the
-    folder, or `kept` with the reason."""
-    holder = held_by_branch(run, head) if how == "held" else None
-    if (wt_kind(folder) or (None,))[0] == "verify":  # run.py's base worktree inside the folder goes first
+        return "cannot read its HEAD commit", None
+    holder = None
+    if not lossless(run, task, folder, head, heads, merged):
+        if not merged:
+            return f"HEAD {head[:7]} is not the Head: of a worker result of the task", None
+        holder = held_by_branch(run, head)
+        if not holder:
+            return f"{not_merged_reason(run, task, head)}, and no branch holds it", None
+    if wt_kind(folder)[0] == "verify":  # run.py's base worktree inside the folder goes first
         drop_base(run, os.path.join(path, SCRATCH_DIR, "base"))
-    reason = locks.get(path)
+    mine = [s for s in rows if s.sid and (s.wtname == folder or cwd_in(s.cwd, path))]
+    refused = [s for s in mine if rm_session(run, task, s, heads, merged)]
+    if os.path.isdir(path):
+        why, sid = in_use(run, folder, path)
+        why = why or git_remove(run, path)
+        if why:
+            return why, sid
+        extra = f" (ignored files removed: {files_count(ignored)})" if ignored else ""
+        at = (f"at {head[:7]}, which branch {holder} holds" if holder else f"at {head[:7]}, the Head of a worker result"
+              if head in heads and wt_kind(folder)[0] == "verify" else f"merged at {head[:7]}")
+        run.emit("removed", tid, None, None, f"worktree {folder} ({at}){extra}")
+        drop_branch(run, task, folder, heads, merged)
+    run._sessions = run._worktrees = None
+    for s in refused:  # the folder it was refused for is gone
+        if said := rm_session(run, task, s, heads, merged):
+            run.emit("kept", tid, None, s.sid, f"{folder}: {said}")
+    return None, None
+
+
+def files_count(paths):
+    return f"{len(paths)}: {', '.join(paths[:5])}{', ...' if len(paths) > 5 else ''}"
+
+
+def git_remove(run, path):
+    """`git worktree remove`, never forced, of a folder that in_use() lets go: Claude Code's lock is taken off first, and put
+    back when git refuses. None, or why the folder stays."""
+    reason = worktree_locks(run, cached=True).get(path)
     if reason is not None:
-        undone = run.git("worktree", "unlock", path, check=False)
-        if undone.returncode != 0:
-            note(folder, f"git worktree unlock said: {first_line(undone.stderr or undone.stdout)}")
-            return
-    out = run.git("worktree", "remove", path, check=False)
-    if out.returncode != 0:
-        if reason is not None:  # put Claude Code's lock back: the folder stays as it was
-            run.git("worktree", "lock", *(["--reason", reason] if reason else []), path, check=False)
-        note(folder, f"git worktree remove said: {first_line(out.stderr or out.stdout)}")
-        return
-    tid = task["id"]
-    branch = f"worktree-{folder}"
-    tip = run.git("rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}", check=False).stdout.strip()
-    if tip and not (how == "worker-head" and tip == head) and not_merged_reason(run, task, tip):
-        run.emit("kept", tid, None, None, f"{branch}: branch stays, commit {tip[:7]} is not merged")
-    elif tip:
-        out = run.git("branch", "-D", branch, check=False)
+        out = run.git("worktree", "unlock", path, check=False)
         if out.returncode != 0:
-            run.emit("kept", tid, None, None, f"{branch}: branch stays, git said: {first_line(out.stderr or out.stdout)}")
-    for s in rows:
-        if s.sid and s.sid not in gone and (s.wtname == folder or cwd_in(s.cwd, path)):
-            out = run.claude("rm", s.sid, check=False)
-            if out.returncode == 0 or no_such_session(out):
-                gone.add(s.sid)
-            else:
-                run.emit("kept", tid, None, s.sid, f"{folder}: claude rm said: {first_line(out.stderr or out.stdout)}")
-    extra = ""
-    if ignored:
-        extra = f" (ignored files removed: {len(ignored)}: {', '.join(ignored[:5])}{', ...' if len(ignored) > 5 else ''})"
-    at = {"merged": f"merged at {head[:7]}", "worker-head": f"at {head[:7]}, the Head of a worker result",
-          "held": f"at {head[:7]}, which branch {holder} holds"}[how]
-    run.emit("removed", tid, None, None, f"worktree {folder} ({at}){extra}")
+            return f"git worktree unlock said: {first_line(out.stderr or out.stdout)}"
+    out = run.git("worktree", "remove", path, check=False)
+    if out.returncode == 0:
+        return None
+    if reason is not None:
+        run.git("worktree", "lock", "--reason", reason, path, check=False)
+    return f"git worktree remove said: {first_line(out.stderr or out.stdout)}"
+
+
+def drop_branch(run, task, folder, heads, merged):
+    """Delete the branch of a removed folder when nothing is lost with its tip; else one `kept` line."""
+    branch = f"worktree-{folder}"
+    tip = commit_of(run, f"refs/heads/{branch}")
+    if not tip:
+        return
+    if not lossless(run, task, folder, tip, heads, merged):
+        run.emit("kept", task["id"], None, None, f"{branch}: branch stays, commit {tip[:7]} is not merged")
+        return
+    out = run.git("branch", "-D", branch, check=False)
+    if out.returncode != 0:
+        run.emit("kept", task["id"], None, None, f"{branch}: branch stays, git said: {first_line(out.stderr or out.stdout)}")
 
 
 def drop_verifier_folders(run, task, keep=()):
     """Remove the task's verifier folders once their verdict is recorded (close, the next attempt, a round, its cancel,
-    abandon): each verify-<id>-<m>[-<k>] folder that no live session, process or container uses, with a clean status and
-    only disposable ignored files, whose HEAD and branch tip are the Head: of a worker or STOPPED row of the task. A
-    verifier commits nothing, so no merge check applies; the folder and its worktree-verify-* branch go. Any other
-    folder stays with one `kept` line. `keep` names folders a session will still use. Returns the removed folders."""
+    abandon), each at the Head: of a worker or STOPPED row, with their sessions and branches (remove_folder, before the merge).
+    Any other folder stays with one `kept` line. `keep` names folders a session will still use. Returns the removed folders."""
     tid = task["id"]
-    folders = [f for f in task_folders(run, tid) if (wt_kind(f) or (None,))[0] == "verify" and f not in keep
-               and os.path.isdir(os.path.join(run.wt_dir, f))]
+    folders = [f for f in present_folders(run, tid) if wt_kind(f)[0] == "verify" and f not in keep]
     if not folders or not run.config["merge"]["remove_worktrees"]:
         return []
-    heads = recorded_heads(run, run.results_for(tid))
-    removed = []
-    for folder in sorted(folders):
-        path = os.path.join(run.wt_dir, folder)
-        run._sessions = run._worktrees = run._users = None
-        registered, locks = registered_worktrees(run, cached=True), worktree_locks(run, cached=True)
-        live = [s for s in run.sessions() if s.live and not s.ghost]
-        reason, sid, head, ignored, how = folder_check(run, task, folder, path, registered, live, locks,
-                                                       cwd_users_once(run), heads=heads, merged=False)
-        if reason:
-            run.emit("kept", tid, None, sid, f"{folder}: {reason}")
-            continue
-        remove_folder(run, task, folder, path, locks, head, ignored, run.sessions(), set(),
-                      lambda f, detail, sid=None: run.emit("kept", tid, None, sid, f"{f}: {detail}"), how)
-        if not os.path.isdir(path):
-            removed.append(folder)
     run._sessions = run._worktrees = None
+    heads, removed = recorded_heads(run, run.results_for(tid)), []
+    for folder in folders:
+        why, sid = remove_folder(run, task, folder, own_sessions(run, tid), heads, merged=False)
+        if why:
+            run.emit("kept", tid, None, sid, f"{folder}: {why}")
+        else:
+            removed.append(folder)
     return removed
 
 
@@ -8179,125 +8161,53 @@ def no_such_session(out):
 
 
 def cleanup(run, task, sweep=False):
-    """Remove the sessions and worktrees of a merged task. Never deletes a file, never forces.
+    """Remove the sessions and worktrees of a merged task, each folder with remove_folder. Never forces.
 
-    `claude rm` locks in the first session that used a worktree (even after it stopped). `claude rm` of any later
-    session removes only its row; `claude rm` of the first session removes the folder, when the tree is clean
-    and pushed. So the sessions go newest first and the task's first session goes last.
-    Then every task folder still present goes when it is safe: no live session, process or container uses it,
-    a clean `git status`, only disposable ignored files, and a HEAD that is merged, a verifier's recorded worker Head,
-    or held by a branch that stays (`folder_check`). The first pass runs no
-    `claude rm` for a session whose folder fails the container, `git status` or ignored-file check, because
-    `claude rm` of the folder's owner deletes the folder with its ignored files.
-    `sweep` is `record` coming back to a task that was merged earlier: it prints a folder's `kept` line only when
-    the reason differs from the last one stored in the task's `cleanup_kept` meta."""
+    Claude Code locks a worktree for the first session that used it, even after it stopped: `claude rm` of a later session
+    removes only its row, and `claude rm` of the first one removes the folder. So the sessions go newest first and the
+    task's first session goes last.
+    `sweep` is `record` coming back to a task that merged earlier: it prints a folder's `kept` line only when the reason
+    differs from the last one stored in the task's `cleanup_kept` meta."""
     if run.readonly:
         raise ReadOnlyWrite("the cleanup after a merge")
-    tid = task["id"]
-    if (task.get("meta") or {}).get("abandoned"):
+    tid, meta = task["id"], task.get("meta") or {}
+    if meta.get("abandoned"):
         return
-    folders = task_folders(run, tid)
     if not run.config["merge"]["remove_worktrees"]:
         if not sweep:  # said once, at the merge
-            for folder in folders:
+            for folder in task_folders(run, tid):
                 run.emit("kept", tid, None, None, f"{folder}: merge.remove_worktrees is false")
         return
     drop_mailbox(run, task)  # the mailbox state goes with the worktree and the sessions; the message rows stay
-    rows = own_sessions(run, tid)
-    if not rows and not folders:
-        drop_scratch(run, task, quiet=sweep)
-        drop_proof(run, task)
-        return
-    entries = recorded_sessions(task)
-    order = [e["id"] for e in entries if e.get("id")]
-    first = next((e["id"] for e in entries if e.get("kind") == "task" and e.get("id")), None)
-    recorded = sorted((s for s in rows if s.recorded and s.sid in order),
-                      key=lambda s: (s.sid == first, -order.index(s.sid)))
-    sessions = [s for s in rows if s not in recorded] + recorded
-    in_use = {s.wtname for s in rows if s.live and not s.ghost}
-    meta = task.get("meta") or {}
-    before = meta.get("cleanup_kept") if isinstance(meta.get("cleanup_kept"), dict) else {}
-    after = {}  # folder -> why it was kept this time
+    rows, folders = own_sessions(run, tid), present_folders(run, tid)
+    if rows or folders:
+        before = meta.get("cleanup_kept") if isinstance(meta.get("cleanup_kept"), dict) else {}
+        after = {}  # folder -> why it was kept this time
 
-    def note(folder, detail, sid=None):
-        after[folder] = detail
-        if not (sweep and before.get(folder) == detail):
-            run.emit("kept", tid, None, sid, f"{folder}: {detail}")
+        def note(folder, detail, sid=None):
+            after[folder] = detail
+            if not (sweep and before.get(folder) == detail):
+                run.emit("kept", tid, None, sid, f"{folder}: {detail}", f"run.py merged {tid}, once that is settled")
 
-    held_back = {}  # folder -> its files or a container keep it, so no claude rm may run for it
-    held, gone = {}, set()  # folder -> what a refused claude rm said; session ids already removed
-    for s in sessions:
-        wt = s.worktree(run.root)
-        if (s.live and not s.ghost) or s.wtname in in_use:  # claude rm refuses while a live session uses the worktree
-            continue
-        if os.path.isdir(wt):
-            if s.wtname not in held_back:
-                real = os.path.realpath(wt)
-                held_back[s.wtname] = bool(swept_status(run, real, sweep)[0] or container_reason(run, real))
-            if held_back[s.wtname]:
+        entries = recorded_sessions(task)
+        order = [e["id"] for e in entries if e.get("id")]
+        first = next((e["id"] for e in entries if e.get("kind") == "task" and e.get("id")), None)
+        rows = sorted(rows, key=lambda s: (s.sid == first, -order.index(s.sid) if s.sid in order else -len(order)))
+        heads = recorded_heads(run, run.results_for(tid)) if folders else set()
+        for folder in folders:
+            why, sid = remove_folder(run, task, folder, rows, heads)
+            if why:
+                note(folder, why, sid)
+        paths = [os.path.realpath(os.path.join(run.wt_dir, f)) for f in folders]
+        for s in rows:  # the rows whose folder was gone already
+            if s.wtname in folders or any(cwd_in(s.cwd, p) for p in paths):
                 continue
-        if s.wtname and VERIFY_WT.match(s.wtname):  # the folder goes with `claude rm`; run.py's base worktree in it first
-            drop_base(run, os.path.join(wt, SCRATCH_DIR, "base"))
-        out = run.claude("rm", s.sid, check=False)
-        if out.returncode == 0 or no_such_session(out):
-            gone.add(s.sid)
-            run.emit("removed", tid, None, s.sid, f"session {s.sid} worktree {s.wtname}"
-                     + (" (the CLI no longer had the session)" if out.returncode else ""))
-            continue
-        message = (out.stderr + "\n" + out.stdout).strip()
-        m = re.search(r"--discard-unpushed\s+([0-9A-Za-z]+)@(\S+)", message)
-        if m:
-            commit, wtid = m.groups()
-            if merged_into(run, task, commit):
-                again = run.claude("rm", s.sid, "--discard-unpushed", f"{commit}@{wtid}", check=False)
-                if again.returncode == 0:
-                    gone.add(s.sid)
-                    held.pop(s.wtname, None)
-                    run.emit("removed", tid, None, s.sid,
-                             f"session {s.sid} worktree {s.wtname} (discarded {commit}, which is merged)")
-                else:
-                    held.setdefault(s.wtname, (s.sid, f"claude rm said: {first_line(again.stderr or again.stdout)}"))
-            else:
-                held.setdefault(s.wtname, (s.sid, f"commit {commit} is not merged"))
-        else:
-            held.setdefault(s.wtname, (s.sid, f"claude rm said: {first_line(message)}"))
-    if gone:  # the pass changed the rows and may have removed a folder; look again before the sweep
-        run._sessions = run._worktrees = None
-    present = [f for f in task_folders(run, tid) if os.path.isdir(os.path.join(run.wt_dir, f))]
-    registered, locks = registered_worktrees(run, cached=True), worktree_locks(run, cached=True)
-    live = [s for s in run.sessions() if s.live and not s.ghost]
-    users = cwd_users_once(run) if present else None
-    heads = recorded_heads(run, run.results_for(tid)) if present else set()
-    swept = set()
-    for folder in sorted(present):
-        path = os.path.join(run.wt_dir, folder)
-        swept.add(folder)
-        reason, sid, head, ignored, how = folder_check(run, task, folder, path, registered, live, locks, users, sweep,
-                                                       heads)
-        if not reason:  # the lists above may be from earlier in this command: read them all again before a removal
-            run._sessions = run._worktrees = run._users = None
-            registered, locks = registered_worktrees(run, cached=True), worktree_locks(run, cached=True)
-            live, users = [s for s in run.sessions() if s.live and not s.ghost], cwd_users_once(run)
-            reason, sid, head, ignored, how = folder_check(run, task, folder, path, registered, live, locks, users,
-                                                           heads=heads)
-        if reason:
-            note(folder, reason, sid)
-        else:
-            remove_folder(run, task, folder, path, locks, head, ignored, run.sessions(), gone, note, how)
-            run._sessions = run._worktrees = None
-    for folder, (sid, detail) in held.items():  # a session whose folder the sweep did not see
-        if folder not in swept:
-            note(folder, detail, sid)
-    noted = set()
-    for s in rows:  # a live session whose folder is gone or never existed
-        if s.live and s.wtname not in swept and s.wtname not in noted:
-            noted.add(s.wtname)
-            note(s.wtname, "still running", s.sid)
-    if after != before:
-        run.set_meta(task, cleanup_kept=after)
-    if run.sweep_dirty:
-        save_sweep_cache(run)
-        run.sweep_dirty = False
+            if s.live and not s.ghost:
+                note(s.wtname, "still running", s.sid)
+            elif said := rm_session(run, task, s, heads):
+                note(s.wtname, said, s.sid)
+        if after != before:
+            run.set_meta(task, cleanup_kept=after)
     drop_scratch(run, task, quiet=sweep)
     drop_proof(run, task)
 

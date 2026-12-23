@@ -205,32 +205,14 @@ merge refuses `launch`, `adopt`, `verify` and `stop`; `close` again resumes at
 the merge or the push, `round` starts a new attempt on the same branch and
 request (see "Round" under [Merging through pull or merge requests](merge.md#merging-through-pull-or-merge-requests)),
 and `abandon` drops it. After the merge, `run.py` removes
-the worktrees of the task by default (`merge.remove_worktrees = true`). It
-works in two steps.
+the worktrees of the task by default (`merge.remove_worktrees = true`):
+`task-<id>` and `verify-<id>-<n>[-<k>]`, each with its sessions and its branch.
+It works on one folder at a time, in three steps.
 
-1. It removes every session of the task with `claude rm`, newest first and the
-   task's first session last. `claude` locks a worktree in the name of the first
-   session that used it. `claude rm` of any later session removes only that
-   row; `claude rm` of the first session removes the folder, when the tree is
-   clean and pushed. `claude rm` refuses work that is on no remote, so the
-   script passes `--discard-unpushed` only for a commit that
-   `git merge-base --is-ancestor` finds in `HEAD` or, in `pr` mode, in the
-   recorded merged head (`pushed`). A commit also counts as merged when the
-   target holds the same patch, as after a rebase merge. `claude rm` deletes
-   the folder with its ignored files, so `run.py` skips every session whose
-   folder fails the container, `git status` or ignored-file check of step 2.
-   Step 2 then names the reason.
-2. It then removes every folder of the task that is still there: `task-<id>`
-   and `verify-<id>-<n>[-<k>]`. This covers a folder whose lock owner has no
-   row, and a row `claude rm` refused. It reads `claude agents` again first. A folder is removed only when
-   all five checks hold, in this order:
-   - No live session or process uses it: no live row has it as its working
-     directory, and (when `lsof` is installed) no process has its working
-     directory inside it. A lock must be Claude Code's own
-     (`claude session <folder> (pid <N> ...)`) with a pid that has ended; any
-     other lock reason, or a live pid, keeps the folder.
-   - No Docker container uses it, running or stopped. A container's processes
-     run in the Docker VM, so `lsof` does not see them. When `docker` is on
+1. It checks what a removal would lose. The folder stays when one of these
+   checks fails:
+   - No live session has the folder as its working directory.
+   - No Docker container uses it, running or stopped. When `docker` is on
      `PATH`, `run.py` runs `docker ps -a -q --no-trunc` and one `docker inspect`
      of all the containers, once per command, with a 20-second limit for each.
      A container uses the folder when a mount source (`Mounts[].Source`) or its
@@ -248,8 +230,7 @@ works in two steps.
      list: the defaults (see [Disposable patterns](configuration.md#disposable-patterns)) plus
      `[merge] disposable`. Any other ignored path may be data, such as a
      database folder that a container uses, an `.env` file or logs, and keeps
-     the folder. The `removed` line counts the ignored paths that went with the
-     folder and names the first five.
+     the folder.
    - Its `HEAD` commit is safe to leave: merged, a verifier's recorded worker
      `Head`, or held by a branch that stays. Merged, in `local` mode: it is in
      the local branch the task merges into (the `target` meta, else
@@ -259,48 +240,57 @@ works in two steps.
      same change, counts as well. In `pr` mode: it is in `pushed`, the head the
      request merged, or in the fetched target branch, or it is the head that the
      host rebased (`caught_up_from`). The main checkout's `HEAD` is never the
-     test in `pr` mode. A verifier folder whose `HEAD` and branch tip are the
-     `Head` of a worker or `STOPPED` row also goes, with its branch: a verifier
-     commits nothing. Any other folder whose `HEAD` is not merged goes when a
-     local branch that stays (not a `worktree-verify-*` branch) holds that
-     commit: a rebase or squash merge, or a task completed with nothing to
-     merge, leaves it off the target, and the branch keeps the commits (with a
-     `branch stays` line). A detached `HEAD` that no branch holds keeps the
-     folder.
+     test in `pr` mode. A verifier folder at the `Head` of a worker or `STOPPED`
+     row also goes: a verifier commits nothing. Any other folder whose `HEAD` is
+     not merged goes when a local branch (not a `worktree-verify-*` branch)
+     holds that commit. A detached `HEAD` that no branch holds keeps the folder.
+2. It runs `claude rm` for each session of the folder, newest first and the
+   task's first session last. `claude` locks a worktree in the name of the first
+   session that used it: `claude rm` of a later session removes only that row,
+   and `claude rm` of the first session removes the folder. `claude rm` refuses
+   work that is on no remote. `run.py` then passes `--discard-unpushed`
+   only when the refused commit is merged (as in step 1), is a verifier's
+   recorded worker `Head`, or is held by a branch that stays, other than the
+   folder's own.
+3. A folder can still be there: `claude agents` does not list its session (for
+   example when another account started it), or `claude rm` refused. `run.py`
+   then checks again that nothing uses the folder:
+   - No live session has it as its working directory.
+   - A lock on it is Claude Code's own (`claude session <folder> (pid <N> ...)`)
+     with a pid that has ended. Any other lock, or a live pid, keeps the folder.
+   - No process has its working directory in it (when `lsof` is installed).
 
-   Then `run.py` runs `git worktree unlock` when the folder is locked (it
-   unlocks Claude Code's lock only for a clean, merged folder),
-   `git worktree remove` without `--force`, and `git branch -D worktree-<folder>`
-   when the branch tip is merged too. A branch checked out elsewhere, or with an
-   unmerged tip, stays. It last runs `claude rm` for every session row that
-   still names the folder, so `claude agents` does not list sessions of a
-   folder that is gone. It prints `removed ... worktree <folder> (merged at <short>)`,
-   `(at <short>, the Head of a worker result)` or `(at <short>, which branch <branch> holds)`.
+   It takes off Claude Code's lock and runs `git worktree remove` without
+   `--force`. It prints `removed ... worktree <folder> (merged at <short>)`,
+   `(at <short>, the Head of a worker result)` or `(at <short>, which branch
+   <branch> holds)`, with the number of ignored paths that went with the folder
+   and the first five names. It deletes the branch `worktree-<folder>` when the
+   tip is merged (or a verifier's recorded worker `Head`); else the branch keeps
+   the commits, with a `branch stays` line. It last runs `claude rm` again for
+   the sessions that were refused.
+
+A verifier's folder goes earlier, once its verdict is recorded, in the same
+three steps. Before the merge only a recorded worker `Head` is safe to leave.
 
 A folder that fails a check stays, with one `kept` line that names the check:
 `still running`, `process <pid> (<command>) uses it`, `locked (<reason>)`,
 `used by docker: container <name> (<state>) mounts <path>` (or `... was started
-by docker compose from <path>`), `docker did not answer (<why>); start Docker
-and run run.py record again`, `uncommitted changes (<files>)`, `ignored files
+by docker compose from <path>`), `docker did not answer (<why>); start Docker`,
+`uncommitted changes (<files>)`, `ignored files
 that may be data: <paths>`, `commit <short> is not merged, and no branch holds
 it`, or `pushed head <short> is not in this clone; fetch <remote>/<branch>, and no
 branch holds it`. If git refuses the removal (for example for a worktree with a
 submodule), the folder and its lock stay and the `kept` line quotes git's first
-line; `run.py` does not retry with force. `run.py` never deletes a file and
-never forces a worktree removal. A closed task that waits for its merge keeps
-its worktree, and so does an abandoned task. `run.py record` repeats this for every done task with `merged_at` that
-still has a folder, so it also removes the leftovers of tasks closed earlier. It prints a folder's `kept` line only when the reason differs from
-the last one (stored in the task's `cleanup_kept` meta); the merge and
-`run.py merged` always print it. The sweep is cheap on a project with many
-kept folders: one `record` reads `claude agents`, `lsof` and `git worktree list`
-once and reuses them for every folder. Before it removes a folder it reads all
-three again and checks that folder once more, uncached, so a session or process
-that started during the command still keeps it. A folder's `git status` result is
-reused without running git while the modification times of the folder, its HEAD
-and its index are unchanged, for at most 30 minutes; then it is checked again.
-So a change deeper in the folder that moves none of those times (an untracked
-file deleted from a subfolder) is seen within 30 minutes, not at once. The HEAD,
-live-session, lock, process and Docker checks run every time. Set `merge.remove_worktrees = false` to keep everything: `run.py`
+line; `run.py` does not retry with force. `run.py` never
+forces a worktree removal. A closed task that waits for its merge keeps
+its worktree, and so does an abandoned task.
+
+`run.py merged <id>` tries the folders of one merged task again at once.
+`run.py record` tries the folders of every merged task again at most once in 30
+minutes, so a folder that stayed for a passing reason goes without a command. It
+prints a folder's `kept` line only when the reason differs from the last one
+(stored in the task's `cleanup_kept` meta); the merge and `run.py merged` always
+print it. Set `merge.remove_worktrees = false` to keep everything: `run.py`
 then removes no session and no worktree, and prints `kept <folder>:
 merge.remove_worktrees is false` once, at the merge.
 
@@ -309,12 +299,12 @@ What the operator does with a `kept` line about data:
 - `ignored files that may be data: <paths>`: look at each path. If the project
   rebuilds it with a command (a cache or build output), add a pattern for it to
   `[merge] disposable`. If it is data, copy what you need out of the folder,
-  then delete those paths. The next `run.py record` removes the folder.
+  then delete those paths. Then run `run.py merged <id>`.
 - `used by docker: ...`: stop and remove those containers (for a Compose
   stack, `docker compose down` in the folder that the line names), or start the
   stack again from the main checkout, which recreates its containers there.
-  Then run `run.py record`.
-- `docker did not answer`: start Docker, then run `run.py record`.
+  Then run `run.py merged <id>`.
+- `docker did not answer`: start Docker, then run `run.py merged <id>`.
 
 ## Revisions (fix in place)
 

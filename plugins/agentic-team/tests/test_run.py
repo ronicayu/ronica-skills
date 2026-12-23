@@ -652,6 +652,11 @@ class Base(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         return out
 
+    def sweep_again(self):
+        """Let the next `record` try the folders of merged tasks again, as after the sweep interval."""
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(self.root, ".agentic-team", "last-sweep"))
+
     def events(self, *args, **kw):
         out = self.ok(*args, pre=["--json"], **kw)
         return json.loads(out.stdout)
@@ -3421,7 +3426,7 @@ class RunTest(Base):
         events = self.events("merged", str(task))
         # #127: the clean folder goes with a plain git worktree remove; the branch keeps the commit, never discarded
         self.assertEqual(sorted(e["detail"] for e in self.named(events, "kept")), sorted([
-            f"task-1: claude rm said: unpushed commits; pass --discard-unpushed {side}@wt-1",
+            f"task-1: claude rm would lose commit {side[:7]}, which is not merged",
             f"worktree-task-1: branch stays, commit {side[:7]} is not merged"]))
         self.assertTrue(all("--discard-unpushed" not in c for c in self.calls("rm")))
         self.assertFalse(os.path.isdir(wt))
@@ -4305,7 +4310,7 @@ class RunTest(Base):
         with open(self.rm_file, "w") as fh:
             json.dump({"sess-task-1-2": {"row_only": True}}, fh)  # only the first session of a folder removes it
         events = self.events("merged", str(task))
-        self.assertEqual([c[1] for c in self.calls("rm")], ["sess-verify-1-1", "sess-task-1-2", "sess-task-1-1"])
+        self.assertEqual([c[1] for c in self.calls("rm")], ["sess-task-1-2", "sess-task-1-1", "sess-verify-1-1"])
         self.assertEqual(sorted(e["session"] for e in self.named(events, "removed")),
                          ["sess-task-1-1", "sess-task-1-2", "sess-verify-1-1"])
         self.assertEqual(self.named(events, "kept"), [])
@@ -4683,15 +4688,18 @@ class RunTest(Base):
         first = self.events("record")
         self.assertEqual([e["detail"] for e in self.named(first, "kept")], ["task-1: uncommitted changes (?? a.txt)"])
         self.assertEqual(self.meta(task)["cleanup_kept"], {"task-1": "uncommitted changes (?? a.txt)"})
+        self.sweep_again()
         self.assertEqual(self.named(self.events("record"), "kept"), [])
         with open(os.path.join(wt, "b.txt"), "w") as fh:
             fh.write("y\n")
+        self.sweep_again()
         changed = self.events("record")
         self.assertEqual([e["detail"] for e in self.named(changed, "kept")], ["task-1: uncommitted changes (?? a.txt, ?? b.txt)"])
         merged = self.events("merged", str(task))  # an explicit run.py merged always says it
         self.assertEqual(len(self.named(merged, "kept")), 1)
         os.remove(os.path.join(wt, "a.txt"))
         os.remove(os.path.join(wt, "b.txt"))
+        self.sweep_again()
         removed = self.events("record")
         self.assertEqual(len(self.named(removed, "removed")), 1)
         self.assertEqual(self.meta(task)["cleanup_kept"], {})
@@ -4716,28 +4724,72 @@ class RunTest(Base):
         self.events("record")
         self.assertEqual(len(self.calls("agents")), 2)  # once for the folders, once more for the slots line
 
-    def test_117_a_sweep_reuses_a_kept_reason_until_the_folder_changes_or_it_ages(self):
-        task = self.merged_task()
-        wt = self.worktree("task-1")
-        os.makedirs(os.path.join(wt, "sub"))
-        with open(os.path.join(wt, "sub", "a.txt"), "w") as fh:
-            fh.write("x\n")
+    def test_record_tries_a_kept_folder_again_after_the_sweep_interval_and_merged_at_once(self):
+        tasks = [self.merged_task() for _ in range(2)]
+        for n in tasks:
+            self.touch(self.worktree(f"task-{n}"), "a.txt")
         self.agents()
-        self.events("record")
-        self.events("record")  # the sweep: kept, and the reason is stored
-        cache = os.path.join(self.root, ".agentic-team", "sweep-cache.json")
-        with open(cache) as fh:
-            self.assertEqual([v["why"] for v in json.load(fh).values()], ["uncommitted changes (?? sub/)"])
-        os.remove(os.path.join(wt, "sub", "a.txt"))  # a change below the top folder moves no stamp
-        self.assertEqual(self.named(self.events("record"), "removed"), [])
-        self.assertTrue(os.path.isdir(wt))
-        with open(cache) as fh:
-            aged = {k: dict(v, at=0) for k, v in json.load(fh).items()}
-        with open(cache, "w") as fh:
-            json.dump(aged, fh)
+        self.assertEqual(len(self.named(self.events("record"), "kept")), 2)
+        for n in tasks:
+            os.remove(os.path.join(self.wt_path(f"task-{n}"), "a.txt"))
+        self.assertEqual(self.named(self.events("record"), "removed"), [])  # inside the interval no folder is looked at
+        self.assertEqual(len(self.named(self.events("merged", "1"), "removed")), 1)
+        self.assertEqual(self.worktree_state()[2], ["task-2"])
+        self.sweep_again()
         self.assertEqual(len(self.named(self.events("record"), "removed")), 1)
+        self.assertEqual(self.worktree_state()[2], [])
+        self.assertEqual(self.meta(tasks[1])["cleanup_kept"], {})
+
+    def test_a_merge_is_cleaned_up_at_once_inside_the_sweep_interval(self):
+        self.agents()
+        self.events("record")  # the sweep of this interval is done
+        task = self.closed_at(self.git("rev-parse", "HEAD"))
+        wt = self.worktree(f"task-{task}")
+        events = self.events("record")
+        self.assertEqual(self.one(events, "merged")["task"], task)
+        self.assertEqual(len(self.named(events, "removed")), 1)
         self.assertFalse(os.path.isdir(wt))
-        self.assertEqual(self.meta(task)["cleanup_kept"], {})
+
+    def test_the_folders_of_sessions_that_claude_agents_does_not_list_go_after_the_merge(self):
+        """An account handover: the sessions ran under another account, so there is no row and no claude rm."""
+        self.commit_file(".gitignore", ".data/\n")
+        task = self.merged_task(self.entry(1, 1), self.entry(1, kind="verify"))
+        self.worktree("task-1")
+        self.worktree("verify-1-1")
+        data, live = self.worktree("verify-1-2"), self.worktree("verify-1-3")
+        self.touch(data, ".data/pg/base")
+        for folder in ("task-1", "verify-1-1", "verify-1-2"):
+            self.claude_lock(folder, self.dead_pid())
+        self.claude_lock("verify-1-3", os.getpid())  # the other account's session still runs
+        self.agents()
+        events = self.events("record")
+        self.assertEqual([e["detail"] for e in self.named(events, "removed")],
+                         [f"worktree task-1 (merged at {self.short()})", f"worktree verify-1-1 (merged at {self.short()})"])
+        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
+                         ["verify-1-2: ignored files that may be data: .data/",
+                          f"verify-1-3: still running (pid {os.getpid()} holds its lock)"])
+        self.assertEqual({e["next"] for e in self.named(events, "kept")}, {f"run.py merged {task}, once that is settled"})
+        self.assertEqual(self.worktree_state()[2], ["verify-1-2", "verify-1-3"])
+        self.assertTrue(os.path.isdir(live) and os.path.isfile(os.path.join(data, ".data", "pg", "base")))
+        self.assertEqual(self.calls("rm"), [])
+
+    def test_an_unmerged_commit_is_discarded_only_when_a_branch_other_than_the_folders_own_holds_it(self):
+        for other in (False, True):
+            self.fresh()
+            task = self.merged_task()
+            wt = self.worktree("task-1")
+            side = self.wt_commit(wt)
+            if other:
+                self.git("branch", "keep", side)
+            self.agents(self.finished("task-1"))
+            with open(self.rm_file, "w") as fh:
+                json.dump({"sess-task-1-1": {"exit": 1, "stderr": f"unpushed; pass --discard-unpushed {side}@wt-1"}}, fh)
+            events = self.events("merged", str(task))
+            self.assertEqual(["--discard-unpushed" in c for c in self.calls("rm")], [False, True] if other else [False, False])
+            self.assertFalse(os.path.isdir(wt))
+            self.assertEqual(self.git("rev-parse", "keep" if other else "worktree-task-1"), side)
+            if other:
+                self.assertIn(f"(discarded {side}, which branch keep holds)", self.one(events, "removed")["detail"])
 
     def test_76_the_removed_line_counts_the_ignored_files_it_took_with_the_folder(self):
         self.commit_file(".gitignore", "*.pyc\nbuild/\n")
@@ -4930,16 +4982,17 @@ class RunTest(Base):
         self.agents(self.finished("task-1"))
         events = self.events("merged", str(task))
         self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         [f"task-1: docker did not answer (docker ps: {daemon}); start Docker and run run.py record again"])
+                         [f"task-1: docker did not answer (docker ps: {daemon}); start Docker"])
         self.assertEqual(self.calls("rm"), [])
         self.assertTrue(os.path.isdir(wt))
         self.docker(self.container("c1", "app", mounts=["/elsewhere"]), fail="inspect", stderr="error during connect: EOF")
         events = self.events("record")
         self.assertEqual([e["detail"] for e in self.named(events, "kept")],
                          ["task-1: docker did not answer (docker inspect: error during connect: EOF); "
-                          "start Docker and run run.py record again"])
+                          "start Docker"])
         self.assertTrue(os.path.isdir(wt))
         self.docker()
+        self.sweep_again()
         events = self.events("record")
         self.assertEqual(self.named(events, "kept"), [])
         self.assertEqual(self.calls("rm"), [["rm", "sess-task-1-1"]])
@@ -6036,7 +6089,7 @@ class RunTest(Base):
         self.assertFalse(os.path.isdir(wt))  # #127: record's sweep removed the clean folder; the branch keeps the commit
         self.assertEqual(self.git("rev-parse", "worktree-task-1"), side)
         events = self.events("merged", str(task))
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")], [f"task-1: commit {side} is not merged"])
+        self.assertEqual([e["detail"] for e in self.named(events, "kept")], [f"task-1: claude rm would lose commit {side[:7]}, which is not merged"])
         self.git("branch", "-f", "worktree-task-1", head)  # now the commit is merged: the owner's rm may discard it
         self.git("worktree", "add", "-q", wt, "worktree-task-1")
         self.agents(left)
@@ -8420,13 +8473,14 @@ class PrTest(Base):
         self.git("checkout", "-q", "-b", "side")
         side = self.commit_side("side.txt")
         self.git("checkout", "-q", "main")
+        self.git("branch", "-D", "side")
         self.fake_host(head=head, state="MERGED", merge_state="UNKNOWN")
         with open(self.rm_file, "w") as fh:
             json.dump({"sess-task-1-1": {"exit": 1, "stderr": f"unpushed commits; pass --discard-unpushed {side}@wt-1"}}, fh)
         events = self.events("record")
         self.one(events, "merged")
         self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         [f"task-1: claude rm said: unpushed commits; pass --discard-unpushed {side}@wt-1"])
+                         [f"task-1: claude rm would lose commit {side[:7]}, which is not merged"])
         # The folder's HEAD is the merged head, so git removes the folder; the commit that is not merged is never discarded.
         self.assertEqual(self.one(events, "removed")["detail"], f"worktree task-1 (merged at {head[:7]})")
         self.assertEqual(self.calls("rm"), [["rm", "sess-task-1-1"], ["rm", "sess-task-1-1"]])
@@ -9244,11 +9298,13 @@ class PrTest(Base):
         self.agents(self.finished("task-1"))
         with open(os.path.join(wt, "wip.txt"), "w") as fh:
             fh.write("x\n")
+        self.sweep_again()
         self.assertIn("uncommitted changes", self.one(self.events("record"), "kept")["detail"])
         self.assertEqual(self.calls("rm"), [])
         os.rename(os.path.join(wt, "wip.txt"), os.path.join(wt, "notes.txt"))
         with open(self.rm_file, "w") as fh:
             json.dump({"sess-task-1-1": {"exit": 1, "stderr": "worktree has untracked files"}}, fh)
+        self.sweep_again()
         self.assertEqual(self.one(self.events("record"), "kept")["detail"], "task-1: uncommitted changes (?? notes.txt)")
         self.assertTrue(os.path.isfile(os.path.join(wt, "notes.txt")))
         self.assertTrue(all("--force-remove-worktree" not in c for c in self.calls()))
@@ -14232,7 +14288,7 @@ class FolderFixTest(Base):
         task, wt, head = self.failed_verdict()
         events = self.events("close", str(task))
         self.assertEqual(self.one(events, "verdict")["detail"], "verify-failed; not closed")
-        self.assertEqual([e["detail"] for e in self.named(events, "removed")],
+        self.assertEqual([e["detail"] for e in self.named(events, "removed") if e["session"] is None],
                          [f"worktree verify-1-1 (at {head[:7]}, the Head of a worker result)"])
         self.assertEqual(self.named(events, "kept"), [])
         self.assertFalse(os.path.isdir(self.wt_path("verify-1-1")))
@@ -14250,12 +14306,22 @@ class FolderFixTest(Base):
                          ["verify-1-1: uncommitted changes (?? snapshot.txt)"])
         self.assertTrue(os.path.isfile(os.path.join(self.wt_path("verify-1-1"), "snapshot.txt")))
 
+    def test_verifier_folder_with_its_own_commit_is_kept_at_close(self):
+        task, wt, head = self.failed_verdict()
+        side = self.wt_commit(self.wt_path("verify-1-1"), "probe.txt")
+        events = self.events("close", str(task))
+        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
+                         [f"verify-1-1: HEAD {side[:7]} is not the Head: of a worker result of the task"])
+        self.assertTrue(os.path.isdir(self.wt_path("verify-1-1")))
+        self.assertEqual(self.calls("rm"), [])
+
     def test_verifier_folder_removed_at_the_next_launch_and_at_abandon(self):
         task, wt, head = self.failed_verdict()
         self.worktree("verify-1-1-2", head)  # a second verifier of the attempt, left by --again
         self.agents(self.finished("task-1"), self.finished("verify-1-1"), self.finished("verify-1-1-2"))
+        self.rows_only("sess-verify-1-1", "sess-verify-1-1-2")
         events = self.events("launch", str(task))
-        self.assertEqual(sorted(e["detail"] for e in self.named(events, "removed")),
+        self.assertEqual(sorted(e["detail"] for e in self.named(events, "removed") if e["session"] is None),
                          [f"worktree verify-1-1 (at {head[:7]}, the Head of a worker result)",
                           f"worktree verify-1-1-2 (at {head[:7]}, the Head of a worker result)"])
         self.assertEqual([f for f in self.worktree_state()[2] if f.startswith("verify-")], [])
