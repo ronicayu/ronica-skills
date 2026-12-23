@@ -14,7 +14,7 @@ import test_run as T
 
 import merge_rules as mrules
 
-ON = "[merge_rules]\nenabled = true\n"
+ON = '[merge_rules]\nenabled = true\nhold_paths = ["**/migrations/**", "**/CODEOWNERS", "**/.gitattributes"]\n'
 CLOSE = ("--verdict", "test-verified", "--ran", "make test")
 MERGE = "MERGE: verified branches into main\n"
 
@@ -22,21 +22,26 @@ MERGE = "MERGE: verified branches into main\n"
 class HitsTest(unittest.TestCase):
     RULES = {"hold_paths": mrules.HOLD_PATHS, "test_globs": mrules.TEST_GLOBS, "max_files": 3, "max_lines": 10}
 
-    def hits(self, *entries, lines=0, allowed=(), **over):
-        return mrules.hits({**self.RULES, **over}, entries, lines, allowed)
+    def hits(self, *entries, lines=0, **over):
+        return mrules.hits({**self.RULES, **over}, entries, {"a.txt": (lines, 0), "logo.png": (None, None)})
+
+    def edits(self, *entries, deleted=1):
+        return mrules.test_edits(self.RULES, entries, {old: (1, deleted) for _, old, _ in entries})
 
     def change(self, status, old, new=None):
         return status, old, new or old
 
     def test_a_hold_path_hits_by_its_new_and_by_its_old_path(self):
-        for path in ("CODEOWNERS", "docs/CODEOWNERS", ".github/workflows/ci.yml", "api/migrations/0001.sql",
-                     ".agentic-team.toml", ".agentic-team/standing-orders.md", ".claude/settings.json", ".githooks/pre-push",
-                     ".husky/pre-commit"):
+        for path in ("CODEOWNERS", "docs/CODEOWNERS", ".github/workflows/ci.yml", "web/.gitattributes",
+                     ".agentic-team.toml", ".agentic-team.local.toml", ".agentic-team/standing-orders.md", ".claude/settings.json",
+                     ".claude/settings.local.json", ".claude/hooks/x.py", ".githooks/pre-push", ".husky/pre-commit"):
             with self.subTest(path):
                 self.assertEqual(self.hits(self.change("M", path)), [f"hold path {path}"])
-        self.assertEqual(self.hits(self.change("R", "tmp/a.sql", "db/migrations/a.sql")), ["hold path db/migrations/a.sql"])
-        self.assertEqual(self.hits(self.change("R", "db/migrations/a.sql", "tmp/a.sql")), ["hold path db/migrations/a.sql"])
-        self.assertEqual(self.hits(self.change("M", "src/migrations.py")), [])
+        self.assertEqual(self.hits(self.change("R", "tmp/a", ".githooks/a")), ["hold path .githooks/a"])
+        self.assertEqual(self.hits(self.change("R", ".githooks/a", "tmp/a")), ["hold path .githooks/a"])
+        for path in ("db/migrations/0001.sql", ".claude/skills/verify/SKILL.md", "tests/test_a.py", "docs/CODEOWNERS.md"):
+            with self.subTest(path):
+                self.assertEqual(self.hits(self.change("M", path)), [])
 
     def test_the_limits_hit_above_them_and_zero_turns_one_off(self):
         four = [self.change("A", f"f{i}") for i in range(4)]
@@ -44,28 +49,34 @@ class HitsTest(unittest.TestCase):
         self.assertEqual(self.hits(*four, lines=11), ["more files than max_files", "more lines than max_lines"])
         self.assertEqual(self.hits(*four, lines=11, max_files=0, max_lines=0), [])
 
-    def test_an_existing_test_that_changes_hits_and_an_added_one_does_not(self):
-        for status in ("M", "D"):
-            self.assertEqual(self.hits(self.change(status, "tests/test_a.py")), ["existing test tests/test_a.py"])
-        self.assertEqual(self.hits(self.change("R", "test_a.py", "a.py")), ["existing test test_a.py"])
-        self.assertEqual(self.hits(self.change("A", "test_new.py")), [])
+    def test_an_existing_test_that_loses_lines_or_goes_away_needs_a_verifier(self):
+        test = "tests/test_a.py"
+        for name, entry, deleted, needs in (
+                ("lines removed", self.change("M", test), 1, True), ("lines only added", self.change("M", test), 0, False),
+                ("a binary snapshot", self.change("M", test), None, True), ("deleted", self.change("D", test), 0, True),
+                ("another file type", self.change("T", test), 0, True), ("a new test", self.change("A", test), 0, False),
+                ("a pure rename", self.change("R", test, "tests/test_b.py"), 0, False),
+                ("a rename with lines removed", self.change("R", test, "tests/test_b.py"), 1, True),
+                ("a rename to a name that is no test", self.change("R", test, "old/a.py"), 0, True),
+                ("a source file", self.change("M", "src/a.py"), 1, False)):
+            with self.subTest(name):
+                self.assertEqual(self.edits(entry, deleted=deleted), [entry[1]] if needs else [])
 
     def test_the_default_test_globs_cover_every_js_and_ts_extension(self):
         for name in ("test", "spec"):
             for ext in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"):
                 path = f"ui/x.{name}.{ext}"
                 with self.subTest(path):
-                    self.assertEqual(self.hits(self.change("M", path)), [f"existing test {path}"])
-        self.assertEqual(self.hits(self.change("M", "ui/spec.ts"), self.change("M", "ui/x.test.json")), [])
+                    self.assertEqual(self.edits(self.change("M", path)), [path])
+        self.assertEqual(self.edits(self.change("M", "ui/spec.ts"), self.change("M", "ui/x.test.json")), [])
 
-    def test_test_configuration_hits_when_it_is_added_or_changed(self):
+    def test_any_change_to_existing_test_configuration_needs_a_verifier(self):
         for path in ("conftest.py", "tests/conftest.py", "pytest.ini", "tox.ini", "web/jest.config.js", "vitest.config.mts",
                      "playwright.config.ts"):
-            for status in "AMD":
+            for status, needs in (("A", False), ("M", True), ("D", True), ("R", True)):
                 with self.subTest(path, status=status):
-                    self.assertEqual(self.hits(self.change(status, path)), [f"test configuration {path}"])
-                    self.assertEqual(self.hits(self.change(status, path), allowed=[path]), [])
-        self.assertEqual(self.hits(self.change("A", "pyproject.toml"), self.change("A", "src/pytest_ini.py")), [])
+                    self.assertEqual(self.edits(self.change(status, path), deleted=0), [path] if needs else [])
+        self.assertEqual(self.edits(self.change("M", "pyproject.toml"), self.change("M", "src/pytest_ini.py")), [])
 
     def test_only_the_exact_line_is_the_level_of_the_pr_manager(self):
         for lines, level in ((["MERGE: pr-manager"], "pr-manager"), (["3. MERGE: pr-manager"], "pr-manager"),
@@ -74,16 +85,10 @@ class HitsTest(unittest.TestCase):
             with self.subTest(lines):
                 self.assertEqual(mrules.merge_level(lines), level)
 
-    def test_tests_may_change_lifts_only_what_it_names(self):
-        entries = self.change("M", "test_a.py"), self.change("M", "test_b.py")
-        self.assertEqual(self.hits(*entries, allowed=mrules.tests_allowed("test_a.py")), ["existing test test_b.py"])
-        self.assertEqual(self.hits(*entries, allowed=mrules.tests_allowed(True)), [])
-        self.assertEqual(self.hits(*entries, allowed=mrules.tests_allowed(["test_*.py"])), [])
-
     def test_rename_records_and_line_counts_of_git(self):
         self.assertEqual(mrules.parse_names("M\0a\0R100\0old\0new\0"), [("M", "a", "a"), ("R", "old", "new")])
-        self.assertEqual(mrules.count_lines("2\t1\ta\0-\t-\tbin\0" "3\t0\t\0old\0new\0"), 6)
-
+        self.assertEqual(mrules.parse_counts("2\t1\ta\0-\t-\tbin\0" "3\t0\t\0old\0new\0"),
+                         {"a": (2, 1), "bin": (None, None), "old": (3, 0)})
 
 
 class Base(T.Base):
@@ -357,15 +362,6 @@ class LocalHoldTest(Base):
         _, events = self.closed_task(files=("src/.gitattributes",))
         self.assertIn("hold path src/.gitattributes", self.one(events, "held")["detail"])
 
-    def test_an_existing_test_is_held_unless_the_task_may_change_it(self):
-        self.commit_file("test_a.py", "assert True\n")
-        task, events = self.closed_task(files=("test_a.py",))
-        self.assertIn("existing test test_a.py", self.one(events, "held")["detail"])
-        other = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")), tests_may_change="test_a.py")
-        _, events = self.closed_task(files=("test_a.py",), task=other)
-        self.assertEqual(self.named(events, "held"), [])
-        self.one(events, "merged")
-
     def test_a_merge_by_hand_of_a_held_change_is_reported(self):
         task, _ = self.closed_task()
         did = self.decision_of(task)
@@ -595,17 +591,6 @@ class OrdersTest(Base):
             self.assertFalse(rule[len("Edit(/"):].startswith(worktree), rule)
             self.assertNotIn("/proof/", rule)
 
-    def test_the_briefs_name_the_tests_that_the_task_may_change(self):
-        said = "- Existing tests this task may change (meta `tests_may_change`): `tests/a/**`, `tests/b.py`."
-        task = self.add_task(tests_may_change='["tests/a/**", "tests/b.py"]')
-        self.assertIn(said, self.brief(task))
-        self.assertIn("(meta `tests_may_change`): every test.", self.brief(self.add_task(tests_may_change="true")))
-        self.assertNotIn("Existing tests this task may change", self.brief(self.add_task()))
-        self.tg("start", str(task))
-        self.tg("edit", str(task), "--meta", "attempt=1")
-        self.pass_report(task)
-        self.assertIn(said, self.ok("verify", str(task), "--dry-run").stdout)
-
     def test_record_does_not_wait_long_for_a_task_that_another_command_holds(self):
         task = self.running_task()
         self.agents(self.row(f"task-{task}"))
@@ -617,12 +602,135 @@ class OrdersTest(Base):
             holder.kill()
             self.release(holder)
 
-    def test_codeowners_lines_for_the_hold_paths(self):
-        self.write_config(ON + 'hold_paths = ["**/migrations/**", ".github/workflows/**"]\n')
-        out = subprocess.run([T.sys.executable, os.path.join(os.path.dirname(T.RUN), "config.py"), "--root", self.root,
-                              "codeowners", "--owner", "@me"], capture_output=True, text=True)
+
+class EditedTestsTest(Base):
+    """A change that edits existing tests goes to a verifier, whatever its risk, and never to the owner."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(ON)
+        self.orders(MERGE)
+        self.commit_file("test_a.py", "assert one\nassert two\n")
+
+    def passed(self, text="assert one\n", task=None, **meta):
+        """A task whose worker wrote `text` to the existing test and passed. Returns (task, its head)."""
+        task = task or self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")), **meta)
+        wt = self.task_wt(task)
+        head = self.put(wt, "test_a.py", text)
+        self.pass_report(task, wt=wt, head=head)
+        self.agents(self.finished(f"task-{task}"))
+        return task, head
+
+    def judged(self, task, head, by="verify-1-1"):
+        self.add_result(task, "PASS", f"Status: PASS\nVerdict: test-verified\nHead: {head}\n", kind="verify", by=by)
+
+    def refused(self, *args):
+        out = self.run_cmd(*args)
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        return out.stderr
+
+    def test_the_task_needs_a_verdict_and_no_owner(self):
+        task, head = self.passed()
+        self.assertEqual(self.one(self.events("record"), "arrived")["next"],
+                         f"run.py verify {task} (it edits existing tests: test_a.py)")
+        said = self.refused("close", str(task), *CLOSE)
+        self.assertIn(f"#{task} has no verifier verdict and needs one: it edits existing tests: test_a.py; run run.py verify {task}", said)
+        self.assertNotIn("verdict", self.meta(task))
+        self.judged(task, head)
+        events = self.events("close", str(task))
+        self.one(events, "merged")
+        self.assertEqual(self.named(events, "held"), [])
+
+    def test_the_verifier_is_asked_about_each_edited_test(self):
+        task, _ = self.passed()
+        brief = self.ok("verify", str(task), "--dry-run").stdout
+        self.assertIn("- Existing tests that this change edits: `test_a.py`. For each, say", brief)
+        self.write_config()
+        self.assertNotIn("Existing tests that this change edits", self.ok("verify", str(task), "--dry-run").stdout)
+
+    def test_a_test_that_only_grows_needs_no_verdict(self):
+        task, _ = self.passed("assert one\nassert two\nassert three\n")
+        self.assertIn("rerun VERIFY", self.one(self.events("record"), "arrived")["next"])
+        self.one(self.events("close", str(task), *CLOSE), "merged")
+
+    def test_with_the_rules_off_the_manager_may_judge(self):
+        self.write_config()
+        task, _ = self.passed()
+        self.assertIn("rerun VERIFY", self.one(self.events("record"), "arrived")["next"])
+        self.one(self.events("close", str(task), *CLOSE), "merged")
+
+    def test_a_manager_may_still_fail_the_change(self):
+        task, _ = self.passed()
+        self.ok("close", str(task), "--verdict", "verify-failed", "--ran", "make test")
+        self.assertEqual(self.meta(task)["verdict"], "verify-failed")
+
+    def test_the_verdict_of_ci_counts(self):
+        task, head = self.passed()
+        self.judged(task, head, by="ci")
+        self.one(self.events("close", str(task)), "merged")
+
+    def test_a_verdict_does_not_cover_another_change_to_the_test(self):
+        task, head = self.passed()
+        self.judged(task, head)
+        later = self.put(self.task_wt(task), "test_a.py", "assert True\n")
+        said = self.refused("close", str(task), "--ref", later)
+        self.assertIn(f"the verifier judged {head[:7]}, and {later[:7]} is another change that edits existing tests: test_a.py", said)
+        self.pass_report(task, wt=self.task_wt(task), head=later)
+        self.assertNotEqual(self.run_cmd("close", str(task)).returncode, 0)
+        self.assertNotIn("merged_at", self.meta(task))
+
+    def test_a_verdict_covers_the_same_change_on_another_base(self):
+        task, head = self.passed()
+        self.judged(task, head)
+        self.commit_file("other.txt", "x\n")
+        wt = self.task_wt(task)
+        self.git("rebase", "-q", "main", cwd=wt)
+        self.one(self.events("close", str(task)), "merged")
+
+
+class HoldRateTest(Base):
+    def config(self, *args):
+        return subprocess.run([T.sys.executable, os.path.join(os.path.dirname(T.RUN), "config.py"), "--root", self.root, *args],
+                              capture_output=True, text=True)
+
+    def rate(self, *args):
+        out = self.config("hold-rate", *args)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(out.stdout.splitlines()[1:], ["**/migrations/ @me", "/.github/workflows/ @me"])
+        return out.stdout.splitlines()
+
+    def test_it_counts_past_merges_by_rule_and_writes_nothing(self):
+        self.commit_file("test_a.py", "assert one\nassert two\n")
+        os.makedirs(os.path.join(self.root, "db", "migrations"))
+        self.commit_file("db/migrations/1.sql", "x\n")
+        self.commit_file("CODEOWNERS", "* @me\n")
+        self.commit_file("test_a.py", "assert one\n")
+        before = self.git("for-each-ref"), self.git("status", "--porcelain"), sorted(os.listdir(os.path.join(self.root, ".git")))
+
+        lines = self.rate("--last", "4")
+        self.assertRegex(lines[0], r"^4 commits of main, \d{4}-\d\d-\d\d to \d{4}-\d\d-\d\d; \[merge_rules\] is off$")
+        self.assertEqual(lines[1:], ["would wait for the owner: 1 of 4 (25%)", "  hold path CODEOWNERS: 1",
+                                     "  hold path **/CODEOWNERS: 1",
+                                     "would need a verifier, because they edit existing tests: 1 of 4 (25%)"])
+        self.write_config(ON + "max_lines = 1\n")
+        lines = self.rate("--last", "4")
+        self.assertTrue(lines[0].endswith("[merge_rules] is on"), lines)
+        self.assertEqual(lines[1:-1], ["would wait for the owner: 3 of 4 (75%)", "  hold path **/migrations/**: 1",
+                                       "  hold path **/CODEOWNERS: 1", "  more than 1 lines: 1"])
+        self.write_config()
+        self.assertEqual((self.git("for-each-ref"), self.git("status", "--porcelain"),
+                          sorted(os.listdir(os.path.join(self.root, ".git")))), before)
+
+    def test_in_pr_mode_it_reads_the_remote_branch_as_the_clone_has_it(self):
+        self.commit_file("a.txt", "x\n")
+        self.pr_config('base = "main"\n')
+        self.commit_file("CODEOWNERS", "* @me\n")  # on the local branch only
+        lines = self.rate("--last", "1")
+        self.assertIn("1 commits of origin/main", lines[0])
+        self.assertEqual(lines[1], "would wait for the owner: 0 of 1 (0%)")
+        self.write_config('[merge]\nmode = "pr"\nbase = "gone"\n')
+        out = self.config("hold-rate")
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("this clone has no refs/remotes/origin/gone", out.stderr)
 
 
 class PrMergeTest(Base):

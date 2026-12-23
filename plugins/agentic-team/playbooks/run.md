@@ -166,7 +166,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
      output, and delete only the files your rerun created
      (`git -C <worktree> status --porcelain`). Never start the project's shared services (a fixed container name or port, a shared database) from the worktree, and never run a setup target there that writes the shared git config (`core.hooksPath`, `git config`). Then run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id> --verdict <level> --ran "<what you ran and saw>"`.
-   - `risk=high`, a check that is expensive or needs judgement, or an `arrived` hint that says the model of the tier changed: run
+   - `risk=high`, a check that is expensive or needs judgement, or an `arrived` hint that names a reason for a verifier: run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id>`; a later `verified` line means `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id>`.
    - `verify_mode=ci:<name>`: run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id>`; it pushes the branch, opens the
      request and finds or starts the run. A later `verified ... by ci` line means `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id>`.

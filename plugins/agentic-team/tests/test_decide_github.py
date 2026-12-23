@@ -155,7 +155,7 @@ class GitHubDecisionTest(unittest.TestCase):
         self.write_orders("MERGE: when green\n", '[merge_rules]\nenabled = true\nhold_paths = ["**/é b/**", "a\\"b", "x*"]\nmax_lines = 0\n')
         self.assertIn("accepted the present values once", self.named(self.record(), "orders-approved")[0]["detail"])
         (first,) = self.orders_decisions()
-        wanted = {"enabled": True, "hold_paths": ["**/é b/**", 'a"b', "x*"], "max_files": 25, "max_lines": 0}
+        wanted = {"enabled": True, "hold_paths": ["**/é b/**", 'a"b', "x*"], "max_files": 0, "max_lines": 0}
         self.assertEqual(first["status"], "done")
         self.assertEqual(first["meta"]["hold_values"]["merge"], "any")
         self.assertEqual({k: first["meta"]["hold_values"]["merge_rules"][k] for k in wanted}, wanted)
