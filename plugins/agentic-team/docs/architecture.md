@@ -2,6 +2,18 @@
 
 How the parts of agentic-team fit together, what each file is for, and how to extend the plugin. For the first run see the [README](../README.md); for the per-key and per-command tables see the [reference](reference.md).
 
+## Design principles
+
+The owner accepted these on 2026-12-23. Use them to decide whether to add, keep or remove a mechanism.
+
+| # | Principle | What it decides | Today |
+|---|-----------|-----------------|-------|
+| 1 | Fixed rules belong to a program, judgement to a model, and decisions that cannot be undone to the owner. | Split work by whether it needs judgement, not by role. A new model session must name the judgement it makes. | Partly. The Manager and the pr-manager still run fixed steps; [the loop design](design/loop.md) moves them. |
+| 2 | Any session can be lost at any time. State lives only in Taskgraph. | A step must be safe to repeat, and nothing that must last stays in a conversation. | Mostly. The pr-manager still keeps its queue in a file. |
+| 3 | Trust evidence, not reports, and ask for more evidence when the risk is higher. | A `PASS` is a claim. The depth of a check follows the risk of the task, and only a product or test defect sends code back. | Partly. The verdict is tied to the exact commit, but 87 of 123 low-risk tasks measured in honest-router got a full verifier too; stage 2 of the loop design changes that. |
+| 4 | Permissions and programs hold the limits that matter. A prompt only explains them. | A rule that must never break needs a check that refuses, or a credential that the session does not have. | Partly. `run.py` refuses many steps, but all sessions share one user and its credentials, so a session can go around it. |
+| 5 | A mechanism proves its use with data, or it goes. | A change that adds a role, subcommand, setting or event says in its pull request which number justifies it and which number would remove it. | No. Nothing reviews old mechanisms yet, except [simplify.md](design/simplify.md), which did it once. |
+
 ## How it works
 
 ![The Manager reads config through config.py and runs run.py, one command per step. run.py renders briefs from Taskgraph and the run directory, launches worker and verifier sessions, and reads their results from Taskgraph. The Manager reports to the operator](../assets/diagrams/overview.svg)
