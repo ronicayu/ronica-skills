@@ -399,8 +399,8 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "starts no full CI run until someone marks it ready; `record` reports `pr-draft` until it is. `false`: the "
          "request opens ready."),
         "remove_worktrees": ("`true`: after a merge, `run.py` removes the task's worktrees and sessions when they are safe to remove (no "
-         "session, process or container uses them, a clean tree whose ignored files are all disposable, a merged "
-         "`HEAD`); see the cleanup in [Lifecycle](lifecycle.md#verdict-and-close). `false`: it removes nothing, and prints `kept <folder>: "
+         "session, process or container uses them, a clean tree whose ignored files are all disposable, a `HEAD` "
+         "that is merged or that a branch holds); see the cleanup in [Lifecycle](lifecycle.md#verdict-and-close). `false`: it removes nothing, and prints `kept <folder>: "
          "merge.remove_worktrees is false` once, at the merge."),
         "disposable": ("Ignored paths that `run.py` may delete with a merged worktree, added to the default list. An entry "
          "`\"!<pattern>\"` turns off one default pattern. See [Disposable "
