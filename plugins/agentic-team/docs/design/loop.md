@@ -185,7 +185,7 @@ The program finds the session through the check-in file that a `SessionStart` ho
 
 The queue stops while a confirmation is open, so a pr-manager that never answers delays every merge by at most two periods before the Manager hears of it.
 
-**Open points, with my defaults.** The owner has not seen these:
+**Three choices that the owner accepted on 2026-12-24:**
 
 - The Manager may answer an `unconfirmed` head itself. It is a model, so the answer to Q1 still holds; the other choice is that only a pr-manager may.
 - No notes file carries what a session noticed to the next one. Add one only if the holds show that a new session missed what the old one knew.
