@@ -1,6 +1,6 @@
 # Design: a program runs the loop, a model makes the judgements
 
-Status: proposal, 2026-12-23. Nothing is built. It starts after the hardening versions and steps B2 to B5 of [simplify.md](simplify.md).
+Status: the owner accepted the order on 2026-12-23: the merge queue first, the task steps only after a new measurement. The questions in section 9 are open. Nothing is built. It starts after the hardening versions and steps B2 to B5 of [simplify.md](simplify.md).
 
 ## 1. Proposal
 
