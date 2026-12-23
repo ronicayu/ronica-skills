@@ -1,6 +1,6 @@
 # Operations
 
-Running the plugin day to day: the compaction hook, restarting the Manager, report checks, worker hooks, notifications, cost and model changes, the lessons retro, the run directory and the permission rules that workers need.
+Running the plugin day to day: the compaction hook, restarting the Manager, report checks, worker hooks, notifications, cost and model changes, the retro, the run directory and the permission rules that workers need.
 
 ## The compaction hook
 
@@ -88,8 +88,6 @@ checks = ["make lint"]
 [report.checks_by_kind]
 design-doc = ["python docs/models/check_refs.py"]   # a stale `file:line` reference fails before a verifier reads it
 ```
-
-A check that a retro added is warn-only for `[lessons] warn_days` days: the brief passes it as `--warn-check "<command>" --warn-class <class>` instead of `--check` (see [Lessons retro](#lessons-retro)). `check-report` runs it after the `--check` commands; a failure never refuses the `PASS`, but the report needs the follow-up line that the problem prints, `lesson-warn: <class>: <command>: <first failing line>`. `record` runs the warn-only commands too when a worker left out the flags: a failure prints a `lesson-warn` line and files no `ISSUES`.
 
 ## Self-review before PASS
 
@@ -213,22 +211,6 @@ Options of `decide`: `--choice <key> [--note-file F]` for an option; `--custom-f
 **What `record` prints.** Once for each answer that it did not print before (meta `decided_seen`): `decided #<id>: <choice> "<label>" (operator via page)`, or `(default)`; a custom answer prints `decided #<id>: custom (operator via page) — needs re-plan` with its text indented below. While a decision waits for its re-plan, every drain prints `decision #<id>: needs re-plan since <time>; blocks #<ids>`. Also `decision-override`, `decision-replanned`, `decision-repaired`, `decision-defaulted` and `decision-closed-unanswered` (a decision with options that was closed with a bare `tg done`; decisions made before 0.35.0 have none and are not reported). `record` applies the deadline default of every open operator decision whose `default` is not `hold` (the `due_at`, else the end of the `decide_by` day or Taskgraph's own due date, in `[sessions] timezone`), through the same `decide` path; workflow approvals keep their own due time and `approval-due` line. `[view] page_url` adds the card's link (with `project=<project>` in its query) to the notice.
 
 **Decisions made before 0.35.0** have no `options` and no `due_at`, only a free-text `default`. `record` applies a default only to a decision that has its card; for an older one it prints one `warn` line after its deadline has passed (meta `legacy_default_warned`) and leaves it to the Manager, who answers it as before with `tg edit --notes` and `tg done`. The page shows it read-only (`read_only: "legacy"`). An approval decision has one implicit option, `approve`, and takes no custom answer. A `record` that cannot apply a default (a lock timeout, a failing `tg`) prints a `warn` line for that decision and goes on with the others.
-
-## Cost in status
-
-When a session's `usage` is known (`record` writes it from the transcript, each message id once; see the [0.28.2 entry of the changelog](../CHANGELOG.md#0282)),
-`run.py status` adds an `Est. cost` column to the Done and In flight tables, and `--json` adds the `Est. cost` key. A cell is
-the sum over the task's sessions, each priced at its model's family in `MODEL_PRICES` (`scripts/run.py`): list prices from
-platform.claude.com/docs/en/about-claude/pricing, fetched 2026-11-18, USD per million tokens, cache write at the 5-minute
-price. The table is keyed by model family and version, so an older pinned model gets its own price, not the current
-family price: `claude-opus-4-1` is $15/$75, `opus` is Opus 5.5. A bare alias (`opus[1m]`, `sonnet`) is the family's
-current model. A session whose model id is not in the table adds nothing and puts a `+` after the amount. Without any
-known usage the column does not appear. It is an estimate, with two gaps. Haiku 5.5 costs $0.50 / $2.50 per million
-input / output tokens for a request whose prompt is over 100,000 tokens (the usual $0.10 / $0.50 below), and the
-estimate uses the lower price, because a summed usage cannot tell which request was long. Subagent costs are not counted:
-the self-check of a `design-doc` task, the Sonnet reads of a `judgement` task and any other subagent a session starts bill
-under their own transcripts, which `record` does not read. The tokens of the advisor tool are not in it either. `run.py cost`
-counts both.
 
 ## Cost per merged task
 
@@ -419,56 +401,21 @@ Then it prints candidate changes. A rate rule needs a minimum of data and at lea
 
 The owner approves each proposal once, at retro time. Nothing applies by itself: each approved change becomes one task that edits a workflow file under `.claude/agentic-team/workflows/` or a `[[workflow_rule]]`. Declined proposals appear again at the next retro if the evidence still holds. The thresholds are in `THRESHOLDS` in `scripts/workflow_stats.py`; the statistics are `compute` and the proposals `propose` there, over data that `run.py` reads from Taskgraph.
 
-## Lessons retro
+## Retro
 
-A mistake that happens twice should become impossible or loud (principle `encode-lessons-in-structure`). The retro finds the repeated mistakes without a model, proposes one enforcer for each, and tracks it.
+A mistake that happens twice should become impossible or loud (principle `encode-lessons-in-structure`). When the operator asks for a retro, the Manager follows the `retro` playbook: it reads the failed verdicts, the worker `ISSUES` reports and the operator's steers of a period from Taskgraph, groups the repeated mistakes by judgement, and proposes at most 5 enforcers, each at the strongest level that works: structure, a check, a project role line, or a standing order. The owner answers one batch of decision cards (A builds the enforcer and is the default, B adds a standing order only, C declines; the deadline is 3 days). Each approved card becomes one task that proves the enforcer on a past case: it fails there and passes at the head. A new `[report]` check blocks from its merge.
 
-**`run.py lessons [--since 30d|4w|<date>] [--json] [--mark]`** reads the result rows and the tasks (one `tg result ls`, one `tg ls` for tasks and one for decisions), writes nothing (but `--mark` writes `.agentic-team/last-retro`) and calls no model or network. Every recorded mistake is a **case** with a key:
+### Maintenance
 
-| Source | Case key |
-|---|---|
-| a verifier's `verify-failed` row, each `blocking[<category>]:` line | `finding:<category>` (`finding:uncategorised` without one); `(revised)` when a `revise` row names the row |
-| a worker `ISSUES` report that is not a timebox stop | `issues:<role>` |
-| a `flake: <check>` or `found: <path>` follow-up | `flake:<check>` (lowercased, digits as `#`, 60 characters), `found:<directory>` (the first two segments of the path's directory, `apps/api`; a first word that is no path is skipped) |
-| a `Deviations:` line | `deviation:<adjacent, scope or long-term right>`; free prose, `finding F<n>` and steer lines are skipped |
-| a `DISMISSED` triage row | `dismissed:<follow-up label>` |
-| an operator steer or answer | `operator:steer-<kind>`, `operator:answer` |
-| a decision override or custom answer, a Manager verdict that overrides a verifier, a workflow override | `override:decision`, `override:custom`, `override:verdict-<verdict>`, `override:workflow-<from>-<to>` |
-| an abandon | `abandoned:<reason>` |
+With `.claude/skills/verify/SKILL.md` present, `record` prints `maintenance-due verify-skill (last <date>)` when no task with meta `maintenance=verify-skill` is open or was done within `[maintenance] verify_skill_days` (30; `0` is off). Its `next:` is the `run.py add` that creates the monthly task from `templates/maintenance-verify-skill.md`: it checks the skill and its `features/` map against the code and drives every feature again.
 
-A **class** is a key with 2 or more cases from 2 or more distinct tasks (a decision counts as its own task); two failures of one task are a premise question, not a class. Each class has a status, from the table `.claude/agentic-team/lessons.md` and the retro cards (decisions with meta `lesson_class=<key>`):
+### Standing orders
 
-| Status | Meaning |
-|---|---|
-| `new` | no row in the table |
-| `enforced` | a row, and no case after its `Since` date |
-| `recurred` | a row, and a case after its `Since` date (for a check with a warn period: after the day it armed): propose one level higher |
-| `declined` | the newest card of the class was answered `C`, and fewer than 2 cases came since |
-| `withdrawn` | the row's Level; proposed again only after 2 new cases |
-| `warn-period` | a check whose `Warn until` is ahead: its `lesson-warn:` hits, each with how its attempt ended: `passed review` (closed `test-verified` or `artifact-verified`), `failed review` (`verify-failed`, or abandoned) or `open`. Nothing blocks during the warn period, so `passed review` does not prove the warning wrong: the Manager judges each hit in the retro. |
+An order is one line, `N. [scope] <imperative>, because <reason>. (<source>, <YYYY-MM-DD>)`, written with the `standing-orders` method skill. The scope is `all`, `code`, `design-doc`, `schema`, `paths:<glob>[,<glob>]` or `role:<name>`; the source is `operator`, or `retro` with a row id. A brief's STANDING ORDERS section holds the orders whose scope matches the task (its verify kind, a glob that overlaps one of its SCOPE write paths, its role) and, when any order in the file has a scope, starts with a line `(<n> of <m> orders apply to this task ...)`; a verifier brief is filtered the same way. A line with no scope tag is a legacy order and goes to every brief, so a file without tags reads as before; headings, `STOP:` and `MERGE:` lines are always kept. A continuation line belongs to the order above it. `config.py check` warns (never fails) with one summary line and up to 3 examples: orders with no scope tag, no source and date, over several lines, or a near-duplicate of `agents/worker.md` or a role (at least 80% of the order's words, 6 or more, held by one sentence there), and a brief of one verify kind that would hold more than about 40 orders (a file over 60 orders with no scopes warns too). Orders of a role or of paths are not counted in that figure. The retro prunes the file (step 6 of the playbook).
 
-The text output is one header line, one block for each open class with its newest cases, and one line for each `enforced`, `declined` and `withdrawn` class; a table row that matches no recorded case or is malformed gives a `warn:` line. `--json` prints `{since, rows, tasks, classes, singles, warnings}`; each class has `key`, `signal`, `status`, `cases` (`task`, `attempt`, `row`, `at`, `source`, `revised`, `line`), `tasks`, `roles`, `enforcer`, `decision`, and for a class in its warn period `warn`.
+### Attack the premise
 
-**The table.** `.claude/agentic-team/lessons.md` (copied by setup from `templates/lessons.md`, tracked next to the project roles) has one row for each rule: `Class | Rule | Level | Enforcer | Proof | Since | Warn until`. `Level` is `structure`, `check`, `role`, `worker`, `standing-order`, `plugin` or `withdrawn`; the `Enforcer` of a check starts with its kind, and that of a structure row is `structure: <path or symbol>`. A structure row has no warn period (a date in `Warn until` warns and is ignored); its `Proof` is the command that fails on the old shape and the negative fixture of each past case, and a row with no Proof or another Enforcer form gets a warning but still counts. It is not `standing-orders.md`: that file is git-ignored run state that every brief pastes under byte caps.
-
-**The retro** is the `retro` playbook: `record` prints `retro-due (last <date>)` when `.agentic-team/last-retro` is older than `[maintenance] lessons_days` (30; `0` is off; the first `record` that finds no file writes it, so the interval starts then), the Manager runs `run.py lessons --json --mark`, proposes the strongest enforcer for each `new` or `recurred` class (at most 5 a retro), and puts them to the owner as one batch of decision cards: option A is the enforcer and the default, B a standing order only, C declines; the deadline is 3 days. Each answered card becomes one task that builds the enforcer and proves it on a past case (it fails there, and passes at the head).
-
-**The warn period.** A check that a retro adds is warn-only for `[lessons] warn_days` days (14; `0` writes `-`, so it blocks at once), then blocks by itself. The date is the row's `Warn until` cell, read from the main checkout's working tree, so an edit by the owner counts at once. Today, in `sessions.timezone`, before the date: warn-only; from that date's 00:00, or with `-` or a date that does not parse: blocking. Every date of the table is 00:00 of that day in `sessions.timezone`, and a case counts from it on (`Since` is inclusive: a case recorded on the `Since` day counts); a check counts from the day it armed. The brief freezes the split when it is rendered: the attempt's context file holds it, and `record` judges the attempt's PASS by it, so a check that arms mid-attempt applies from the next launch. A check whose row is malformed (a `|` inside a cell without the `\|` escape, an unknown Level) stays warn-only until the row is fixed, and `record` prints the row's warning once. What each kind of check does while it warns:
-
-| Enforcer kind | While warn-only |
-|---|---|
-| `report.checks: <command>`, `report.checks_by_kind.<kind>: <command>` (the command is in `[report]`, the text identical) | the brief passes `--warn-check`/`--warn-class` in place of `--check` (see [Report checks](#report-checks)); `record` runs it the same way |
-| `verify-line.<kind>: <command>` | the VERIFY section of every brief of that verify kind carries the command with "(warn-only until <date>: a failure is a `lesson-warn:` follow-up, not `ISSUES`)" |
-| `verify-skill: <Check name>` | the verifier brief lists the Check as warn-only: a failure is a `lesson-warn:` follow-up, never `blocking:` |
-| `plugin: <refusal id>` | none ships yet. A plugin release that adds a refusal for a retro adds its warn-only date constant and a test with it: the refusal then prints `lesson-warn` and goes on until that date |
-
-A failing warn-only check never refuses a `PASS`, `verify` or `close`, and never turns a verdict into `verify-failed`. The Manager does not triage `lesson-warn:` lines; `record` prints `lesson-warn #<task>: <class>: hit <n> since <Since>` once for each. On the date, the first `record` prints once `lesson-armed: <class>: <enforcer> blocks from <date> (<n> warn hits: <p> passed review, <f> failed review, <o> open)`, with a `next:` that offers a task to wire a test or lint into CI. The owner may edit the `Warn until` cell to extend; the Manager extends or withdraws only through the retro or a `mechanical`, `risk=low` task. Withdrawing removes the registration (the config command, the VERIFY row, the Check) and sets `Level` to `withdrawn` and `Since` to the withdrawal date, so the class returns only after 2 new cases from that date on.
-
-**Maintenance.** With `.claude/skills/verify/SKILL.md` present, `record` prints `maintenance-due verify-skill (last <date>)` when no task with meta `maintenance=verify-skill` is open or was done within `[maintenance] verify_skill_days` (30; `0` is off). Its `next:` is the `run.py add` that creates the monthly task from `templates/maintenance-verify-skill.md`: it checks the skill and its `features/` map against the code and drives every feature again.
-
-**Standing orders.** An order is one line, `N. [scope] <imperative>, because <reason>. (<source>, <YYYY-MM-DD>)`, written with the `standing-orders` method skill. The scope is `all`, `code`, `design-doc`, `schema`, `paths:<glob>[,<glob>]` or `role:<name>`; the source is `operator` or a lesson class id. A brief's STANDING ORDERS section holds the orders whose scope matches the task (its verify kind, a glob that overlaps one of its SCOPE write paths, its role) and, when any order in the file has a scope, starts with a line `(<n> of <m> orders apply to this task ...)`; a verifier brief is filtered the same way. A line with no scope tag is a legacy order and goes to every brief, so a file without tags reads as before; headings, `STOP:` and `MERGE:` lines are always kept. A continuation line belongs to the order above it. `config.py check` warns (never fails) with one summary line and up to 3 examples: orders with no scope tag, no source and date, over several lines, or a near-duplicate of `agents/worker.md` or a role (at least 80% of the order's words, 6 or more, held by one sentence there), and a brief of one verify kind that would hold more than about 40 orders (a file over 60 orders with no scopes warns too). Orders of a role or of paths are not counted in that figure. The retro prunes the file (step 6 of the playbook).
-
-**Attack the premise.** When one task has two `verify-failed` rows that share a blocking category (not `uncategorised`), or two worker `ISSUES` reports (a timebox stop and the row that `record` files for a failed report check do not count), `record` prints `premise-hint #<id> attempt <n>: blocking[test] failed twice (verify #a, #b) | next: run.py revise <id> --premise "<one sentence>"`. While it is open (its newest failing row is newer than meta `premise_for`), `launch` and `revise` exit 2 unless given `--premise "<sentence>"` or `--no-premise "<why>"`; they write meta `premise` and `premise_for`. A fresh attempt's brief gets a PREMISE line under CONTEXT and `--require-ran premise:` on its `check-report`, so the worker reports `premise: held|false: <evidence>` first; a revision's finding steer starts with `P0: premise: <sentence>`, and the ack names `P0` like each `F<n>`.
+When one task has two `verify-failed` rows that share a blocking category (not `uncategorised`), or two worker `ISSUES` reports (a timebox stop and the row that `record` files for a failed report check do not count), `record` prints `premise-hint #<id> attempt <n>: blocking[test] failed twice (verify #a, #b) | next: run.py revise <id> --premise "<one sentence>"`. While it is open (its newest failing row is newer than meta `premise_for`), `launch` and `revise` exit 2 unless given `--premise "<sentence>"` or `--no-premise "<why>"`; they write meta `premise` and `premise_for`. A fresh attempt's brief gets a PREMISE line under CONTEXT and `--require-ran premise:` on its `check-report`, so the worker reports `premise: held|false: <evidence>` first; a revision's finding steer starts with `P0: premise: <sentence>`, and the ack names `P0` like each `F<n>`.
 
 ## Advisor
 
@@ -495,7 +442,7 @@ The decision points, at most once per point and attempt unless the first verdict
 | 3 | A one-way door (`risk=high`) | The worker consults the advisor on the plan, rehearsal and rollback | At plan time |
 | 4 | Retro proposals | As 2 | On the batch, before the cards go to the operator |
 
-In `agent` mode the Manager runs `run.py advisor-brief <id> --point <n>`, starts the subagent with that brief, and files the answer with `run.py advise <id> --point <n> --file <answer>`. The brief is an index into the full record, never a summary written by the session that is stuck: the commands that show the task and its results, each session's transcript path, each attempt's head, the base and the diff commands, the spec the task cites, the standing orders, the lessons rows of the task's classes, and the blocking findings quoted as recorded. The caller's leaning (`--leaning`) comes last, and is left out at points 2 and 4. The answer has three fields, `Verdict:` (`proceed`, `change: <what to do instead>` or `stop: <why>`), `Deciding fact:` and `Evidence:`; `advise` refuses one that lacks a field and files a `check` row of author `advisor`. A caller that does not follow a `change` or `stop` verdict says why in one line, in a report's `Deviations:` or on the decision row.
+In `agent` mode the Manager runs `run.py advisor-brief <id> --point <n>`, starts the subagent with that brief, and files the answer with `run.py advise <id> --point <n> --file <answer>`. The brief is an index into the full record, never a summary written by the session that is stuck: the commands that show the task and its results, each session's transcript path, each attempt's head, the base and the diff commands, the spec the task cites, the standing orders, and the blocking findings quoted as recorded. The caller's leaning (`--leaning`) comes last, and is left out at points 2 and 4. The answer has three fields, `Verdict:` (`proceed`, `change: <what to do instead>` or `stop: <why>`), `Deciding fact:` and `Evidence:`; `advise` refuses one that lacks a field and files a `check` row of author `advisor`. A caller that does not follow a `change` or `stop` verdict says why in one line, in a report's `Deviations:` or on the decision row.
 
 ## Run directory
 
@@ -503,7 +450,7 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 
 | Path | Content |
 |------|---------|
-| `standing-orders.md` | Numbered directives, pasted into the briefs they apply to (see [Standing orders](#lessons-retro)). `STOP: <reason>` as the first line makes `launch`, `revise` and new rounds refuse. A line that starts with `MERGE:` lets the Manager merge verified branches into a clean main checkout, or (in `pr` mode) lets `record` merge a clean request; the exact line `MERGE: pr-manager` lets only `pr-merge` merge. Adding either waits for the owner (see [Who may loosen the orders](merge.md#who-may-loosen-the-orders)). |
+| `standing-orders.md` | Numbered directives, pasted into the briefs they apply to (see [Standing orders](#standing-orders)). `STOP: <reason>` as the first line makes `launch`, `revise` and new rounds refuse. A line that starts with `MERGE:` lets the Manager merge verified branches into a clean main checkout, or (in `pr` mode) lets `record` merge a clean request; the exact line `MERGE: pr-manager` lets only `pr-merge` merge. Adding either waits for the owner (see [Who may loosen the orders](merge.md#who-may-loosen-the-orders)). |
 | `briefs/task-<id>-<attempt>.md` | Every brief sent, as rendered (`-verify` for a verifier brief, `-verify-<k>` for a second one). A record only; never edited or read as a source. |
 | `proof/task-<id>-<attempt>/` | The files of a worker report's `Proof:` field (screenshots, recordings, CLI transcripts). `launch` creates the folder; the worker writes absolute paths under it; the cleanup after the merge and `abandon` remove it. |
 | `manager-session` | The Manager's session id, one line, written by `run.py` from `$CLAUDE_CODE_SESSION_ID`: `record --manager`, `prime` and `notify-to` replace it, a plain `record` writes it only when there is none; the compaction hook speaks only to the session it names. |
@@ -526,8 +473,6 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 | `scratch/<session>/` | The scratch folder of a verifier that runs in the task worktree (`verify-<id>-<n>`): the base checkout (a git worktree that `run.py` adds at the base commit) and its logs, outside the repository. `run.py` removes it once the task's worktree is removed (a merge, or a sweep of a merged task) and at an abandon, never with `merge.remove_worktrees = false`; `run.py cleanup --scratch` clears what built up (see [Scratch cleanup](#scratch-cleanup)). |
 | `archive/scratch/<session>/` | The small files of a removed scratch folder: `.log`, `.xml`, `.json`, `.txt` and `.md` files under 1 MB each, 10 MB in all, the ones nearest the top first, with their relative paths. A report that cites a file in `scratch/<session>/` finds it here. Never removed by `run.py`. |
 | `sweep-cache.json` | The last `git status` result of each folder `record`'s sweep checked, with the folder's modification times and when it was checked (see [Lifecycle](lifecycle.md#verdict-and-close)). Safe to delete: the next `record` checks every folder again. A damaged file reads as empty. |
-| `last-retro` | When `run.py lessons --mark` last ran (UTC); `record` prints `retro-due` when it is older than `[maintenance] lessons_days`. |
-| `lessons-warn-seen`, `lessons-armed` | The `<row id>:<line>` of each `lesson-warn:` follow-up that a `record` printed, and the `<class>@<Warn until>` of each check whose `lesson-armed` line was printed, so each prints once. |
 | `stopped-sessions` | The session ids that `run.py` stopped, one per line. `claude stop` keeps a row's state and removes its status and pid, so a stopped `working` row looks like a dead one; a row listed here counts as ended at once. |
 
 A session's report file is not in this folder. It is

@@ -388,8 +388,8 @@ fetches and writes nothing.
 - a path in `hold_paths` changes (a rename counts by its old and its new path). The default list has only files that say who
   approves and what runs: `CODEOWNERS`, the GitHub workflows, `.gitlab-ci.yml`, `.gitattributes`, git hooks (`.githooks`,
   `.husky`), the settings and hooks of Claude Code and `.mcp.json`, the agentic-team config and run folder, and
-  `.claude/agentic-team/pr-manager.md`, which holds the project's merge rules. The rest of `.claude` (skills, agents, roles,
-  lessons) is left out on purpose: tasks change it in normal work, and it neither approves nor merges anything. To hold more,
+  `.claude/agentic-team/pr-manager.md`, which holds the project's merge rules. The rest of `.claude` (skills, agents,
+  roles) is left out on purpose: tasks change it in normal work, and it neither approves nor merges anything. To hold more,
   such as `.claude/skills/**` or `**/migrations/**`, list the defaults and add them;
 - more than `max_files` files, or more than `max_lines` added plus deleted lines. Both limits are off by default.
 
