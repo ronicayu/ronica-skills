@@ -54,11 +54,11 @@ always_pause = []           # decisions that always need the operator
 # disposable = []          # ignored paths that run.py may delete with a merged worktree, added to the defaults; "!build/" turns a default off (docs/configuration.md: Disposable patterns)
 
 [merge_rules]
-# enabled = false           # true holds a change that hits a rule until the owner approves it (docs/merge.md: Merge rules)
-# hold_paths = [...]        # a list here replaces the defaults: CODEOWNERS, CI workflows, migrations, git hooks, .claude, the agentic-team files
-# max_files = 25            # 0 turns the limit off
-# max_lines = 800           # added plus deleted; 0 turns the limit off
-# test_globs = [...]        # existing tests; a list here replaces the defaults. Test config such as conftest.py is held whatever the list says. The task meta tests_may_change lifts both
+# enabled = false           # true holds a change that hits a rule until the owner approves it, and sends a change that edits existing tests to a verifier; run `config.py hold-rate` first (docs/merge.md: Merge rules)
+# hold_paths = [...]        # a list here replaces the defaults: CODEOWNERS, CI workflows, .gitattributes, git hooks, Claude Code settings, hooks and .mcp.json, the agentic-team files, the project's pr-manager.md
+# max_files = 0             # hold a change to more files than this; 0 turns the limit off
+# max_lines = 0             # added plus deleted; 0 turns the limit off
+# test_globs = [...]        # the test files; a list here replaces the defaults
 
 [messaging]
 # asks_per_attempt = 3      # asks a worker may file per attempt; 0 forbids them (a task's `asks` meta overrides; the mechanical tier defaults to 0)

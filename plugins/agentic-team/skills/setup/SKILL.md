@@ -40,6 +40,9 @@ Python 3.11 or later, or to set `AGENTIC_TEAM_PYTHON` to its path.
      `"private": true`, a registry release script) or public API docs. Leave the
      default `false` when it shows none, and ask the user only when the evidence
      is mixed.
+   - `merge_rules`: leave it off unless the user asks for it. Before you set
+     `enabled = true`, run `"${CLAUDE_PLUGIN_ROOT}/scripts/config" hold-rate` and show the user how many
+     of the last merges would have waited for them and how many would have needed a verifier.
    - `.claude/agentic-team/lessons.md`: when it is missing, copy
      `${CLAUDE_PLUGIN_ROOT}/templates/lessons.md` to it. It is the rule to enforcer
      table that the retro playbook fills; the repository tracks it, like project roles.

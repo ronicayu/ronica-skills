@@ -6,7 +6,7 @@ Usage:
     config.py [--root DIR] show [--json]
     config.py [--root DIR] check
     config.py [--root DIR] model <tier|override key>
-    config.py [--root DIR] codeowners [--owner @name]
+    config.py [--root DIR] hold-rate [--last 200]
 
 Merges <root>/.agentic-team.toml with the optional, gitignored
 <root>/.agentic-team.local.toml (local keys win; local lists replace tracked
@@ -19,8 +19,10 @@ state and makes no network call; run.py detects the code host from [merge].
     check   list every problem, or print `ok`
     model   resolve a tier or a models.overrides key to
             {"model": ..., "effort": ...}
-    codeowners
-            print CODEOWNERS lines for merge_rules.hold_paths
+    hold-rate
+            replay [merge_rules], also when it is off, over the last commits of the target branch: how many of them
+            would have waited for the owner, by rule, and how many edit existing tests and would have needed a
+            verifier. It reads the clone as it is: it fetches and writes nothing
 
 When the .taskgraph.toml that tg finds maps taskgraph.project to the GitHub
 backend, `check` warns (exit 0) for each run-time meta key of RUNTIME_META that
@@ -205,8 +207,8 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
     "merge_rules": {
         "enabled": ("bool", False),
         "hold_paths": ("list", merge_rules.HOLD_PATHS),
-        "max_files": ("nonneg", merge_rules.MAX_FILES),
-        "max_lines": ("nonneg", merge_rules.MAX_LINES),
+        "max_files": ("nonneg", 0),
+        "max_lines": ("nonneg", 0),
         "test_globs": ("list", merge_rules.TEST_GLOBS),
     },
     "verify": {
@@ -405,18 +407,16 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "patterns](configuration.md#disposable-patterns)."),
     },
     "merge_rules": {
-        "enabled": ("`true` turns the fixed merge rules on. A change that hits one is held: nothing merges it until the "
-                    "owner approves that diff. See [Merge rules](merge.md#merge-rules)."),
+        "enabled": ("`true` turns the fixed merge rules on. A change to a hold path or over a limit is held: nothing merges it until "
+                    "the owner approves that diff. A change that edits existing tests needs a verifier. See [Merge rules](merge.md#merge-rules)."),
         "hold_paths": ("Globs of paths that only the owner may change. `**/` is any folders, `*` stays in one name. A rename "
-                       "counts by its old and its new path. A list here replaces the default list, so repeat the entries you keep. The "
-                       "default leaves out `CLAUDE.md` and `pyproject.toml`, which most tasks may change: add them when "
-                       "yours may not."),
+                       "counts by its old and its new path. A list here replaces the default list, so repeat the entries you keep."),
         "max_files": "A diff that changes more files than this is held. `0` turns the limit off.",
         "max_lines": "A diff that adds and deletes more lines than this is held. `0` turns the limit off.",
-        "test_globs": ("Globs of test files. A change that modifies, deletes or renames one that exists at the base is held, "
-                       "unless the task's `tests_may_change` meta allows it. A list here replaces the default list. Test "
-                       "configuration (`conftest.py`, `pytest.ini`, `tox.ini`, `jest`, `vitest` and `playwright` config files) is "
-                       "held also when it is new, whatever this list says."),
+        "test_globs": ("Globs of test files. A change that removes lines from an existing one, deletes it or adds a line that "
+                       "skips a test needs a verifier's verdict, whatever the risk of the task. So does new or changed test configuration "
+                       "(`conftest.py`, `pytest.ini`, `tox.ini`, `jest`, `vitest` and `playwright` config files), whatever this "
+                       "list says. A list here replaces the default list."),
     },
     "verify": {
         "kind": "The verify kind of a task without a `verify_kind` meta. See [Task metadata](reference.md#task-metadata).",
@@ -1309,6 +1309,61 @@ def orders_warnings(root, run_dir=None):
     return orders.check(text, references)
 
 
+def read_git(root, *args):
+    out = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", root, *args], capture_output=True)
+    if out.returncode != 0:
+        raise ConfigError(f"git {args[0]} failed: {out.stderr.decode('utf-8', 'replace').strip()}")
+    return out.stdout.decode("utf-8", "backslashreplace")
+
+
+def replay_target(config):
+    """The branch that tasks merge into, as the clone has it."""
+    merge = config["merge"]
+    ref = f"refs/remotes/{merge['remote']}/{merge['base'] or 'HEAD'}" if merge["mode"] == "pr" else merge["base"] or "HEAD"
+    try:
+        return read_git(config.root, "rev-parse", "--abbrev-ref", ref).strip() or ref
+    except ConfigError:
+        fix = (f"set merge.base to a branch of {config.root}" if merge["mode"] != "pr" else f"git fetch {merge['remote']}, or correct merge.base"
+               if merge["base"] else f"git remote set-head {merge['remote']} -a, or set merge.base")
+        raise ConfigError(f"this clone has no {ref}: {fix}") from None
+
+
+def hold_rate(config, last):
+    """The text of `hold-rate`. Each first-parent commit counts as one merge, against its first parent."""
+    rules, target = config["merge_rules"], replay_target(config)
+    commits = [line.split() for line in read_git(config.root, "log", "--first-parent", "--min-parents=1", f"-{last}",
+                                                 "--format=%H %cs", target, "--").splitlines()]
+    off = {**rules, "hold_paths": [], "max_files": 0, "max_lines": 0}
+    single = {f"hold path {glob}": {**off, "hold_paths": [glob]} for glob in rules["hold_paths"]}
+    single |= {f"more than {rules[key]} {key.removeprefix('max_')}": {**off, key: rules[key]} for key in merge_rules.LIMITS if rules[key]}
+    by_rule, held, tests = dict.fromkeys(single, 0), 0, 0
+    for sha, _ in commits:
+        entries = merge_rules.parse_names(read_git(config.root, *merge_rules.DIFF, "--name-status", f"{sha}^1", sha, "--"))
+        counts = merge_rules.parse_counts(read_git(config.root, *merge_rules.DIFF, "--numstat", f"{sha}^1", sha, "--"))
+        found = [name for name, rule in single.items() if merge_rules.hits(rule, entries, counts)]
+        for name in found:
+            by_rule[name] += 1
+        held += bool(found)
+        tests += bool(merge_rules.test_edits(rules, entries, counts, lambda paths, sha=sha: read_git(
+            config.root, *merge_rules.DIFF, "-U0", "--no-color", f"{sha}^1", sha, "--", *paths)))
+
+    def share(count):
+        return f"{count} of {len(commits)} ({count / len(commits):.0%})"
+
+    if not commits:
+        return f"{target} has no commit to replay"
+    return "\n".join([
+        f"{len(commits)} commits of {target}, {commits[-1][1]} to {commits[0][1]}; [merge_rules] is {'on' if rules['enabled'] else 'off'}",
+        f"would wait for the owner: {share(held)}", *(f"  {name}: {count}" for name, count in by_rule.items() if count),
+        f"would need a verifier, because they edit existing tests or test configuration: {share(tests)}"])
+
+
+def positive(text):
+    if not text.isdigit() or not int(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive number")
+    return int(text)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".", help="repository root holding .agentic-team.toml (default: .)")
@@ -1321,8 +1376,8 @@ def main(argv=None):
     sub.add_parser("check", help="list problems, or print ok")
     model = sub.add_parser("model", help="resolve a tier or a models.overrides key")
     model.add_argument("name", help="mechanical, implementation, judgement, verifier, or a models.overrides key")
-    owners = sub.add_parser("codeowners", help="print a CODEOWNERS block for merge_rules.hold_paths")
-    owners.add_argument("--owner", default="@OWNER", help="the owner to name (default: the placeholder @OWNER)")
+    rate = sub.add_parser("hold-rate", help="replay [merge_rules] over the last commits of the target branch")
+    rate.add_argument("--last", type=positive, default=200, metavar="N", help="how many commits (default: 200)")
     args = parser.parse_args(argv)
 
     config = load(args.root)
@@ -1358,9 +1413,9 @@ def main(argv=None):
         elif args.command == "model":
             refuse_if_broken(config)
             print(json.dumps(resolve_model(config, args.name)))
-        elif args.command == "codeowners":
+        elif args.command == "hold-rate":
             refuse_if_broken(config)
-            print(merge_rules.codeowners(config["merge_rules"]["hold_paths"], args.owner), end="")
+            print(hold_rate(config, args.last))
     except ConfigError as exc:
         fail(str(exc))
 

@@ -7,13 +7,21 @@ from __future__ import annotations
 
 import re
 
-HOLD_PATHS = ["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", "**/migrations/**", "**/.gitattributes", ".agentic-team.toml",
-              ".agentic-team.local.toml", ".agentic-team/**", ".claude/**", ".githooks/**", ".husky/**"]
+DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-M", "-z")  # the git diff that the rules read
+HOLD_PATHS = ["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", ".gitlab-ci.yml", "**/.gitattributes", ".agentic-team.toml",
+              ".agentic-team.local.toml", ".agentic-team/**", ".claude/agentic-team/pr-manager.md", ".claude/settings*.json",
+              ".claude/hooks/**", ".mcp.json", ".githooks/**", ".husky/**"]
 JS_FAMILY = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
 TEST_GLOBS = ["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/tests/**", "**/__tests__/**", "**/*_test.go",
               f"**/*.test.{JS_FAMILY}", f"**/*.spec.{JS_FAMILY}", "**/__snapshots__/**", "**/fixtures/**", "**/testdata/**"]
-TEST_CONFIG = ["**/conftest.py", "**/pytest.ini", "**/tox.ini", "**/{jest,vitest,playwright}.config.*"]  # one that is added bends tests too
-MAX_FILES, MAX_LINES = 25, 800
+TEST_CONFIG = ["**/conftest.py", "**/pytest.ini", "**/tox.ini", "**/{jest,vitest,playwright}.config.*"]
+SKIP = re.compile("|".join((  # an added line that switches a test off
+    r"\bmark\.(?:skip|skipif|xfail)\b", r"@(?:\w+\.)*(?:skip|skipIf|skipUnless|expectedFailure)\b",  # pytest, unittest
+    r"\b(?:skip|xfail|skipTest|SkipTest|importorskip)\s*\(",
+    r"\.(?:only|todo|fixme|failing|fails|skipIf|runIf)\s*\(", r"\.(?:only|skip)\.\w",  # jest, vitest, playwright, mocha
+    r"\b(?:xit|xtest|xdescribe|xcontext)\b", r"(?<![\w.])(?:fit|fdescribe|fcontext)\s*\(\s*[\"'`]",
+    r"\.Skip(?:f|Now)?\s*\(",  # Go
+    r"#\[\s*ignore\b", r"#\[\s*cfg_attr\([^\]]*\bignore\b")))  # Rust
 LIMITS = ("max_files", "max_lines")
 SETS = ("hold_paths", "test_globs")
 LEVELS = ("none", "pr-manager", "any")  # who the standing orders let merge, from the strictest
@@ -63,16 +71,6 @@ def matches(path, globs):
     return any(re.fullmatch(glob_regex(p), path, re.S) for g in globs for p in expand_braces(g))
 
 
-def tests_allowed(value):
-    """The globs that a task's `tests_may_change` meta allows: true is every test, else a list or a comma-separated
-    string of globs."""
-    if value is True or str(value).strip().lower() in ("true", "yes"):
-        return ["**"]
-    if isinstance(value, str):
-        value = value.split(",")
-    return [str(v).strip() for v in value if str(v).strip()] if isinstance(value, list) else []
-
-
 def parse_names(raw):
     """[(status letter, old path, new path)] of `git diff --name-status -z -M`."""
     parts = raw.split("\0")
@@ -88,31 +86,54 @@ def parse_names(raw):
     return found
 
 
-def count_lines(raw):
-    """The added plus deleted lines of `git diff --numstat -z -M`; a binary file counts none."""
-    total = 0
-    for record in raw.split("\0"):
-        fields = record.split("\t")
-        if len(fields) == 3:  # a rename's two paths follow as records of their own, with no tab
-            total += sum(int(f) for f in fields[:2] if f.isdigit())
-    return total
+def parse_counts(raw):
+    """{old path: (added, deleted)} lines of `git diff --numstat -z -M`; (None, None) for a binary file."""
+    parts = raw.split("\0")
+    found, i = {}, 0
+    while i + 1 < len(parts):
+        added, deleted, path = parts[i].split("\t", 2)
+        counts = tuple(int(n) if n.isdigit() else None for n in (added, deleted))
+        if path:
+            found[path] = counts
+            i += 1
+        else:  # a rename: its old and its new path follow
+            found[parts[i + 1]] = counts
+            i += 3
+    return found
 
 
-def hits(rules, entries, lines, allowed=()):
-    """The rules that a diff matches, one stable string each, sorted."""
-    found = set()
-    for status, old, new in entries:
-        for path in {old, new}:
-            if matches(path, rules["hold_paths"]):
-                found.add(f"hold path {path}")
-            if matches(path, TEST_CONFIG) and not matches(path, allowed):
-                found.add(f"test configuration {path}")
-        if status in ("M", "D", "R", "T") and matches(old, rules["test_globs"]) and not matches(old, [*allowed, *TEST_CONFIG]):
-            found.add(f"existing test {old}")
+def hits(rules, entries, counts):
+    """The rules that hold a diff for the owner, one stable string each, sorted."""
+    found = {f"hold path {path}" for _, old, new in entries for path in (old, new) if matches(path, rules["hold_paths"])}
     if rules["max_files"] and len(entries) > rules["max_files"]:
         found.add("more files than max_files")
-    if rules["max_lines"] and lines > rules["max_lines"]:
+    if rules["max_lines"] and sum(n or 0 for pair in counts.values() for n in pair) > rules["max_lines"]:
         found.add("more lines than max_lines")
+    return sorted(found)
+
+
+def test_edits(rules, entries, counts, patch):
+    """The test files whose edit a verifier must judge, sorted: an existing test that loses lines (a binary file may), is
+    deleted, gets a name that is no test or a line that switches a test off, and any new or changed test configuration.
+    `patch(pathspecs)` gives the `git diff -U0 --no-color` of these files."""
+    found, grown = set(), []
+    for status, old, new in entries:
+        config = [path for path in (old, new) if matches(path, TEST_CONFIG)]
+        if config:
+            found.add(config[0])
+        elif status != "A" and matches(old, rules["test_globs"]):
+            added, deleted = counts.get(old, (0, 0))
+            if status in ("D", "T") or deleted != 0 or not matches(new, rules["test_globs"]):
+                found.add(old)
+            elif added:
+                grown.append((old, new))
+
+    def switched_off(files):
+        raw = patch([f":(top,literal){path}" for path in sorted({path for pair in files for path in pair})])
+        return any(SKIP.search(line) for line in re.findall(r"^\+(?!\+\+ )(.*)", raw, re.M))
+
+    if grown and switched_off(grown):
+        found.update(pair[0] for pair in grown if switched_off([pair]))
     return sorted(found)
 
 
@@ -160,20 +181,4 @@ def valid(values):
 def strictest():
     """What holds when the approved values cannot be read: nothing may merge, and the default rules apply."""
     return {"merge": "none", "merge_rules": {"enabled": True, "hold_paths": sorted(HOLD_PATHS),
-                                             "test_globs": sorted(TEST_GLOBS), "max_files": MAX_FILES,
-                                             "max_lines": MAX_LINES}}
-
-
-def codeowners(hold_paths, owner):
-    """CODEOWNERS lines for the hold paths. CODEOWNERS has no braces, and a leading `/` anchors a path at the root."""
-    lines = ["# agentic-team hold paths: the host asks these owners to review them"]
-    for glob in hold_paths:
-        for pattern in expand_braces(glob):
-            if pattern.endswith("/**"):
-                pattern = pattern[:-2]
-            if not pattern.startswith("**/"):
-                pattern = "/" + pattern
-            line = f"{pattern.replace(' ', chr(92) + ' ')} {owner}"
-            if line not in lines:
-                lines.append(line)
-    return "\n".join(lines) + "\n"
+                                             "test_globs": sorted(TEST_GLOBS), "max_files": 0, "max_lines": 0}}

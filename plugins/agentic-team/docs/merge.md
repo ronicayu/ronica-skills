@@ -375,23 +375,40 @@ GitLab differs from GitHub in these ways:
 enabled = true
 ```
 
-With the table on, `run.py` holds a change that hits a rule until the owner approves that diff. The rules are:
+With the table on, `run.py` does two things. It holds a change that hits a rule until the owner approves that diff, and it
+sends a change that edits existing tests to a verifier.
 
-- a path in `hold_paths` changes (a rename counts by its old and its new path). The default list has `CODEOWNERS`, the CI
-  workflows, migrations, `.gitattributes`, `.claude/**`, git hooks (`.githooks`, `.husky`) and the agentic-team files. So a task that
-  edits the project's Claude Code settings or skills, its roles, `lessons.md` or `pr-manager.md` is held. The list leaves out
-  `CLAUDE.md` and `pyproject.toml`, which most tasks may change: to hold them too, list the defaults and add them;
-- more than `max_files` files, or more than `max_lines` added plus deleted lines;
-- an existing file in `test_globs` is modified, deleted or renamed. An added test is no hit;
-- test configuration is added, modified, deleted or renamed: `conftest.py`, `pytest.ini`, `tox.ini`, and the config files of jest,
-  vitest and playwright.
+**Before you turn it on,** run `config.py hold-rate [--last 200]`. It replays the table over the last commits of the target
+branch, each against its first parent, and prints how many would have waited for the owner, by rule, and how many would have
+needed a verifier. It reads the values in your config also while the table is off, so you can try a list or a limit. It
+fetches and writes nothing.
 
-The task meta `tests_may_change` (`true`, or a list of globs) lifts the two test rules for that task:
-`run.py add ... --meta 'tests_may_change=["tests/test_api.py"]'`. The owner decides it, before the launch; the briefs name it, and
-without it the verifier blocks a change to an existing test, whether or not `[merge_rules]` is on.
+**What waits for the owner:**
 
-The keys and their defaults are in [the reference](reference.md#merge_rules). A glob cannot see a test written inside a
-source file (Rust `#[cfg(test)]`); only the verifier protects those.
+- a path in `hold_paths` changes (a rename counts by its old and its new path). The default list has only files that say who
+  approves and what runs: `CODEOWNERS`, the GitHub workflows, `.gitlab-ci.yml`, `.gitattributes`, git hooks (`.githooks`,
+  `.husky`), the settings and hooks of Claude Code and `.mcp.json`, the agentic-team config and run folder, and
+  `.claude/agentic-team/pr-manager.md`, which holds the project's merge rules. The rest of `.claude` (skills, agents, roles,
+  lessons) is left out on purpose: tasks change it in normal work, and it neither approves nor merges anything. To hold more,
+  such as `.claude/skills/**` or `**/migrations/**`, list the defaults and add them;
+- more than `max_files` files, or more than `max_lines` added plus deleted lines. Both limits are off by default.
+
+**What goes to a verifier:** a change that removes lines from an existing file in `test_globs`, deletes one, renames it to a
+name that is no test, or adds a line that switches a test off: `skip`, `skipif`, `xfail`, `.only(`, `.skip(`, `.todo(`, `t.Skip`,
+`#[ignore]` and their near forms. So does new or changed test configuration (`conftest.py`, `pytest.ini`, `tox.ini`, the
+config files of jest, vitest and playwright). A new test, or other lines only added to a test, needs none. `record` hints `run.py verify` and names the
+files, whatever the risk of the task, and `close` refuses a passing `--verdict` when no verifier judged the change. The
+verifier's brief names the files too and asks for each whether the task's change justifies the edit; one that weakens a check
+or switches a test off is a blocking finding. The owner is not asked.
+
+Three limits. The list of skip markers is fixed, so it misses a test that added lines switch off in another way: an early
+`return`, a condition that is never true, a second definition of the same name, an option such as `{ skip: true }`, a marker of
+the project's own or of a framework not named here (JUnit's `@Disabled`), or settings in `pyproject.toml`, `setup.cfg` or
+`package.json`. It can also match a call that only shares the name, such as `rows.skip(2)`; that costs one verifier. For a task that CI verifies (`verify_mode=ci:<name>`), the CI verdict counts, and CI cannot see that a test was
+weakened: read the files that the `arrived` line names. And a glob cannot see a test written inside a source file (Rust
+`#[cfg(test)]`): a task with no verifier has no check on those.
+
+The keys and their defaults are in [the reference](reference.md#merge_rules).
 
 ```mermaid
 flowchart LR
@@ -435,9 +452,6 @@ A task stacked on an unmerged one waits (`waits for #<parent>`) until the target
 about the task's own change.
 A change that merged without its approval (on the host, or by hand) is one `merged-past-hold` line.
 
-In `pr` mode the host can enforce the hold paths by identity. `config.py codeowners --owner @<you>` prints a CODEOWNERS
-block for them; add it to the repository and turn on "require review from code owners" for the target branch.
-
 ## Who may loosen the orders
 
 The approved `MERGE:` level and `[merge_rules]` values are in Taskgraph: on the newest decision about the orders that the
@@ -458,6 +472,11 @@ owner approved (meta `hold_for = orders`, `hold_values`). There is no file to ed
 The settings of a worker and of a verifier deny edits of `standing-orders.md` and both config files. A shell write
 is not stopped, but it changes nothing: the approved values hold whatever the files say.
 
-**The limit.** Code cannot stop the Manager from approving: on one machine under one user it runs the same `run.py decide`
-as the owner, and who answers is an argument. These rules bind workers and the pr-manager by code and the Manager by its
-instructions. `record` reports each approval with who gave it. Only the host's own review rules check an identity.
+**The limit.** Code cannot tell who approves. On one machine under one user, the Manager runs the same `run.py decide` as the
+owner, and who answers is an argument. A worker could run it from Bash too: nothing stops that today. What stands in the way
+is the instruction of each role and the recorded answer: `record` reports each approval with who gave it.
+
+A check of identity has to come from the host: branch protection on the target with "require review from code owners", and a
+`CODEOWNERS` file that names the hold paths. It needs two things. GitHub offers branch protection for a private repository on a
+paid plan only. And it needs a second account, because the author of a request cannot approve it. Without both, the
+instruction and the recorded answer are all there is.

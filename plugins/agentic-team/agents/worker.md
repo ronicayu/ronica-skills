@@ -213,8 +213,8 @@ settle, ask it as a blocking ask (see Asking), such as:
 - ACCEPTANCE has two readings.
 - The root cause is in another module: work around it now and list a follow-up, or stop?
 
-A test or assertion you did not write in this attempt looks wrong: do not edit it. Ask, or report
-`BLOCKED` with the test, the line and why.
+Change an existing test only when this task's change makes it wrong, never just to make it pass. List each
+such test and why under `Deviations:`. When you are not sure, ask.
 
 Report `ISSUES` or `BLOCKED` only when:
 

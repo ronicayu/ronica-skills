@@ -894,11 +894,11 @@ The grant never overrides safety rules, required approvals, or constraints. See 
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `enabled` | true or false | `false` | `true` turns the fixed merge rules on. A change that hits one is held: nothing merges it until the owner approves that diff. See [Merge rules](merge.md#merge-rules). |
-| `hold_paths` | a list of strings | `["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", "**/migrations/**", "**/.gitattributes", ".agentic-team.toml", ".agentic-team.local.toml", ".agentic-team/**", ".claude/**", ".githooks/**", ".husky/**"]` | Globs of paths that only the owner may change. `**/` is any folders, `*` stays in one name. A rename counts by its old and its new path. A list here replaces the default list, so repeat the entries you keep. The default leaves out `CLAUDE.md` and `pyproject.toml`, which most tasks may change: add them when yours may not. |
-| `max_files` | an integer that is 0 or more | `25` | A diff that changes more files than this is held. `0` turns the limit off. |
-| `max_lines` | an integer that is 0 or more | `800` | A diff that adds and deletes more lines than this is held. `0` turns the limit off. |
-| `test_globs` | a list of strings | `["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/tests/**", "**/__tests__/**", "**/*_test.go", "**/*.test.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", "**/*.spec.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", "**/__snapshots__/**", "**/fixtures/**", "**/testdata/**"]` | Globs of test files. A change that modifies, deletes or renames one that exists at the base is held, unless the task's `tests_may_change` meta allows it. A list here replaces the default list. Test configuration (`conftest.py`, `pytest.ini`, `tox.ini`, `jest`, `vitest` and `playwright` config files) is held also when it is new, whatever this list says. |
+| `enabled` | true or false | `false` | `true` turns the fixed merge rules on. A change to a hold path or over a limit is held: nothing merges it until the owner approves that diff. A change that edits existing tests needs a verifier. See [Merge rules](merge.md#merge-rules). |
+| `hold_paths` | a list of strings | `["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", ".gitlab-ci.yml", "**/.gitattributes", ".agentic-team.toml", ".agentic-team.local.toml", ".agentic-team/**", ".claude/agentic-team/pr-manager.md", ".claude/settings*.json", ".claude/hooks/**", ".mcp.json", ".githooks/**", ".husky/**"]` | Globs of paths that only the owner may change. `**/` is any folders, `*` stays in one name. A rename counts by its old and its new path. A list here replaces the default list, so repeat the entries you keep. |
+| `max_files` | an integer that is 0 or more | `0` | A diff that changes more files than this is held. `0` turns the limit off. |
+| `max_lines` | an integer that is 0 or more | `0` | A diff that adds and deletes more lines than this is held. `0` turns the limit off. |
+| `test_globs` | a list of strings | `["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/tests/**", "**/__tests__/**", "**/*_test.go", "**/*.test.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", "**/*.spec.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", "**/__snapshots__/**", "**/fixtures/**", "**/testdata/**"]` | Globs of test files. A change that removes lines from an existing one, deletes it or adds a line that skips a test needs a verifier's verdict, whatever the risk of the task. So does new or changed test configuration (`conftest.py`, `pytest.ini`, `tox.ini`, `jest`, `vitest` and `playwright` config files), whatever this list says. A list here replaces the default list. |
 
 ### `[verify]`
 
@@ -1028,7 +1028,7 @@ Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `en
 
 ## Task metadata
 
-Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 93 keys.
+Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 92 keys.
 
 | Key | Set by | Meaning |
 |---|---|---|
@@ -1052,7 +1052,6 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `hold_for`, `hold_patch` | `close`, `record` | On a decision that `run.py` opened about a held change: the task id and the id of the diff that the answer is for. `hold_for` is `orders` on a decision about the values of the orders. |
 | `hold_values` | `record`, `close`, `launch` | On a decision about the orders: the `MERGE:` level and the `[merge_rules]` values that it asks for. The newest such decision that the owner approved holds the approved values. See [Who may loosen the orders](merge.md#who-may-loosen-the-orders). |
 | `opened_by` | `record`, `close`, `launch` | `run.py` on a decision about the orders that it opened. `record` prints a `warn` line about one without it. |
-| `tests_may_change` | you (`add --meta`, `tg edit`) | `true`, or a list of globs: existing tests this task may modify, delete or rename, and test configuration it may touch, without a hold. The owner decides it. The worker and verifier briefs name them. |
 | `base` | first `launch`, `adopt` | The commit the task branch forked from. Written once; a retry keeps it. The verified change is `base..Head`. |
 | `target` | `launch --base <branch>`, `adopt --pr` | The branch the change merges into when it is not `merge.base`. |
 | `verdict`, `verdict_ref`, `tokens` | `close` | `artifact-verified`, `test-verified`, `check-only`, `verify-blocked`, or `verify-failed`, tied to the worker's `Head:` commit SHA (or to output checksums when the output is outside git). `verdict_ref` moves to the new head after an accepted rebase. `tokens` is `"<out>/<in>"`, from the transcripts of the attempt's worker sessions (a revision's resume counts with the session it resumed, each message once); the cache counts are printed on the `tokens` event line. When there are none, that line names the reason (no session id, folder not found, no matching transcript); a full session id is also looked up in the other project folders under `~/.claude/projects`. |
@@ -1111,7 +1110,7 @@ writes, and its class. The block to add to `.taskgraph.toml`, and what happens w
 | `pr`, `pr_branch`, `pushed`, `caught_up_from` | on the issue | The request, the lease for each push and the guard for each merge; `close` and `record` read the full SHAs back. |
 | `merged_at`, `merged_by` | on the issue | The merge record; written once. |
 | `cost` | on the issue | The report of another machine must have it, and the transcripts are only here. It goes with the merge record, so it is no extra edit. |
-| `merge_hold`, `hold_for`, `hold_patch`, `hold_values`, `opened_by`, `tests_may_change` | on the issue | What holds a change, the question it asks and what it allows: another machine and a person must see them; none is local. |
+| `merge_hold`, `hold_for`, `hold_patch`, `hold_values`, `opened_by` | on the issue | What holds a change and the question it asks: another machine and a person must see them; none is local. |
 | `round`, `round_from`, `round_verdict`, `round_onto`, `rounds` | on the issue | `close`, `record` and `round --cancel` read them back, and another machine must see that a round runs. |
 | `revision`, `revisions` | on the issue | `record`, `verify` and `close` read `revision` back, and another machine must see that a revision runs; `revisions` is a plan key, like `risk`. |
 | `abandoned`, `abandoned_why` | on the issue | The only marker of an abandoned task, and its reason. |

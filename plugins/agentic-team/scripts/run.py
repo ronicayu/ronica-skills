@@ -2868,14 +2868,14 @@ def worker_settings(run, tid, attempt):
     return json.dumps(settings, separators=(",", ":"))
 
 
-def tests_line(task):
-    """The existing tests that this task may change, for the worker and the verifier."""
-    value = (task.get("meta") or {}).get("tests_may_change", "")
-    globs = mrules.tests_allowed(value)
-    if not globs:
+def tests_line(run, task, head):
+    """The verifier's question about each test file of test_edits."""
+    edited = test_edits(run, task, head)
+    if not edited:
         return ""
-    named = "every test" if globs == ["**"] else ", ".join(f"`{g}`" for g in globs)
-    return f"\n- Existing tests this task may change (meta `tests_may_change`): {named}."
+    return (f"\n- Existing tests and test configuration that this change edits: {', '.join(f'`{path}`' for path in edited)}. For each, "
+            "say under `Ran:` whether the task's change justifies the edit. One that weakens a check or switches a test off is a "
+            "`blocking[test]:` finding.")
 
 
 def fenced(body, lang="sh"):
@@ -3136,7 +3136,8 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                            # the same `tg result add`, behind a check that no steer of the attempt is unacked
                            mailbox_command(run, tid, attempt, "report", "--status", "<STATUS>", "--body-file", quote(report))),
         "WORKFLOW": workflow_context(run, task) if kind != "verify" else "",
-        "COMPAT": (compat_line(run) if verify_kind(run, task, strict=False) == "code" else "") + tests_line(task),
+        "COMPAT": (compat_line(run) if verify_kind(run, task, strict=False) == "code" else "")
+        + (tests_line(run, task, ref) if kind == "verify" else ""),
         "PREMISE": premise_line(task, worker_rows) if kind != "verify" and not in_round(task) else "",
         "ADVISOR": advisor_line(run, task, worker_rows) if kind != "verify" else "",
         "MAILBOX": ("None. You file no question and take no message: judge the output and report." if kind == "verify"
@@ -4748,7 +4749,7 @@ def render_revision(run, task, attempt, revision, name, folder, old, new, worker
              f"The task session fixed your blocking findings in the same attempt. Judge the new head.", "",
              f"- Old head: `{old or 'unknown'}`. New head: `{new}`. You run in {where}. If "
              f"`git --no-optional-locks rev-parse HEAD` is not `{new}`, report BLOCKED.",
-             f"- The change since your last verdict: `{diff}`.",
+             f"- The change since your last verdict: `{diff}`." + tests_line(run, task, new),
              *([f"- {ci_ref_text(run, ci_entry)}"] if (ci_entry := ci_ref_for(task, attempt, new)) else []),
              f"- A CI run counts only for the commit it ran on: a run of the old head, or of any commit but `{new}`, "
              "proves nothing about the new head.",
@@ -5867,15 +5868,16 @@ def arrived_next(run, task, attempt, result):
     """The next step after a worker result that arrived (record's `arrived` line, and `prime`): by its status, the verify or close
     step of a PASS, the fix round of ISSUES, the answer or retry of BLOCKED."""
     tid, status, meta = task["id"], result["status"], task.get("meta") or {}
-    due = checks_due(run, task)  # before any return: it is how a new model is noticed
+    head = tail_or_none(HEAD_ANY.search(result.get("body") or ""))
+    reasons = verifier_reasons(run, task, head if status == "PASS" else None)  # before any return: it is how a new model is noticed
     if status == "PASS":
-        carried = round_carry(run, task, tail_or_none(HEAD_ANY.search(result.get("body") or "")))
+        carried = round_carry(run, task, head)
         always = in_round(task) and run.config["rounds"]["verify"] == "always"  # a round's change goes to a verifier
         return (f"run.py close {tid} (the verdict of {str(meta.get('round_from'))[:7]} carries over: {carried})" if carried
+                else f"run.py verify {tid} ({'; '.join(reasons)})" if reasons
                 else f"run.py verify {tid}" if always or str(meta.get("verify_mode") or "").startswith("ci:")
                 or meta.get("risk") == "high" or verify_kind(run, task, strict=False) != "code"
                 or revision_of(task) > 0  # #127: a verifier session judged this attempt; it judges the revision too
-                else f"run.py verify {tid} (the model of its tier changed: {due} more code tasks go to a verifier)" if due
                 else f"rerun VERIFY in <Worktree:>, then run.py close {tid} --verdict L --ran \"...\"")
     if status == "ISSUES":
         return retry_next(tid, attempt, lead="fix round: ", task=task)
@@ -10433,7 +10435,39 @@ def resume_close(run, task):
     ready_events(run, Snapshot(run, reread=False))
 
 
-def choose_verdict(run, args, task, rows, attempt):
+def test_edits(run, task, head):
+    """The test files of merge_rules.test_edits in the change under review, with the merge rules on. The change is the one that
+    the verifier's brief names."""
+    rules = run.orders().rules
+    if not rules["enabled"] or not is_sha(head) or not commit_of(run, head):
+        return []
+    base, how = verify_base(run, task, head)
+    if not base:
+        return [f"not known ({how})"]
+    return mrules.test_edits(rules, *read_diff(run, base, head),
+                             lambda paths: diff_output(run, base, head, "-U0", "--no-color", paths=paths))
+
+
+def verifier_reasons(run, task, head):
+    """Why the change at `head` needs a verifier's verdict whatever the risk of the task, one text each."""
+    due, edited = checks_due(run, task), test_edits(run, task, head)
+    return ([f"the model of its tier changed: {due} more code tasks go to a verifier"] if due else []) + (
+        [f"it edits existing tests or test configuration: {hits_text(edited, 10)}"] if edited else [])
+
+
+def refuse_unjudged_tests(run, task, rows, attempt, ref):
+    """Refuse a verifier's verdict for a change it did not judge, when that change edits existing tests."""
+    edited = test_edits(run, task, ref)
+    if not edited:
+        return
+    row = [r for r in verifier_rows(rows, attempt) if verdict_of(r) and r.get("author") != OWNER][-1]
+    judged = tail_or_none(HEAD_ANY.search(row.get("body") or ""))
+    if not is_sha(judged) or commit_of(run, judged) != commit_of(run, ref) and not same_change(run, task, judged, ref)[0]:
+        raise Refused(f"the verifier judged {judged[:7] if is_sha(judged) else 'no commit'}, and {ref[:7]} is another change that "
+                      f"edits existing tests or test configuration: {hits_text(edited, 10)}; run run.py verify {task['id']} --again --ref {ref[:12]}")
+
+
+def choose_verdict(run, args, task, rows, attempt, ref):
     """(level, manual, override) from the verifier's verdict V and the --verdict and --override-verifier options."""
     tid, reason = task["id"], args.override_verifier
     found = [r for r in verifier_rows(rows, attempt) if verdict_of(r)]
@@ -10442,9 +10476,8 @@ def choose_verdict(run, args, task, rows, attempt):
     if not found:
         if reason:
             raise Refused(f"#{tid} has no verifier verdict to override; pass --verdict alone")
-        if args.verdict in (None, *CLOSING) and (due := checks_due(run, task)):
-            raise Refused(f"#{tid} has no verifier verdict, and the model of its tier changed: {due} more code tasks go to a "
-                          f"verifier whatever their risk; run run.py verify {tid}")
+        if args.verdict in (None, *CLOSING) and (reasons := verifier_reasons(run, task, ref)):
+            raise Refused(f"#{tid} has no verifier verdict and needs one: {'; '.join(reasons)}; run run.py verify {tid}")
         if not args.verdict:
             wt = tail_or_none(WORKTREE_LINE.search(latest_worker(rows, attempt)["body"])) or "the worker's worktree"
             raise Refused(f"#{tid} has no verifier verdict; rerun VERIFY in {wt} and pass --verdict L, "
@@ -10734,19 +10767,22 @@ def change_of(run, target, ref):
     return base, ref
 
 
-def diff_output(run, before, after, *args):
-    out = subprocess.run(["git", "-C", run.root, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-M", "-z",
-                          *args, before, after, "--"], capture_output=True)
+def diff_output(run, before, after, *args, paths=()):
+    out = subprocess.run(["git", "-C", run.root, *mrules.DIFF, *args, before, after, "--", *paths], capture_output=True)
     if out.returncode != 0:
         raise Refused(f"git diff {before[:12]} {after[:12]} failed: {first_line(out.stderr.decode('utf-8', 'replace'))}", 1)
     return out.stdout.decode("utf-8", "backslashreplace")
 
 
-def merge_rule_hits(run, task, before, after):
+def read_diff(run, before, after):
+    """What the merge rules read of a change: (its entries, the line counts of each file)."""
+    return (mrules.parse_names(diff_output(run, before, after, "--name-status")),
+            mrules.parse_counts(diff_output(run, before, after, "--numstat")))
+
+
+def merge_rule_hits(run, before, after):
     """(the rules hit, the id of the diff) of the change from `before` to `after`."""
-    hits = mrules.hits(run.orders().rules, mrules.parse_names(diff_output(run, before, after, "--name-status")),
-                       mrules.count_lines(diff_output(run, before, after, "--numstat")),
-                       mrules.tests_allowed((task.get("meta") or {}).get("tests_may_change", "")))
+    hits = mrules.hits(run.orders().rules, *read_diff(run, before, after))
     return hits, change_id(run, before, after, context=3)  # with context, approved lines that move elsewhere are another diff
 
 
@@ -10807,7 +10843,7 @@ def check_hold(run, task, ref, target_branch=None):
                      f"nothing for #{tid}; record goes on when #{parent} is merged")
             return {"hits": [f"waits for #{parent}"], "state": "waits"}
         before, after = change_of(run, target, sha)
-        hits, patch = merge_rule_hits(run, task, before, after)
+        hits, patch = merge_rule_hits(run, before, after)
     except (Refused, codehost.HostError) as exc:
         run.emit("held", tid, None, None, f"the merge rules cannot read the diff, so nothing merges: {first_line(str(exc))}",
                  "fix the cause and run.py record")
@@ -10945,7 +10981,7 @@ def report_past_hold(run, task, by, landed=None):
     approved = bool(answer) and answer.choice == APPROVE
     hits = [] if approved else list(hold.get("hits") or [])
     if landed:
-        found, patch = merge_rule_hits(run, task, *landed)
+        found, patch = merge_rule_hits(run, *landed)
         hits = [] if approved and covers(hold, found, patch) else found
     if not hits:
         return
@@ -10991,7 +11027,7 @@ def lock_members(run, stack, members):
 
 def refuse_held(run, task, before, after):
     """Refuse a change that a merge rule holds and that the owner did not approve."""
-    hits, patch = merge_rule_hits(run, task, before, after)
+    hits, patch = merge_rule_hits(run, before, after)
     if not hits:
         return
     hold = hold_of(task)
@@ -11260,9 +11296,9 @@ def cmd_close(run, args):
     head = tail_or_none(HEAD_ANY.search(worker["body"]))
     carried = (round_carry(run, task, head) if not args.verdict and not [r for r in verifier_rows(rows, attempt)
                                                                         if verdict_of(r)] else None)
-    if not carried:
-        level, manual, override = choose_verdict(run, args, task, rows, attempt)
     ref = args.ref or head
+    if not carried:
+        level, manual, override = choose_verdict(run, args, task, rows, attempt, ref)
     if not ref:
         raise Refused(f"no Head: in result #{worker['id']}; pass --ref")
     branch, moved = branch_line or task_branch(tid), None
@@ -11273,12 +11309,14 @@ def cmd_close(run, args):
     if carried and ((args.ref and commit_of(run, args.ref) != commit_of(run, str(head)))
                     or not round_carry(run, task, ref)):
         carried = None  # the carry covers the worker's Head only; another ref needs a verdict
-        level, manual, override = choose_verdict(run, args, task, rows, attempt)
+        level, manual, override = choose_verdict(run, args, task, rows, attempt, ref)
     elif carried:
         level, manual, override = str(meta["round_verdict"]), False, None
     if moved:
         run.emit("rebased", tid, attempt, None, f"same change at {ref[:7]} (verified at {moved[:7]}); verdict_ref moves")
     passing = level in PASSING[kind]
+    if passing and is_sha(ref) and not carried and (override or not manual):
+        refuse_unjudged_tests(run, task, rows, attempt, ref)
     if run.pr_mode and passing and is_sha(ref):  # a close that will publish: refuse before the stash, the verdict, a stop
         refuse_bad_request_branch(run, task)
     if not busy_rows(run, tid, "verify", attempt, rows):  # after every refusal: a verifier in the task worktree left changes
