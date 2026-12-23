@@ -6069,31 +6069,16 @@ def revise_start(rows, attempt):
     return stamp_of(marks[-1].get("at")) if marks else None
 
 
-def salvage(run, tid, session, report, verifier=False, since=None):
-    """A report that a session wrote but did not file: (status, report, where it came from), else None. The sources,
-    in this order: its report file, the assistant messages of its transcript, `claude logs`. The last works only
-    while the session's process is alive, and it shows a terminal screen, not the text."""
+def salvage(tid, report, verifier=False, since=None):
+    """(status, report) from the report file of a session that ended without filing it, else None. With `since`, a file
+    written before that time does not count: it is of an earlier revision."""
     try:
         if since is not None and os.path.getmtime(report) <= since.timestamp():
-            raise OSError("written before the revision")
+            return None
         with open(report, encoding="utf-8") as fh:
-            found = parse_report(fh.read(), tid, verifier)
+            return parse_report(fh.read(), tid, verifier)
     except (OSError, UnicodeDecodeError):
-        found = None
-    if found:
-        return (*found, f"report file {os.path.basename(report)}")
-    if session is None:
         return None
-    path = find_transcript(run, session.worktree(run.root), session.sid, session.row)[0]
-    for text in reversed(transcript_texts(path, since) if path else []):
-        found = parse_report(text, tid, verifier)
-        if found:
-            return (*found, f"transcript of {session.sid}")
-    if since is not None:
-        return None  # claude logs shows a screen with no times: it cannot tell this revision's report from an older one
-    out = run.claude("logs", session.sid, check=False)
-    found = parse_report(out.stdout if out.returncode == 0 else "", tid, verifier)
-    return (*found, f"claude logs {session.sid}") if found else None
 
 
 def verifier_rank(name):
@@ -6168,13 +6153,13 @@ def salvage_verifier(run, task, attempt, session):
     """File the report of a verifier that ended without one. Returns the new row, else None. The row is filed by
     the verifier's name: verifier_rows does not count a row by "manager"."""
     tid = task["id"]
-    found = salvage(run, tid, session, report_path(run, session.wtname, session.label), verifier=True,
-                    since=revise_start(run.results_for(tid), attempt))
+    report = report_path(run, session.wtname, session.label)
+    found = salvage(tid, report, verifier=True, since=revise_start(run.results_for(tid), attempt))
     if found is None:
         return None
     record_row(run, task, session, attempt)
     added = run.add_result(tid, "verify", attempt, session.label, found[0], found[1])
-    run.emit("salvaged", tid, attempt, session.sid, f"{found[0]} from {found[2]} (result #{added['id']})")
+    run.emit("salvaged", tid, attempt, session.sid, f"{found[0]} from {os.path.basename(report)} (result #{added['id']})")
     if session.live:  # its turn is over; it only holds a slot
         stop_session(run, session.sid, check=False)
         run._sessions = None
@@ -6391,7 +6376,7 @@ def record_in_progress(run, snap, task, unmanaged):
             order = [e.get("id") for e in recorded_sessions(task)]
             s = sorted(mine, key=lambda x: order.index(x.sid) if x.sid in order else -1)[-1] if mine else None
             report = report_path(run, f"task-{tid}", str(meta.get("session") or f"task-{tid}-{attempt}"))
-            found = salvage(run, tid, s, report, since=revise_start(rows, attempt))
+            found = salvage(tid, report, since=revise_start(rows, attempt))
             if s is not None:  # filed for this attempt, either way
                 record_row(run, task, s, attempt)
             if found and open_steers:  # the same rule as `mailbox.py report`: no report while a steer has no ack
@@ -6403,7 +6388,7 @@ def record_in_progress(run, snap, task, unmanaged):
                 carry_thread(run, task, attempt)
                 transition(run, task, "worker_reported")
                 run.emit("salvaged", tid, attempt, s.sid if s else None,
-                         f"{found[0]} from {found[2]} (result #{added['id']})")
+                         f"{found[0]} from {os.path.basename(report)} (result #{added['id']})")
                 record_arrived(run, snap, task, attempt, added)
             else:
                 where = (f"session {s.sid} {s.status}/{s.state}" if s
@@ -9912,29 +9897,6 @@ def stamp_of(text):
     except ValueError:
         return None
     return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
-
-
-def transcript_texts(path, since=None):
-    """The text of each assistant message in a transcript, oldest first. A message spans several records. With `since`
-    (an aware datetime), only the messages of records stamped after it: a resumed session's transcript holds the turns
-    of the revisions before."""
-    texts = {}
-    with open(path, errors="replace") as fh:
-        for line in fh:
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(record, dict):
-                continue
-            message = record.get("message")
-            if since is not None and not ((when := stamp_of(record.get("timestamp"))) and when > since):
-                continue
-            if record.get("type") == "assistant" and isinstance(message, dict) and isinstance(message.get("content"), list):
-                for block in message["content"]:
-                    if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
-                        texts.setdefault(message.get("id"), []).append(block["text"])
-    return ["\n".join(parts) for parts in texts.values()]
 
 
 def find_tokens(run, tid, sid, row):

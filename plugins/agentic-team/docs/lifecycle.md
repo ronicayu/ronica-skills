@@ -124,7 +124,7 @@ The Manager messages a worker only with `run.py answer` and `run.py steer`
 
 `run.py record` finds the result, one line per event. A session that ends with
 no result is filed as `DIED` and retried; a complete report in its report
-file, its transcript or `claude logs` is filed as the worker's own. A session stuck on a permission prompt is
+file is filed as the worker's own. A session stuck on a permission prompt is
 stopped and filed as `BLOCKED`; the row holds what it waited for, its model,
 and the last lines of `claude logs`, read before the stop. The `stuck` hint
 names a pinned model id only when the session ran on one. A session that waits
@@ -161,8 +161,8 @@ it is still there, and prints `salvaged`, then `verified`. When nothing is
 found, every drain prints `no-verdict`, until a verdict or a new verifier
 comes. `run.py verify <id> --again` stops the old session and starts a new one.
 `run.py status` shows such a task under "In flight" with the verifier's name.
-`claude logs` works only while the session's process lives, and it shows the
-terminal screen. The report file and the transcript are the sources to rely on.
+The report file is the only source: a report that the session only wrote in its
+chat is not found.
 
 ### Verdict and close
 

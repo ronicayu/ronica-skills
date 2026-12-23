@@ -63,7 +63,7 @@ EVENTS: dict[str, str] = {
     "died": "A session ended with no result; run.py filed DIED.",
     "stuck": "A session waits on a permission prompt; run.py filed BLOCKED.",
     "gated": "The task waits for a decision that blocks it.",
-    "salvaged": "run.py recovered a report from a transcript or a file and filed it.",
+    "salvaged": "run.py filed the report file of a session that ended without filing it.",
     "stopping": "A session that run.py stopped has not exited yet.",
     "stopped": "A worker was stopped (`stop`, a recovery or a close) and a STOPPED result filed, or nothing was left to commit.",
     "kept-session-stopped": "A worker or verifier that waited for a revision was stopped after `keep_sessions_minutes`.",

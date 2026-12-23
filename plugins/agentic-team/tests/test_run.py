@@ -2508,25 +2508,23 @@ class RunTest(Base):
         self.agents(self.finished("task-1"))
         report = (f"Task: 1\nStatus: ISSUES\nBranch: worktree-task-1\nHead: {SHA_A}\n"
                   f"Issues: one\nCheckpoint: {CHECKPOINT}\n")
-        with open(os.path.join(self.logs, "sess-task-1-1.txt"), "w") as fh:
-            fh.write("tool output\nTask: 1 started\nTask: 1\n" + "old\n" + "Task: 1\n" + report[len("Task: 1\n"):]
-                     + '{"id": 5, "status": "PASS"}\nsession ended\n')
+        self.write_report("task-1", "task-1-1", "notes\nTask: 1 started\nTask: 1\nold\n" + report
+                          + '{"id": 5, "status": "PASS"}\nmore notes\n')
         events = self.events("record")
         salvaged = self.one(events, "salvaged")
-        self.assertIn(f"ISSUES from claude logs sess-task-1-1 (result #{self.results(1)[-1]['id']})", salvaged["detail"])
+        self.assertIn(f"ISSUES from report-task-1-1.md (result #{self.results(1)[-1]['id']})", salvaged["detail"])
         arrived = self.one(events, "arrived")
         self.assertIn(f"ISSUES by manager (result #{self.results(1)[-1]['id']})", arrived["detail"])
         row = self.results(task)[0]
         self.assertEqual((row["status"], row["author"], row["kind"]), ("ISSUES", "manager", "task"))
         self.assertEqual(row["body"], report)
 
-    def test_35_incomplete_logs_file_died(self):
+    def test_35_an_incomplete_report_files_died(self):
         task = self.running_task(attempt=3)
         early = self.running_task(attempt=1)
         gone = self.running_task(attempt=2)
         self.agents(self.finished("task-1", 3), self.finished("task-2"))
-        with open(os.path.join(self.logs, "sess-task-1-3.txt"), "w") as fh:
-            fh.write("Task: 1\nStatus: PASS\n")  # no Checkpoint line: incomplete
+        self.write_report("task-1", "task-1-3", "Task: 1\nStatus: PASS\n")  # no Checkpoint line: incomplete
         events = {e["task"]: e for e in self.named(self.events("record"), "died")}
         self.assertIn("abandon 1 died", events[task]["next"])
         self.assertEqual(events[early]["next"], f"run.py launch {early}")
@@ -5214,7 +5212,7 @@ class RunTest(Base):
         self.write_report("task-1", "task-1-1", report)
         self.agents(self.finished("task-1"))
         events = self.events("record")
-        self.assertEqual(self.one(events, "salvaged")["detail"], f"ISSUES from report file report-task-1-1.md (result #{self.results(task)[-1]['id']})")
+        self.assertEqual(self.one(events, "salvaged")["detail"], f"ISSUES from report-task-1-1.md (result #{self.results(task)[-1]['id']})")
         self.one(events, "arrived")
         self.assertEqual(self.meta(task)["phase"], "reported")
         self.assertEqual([(r["status"], r["author"], r["body"]) for r in self.results(task)], [("ISSUES", "manager", report)])
@@ -5229,17 +5227,6 @@ class RunTest(Base):
         self.ok("record")
         [row] = [r for r in self.results(task) if r["kind"] == "task"]
         self.assertEqual((row["body"], row["summary"]), (report, "⚠️ ISSUES · the test fails\nAsked: none: nothing to ask"))
-
-    def test_101_a_worker_report_in_the_transcript_is_salvaged(self):
-        task = self.running_task(session="task-1-1")
-        report = f"Task: 1\nStatus: BLOCKED\nHead: {SHA_A}\nCheckpoint: {CHECKPOINT}\n"
-        self.write_transcript("task-1", "sess-task-1-1", "The guard refused it.\n\n" + report + "\nDone.")
-        self.agents(self.finished("task-1"))
-        events = self.events("record")
-        self.assertEqual(self.one(events, "salvaged")["detail"],
-                         f"BLOCKED from transcript of sess-task-1-1 (result #{self.results(1)[-1]['id']})")
-        self.assertEqual(self.results(task)[0]["body"], report)
-        self.assertEqual(self.calls("logs"), [])
 
     def test_101_a_failed_session_has_ended(self):
         task = self.running_task()
@@ -5278,7 +5265,7 @@ class RunTest(Base):
         task = self.verifying_task(self.finished("verify-1-1"))
         self.write_report("verify-1-1", "verify-1-1", self.VERIFIER_REPORT)
         events = self.events("record")
-        self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from report file report-verify-1-1.md (result #{self.results(1)[-1]['id']})")
+        self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from report-verify-1-1.md (result #{self.results(1)[-1]['id']})")
         self.assertEqual(self.one(events, "verified")["detail"], f"Verdict test-verified by verify-1-1 (result #{self.results(1)[-1]['id']})")
         self.assertEqual(self.named(events, "arrived"), [])
         self.assertEqual([(r["status"], r["author"], r["attempt"], r["body"]) for r in self.verify_rows(task)],
@@ -5303,31 +5290,21 @@ class RunTest(Base):
             task = self.verifying_task(self.row("verify-1-1", status=status, state="blocked"))
             report = self.VERIFIER_REPORT.replace("Task: 1", f"Task: {task}")
             sid = f"sess-verify-{task}-1"
-            self.write_transcript(f"verify-{task}-1", sid, "Report:\n\n" + report)
+            self.write_report(f"verify-{task}-1", f"verify-{task}-1", report)
             events = self.events("record")
-            self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from transcript of {sid} (result #{self.results(task)[-1]['id']})")
+            self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from report-verify-{task}-1.md (result #{self.results(task)[-1]['id']})")
             self.assertEqual(self.named(events, "stuck"), [])
             self.assertEqual(self.named(events, "verified")[-1]["task"], task)
             self.assertEqual(self.calls("stop")[-1], ["stop", sid])
 
-    def test_101_a_verifier_report_in_claude_logs_is_salvaged(self):
-        task = self.verifying_task(self.finished("verify-1-1"))
-        with open(os.path.join(self.logs, "sess-verify-1-1.txt"), "w") as fh:
-            fh.write("tool output\n" + self.VERIFIER_REPORT + "session ended\n")
-        events = self.events("record")
-        self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from claude logs sess-verify-1-1 (result #{self.results(1)[-1]['id']})")
-        self.assertEqual(self.verify_rows(task)[0]["author"], "verify-1-1")
-
     def test_101_a_report_with_no_verdict_is_not_salvaged_for_a_verifier(self):
         task = self.verifying_task(self.finished("verify-1-1"))
         quoted = f"Task: 1\nStatus: PASS\nHead: {SHA_A}\nCheckpoint: {CHECKPOINT}\n"  # the worker report in the brief
-        self.write_report("verify-1-1", "verify-1-1", quoted)
-        self.write_transcript("verify-1-1", "sess-verify-1-1", quoted.replace("PASS", "PASS\nVerdict: fine"))
-        with open(os.path.join(self.logs, "sess-verify-1-1.txt"), "w") as fh:
-            fh.write(quoted)
-        events = self.events("record")
-        self.assertEqual(self.named(events, "salvaged"), [])
-        self.one(events, "no-verdict")
+        for text in (quoted, quoted.replace("PASS", "PASS\nVerdict: fine")):
+            self.write_report("verify-1-1", "verify-1-1", text)
+            events = self.events("record")
+            self.assertEqual(self.named(events, "salvaged"), [])
+            self.one(events, "no-verdict")
         self.assertEqual(self.verify_rows(task), [])
 
     def test_101_a_verifier_with_nothing_to_salvage_gives_no_verdict(self):
@@ -15149,10 +15126,6 @@ class RevisionTest(Base):
         self.ok("revise", str(task))
         self.assertFalse(os.path.exists(report))
         self.assertEqual(open(report[:-3] + ".r0.md").read(), old)
-        folder = os.path.join(self.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", wt))
-        with open(os.path.join(folder, f"copy-{self.W}.jsonl"), "w") as fh:  # the resumed conversation holds the old report
-            fh.write(json.dumps({"type": "assistant", "timestamp": "2020-01-01T00:00:00Z",
-                                 "message": {"id": "m0", "content": [{"type": "text", "text": old}]}}) + "\n")
         rows = json.load(open(self.agents_file))
         for row in rows:
             if row["id"] == "sess-copy":

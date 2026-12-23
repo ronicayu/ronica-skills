@@ -22,8 +22,8 @@ critical section (a launch, a verification, a decision, a plan change), before e
      decision's notes are pasted into the next brief.
    - `salvaged`: `run` found a report that the session did not file and filed it. The next line
      (`verified` or `arrived`) says what to do.
-   - `no-verdict`: a verifier ended or went idle with no result, and `run` found no report in its
-     report file, its transcript, or `claude logs`. If you have its report, write it to a file and run
+   - `no-verdict`: a verifier ended or went idle with no result, and `run` found no complete report in its
+     report file. If you have its report, write it to a file and run
      the `tg result add` command from the line through `"${CLAUDE_PLUGIN_ROOT}/scripts/tg"`. Otherwise run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id> --again`, which stops the old session. Every drain prints the line until one of the two is done.
    - `died`: retry by failure mode. Infrastructure failures retry as they are.
