@@ -316,7 +316,7 @@ One object for each task that ended, for example:
 
 | Field | Meaning | When it is missing |
 |---|---|---|
-| `format` | The version of this object, now 1. It goes up when a field changes its meaning or when what is counted changes; a new field alone does not raise it. | Never |
+| `format` | The version of this object, now 1. It goes up when a field changes its meaning or when what is counted changes; a new field alone does not raise it. `run.py cost` counts a task in another format as not measured. | Never |
 | `measured_at` | When the transcripts were read (UTC): as `run.py` recorded the merge, the close, `abandon` or `drop`. | Never |
 | `outcome` | `merged`, `abandoned` or `dropped`. A task that closed on something other than a commit is `merged`. | Never |
 | `tier`, `role` | Those of the last launch. | The task had none. |
@@ -329,8 +329,8 @@ One object for each task that ended, for example:
 | `tokens` | Token counts, subagents and the advisor tool included. | Not measured: no transcript was read. It does not mean zero. |
 | `tokens.worker`, `tokens.verifier` | The sum over the sessions of each kind, all attempts together. | Zero: with no `partial`, the task had no such session. |
 | `tokens.by_model` | The same tokens (worker plus verifier) a second time, split by the model that gave the answer: the sessions, their subagents and the advisor tool. `unknown`: the transcript is gone, and an earlier `record` had noted the sum with no model. It does not tell which session used a model: a verifier's and a subagent's tokens on one model are one sum. | Never |
-| `tokens.by_cause` | The same tokens once more, split by the cause of the attempt; `first` is attempt 1. A cause that is not in it had zero. | There was no later attempt, so all of them are of attempt 1. |
-| `tokens.partial` | `true`: some transcript was missing, damaged or over 256 MiB, or a session still ran, so every count here is a lower bound. | Every session was counted in full. |
+| `tokens.by_cause` | The same tokens once more, split by the cause of the attempt; `first` is attempt 1. A cause that is not in it counted nothing, and `cost --by cause` leaves it out of the token figures. | There was no later attempt, so all of them are of attempt 1. |
+| `tokens.partial` | `true`: some transcript was missing, damaged or over 256 MiB, or a session still ran, so the counts here are a lower bound. One rare case counts too much: a session whose transcript is gone, but whose resumed copy is still there, counts its messages twice. | Every session was counted in full. |
 
 Each count has the same four numbers, which do not overlap: `output`; `input`, what was sent and neither read from the
 cache nor written to it; `cache_read`; and `cache_write`. All four are always there.

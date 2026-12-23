@@ -10,6 +10,7 @@ import math
 import statistics
 from typing import Any
 
+FORMAT = 1  # goes up when a field of `cost` changes its meaning, or what is counted changes; a new field alone is no change
 FEW = 10  # a group with fewer measured tasks shows no 90th percentile, and gives a direction only
 BY = {"tier": "tier", "role": "role", "verify_kind": "verify_kind", "model": "worker_model", "cause": None}  # the key of `cost`; by model, a group is one tier and model
 KINDS = ("out", "in", "cache_read")
@@ -34,6 +35,11 @@ def merge(*many: dict[str, Tokens]) -> dict[str, Tokens]:
 def shown(tokens: Tokens) -> dict[str, int]:
     """The three figures of a report: output, what was sent uncached (input plus cache write), and cache read."""
     return {"out": tokens["output"], "in": tokens["input"] + tokens["cache_write"], "cache_read": tokens["cache_read"]}
+
+
+def readable(cost: Any) -> dict[str, Any] | None:
+    """The `cost` meta, or None when there is none or when a version of run.py that counts otherwise wrote it."""
+    return cost if isinstance(cost, dict) and cost.get("format") == FORMAT else None
 
 
 def measured(cost: dict[str, Any] | None) -> bool:

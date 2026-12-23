@@ -10088,9 +10088,6 @@ def attempt_causes(entries):
     return {n: causes.get(n) or ("first" if n == 1 else cst.UNKNOWN) for n in dict.fromkeys(e.get("attempt") for e in entries)}
 
 
-COST_FORMAT = 1  # goes up when a field of `cost` changes its meaning, or what is counted changes; a new field alone is no change
-
-
 def measure_cost(run, task, outcome):
     """(cost, sessions) of a task that just ended: the `cost` meta, and its `sessions` entries with `usage` filled. Nobody can
     measure it again once Claude Code deletes the transcripts, so its names must say what they hold (docs/reference.md)."""
@@ -10105,7 +10102,7 @@ def measure_cost(run, task, outcome):
         answers[part] += messages
     later = {str(n): cause for n, cause in causes.items() if cause != "first"}
     models, stored = {part: (mwatch.served_by(found) or {}).get("model") for part, found in answers.items()}, stored_choice(node) or {}
-    cost = {"format": COST_FORMAT, "measured_at": run.now(), "outcome": outcome, "tier": stored.get("tier") or meta.get("tier"),
+    cost = {"format": cst.FORMAT, "measured_at": run.now(), "outcome": outcome, "tier": stored.get("tier") or meta.get("tier"),
             "role": stored.get("role") or meta.get("role"), "verify_kind": known_kind(node) or run.config["verify"]["kind"],
             "worker_model": models["worker"], "verifier_model": models["verifier"], "attempts": wanted_attempt(node) or 1, "attempt_causes": later or None,
             "revisions": sum(1 for r in rows if r["kind"] == REVISE and r.get("author") == "manager"),
@@ -10315,7 +10312,7 @@ def cmd_cost(run, args):
         checked = set()
     for task in run.listing(("task",), STAGE_STATUSES):
         meta = task.get("meta") or {}
-        cost = meta.get("cost") if isinstance(meta.get("cost"), dict) else None
+        cost = cst.readable(meta.get("cost"))
         ended = bool(meta.get("abandoned")) or task["status"] in FINISHED  # a task that closed outside git has no merged_at
         outcome = "merged" if meta.get("merged_at") else cost["outcome"] if cost and ended else None
         at = stamp_of(meta.get("merged_at") or (cost or {}).get("measured_at"))

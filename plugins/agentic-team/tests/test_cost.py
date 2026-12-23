@@ -542,6 +542,13 @@ class CostTest(Base):
         self.assertIn("2 tasks merged; 1 not measured", self.ok("cost", "--by", "model").stdout)
         self.assertEqual(self.costs("--since", "2099-01-01")["merged"], 0)
 
+    def test_a_cost_in_a_format_that_this_version_does_not_know_is_not_measured(self):
+        task = self.passed()
+        self.closed(task)
+        self.assertEqual(self.costs()["not_measured"], 0)
+        self.tg("edit", str(task), "--meta", "cost=" + json.dumps({**self.meta(task)["cost"], "format": 2}))
+        self.assertEqual((self.costs()["merged"], self.costs()["not_measured"]), (1, 1))
+
     def test_the_commands_of_every_day_read_no_transcript_of_a_merged_task(self):
         task = self.passed()
         self.closed(task)
