@@ -2,8 +2,8 @@
 
 Run: python3.11 plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)
 
-Each test feeds the hook a fake stdin and a temporary project with a run directory. The status part has no
-Taskgraph there, so it shows its "unavailable" line; `run status --brief` has its own test in test_run.py.
+Each test feeds the hook a fake stdin and a temporary project with a run directory. The text names `run.py prime`;
+`prime` has its own tests in test_run.py.
 """
 
 import json
@@ -11,7 +11,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -58,27 +57,27 @@ class RecompactTest(unittest.TestCase):
     def silent(self, proc):
         self.assertEqual((proc.returncode, proc.stdout), (0, ""))
 
-    def test_manager_session_gets_the_role_the_orders_and_the_next_steps(self):
+    def test_manager_session_gets_the_fixed_text_that_names_the_role_and_prime(self):
         text = self.context(self.hook(self.event()))
         self.assertIn(os.path.join(PLUGIN, "agents", "manager.md"), text)
         self.assertIn("in full", text)
-        self.assertIn("1. Never push to main.", text)
-        self.assertIn("1. Report in Chinese.", text)
-        self.assertIn("Status", text)
+        self.assertIn("scripts/run\" prime", text)
         self.assertIn("scripts/run\" record", text)
         self.assertIn("scripts/run\" wait", text)
-        order = [text.index(x) for x in ("manager.md", "1. Never push", "1. Report in Chinese.", "===== Status")]
+        order = [text.index(x) for x in ("manager.md", "prime", "record", "wait")]
         self.assertEqual(order, sorted(order))
-        self.assertLessEqual(len(text), 9000)
+        self.assertLess(len(text), 1500)
+
+    def test_the_text_holds_no_state_and_no_orders(self):
+        self.write("standing-orders.md", "1. Never push to main.\n")
+        text = self.context(self.hook(self.event()))
+        self.assertNotIn("Never push", text)
+        self.assertNotIn("Report in Chinese", text)
+        self.assertNotIn("Status", text)
+        self.assertEqual(text, self.context(self.hook(self.event())))  # fixed
 
     def test_the_project_is_found_from_a_subdirectory(self):
-        self.assertIn("Never push", self.context(self.hook(self.event(cwd=self.sub))))
-
-    def test_missing_manager_orders_are_not_an_error(self):
-        os.remove(os.path.join(self.run_dir, "manager-orders.md"))
-        text = self.context(self.hook(self.event()))
-        self.assertIn("Never push", text)
-        self.assertIn("(none)", text)
+        self.assertIn("prime", self.context(self.hook(self.event(cwd=self.sub))))
 
     def test_another_session_gets_nothing(self):
         self.silent(self.hook(self.event(session="22222222-other")))
@@ -102,65 +101,11 @@ class RecompactTest(unittest.TestCase):
                       json.dumps({"session_id": 5, "cwd": self.root})):
             self.silent(self.hook(stdin))
 
-    def test_unreadable_standing_orders_still_give_the_role(self):
-        os.remove(os.path.join(self.run_dir, "standing-orders.md"))
-        text = self.context(self.hook(self.event()))
-        self.assertIn("could not read standing-orders.md", text)
-        self.assertIn("manager.md", text)
-
-    def test_the_output_is_at_most_9000_characters_and_a_long_file_is_given_as_a_path(self):
-        self.write("standing-orders.md", "x" * 500000)
-        self.write("manager-orders.md", "y" * 500000)
-        text = self.context(self.hook(self.event()))
-        self.assertLessEqual(len(text), 9000)
-        for name in ("standing-orders.md", "manager-orders.md"):
-            self.assertIn(f"Read {os.path.join(self.run_dir, name)} in full", text)
-        self.assertNotIn("xxxx", text)
-        self.assertIn("manager.md", text)
-
-    def test_a_long_standing_orders_file_does_not_push_out_the_short_manager_orders(self):
-        self.write("standing-orders.md", "x" * 20000)
-        text = self.context(self.hook(self.event()))
-        self.assertLessEqual(len(text), 9000)
-        self.assertIn("1. Report in Chinese.", text)
-        self.assertIn(f"Read {os.path.join(self.run_dir, 'standing-orders.md')} in full", text)
-
-    def test_orders_that_just_fit_are_inlined_in_full(self):
-        orders = "".join(f"{n}. rule number {n}\n" for n in range(1, 200))  # about 4000 characters
-        self.write("standing-orders.md", orders)
-        text = self.context(self.hook(self.event()))
-        self.assertIn("199. rule number 199", text)
-        self.assertLessEqual(len(text), 9000)
-
-    def test_a_slow_status_hits_the_timeout_and_the_orders_are_still_given(self):
-        sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
-        try:
-            import recompact
-        finally:
-            sys.path.pop(0)
-        marker = os.path.join(self.root, "grandchild-alive")
-        slow = ("import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', "
-                f"'import time; time.sleep(3); open({marker!r}, \"w\").close()']); time.sleep(60)")
-        saved = (recompact.status_command, recompact.STATUS_TIMEOUT)
-        recompact.status_command = lambda root: [sys.executable, "-c", slow]
-        recompact.STATUS_TIMEOUT = 1
-        try:
-            started = time.monotonic()
-            text = recompact.build(self.root, self.run_dir)
-            took = time.monotonic() - started
-        finally:
-            recompact.status_command, recompact.STATUS_TIMEOUT = saved
-        self.assertLess(took, 6)
-        self.assertIn("status unavailable", text)
-        self.assertIn("1. Never push to main.", text)
-        time.sleep(4)
-        self.assertFalse(os.path.exists(marker), "the status process group was not killed")
-
     def test_the_wrapper_gives_the_same_answer_and_never_fails(self):
         env_py = {"AGENTIC_TEAM_PYTHON": sys.executable}
         run = lambda stdin: subprocess.run([WRAPPER], input=stdin, capture_output=True, text=True, timeout=60,
                                            env={**os.environ, **env_py})
-        self.assertIn("Never push", self.context(run(self.event())))
+        self.assertIn("prime", self.context(run(self.event())))
         self.silent(run(self.event(session="other")))
         self.silent(run("garbage"))
 

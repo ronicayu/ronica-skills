@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from tgstore import config as cfg
-from tgstore.base import Capabilities, StoreError, now
+from tgstore.base import Capabilities, StoreError, check_key, now
 from tgstore.changes import PRIORITIES, ChangeSet, changeset, event_rows
 from tgstore.github import body as bodies
 from tgstore.remote import KEEP, Create, Edit, Plan, Probe, SyncState, canon
@@ -275,10 +275,18 @@ class CachedRemoteStore:
                 if number in known:
                     self.check_remote_ids(r["id"] for r in rows)
                     conn.execute("DELETE FROM results WHERE task_id=? AND id < ?", (number, LOCAL_RESULT_BASE))
-                    conn.executemany(
-                        "INSERT OR REPLACE INTO results (id, task_id, at, status, kind, attempt, author, body, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        [(r["id"], number, r["at"], r["status"], r["kind"], r["attempt"], r["author"], r["body"], r["summary"]) for r in rows],
-                    )
+                    local_keys = {k for (k,) in conn.execute("SELECT key FROM results WHERE task_id=? AND key IS NOT NULL AND id >= ?", (number, LOCAL_RESULT_BASE))}
+                    for r in rows:
+                        key = r["key"]
+                        if key in local_keys:  # a local row holds this key: it stays, and the remote row is kept without the key
+                            self.warn(f"warning: task #{number}: result key {key!r} is on a local row; the GitHub comment {r['id']} with the same key is kept without a key")
+                            key = None
+                        conn.execute(
+                            "INSERT INTO results (id, task_id, at, status, kind, attempt, author, body, summary, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(id) DO UPDATE SET task_id=excluded.task_id, at=excluded.at, status=excluded.status, kind=excluded.kind, attempt=excluded.attempt, "
+                            "author=excluded.author, body=excluded.body, summary=excluded.summary, key=excluded.key",
+                            (r["id"], number, r["at"], r["status"], r["kind"], r["attempt"], r["author"], r["body"], r["summary"], key),
+                        )
             for number, rows in delta.claims.items():
                 if number in known:
                     self.store_claims(conn, number, rows)
@@ -682,7 +690,12 @@ class CachedRemoteStore:
         if high:
             raise StoreError(f"GitHub comment id {high[0]} is in tg's range of local result ids (from {LOCAL_RESULT_BASE + 1}); update tg")
 
+    def cached_key(self, conn, task_id, key):
+        found = conn.execute("SELECT * FROM results WHERE task_id=? AND key=?", (task_id, key)).fetchone() if key else None
+        return {**dict(found), "existing": True} if found else None
+
     def add_result(self, conn, task_id, row):
+        check_key(row.key)
         if row.kind in self.entry.local_results:
             return self.add_local_result(conn, task_id, row)
         from tgstore.github.gh import HttpError
@@ -701,12 +714,18 @@ class CachedRemoteStore:
                 self.refresh(conn, wait=True)
             if conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
                 raise StoreError(f"no such task: {task_id}")
+        local = self.cached_key(conn, task_id, row.key)  # a row of a local kind with this key: the key is one per task, whatever the kind
+        if local and local["id"] >= LOCAL_RESULT_BASE:
+            return local
         out = self.remote.post_result(task_id, row)
         self.check_remote_ids([out["id"]])
         with joined(conn):
+            if row.key:  # the cache may hold an incomplete copy of this row, or a row of a writer that lost: the row GitHub returned replaces it
+                conn.execute("DELETE FROM results WHERE task_id=? AND key=? AND id < ?", (task_id, row.key, LOCAL_RESULT_BASE))
+            conn.execute("DELETE FROM results WHERE id=?", (out["id"],))
             conn.execute(
-                "INSERT INTO results (id, task_id, at, status, kind, attempt, author, body, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (out["id"], task_id, out["at"], row.status, row.kind, row.attempt, row.author, row.body, row.summary),
+                "INSERT INTO results (id, task_id, at, status, kind, attempt, author, body, summary, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (out["id"], task_id, out["at"], out["status"], out["kind"], out["attempt"], out["author"], out["body"], out["summary"], out["key"]),
             )
         return out
 
@@ -718,15 +737,17 @@ class CachedRemoteStore:
             if conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
                 raise StoreError(f"no such task: {task_id}")
         with joined(conn, immediate=True):
+            if (found := self.cached_key(conn, task_id, row.key)):
+                return found
             last = get_state(conn, "local_result_id", LOCAL_RESULT_BASE)
             high = conn.execute("SELECT MAX(id) FROM local_results").fetchone()[0]
             new = max(last, high or LOCAL_RESULT_BASE) + 1
             after = conn.execute("SELECT MAX(id) FROM results WHERE id < ?", (LOCAL_RESULT_BASE,)).fetchone()[0] or 0
-            out = {"id": new, "task_id": task_id, "at": now(), "status": row.status, "kind": row.kind, "attempt": row.attempt, "author": row.author, "body": row.body, "summary": row.summary}
-            conn.execute("INSERT INTO results (id, task_id, at, status, kind, attempt, author, body, summary) VALUES (:id, :task_id, :at, :status, :kind, :attempt, :author, :body, :summary)", out)
+            out = {"id": new, "task_id": task_id, "at": now(), "status": row.status, "kind": row.kind, "attempt": row.attempt, "author": row.author, "body": row.body, "summary": row.summary, "key": row.key}
+            conn.execute("INSERT INTO results (id, task_id, at, status, kind, attempt, author, body, summary, key) VALUES (:id, :task_id, :at, :status, :kind, :attempt, :author, :body, :summary, :key)", out)
             conn.execute("INSERT INTO local_results (id, after) VALUES (?, ?)", (new, after))
             put_state(conn, "local_result_id", new)
-        return out
+        return {**out, "existing": False} if row.key else out
 
     def claimant(self, conn):
         given = os.environ.get("TASKGRAPH_CLAIMANT") or self.entry.claimant

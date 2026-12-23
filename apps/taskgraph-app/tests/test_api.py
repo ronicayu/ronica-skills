@@ -468,6 +468,17 @@ def test_history_and_needs_replan(server, world):
     assert anonymous[a]["by_you"] is False
 
 
+def test_a_record_that_run_py_filed_for_itself_is_no_history_until_the_owner_overrides_it(server, world):
+    d = world.decision("values in force")
+    world.row(d, "DECIDED", f"Choice: A\nVia: run.py\nAt: {stamp(timedelta(minutes=-9))}", by="run.py")
+    world.tg("done", str(d))
+    data = server.get("/api/decisions?project=demo")[2]
+    assert data["open"] == [] and data["history"] == []
+    world.row(d, "OVERRIDE", f"Choice: B\nVia: page\nAt: {stamp(timedelta(minutes=-1))}")
+    (row,) = server.get("/api/decisions?project=demo")[2]["history"]
+    assert (row["id"], row["outcome"], row["override"]["choice"]) == (d, "overridden", "B")
+
+
 def test_replanned_custom_answer_leaves_needs_replan(server, world):
     c = world.decision("custom")
     world.row(c, "DECIDED", f"Choice: custom\nVia: page\nAt: {stamp(timedelta(minutes=-9))}\nCustom:\n    text")

@@ -39,12 +39,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import config  # noqa: E402
 import host as codehost  # noqa: E402
+import merge_rules as mrules  # noqa: E402
 TG = os.path.join(PLUGINS, "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 with open(os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")) as fh:
     PLUGIN_VERSION = json.load(fh)["version"]
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
-import json, os, re, signal, subprocess, sys
+import json, os, re, signal, subprocess, sys, time
 
 argv = sys.argv[1:]
 config_dir = os.environ.get("CLAUDE_CONFIG_DIR")  # the Manager's config folder; None for the inherited one
@@ -109,7 +110,8 @@ elif cmd == "--bg" and "--resume" in argv:  # `claude --bg --resume <sessionId> 
         copy, taken = "sess-copy", [row.get("id") for row in rows]
         while copy in taken:  # each resume makes a new id (CLI 2.1.325)
             copy += "-2"
-        rows.append(dict(found[0], id=copy, sessionId="copy-" + wanted, status="busy", state="working", pid=4400))
+        rows.append(dict(found[0], id=copy, sessionId="copy-" + wanted, status="busy", state="working", pid=4400,
+                         startedAt=int(time.time() * 1000)))
         open(agents_path, "w").write(json.dumps(rows))
         sys.stderr.write("note: background session %s keeps its own saved options, so the flags you passed started a copy "
                          "as %s. Without flags, the same command continues %s itself.\n" % (found[0]["id"], copy, found[0]["id"]))
@@ -134,6 +136,8 @@ elif cmd == "--bg" and "--resume" in argv:  # `claude --bg --resume <sessionId> 
                         {"session_id": wanted, "source": "resume"}), text=True,
                         env=dict(os.environ, CLAUDE_CODE_MESSAGING_SOCKET=os.environ["FAKE_CLAUDE_WAKE_SOCKET"]))
         sys.stdout.write("backgrounded \u00b7 %s \u00b7 %s\n" % (found[0]["id"] if found else wanted, found[0].get("name") if found else ""))
+    if os.environ.get("FAKE_CLAUDE_RESUME_KILLS_CALLER"):  # the resume happened; the command that ran it dies here
+        os.kill(os.getppid(), signal.SIGKILL)
 elif cmd == "--bg":
     wt = os.path.join(".claude", "worktrees", argv[argv.index("--worktree") + 1])
     if os.environ.get("FAKE_CLAUDE_DIRTY"):  # the session wrote a file before it failed
@@ -146,11 +150,17 @@ elif cmd == "--bg":
     if os.environ.get("FAKE_CLAUDE_UNTRUSTED"):
         sys.stderr.write("Workspace not trusted. Run claude in the repository first.\n")
         sys.exit(1)
+    if os.environ.get("FAKE_CLAUDE_BG_BREAKS_AGENTS"):  # from here on the session list cannot be read
+        open(agents_path, "w").write("no list")
     if os.environ.get("FAKE_CLAUDE_BG_ERROR"):
         sys.stderr.write(os.environ["FAKE_CLAUDE_BG_ERROR"] + "\n")
         sys.exit(1)
     if os.environ.get("FAKE_CLAUDE_BG_ROW"):  # the new session shows up in `claude agents`
-        open(agents_path, "w").write("[" + os.environ["FAKE_CLAUDE_BG_ROW"] + "]")
+        row = os.environ["FAKE_CLAUDE_BG_ROW"].replace('"at-spawn"', str(int(time.time() * 1000)))
+        open(agents_path, "w").write("[" + row + "]")
+    if os.environ.get("FAKE_CLAUDE_BG_KILLS_CALLER"):  # the session started; the command that ran `claude --bg` dies here
+        os.kill(os.getppid(), signal.SIGKILL)
+        sys.exit(1)
     said = os.environ.get("FAKE_CLAUDE_BG_SAID")
     if said is None:  # what claude 2.1.311 prints: the short id and the name, then help lines
         name = argv[argv.index("--name") + 1]
@@ -211,7 +221,7 @@ elif cmd == "rm":
 # in the file $FAKE_<NAME>: the longest table key that is a prefix of the joined argv wins. A value is
 # {"stdout", "stderr", "exit"} or a list of them, consumed in order, the last one repeating.
 FAKE_HOST = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, signal, sys
 
 name = os.path.basename(sys.argv[0]).upper()
 argv = sys.argv[1:]
@@ -238,6 +248,9 @@ if isinstance(value, list):
     value = value[min(index, len(value) - 1)]
 sys.stdout.write(value.get("stdout", ""))
 sys.stderr.write(value.get("stderr", ""))
+if os.environ.get("FAKE_HOST_KILLS_CALLER_AFTER") and line.startswith(os.environ["FAKE_HOST_KILLS_CALLER_AFTER"]):
+    os.kill(os.getppid(), signal.SIGKILL)  # the call went through; the command that made it dies here
+    sys.exit(1)
 sys.exit(value.get("exit", 0))
 '''
 
@@ -433,10 +446,35 @@ class Base(unittest.TestCase):
             fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n' + sessions
                      + textwrap.dedent(extra))
 
-    def orders(self, text):
+    def orders(self, text, approved=True):
+        """Write the standing orders. With `approved` they are as the owner left them: run.py stores them afresh."""
+        if approved:
+            for did in self.orders_decisions():
+                self.tg("rm", str(did))
         os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
         with open(os.path.join(self.root, ".agentic-team", "standing-orders.md"), "w") as fh:
             fh.write(text)
+
+    def accept_orders(self):
+        """Store the present values of the orders as the first `record` of a project does."""
+        path, lines = os.path.join(self.root, ".agentic-team", "standing-orders.md"), []
+        if os.path.isfile(path):
+            with open(path) as fh:
+                lines = [line.strip() for line in fh]
+        values = {"merge": mrules.merge_level(lines), "pr_manager": False,
+                  "merge_rules": mrules.rules_values(config.load(self.root)["merge_rules"])}
+        did = self.tg("add", "orders", "--type", "decision", "--meta", "hold_for=orders", "opened_by=run.py", "hold_values=" + json.dumps(values))["id"]
+        row = self.add_result(did, "DECIDED", "Choice: approve\n", kind="decision", by="run.py")["id"]
+        self.tg("edit", str(did), "--notes", f"Decided #{row}: approve", "--meta", f"decided_seen={row}", f"decided_row={row}",
+                "decided_choice=approve", "decided_by=operator", "decided_at=now")
+        self.tg("done", str(did))
+
+    def orders_decisions(self):
+        """The ids of the decisions that hold the approved values of the orders."""
+        if not os.path.isfile(self.db):
+            return []
+        found = self.tg("ls", "--type", "decision", "--status", "open", "in_progress", "done")
+        return [d["id"] for d in found if (d.get("meta") or {}).get("hold_for") == "orders"]
 
     def tg(self, *args, stdin=None, env=None):
         out = subprocess.run([sys.executable, TG, "--project", "demo", "--json", *args],
@@ -489,6 +527,16 @@ class Base(unittest.TestCase):
         cwd = os.path.join(self.root, ".claude", "worktrees", wtname)
         sid = f"sess-{wtname}-{attempt}" if re.fullmatch(r"task-\d+", wtname) else f"sess-{wtname}"
         return {"id": sid, "name": name or wtname, "cwd": cwd, "status": status, "state": state, **extra}
+
+    @staticmethod
+    def after_spawn():
+        """A `startedAt` for a session that a command of the test is yet to start: after whatever time it notes first."""
+        return int((time.time() + 60) * 1000)
+
+    def age_launching(self, task, seconds):
+        mark = self.meta(task)["launching"]
+        at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.tg("edit", str(task), "--meta", "launching=" + json.dumps({**mark, "at": at}))
 
     def finished(self, wtname, attempt=1, **extra):
         return self.row(wtname, attempt, status="idle", state="done", **extra)
@@ -641,12 +689,21 @@ class Base(unittest.TestCase):
             "PostToolUse": [{"hooks": [{"type": "command", "command": sys.executable, "args": [
                 "-S", self.MAILBOX_PY, "hook", "--flag", self.inbox_file(f"task-{task}-{attempt}.flag"), "--match",
                 f"agentic-team: task {task} attempt {attempt} "]}]}]}}
+        paths = [os.path.join(self.root, ".agentic-team", "standing-orders.md"),
+                 os.path.join(self.root, ".agentic-team.toml"), os.path.join(self.root, ".agentic-team.local.toml")]
+        settings["permissions"] = {"deny": [f"Edit(/{p})" for p in dict.fromkeys(
+            q for path in paths for q in (os.path.abspath(path), os.path.realpath(path)))]}
         if bypass:
             settings["crossSessionInbound"] = "accept"
         return json.dumps(settings, separators=(",", ":"))
 
     def brief(self, task_id, *extra, **kw):
         return self.ok("launch", str(task_id), "--dry-run", *extra, **kw).stdout
+
+    def verifier_settings(self):
+        """The --settings JSON of a verifier: the deny rules of a worker and nothing else."""
+        permissions = json.loads(self.worker_settings(1, 1))["permissions"]
+        return json.dumps({"permissions": permissions}, separators=(",", ":"))
 
     def task_wt(self, task_id=1):
         """The task's one worktree, created on first use."""
@@ -757,6 +814,8 @@ class Base(unittest.TestCase):
 
         def views(build):
             now = build(s)
+            if s["then"] == "unreadable":
+                return [out(json.dumps(now)), out(exit=1, err="connection reset")]
             return [out(json.dumps(now))] + ([out(json.dumps(build({**s, **s["then"]})))] if s["then"] else [])
 
         n, runs = s["number"], list(s["runs"])
@@ -1784,7 +1843,7 @@ class RunTest(Base):
         self.assertEqual(self.calls("--bg")[0][2], "task-1")
         other = self.add_task()
         self.ok("launch", str(other))
-        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.wt_path("task-2")), self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.wt_path(f"task-{other}")), self.git("rev-parse", "HEAD"))
 
     def clash(self, case):
         """Leave a branch, folder or registration at task-1 for `case`."""
@@ -1955,7 +2014,7 @@ class RunTest(Base):
         self.ok("launch", str(task))
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
         other = self.add_task(attempt=1)
-        owt = self.worktree("task-2")
+        owt = self.worktree(f"task-{other}")
         ohead = self.git("rev-parse", "HEAD", cwd=owt)
         self.add_result(other, "STOPPED", "Session: s\nWorktree: w\nBranch: b\nStopped: now\nFiles: x\n", by="manager")
         self.ok("launch", str(other))  # the clean folder: launch files the Head and goes on
@@ -2043,6 +2102,7 @@ class RunTest(Base):
         self.assertEqual(self.meta(task)["attempt"], 1)
         self.assertEqual(len(self.meta(task)["sessions"]), 1)
         self.git("worktree", "remove", "-f", wt)
+        self.age_launching(task, 120)
         out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR="unexpected failure"))
         self.assertEqual(out.returncode, 1)
         self.assertTrue(os.path.isdir(wt))  # reattached from the branch, then kept
@@ -2078,6 +2138,8 @@ class RunTest(Base):
             with self.subTest(case):
                 self.agents(*rows)
                 env = dict(self.env, FAKE_CLAUDE_BG_ERROR="exited after it detached", **extra_env)
+                if "launching" in self.meta(task):
+                    self.age_launching(task, 120)
                 out = self.run_cmd("launch", str(task), env=env)
                 self.assertEqual(out.returncode, 1)
                 self.assertIn("exited after it detached", out.stderr)
@@ -2137,7 +2199,8 @@ class RunTest(Base):
         self.ok("verify", str(task))
         argv = self.calls("--bg")[0]
         self.assertEqual(argv[:-1], ["--bg", "--worktree", "verify-1-1", "--agent", "agentic-team:worker",
-                                     "--model", "opus", "--permission-mode", "auto", "--name", "verify-1-1"])
+                                     "--model", "opus", "--permission-mode", "auto", "--name", "verify-1-1",
+                                     "--settings", self.verifier_settings()])
         with open(os.path.join(self.root, ".agentic-team", "briefs", "task-1-1-verify.md")) as fh:
             self.assertEqual(fh.read(), argv[-1])
         self.assertEqual(self.meta(task), {**before, "sessions": before["sessions"] + [self.entry(task, 1, "verify")],
@@ -2244,6 +2307,7 @@ class RunTest(Base):
         self.assertEqual(out.returncode, 1)
         self.assertIn("accept the trust prompt", out.stderr)
         self.assertEqual(self.worktree_state(), before)
+        self.age_launching(task, 120)  # no worktree was created here, so the mark stays for a minute
         out = self.run_cmd("verify", str(task), "--ref", "f" * 40)
         self.assertEqual(out.returncode, 1)
         self.assertIn("git worktree add failed", out.stderr)
@@ -2338,7 +2402,7 @@ class RunTest(Base):
         self.assertEqual(len(self.named(events, "arrived")), 1)
         self.add_result(task, "PASS", "Status: PASS\nVerdict: test-verified\n", kind="verify", by="verify-1-1")
         verified = self.one(self.events("record"), "verified")
-        self.assertIn("Verdict test-verified by verify-1-1 (result #3)", verified["detail"])
+        self.assertIn(f"Verdict test-verified by verify-1-1 (result #{self.results(task)[-1]['id']})", verified["detail"])
         self.assertEqual(verified["next"], "run run.py close 1")
 
     def test_30_second_verifier_beats_an_old_verdict(self):
@@ -2422,11 +2486,11 @@ class RunTest(Base):
         self.assertEqual([(r["status"], r["author"], r["attempt"]) for r in filed], [("BLOCKED", "manager", 1)])
         self.assertIn("Bash permission", filed[0]["body"])
         self.assertIn("Session: sess-task-1-1", filed[0]["body"])
-        self.running_task()
-        self.agents(self.row("task-2", status="idle", state="blocked"))
+        other = self.running_task()
+        self.agents(self.row(f"task-{other}", status="idle", state="blocked"))
         again = {e["task"]: e for e in self.named(self.events("record"), "stuck")}
         self.assertEqual(again[1]["detail"], "filed earlier")
-        self.assertIn("stopped sess-task-2-1", again[2]["detail"])
+        self.assertIn(f"stopped sess-task-{other}-1", again[other]["detail"])
 
     def test_33_busy_and_unknown_rows(self):
         busy = self.running_task()
@@ -2449,9 +2513,9 @@ class RunTest(Base):
                      + '{"id": 5, "status": "PASS"}\nsession ended\n')
         events = self.events("record")
         salvaged = self.one(events, "salvaged")
-        self.assertIn("ISSUES from claude logs sess-task-1-1 (result #1)", salvaged["detail"])
+        self.assertIn(f"ISSUES from claude logs sess-task-1-1 (result #{self.results(1)[-1]['id']})", salvaged["detail"])
         arrived = self.one(events, "arrived")
-        self.assertIn("ISSUES by manager (result #1)", arrived["detail"])
+        self.assertIn(f"ISSUES by manager (result #{self.results(1)[-1]['id']})", arrived["detail"])
         row = self.results(task)[0]
         self.assertEqual((row["status"], row["author"], row["kind"]), ("ISSUES", "manager", "task"))
         self.assertEqual(row["body"], report)
@@ -3271,7 +3335,7 @@ class RunTest(Base):
         os.remove(os.path.join(self.root, "dirty.txt"))
         self.git("checkout", "-q", "--detach")
         other = self.running_task()
-        self.pass_report(other, wt=self.worktree("task-2"))
+        self.pass_report(other, wt=self.worktree(f"task-{other}"))
         events = self.events("close", str(other), "--verdict", "test-verified")
         self.assertIn("main checkout is detached", self.one(events, "ready-to-merge")["detail"])
 
@@ -3696,11 +3760,11 @@ class RunTest(Base):
         fresh = self.add_task(verdict="test-verified", verdict_ref="abc1234")
         self.assertEqual(len(self.named(self.events("launch", str(fresh), env=env), "launched")), 1)
         task = self.running_task()
-        self.pass_report(task, wt=self.worktree("task-2"))
-        self.agents(self.row("task-2"))
+        self.pass_report(task, wt=self.worktree(f"task-{task}"))
+        self.agents(self.row(f"task-{task}"))
         events = self.events("close", str(task), "--verdict", "test-verified", "--ran", "make test", env=env)
         self.assertEqual(self.one(events, "merged")["task"], task)
-        self.assertEqual(self.merges(), "Merge worktree-task-2 (task #2)")
+        self.assertEqual(self.merges(), f"Merge worktree-task-{task} (task #{task})")
         closed = self.add_task(attempt=1, verdict_ref=SHA_A, verdict="test-verified")
         self.tg("done", str(closed))
         self.assertEqual(self.one(self.events("merged", str(closed), env=env), "merged")["detail"], "recorded merged_by=operator")
@@ -4143,40 +4207,40 @@ class RunTest(Base):
         self.assertEqual([e["id"] for e in sessions(no_rows)], ["sess-task-1-1"])
         self.assertIn("claude agents does not list sess-task-1-1 yet", detail)
         listed = self.add_task()
-        self.agents(self.finished("task-2"))
+        self.agents(self.finished(f"task-{listed}"))
         detail = self.one(self.events("launch", str(listed)), "launched")["detail"]
-        self.assertEqual([e["id"] for e in sessions(listed)], ["sess-task-2-1"])
+        self.assertEqual([e["id"] for e in sessions(listed)], [f"sess-task-{listed}-1"])
         for note in ("does not list", "recorded the row", "no session id printed"):
             self.assertNotIn(note, detail)
         wrong = self.add_task()
         self.agents()
-        row = json.dumps(self.row("task-3"))  # the session appears in `claude agents` when it starts
+        row = json.dumps(self.row(f"task-{wrong}"))  # the session appears in `claude agents` when it starts
         env = dict(self.env, FAKE_CLAUDE_BG_SAID="backgrounded \u00b7 garbage \u00b7 task-3-1", FAKE_CLAUDE_BG_ROW=row)
         detail = self.one(self.events("launch", str(wrong), env=env), "launched")["detail"]
         self.assertEqual(sessions(wrong), [self.launched(wrong, 1)])
-        self.assertIn("claude printed garbage; recorded the row sess-task-3-1 found in the worktree", detail)
+        self.assertIn(f"claude printed garbage; recorded the row sess-task-{wrong}-1 found in the worktree", detail)
         silent = self.add_task()
         self.agents()
         detail = self.one(self.events("launch", str(silent), env=dict(self.env, FAKE_CLAUDE_BG_SAID="")), "launched")["detail"]
-        self.assertEqual(sessions(silent), [{"kind": "task", "attempt": 1, "name": "task-4-1", "worktree": "task-4", "model": "sonnet",
+        self.assertEqual(sessions(silent), [{"kind": "task", "attempt": 1, "name": f"task-{silent}-1", "worktree": f"task-{silent}", "model": "sonnet",
                                              "role": None, "tier": "implementation", "verify_kind": "code", "plugin": PLUGIN_VERSION,
                                              "cause": "first"}])  # no id, but the stored values
         self.assertIn("no session id printed; the row is matched by its folder", detail)
         self.assertNotIn("claude said", detail)
         text_only = self.add_task()  # no `backgrounded` line: a finished row in the folder is not the new session
-        self.agents(self.finished("task-5"))
+        self.agents(self.finished(f"task-{text_only}"))
         detail = self.one(self.events("launch", str(text_only), env=dict(self.env, FAKE_CLAUDE_BG_SAID="garbage")),
                           "launched")["detail"]
         self.assertEqual([e.get("id") for e in sessions(text_only)], [None])  # an entry with no id: it holds the stored values
         self.assertIn("no session id printed", detail)
         live_only = self.add_task()  # no `backgrounded` line, but exactly one live unrecorded row in the folder
         self.agents()
-        env = dict(self.env, FAKE_CLAUDE_BG_SAID="garbage", FAKE_CLAUDE_BG_ROW=json.dumps(self.row("task-6")))
+        env = dict(self.env, FAKE_CLAUDE_BG_SAID="garbage", FAKE_CLAUDE_BG_ROW=json.dumps(self.row(f"task-{live_only}")))
         detail = self.one(self.events("launch", str(live_only), env=env), "launched")["detail"]
         self.assertEqual(sessions(live_only), [self.launched(live_only, 1)])
-        self.assertIn("no session id printed; recorded the row sess-task-6-1 found in the worktree", detail)
+        self.assertIn(f"no session id printed; recorded the row sess-task-{live_only}-1 found in the worktree", detail)
         stale = self.add_task()  # a printed id that is not listed, and only a finished row: the printed id stands
-        self.agents(self.finished("task-7"))
+        self.agents(self.finished(f"task-{stale}"))
         env = dict(self.env, FAKE_CLAUDE_BG_SAID="backgrounded \u00b7 abc123 \u00b7 x")
         detail = self.one(self.events("launch", str(stale), env=env), "launched")["detail"]
         self.assertEqual([e["id"] for e in sessions(stale)], ["abc123"])
@@ -5150,7 +5214,7 @@ class RunTest(Base):
         self.write_report("task-1", "task-1-1", report)
         self.agents(self.finished("task-1"))
         events = self.events("record")
-        self.assertEqual(self.one(events, "salvaged")["detail"], "ISSUES from report file report-task-1-1.md (result #1)")
+        self.assertEqual(self.one(events, "salvaged")["detail"], f"ISSUES from report file report-task-1-1.md (result #{self.results(task)[-1]['id']})")
         self.one(events, "arrived")
         self.assertEqual(self.meta(task)["phase"], "reported")
         self.assertEqual([(r["status"], r["author"], r["body"]) for r in self.results(task)], [("ISSUES", "manager", report)])
@@ -5173,7 +5237,7 @@ class RunTest(Base):
         self.agents(self.finished("task-1"))
         events = self.events("record")
         self.assertEqual(self.one(events, "salvaged")["detail"],
-                         "BLOCKED from transcript of sess-task-1-1 (result #1)")
+                         f"BLOCKED from transcript of sess-task-1-1 (result #{self.results(1)[-1]['id']})")
         self.assertEqual(self.results(task)[0]["body"], report)
         self.assertEqual(self.calls("logs"), [])
 
@@ -5214,8 +5278,8 @@ class RunTest(Base):
         task = self.verifying_task(self.finished("verify-1-1"))
         self.write_report("verify-1-1", "verify-1-1", self.VERIFIER_REPORT)
         events = self.events("record")
-        self.assertEqual(self.one(events, "salvaged")["detail"], "PASS from report file report-verify-1-1.md (result #2)")
-        self.assertEqual(self.one(events, "verified")["detail"], "Verdict test-verified by verify-1-1 (result #2)")
+        self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from report file report-verify-1-1.md (result #{self.results(1)[-1]['id']})")
+        self.assertEqual(self.one(events, "verified")["detail"], f"Verdict test-verified by verify-1-1 (result #{self.results(1)[-1]['id']})")
         self.assertEqual(self.named(events, "arrived"), [])
         self.assertEqual([(r["status"], r["author"], r["attempt"], r["body"]) for r in self.verify_rows(task)],
                          [("PASS", "verify-1-1", 1, self.VERIFIER_REPORT)])
@@ -5234,13 +5298,14 @@ class RunTest(Base):
         self.assertEqual(row["summary"], f"✅ test-verified · head {SHA_A[:7]}")
 
     def test_101_a_verifier_idle_after_its_turn_is_salvaged_and_stopped(self):
-        for number, status in enumerate(("idle", None), 1):  # None: no process runs it
-            task = self.verifying_task(self.row(f"verify-{number}-1", status=status, state="blocked"))
+        for status in ("idle", None):  # None: no process runs it
+            self.fresh()
+            task = self.verifying_task(self.row("verify-1-1", status=status, state="blocked"))
             report = self.VERIFIER_REPORT.replace("Task: 1", f"Task: {task}")
             sid = f"sess-verify-{task}-1"
             self.write_transcript(f"verify-{task}-1", sid, "Report:\n\n" + report)
             events = self.events("record")
-            self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from transcript of {sid} (result #{task * 2})")
+            self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from transcript of {sid} (result #{self.results(task)[-1]['id']})")
             self.assertEqual(self.named(events, "stuck"), [])
             self.assertEqual(self.named(events, "verified")[-1]["task"], task)
             self.assertEqual(self.calls("stop")[-1], ["stop", sid])
@@ -5250,7 +5315,7 @@ class RunTest(Base):
         with open(os.path.join(self.logs, "sess-verify-1-1.txt"), "w") as fh:
             fh.write("tool output\n" + self.VERIFIER_REPORT + "session ended\n")
         events = self.events("record")
-        self.assertEqual(self.one(events, "salvaged")["detail"], "PASS from claude logs sess-verify-1-1 (result #2)")
+        self.assertEqual(self.one(events, "salvaged")["detail"], f"PASS from claude logs sess-verify-1-1 (result #{self.results(1)[-1]['id']})")
         self.assertEqual(self.verify_rows(task)[0]["author"], "verify-1-1")
 
     def test_101_a_report_with_no_verdict_is_not_salvaged_for_a_verifier(self):
@@ -5461,7 +5526,7 @@ class RunTest(Base):
         started = time.time()
         (event,) = self.events("wait", "--timeout", "60", "--interval", "30", "--tg-interval", "30")
         self.assertLess(time.time() - started, 20)
-        self.assertEqual(event["detail"], "new result #1: task PASS")
+        self.assertEqual(event["detail"], f"new result #{self.results(task)[-1]['id']}: task PASS")
 
     def test_102_wait_goes_on_over_a_row_that_record_saw(self):
         task = self.running_task()
@@ -6085,9 +6150,9 @@ class RunTest(Base):
         self.assertEqual((died["attempt"], died["session"]), (2, None))
         self.assertIn("no session recorded for attempt 2", self.results(task)[-1]["body"])
         stuck_task = self.running_task(sessions=[])
-        self.agents(self.row("task-2", status="waiting", waitingFor="a permission"))
+        self.agents(self.row(f"task-{stuck_task}", status="waiting", waitingFor="a permission"))
         self.one(self.events("record"), "stuck")
-        self.assertEqual([e["id"] for e in self.meta(stuck_task)["sessions"]], ["sess-task-2-1"])
+        self.assertEqual([e["id"] for e in self.meta(stuck_task)["sessions"]], [f"sess-task-{stuck_task}-1"])
 
     def test_99_a_transition_error_in_record_stays_with_its_task(self):
         self.unlisted_pairs = [("reported", "seen_running", None)]
@@ -6117,12 +6182,12 @@ class RunTest(Base):
         self.assertNotIn("fatal", out.stderr)
         other = self.add_task()
         self.add_result(other, "ISSUES", "Task: 2\n")  # unrelated; the first attempt of task 2 meets a locked stale folder
-        stale = self.worktree("task-2")
+        stale = self.worktree(f"task-{other}")
         self.git("worktree", "lock", "--reason", "claude session task-2-1 (pid 1)", stale)
         shutil.rmtree(stale)
         out = self.run_cmd("launch", str(other))
         self.assertEqual(out.returncode, 2)
-        self.assertLess(out.stderr.index("`git worktree unlock .claude/worktrees/task-2`"),
+        self.assertLess(out.stderr.index(f"`git worktree unlock .claude/worktrees/task-{other}`"),
                         out.stderr.index("`git worktree prune`"))
 
     def test_23_a_base_on_a_retry_whose_branch_remains_says_how_much_is_on_it(self):
@@ -8236,7 +8301,7 @@ class PrTest(Base):
         self.assertIn(f"verdict verify-blocked at {head[:7]}", self.one(events, "commented")["detail"])
         self.assertNotIn("replaced", self.one(events, "commented")["detail"])
         (first,) = self.comment_bodies()
-        for want in ("**Verdict: verify-blocked**", "by ci (verify result #2)",
+        for want in ("**Verdict: verify-blocked**", f"by ci (verify result #{self.results(task)[-1]['id']})",
                      "The task stays in progress; next: retry the check when its cause is fixed, then run.py close 1.",
                      "Run: 11/1 https://ci.example/", "Conclusion: "):
             self.assertIn(want, first)
@@ -8251,8 +8316,8 @@ class PrTest(Base):
         (edit,) = self.comment_edits()
         self.assertTrue(edit[3].endswith("comments/55" if self.host == "github" else "notes/55"), edit)
         last = self.comment_bodies()[-1]
-        for want in ("**Verdict: artifact-verified**", "by manager (verify result #3)", "The task is closed.",
-                     "Overrides: verify-blocked (result #2 by ci)", "Reason: drove it", "Ran: https://ci.example/runs/11"):
+        for want in ("**Verdict: artifact-verified**", f"by manager (verify result #{self.results(task)[-1]['id']})", "The task is closed.",
+                     "Overrides: verify-blocked (result #", "Reason: drove it", "Ran: https://ci.example/runs/11"):
             self.assertIn(want, last)
         self.assert_awaiting(task)
 
@@ -10383,8 +10448,9 @@ class MessagingTest(Base):
         self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
         self.agents(self.finished("task-1"))
         self.ok("verify", str(task))
-        self.assertNotIn("--settings", self.calls("--bg")[0])
-        brief = self.calls("--bg")[0][-1]
+        argv = self.calls("--bg")[0]
+        self.assertEqual(argv[argv.index("--settings") + 1], self.verifier_settings())
+        brief = argv[-1]
         self.assertIn("## MAILBOX\n\nNone. You file no question and take no message", brief)
         self.assertNotIn("mailbox.py", self.section(brief, "REPORT").split("check-report")[0])
         self.assertNotIn("--mailbox", brief)
@@ -10554,6 +10620,17 @@ class DeliveryTest(Base):
     def ack(self, row_id, task=1, attempt=1, action="doing it"):
         return self.add_result(task, "SEEN", f"Re: #{row_id}\nAction: {action}\n", kind="ack", attempt=attempt, by=f"task-{task}-{attempt}")
 
+    def test_an_old_unlisted_answer_is_not_delivered_over_a_newer_one(self):
+        task = self.worker()
+        ask = self.ask()
+        self.add_result(task, "ANSWERED", f"Re: #{ask}\nAnswer: A\nSource: operator\n", kind="answer", by="operator")
+        answer = ("answer", str(task), "--ask", str(ask), "--by", "operator")
+        self.ok(*answer, "--file", self.text_file("B\n"))
+        self.ok(*answer, "--supersede", "--file", self.text_file("A\n", "b.md"))
+        rows = [r for r in self.results(task) if r["kind"] == "answer"]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sorted(self.mailbox_meta(task)), sorted(str(r["id"]) for r in rows[1:]))
+
     def text_file(self, text, name="a.md"):
         path = os.path.join(self.dir, name)
         with open(path, "w") as fh:
@@ -10697,6 +10774,29 @@ class DeliveryTest(Base):
         self.ok("answer", str(task), "--default")
         (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
         self.assertEqual(answer["body"], f"Re: #{ask}\nAnswer: v2\nSource: default\n")
+
+    def test_m1_an_answer_rerun_after_a_crash_delivers_the_first_row_and_files_none(self):
+        task = self.worker()
+        ask = self.ask()
+        first = self.add_result(task, "ANSWERED", f"Re: #{ask}\nAnswer: Use v2.\nSource: operator\n", kind="answer",
+                                by="operator")  # filed, then the command died before it listed the row
+        self.assertEqual(self.mailbox_meta(task), {})
+        self.ok("answer", str(task), "--file", self.text_file("Use v2.\n"), "--by", "operator")
+        (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
+        self.assertEqual(answer["id"], first["id"])
+        self.assertEqual(list(self.mailbox_meta(task)), [str(first["id"])])
+        out = self.run_cmd("answer", str(task), "--file", self.text_file("Use v2.\n"), "--by", "operator")
+        self.assertEqual(out.returncode, 2)  # now it is an answered ask
+        self.assertEqual(len([r for r in self.results(task) if r["kind"] == "answer"]), 1)
+
+    def test_m1_a_row_that_says_something_else_is_not_adopted(self):
+        task = self.worker()
+        ask = self.ask()
+        self.add_result(task, "ANSWERED", f"Re: #{ask}\nAnswer: forged\nSource: operator\n", kind="answer", by="operator")
+        self.ok("answer", str(task), "--file", self.text_file("Use v2.\n"), "--by", "operator")
+        rows = [r for r in self.results(task) if r["kind"] == "answer"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(list(self.mailbox_meta(task)), [str(rows[1]["id"])])
 
     def test_t6_answer_refuses_an_ask_of_an_ended_attempt_and_a_second_answer_without_supersede(self):
         task = self.worker()
@@ -11274,7 +11374,8 @@ class DeliveryTest(Base):
         self.agents(self.row("task-1"))
         holder = self.hold_lock("task-1.lock", 3)  # a close holds the task
         proc = subprocess.Popen([sys.executable, RUN, "--root", self.root, "--tg", TG, "--json", "record"],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir, env=self.env)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir,
+                                env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="60"))
         time.sleep(1)
         self.tg("done", str(first))  # the close finishes the task while record waits
         self.release(holder)
@@ -11291,7 +11392,8 @@ class DeliveryTest(Base):
                 self.agents(self.row("task-1"))
                 holder = self.hold_lock("task-1.lock", 3)
                 proc = subprocess.Popen([sys.executable, RUN, "--root", self.root, "--tg", TG, "--json", "record"],
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir, env=self.env)
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir,
+                                        env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="60"))
                 time.sleep(1)
                 if what == "rows":  # the worker filed its report while record waited
                     self.add_result(first, "PASS", f"Task: 1\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
@@ -12054,7 +12156,8 @@ class DeliveryTest(Base):
         self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
         self.agents(self.finished("task-1"))
         self.ok("verify", str(task))
-        self.assertNotIn("--settings", self.calls("--bg")[0])
+        argv = self.calls("--bg")[0]
+        self.assertEqual(argv[argv.index("--settings") + 1], self.verifier_settings())  # deny rules only
 
     def test_h6_a_resume_with_the_full_session_id_passes_no_flag_and_the_saved_settings_keep_the_hooks(self):
         self.write_config(self.HOOKS_ON, sessions="max_parallel = 3\n")
@@ -12300,6 +12403,84 @@ class PhaseTest(Base):
         events = self.events("record")
         self.assertEqual(self.one(events, "merged")["detail"], f"{head} is in HEAD; recorded merged_by=operator")
         self.assert_merged(task, "operator")
+
+    def test_h1_a_crash_after_the_host_merge_records_the_merger_not_the_operator(self):
+        task, head, _ = self.closed_pr()
+        self.orders("# Standing orders\n\n1. MERGE: verified branches into main\n")
+        self.fake_host(head=head, merge_state="CLEAN")
+        merge = "pr merge" if self.host == "github" else "api -X PUT"
+        out = self.run_cmd("record", env=dict(self.env, FAKE_HOST_KILLS_CALLER_AFTER=merge))
+        self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
+        self.assertEqual(self.meta(task)["merge_requested"], {"head": head, "by": "manager"})
+        self.assertNotIn("merged_at", self.meta(task))
+        self.fake_host(head=head, state="MERGED", merge_state="UNKNOWN", merge_commit="c" * 40)
+        events = self.events("record")
+        self.assertIn("recorded merged_by=manager", self.one(events, "merged")["detail"])
+        self.assert_merged(task, "manager")
+        self.assertNotIn("merge_requested", self.meta(task))
+
+    def merge_lost(self, then, view=None):
+        """`record` whose merge call fails; the request then reads as `then`."""
+        task, head, _ = self.closed_pr()
+        self.orders("# Standing orders\n\n1. MERGE: verified branches into main\n")
+        self.fake_host(head=head, merge_state="CLEAN", merge="read tcp 10.0.0.2:51544->140.82.112.6:443: connection reset by peer", then=then, **(view or {}))
+        return task, self.events("record")
+
+    def test_h1_a_merge_whose_reply_is_lost_is_recorded_as_ours(self):
+        task, events = self.merge_lost({"state": "MERGED", "merge_commit": "c" * 40})
+        self.one(events, "merged")
+        self.assert_merged(task, "manager")
+
+    def test_h1_a_merge_that_may_still_land_keeps_the_mark(self):
+        task, events = self.merge_lost({"state": "OPEN"})
+        self.one(events, "merge-failed")
+        self.assertEqual(self.meta(task)["merge_requested"]["by"], "manager")
+
+    def test_h1_only_the_host_s_own_words_are_a_refusal(self):
+        import run as runner
+        url = "https://api.github.com/graphql"
+        for text in (f'Post "{url}": read tcp 10.0.0.2:51544->140.82.112.6:443: read: connection reset by peer',
+                     f"Post {url}: net/http: TLS handshake timeout", "dial tcp 140.82.112.6:443: i/o timeout",
+                     "Put https://gitlab.example/api/v4/projects/1/merge_requests/412/merge: unexpected EOF",
+                     "HTTP 502: Bad Gateway", "GraphQL: Something went wrong while executing your query"):
+            self.assertIsNone(runner.MERGE_REFUSED.search(text), text)
+        for text in ("GraphQL: Pull Request is not mergeable (mergePullRequest)", "HTTP 403: Resource not accessible by integration",
+                     "gh failed: GraphQL: Head branch was modified. Review and try the merge again.", "merge: 409 SHA does not match"):
+            self.assertIsNotNone(runner.MERGE_REFUSED.search(text), text)
+
+    def test_h1_a_lost_merge_of_a_request_that_closed_leaves_no_mark(self):
+        task, events = self.merge_lost({"state": "CLOSED"})
+        self.assertNotIn("merge_requested", self.meta(task))
+
+    def test_h1_a_merge_that_cannot_be_read_back_keeps_the_mark(self):
+        view = "pr view" if self.host == "github" else "api projects"
+        task, head, _ = self.closed_pr()
+        self.orders("# Standing orders\n\n1. MERGE: verified branches into main\n")
+        self.fake_host(head=head, merge_state="CLEAN", merge="connection reset", then="unreadable")
+        self.one(self.events("record"), "merge-failed")
+        self.assertEqual(self.meta(task)["merge_requested"]["by"], "manager")
+
+    def test_h1_a_merge_at_another_head_is_the_operators(self):
+        task, head, _ = self.closed_pr()
+        self.tg("edit", str(task), "--meta", "merge_requested=" + json.dumps({"head": "b" * 40, "by": "manager"}))
+        self.fake_host(head=head, state="MERGED", merge_state="UNKNOWN", merge_commit="c" * 40)
+        self.one(self.events("record"), "merged")
+        self.assert_merged(task, "operator")
+
+    def test_h1_a_failed_merge_leaves_no_mark(self):
+        task, head, _ = self.closed_pr()
+        self.orders("# Standing orders\n\n1. MERGE: verified branches into main\n")
+        self.fake_host(head=head, merge_state="CLEAN", merge="not allowed")
+        self.one(self.events("record"), "merge-failed")
+        self.assertNotIn("merge_requested", self.meta(task))
+
+    def test_h1_a_local_merge_that_died_after_git_is_recorded_as_the_managers(self):
+        task, wt, head = self.closed_local()
+        self.tg("edit", str(task), "--meta", "merge_requested=" + json.dumps({"head": head, "by": "manager"}))
+        self.git("merge", "-q", "--no-ff", "-m", "by the manager", "worktree-task-1")
+        self.assertIn("recorded merged_by=manager", self.one(self.events("record"), "merged")["detail"])
+        self.assert_merged(task, "manager")
+        self.assertNotIn("merge_requested", self.meta(task))
 
     def test_local_merge_that_waits_on_a_dirty_checkout_is_detected_by_record(self):
         task, wt, head = self.passed()
@@ -12664,7 +12845,7 @@ class PhaseTest(Base):
         edits = [c for c in calls if "edit" in c]
         edited = {int(c[c.index("edit") + 1]) for c in edits}
         self.assertEqual(edited & set(finished), set())
-        self.assertEqual(edited, {waiting})
+        self.assertEqual(edited - set(self.orders_decisions()), {waiting})
         self.assertEqual([self.meta(t).get("phase") for t in finished], [None] * len(finished))
         self.assertEqual(self.meta(waiting)["phase"], "awaiting_merge")
         import run as runner
@@ -12772,7 +12953,8 @@ class PhaseTest(Base):
         self.git("merge", "-q", "--no-ff", "-m", "by hand", "worktree-task-1")  # the old snapshot would record this merge
         holder = self.hold_lock(f"task-{task}.lock", 3)  # `merged` holds the task
         proc = subprocess.Popen([sys.executable, RUN, "--root", self.root, "--tg", TG, "--json", "record"],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir, env=self.env)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.dir,
+                                env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="60"))
         time.sleep(1)
         self.tg("edit", str(task), "--meta", 'merged_at="2026-11-13 10:00 UTC"', "merged_by=manager", "phase=merged")
         self.tg("done", str(task))
@@ -13366,6 +13548,46 @@ class RoundTest(Base):
         self.assertEqual(out.returncode, code, out.stdout + out.stderr)
         return out.stderr
 
+    def crash_round(self, task):
+        """`round` dies right after `claude --bg` started the session (its row is in the list)."""
+        row = self.row("task-1", 2, startedAt="at-spawn")
+        out = self.run_cmd("round", str(task), "rebase", env=dict(self.env, FAKE_CLAUDE_BG_ROW=json.dumps(row),
+                                                                  FAKE_CLAUDE_BG_KILLS_CALLER="1"))
+        self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
+        with open(self.env["FAKE_CLAUDE_AGENTS"]) as fh:
+            return json.load(fh)[0]  # the row as the fake stamped it
+
+    def test_a_round_that_died_after_the_spawn_is_recorded_by_record_and_by_a_rerun(self):
+        for command in ("record", "round"):
+            with self.subTest(command):
+                self.fresh()
+                task, wt, head, onto = self.waiting()
+                row = self.crash_round(task)
+                self.agents(row)
+                before = len(self.calls("--bg"))
+                events = self.events("record") if command == "record" else self.events("round", str(task), "rebase")
+                self.assertIn("adopted session sess-task-1-2", self.one(events, "round-started")["detail"])
+                meta = self.meta(task)
+                self.assertEqual((meta["attempt"], meta["round"], meta["phase"], "launching" in meta), (2, "rebase", "running", False))
+                self.assertEqual((len(self.calls("--bg")), self.calls("stop")), (before, []))
+
+    def test_a_round_that_died_and_whose_worker_reported_keeps_its_attempt(self):
+        task, wt, head, onto = self.waiting()
+        self.crash_round(task)
+        self.add_result(task, "PASS", f"Status: PASS\nBranch: worktree-task-1\nHead: {head}\n", attempt=2, by="task-1-2")
+        self.agents(self.finished("task-1", 2))
+        before = len(self.calls("--bg"))
+        self.ok("record")
+        self.assertEqual((self.meta(task)["attempt"], len(self.calls("--bg"))), (2, before))
+
+    def test_a_stale_round_mark_with_no_session_lets_the_round_start(self):
+        task, wt, head, onto = self.waiting()
+        mark = {"attempt": 2, "at": "2026-12-01T00:00:00Z", "event": "round", "keep": [], "unset": [],
+                "entry": {"kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1"}}
+        self.tg("edit", str(task), "--meta", "launching=" + json.dumps(mark))
+        self.started(task)
+        self.assertNotIn("launching", self.meta(task))
+
     @both_hosts
     def test_119_round_starts_on_a_conflicting_request(self):
         task, wt, head, onto = self.waiting()
@@ -13646,6 +13868,18 @@ class RoundTest(Base):
         (row,) = [r for r in self.results(task) if r["kind"] == "verify" and r["attempt"] == 2]
         self.assertIn(f"Carried: {head} (rebase round cancelled; its head is kept in refs/agentic-team/round/1-2)", row["body"])
         self.one(self.events("record"), "conflict")  # record follows the request again
+
+    def test_a_cancel_that_runs_again_files_one_carried_row(self):
+        task, wt, head, onto = self.waiting()
+        self.started(task)
+        self.agents(self.finished("task-1", 2))
+        before = self.meta(task)
+        self.ok("round", str(task), "--cancel")
+        # as if the command had died after it filed the row and before it wrote the task
+        self.tg("edit", str(task), "--meta", *[f"{k}={json.dumps(before[k])}" for k in (
+            "round", "round_from", "round_verdict", "round_onto", "phase", "attempt")])
+        self.ok("round", str(task), "--cancel")
+        self.assertEqual(len([r for r in self.results(task) if r["kind"] == "verify" and r["attempt"] == 2]), 1)
 
     def test_119_cancel_after_a_ci_push_pushes_the_verified_head_back(self):
         task, wt, head, onto = self.waiting()
@@ -14182,6 +14416,51 @@ class RevisionTest(Base):
         out = self.run_cmd(*args)
         self.assertEqual(out.returncode, code, out.stdout + out.stderr)
         return out.stderr
+
+    def test_a_revise_that_died_after_the_resume_starts_no_second_worker(self):
+        task, wt, head, _ = self.failed()
+        out = self.run_cmd("revise", str(task), env=dict(self.env, FAKE_CLAUDE_RESUME_KILLS_CALLER="1"))
+        self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
+        started = len(self.calls("--bg"))
+        self.ok("record")
+        self.ok("record")
+        self.assertEqual(len(self.calls("--bg")), started)
+        self.assertEqual(self.results(task)[-1]["kind"], "steer")  # no DIED or BLOCKED row on the live worker
+
+    def test_a_resumed_verifier_that_died_after_the_resume_is_recorded_once(self):
+        for seat in ("own", "task"):
+            with self.subTest(seat=seat):
+                self.fresh()
+                self.env["FAKE_CLAUDE_STOP_CLEARS_STATUS"] = "1"
+                task, wt, head, _ = self.revised(seat=seat)
+                self.second_pass(task, wt)
+                self.ok("record")
+                out = self.run_cmd("verify", str(task), env=dict(self.env, FAKE_CLAUDE_RESUME_KILLS_CALLER="1"))
+                self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
+                started = len(self.calls("--bg"))
+                self.ok("record")
+                meta = self.meta(task)
+                entry = meta["sessions"][-1]
+                self.assertEqual((entry["id"], entry["kind"], entry["resumed_from"], "launching" in meta, meta["phase"]),
+                                 ("sess-copy-2", "verify", "sess-verify-1-1", False, "verifying"))
+                self.assertEqual(len(self.calls("--bg")), started)
+
+    def test_a_resume_of_a_verifier_that_failed_is_not_recorded_as_a_verify(self):
+        self.env["FAKE_CLAUDE_STOP_CLEARS_STATUS"] = "1"
+        task, wt, head, _ = self.revised(seat="own")
+        self.second_pass(task, wt)
+        self.ok("record")
+        entries = self.meta(task)["sessions"]
+        out = self.run_cmd("verify", str(task), env=dict(self.env, FAKE_CLAUDE_RESUME_FAIL="No conversation found"))
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("the last start failed", self.refused("verify", str(task), "--again"))
+        self.ok("record")
+        meta = self.meta(task)
+        self.assertEqual((meta["sessions"], "launching" in meta), (entries, True))
+        self.age_launching(task, 120)
+        self.ok("verify", str(task), "--again")  # the rows the verifier filed before the resume say nothing about it
+        self.assertEqual(self.meta(task)["sessions"][-1]["kind"], "verify")
+        self.assertNotIn("resumed_from", self.meta(task)["sessions"][-1])
 
     # --- the hint and the cap
 
@@ -16934,7 +17213,8 @@ class ProcessBudgetTest(Base):
 
     # close: the verdict row goes alone, then the verdict meta before git merge, then the merged batch, so 4 and not 3. record: the
     # phase write goes at the task lock's release and `settle` after it. status: `tg report` is not part of a snapshot.
-    BUDGET = {"launch": 3, "close": 4, "record": 4, "status": 2, "drop": 2}
+    # launch: the `launching` mark is on record before the spawn, so it is one write of its own, ahead of the attempt write.
+    BUDGET = {"launch": 4, "close": 4, "record": 4, "status": 2, "drop": 2}
     BEFORE_THE_BOARD = {"launch": 8, "close": 14, "record": 13, "status": 5, "drop": 2}  # counted before run.py read through the Board
     BEFORE_THE_BATCHES = {"launch": 3, "close": 8, "record": 6, "status": 2, "drop": 2}  # counted when only reads went through the Board
 
@@ -16956,6 +17236,7 @@ class ProcessBudgetTest(Base):
         count = os.path.join(self.dir, "tg-count.txt")
         with contextlib.suppress(OSError):
             os.remove(count)
+        self.accept_orders()
         out = self.ok(*args, tg=self.counted_tg(), env=dict(self.env, FAKE_TG_COUNT=count))
         self.answers = []
         if os.path.isfile(count):
@@ -17337,7 +17618,7 @@ class EffectTest(Base):
         board = types.SimpleNamespace(flush=lambda: None, effects=0)
         saved, self.runner.ACTIVE_BOARD = self.runner.ACTIVE_BOARD, board
         self.addCleanup(setattr, self.runner, "ACTIVE_BOARD", saved)
-        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"))
+        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"), readonly=False)
         self.runner.write_record_seen(run, {1: [4, 5]})
         self.assertEqual(board.effects, 0)
         self.assertEqual(self.runner.read_record_seen(run), {1: {4, 5}})
@@ -17365,7 +17646,7 @@ class EffectTest(Base):
         self.assertEqual(self.meta(task)["sessions"], ["a", "b"])
 
     def test_files_that_another_process_reads_are_written_after_the_queued_writes_are_sent(self):
-        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"))
+        run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"), readonly=False)
         os.makedirs(os.path.join(run.run_dir, "inbox"))
         self.runner.lower_flag(run, 1)
         self.runner.append_lines(os.path.join(self.dir, "lines.txt"), ["x"])
@@ -17628,6 +17909,603 @@ class PushCwdTest(unittest.TestCase):
         self.assertIsNone(self.runner.push_cwd(self.run_, 2, self.head))
 
 
+# run.py under an audit hook that is on for the whole command: it records, and after the command writes to the log, each
+# file opened for writing, each change to the file system, each signal or connection and each process that is not a known
+# read. The one write that is allowed is the Manager's session id. It records and does not raise: run.py could catch the error.
+# `git merge-tree --write-tree` counts as a read: it adds only unreachable loose objects, and touches no ref, index or worktree.
+AUDIT_WRAPPER = """
+import json, os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, {scripts!r})
+import run
+
+GIT_READS = {{"rev-parse", "log", "show", "diff", "status", "merge-base", "merge-tree", "cat-file", "ls-files", "ls-tree",
+             "for-each-ref", "rev-list", "show-ref", "cherry", "symbolic-ref", "check-ref-format", "check-ignore"}}
+GIT_LISTS = {{("config", "--get"), ("worktree", "list"), ("branch", "--list"), ("branch", "--show-current"),
+             ("remote", "get-url")}}
+TG_READS = {{"show", "ls", "ready", "report", "version", "graph-data", "changes", "agenda", "export", "snapshot"}}
+CHANGES = {{"os.remove", "os.rename", "os.rmdir", "shutil.rmtree", "os.truncate", "os.link", "os.symlink", "os.chmod",
+           "os.utime", "socket.connect", "socket.bind", "os.system"}}
+
+
+def read_command(argv):
+    name, rest = os.path.basename(argv[0]), argv[1:]
+    if name == "git":
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
+        if not rest:
+            return False
+        return (rest[0] in GIT_READS and not (rest[0] == "symbolic-ref" and len([a for a in rest[1:] if a[:1] != "-"]) > 1)
+                or tuple(rest[:2]) in GIT_LISTS)
+    if name == "claude":
+        return rest[:1] in (["agents"], ["logs"])
+    if "--db" in rest and "--json" in rest:  # one Taskgraph command
+        words = rest[rest.index("--json") + 1:]
+        return words[0] in TG_READS or words[:2] == ["result", "ls"]
+    return name in ("ps", "lsof")
+
+
+found = []
+
+
+def hook(event, args):
+    if not on:
+        return
+    if event == "open":
+        path, mode, flags = args
+        writes = set(mode or "") & set("wax+") or (flags or 0) & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)
+        if writes and not isinstance(path, int) and path != os.devnull and "manager-session" not in os.fsdecode(path):
+            found.append(f"open for writing {{os.fsdecode(path)}}")
+    elif event == "os.mkdir":
+        if not os.path.isdir(args[0]) and os.path.basename(os.fsdecode(args[0])) != ".agentic-team":  # holds the session id
+            found.append(f"mkdir {{args[0]}}")
+    elif event == "os.kill":
+        if args[1] != 0:
+            found.append(f"kill {{args}}")
+    elif event in CHANGES:
+        if not any("manager-session" in str(a) for a in args):
+            found.append(f"{{event}} {{args}}")
+    elif event == "subprocess.Popen":
+        argv = [os.fsdecode(a) for a in args[1]]
+        if not read_command(argv):
+            found.append("process " + " ".join(argv)[:300])
+
+
+on = False
+sys.addaudithook(hook)
+try:
+    on = True
+    run.main()
+finally:
+    on = False
+    with open({log!r}, "a") as fh:
+        fh.write("".join(json.dumps(line) + "\\n" for line in found))
+"""
+
+
+class PrimeTest(Base):
+    """`run.py prime`: the restart read of a new Manager session (hardening spec, C1). The per-task lines are record's own."""
+
+    SESSION = "sess-new-manager"
+
+    def prime_env(self, session=None):
+        return dict(self.env, CLAUDE_CODE_SESSION_ID=session or self.SESSION)
+
+    def run_cmd(self, *args, pre=(), tg=TG, env=None, root=None):
+        """Every `prime` of these tests runs under the audit hook (AUDIT_WRAPPER) and may write only the session id."""
+        if args[:1] != ("prime",):
+            return super().run_cmd(*args, pre=pre, tg=tg, env=env, root=root)
+        wrapper, log = os.path.join(self.dir, "audit_run.py"), os.path.join(self.dir, "audit.log")
+        with open(wrapper, "w") as fh:
+            fh.write(AUDIT_WRAPPER.format(scripts=os.path.dirname(RUN), log=log))
+        cmd = [sys.executable, wrapper, "--root", root or self.root] + (["--tg", tg] if tg else [])
+        out = subprocess.run(cmd + list(pre) + list(args), capture_output=True, text=True, cwd=self.dir, env=env or self.env)
+        with open(log) as fh:
+            self.assertEqual([json.loads(line) for line in fh], [], "prime changed something")
+        return out
+
+    def prime(self, *pre, env=None):
+        return self.ok("prime", pre=list(pre), env=env or self.prime_env()).stdout
+
+    def write_run_file(self, name, text):
+        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
+        with open(os.path.join(self.root, ".agentic-team", name), "w") as fh:
+            fh.write(text)
+
+    def manager_session_file(self):
+        return os.path.join(self.root, ".agentic-team", "manager-session")
+
+    def prime_line(self, out, tid):
+        return next(l for l in out.splitlines() if l.startswith(f"#{tid} "))
+
+    # --- fixtures: one task in one state each; each returns its id
+
+    def fx_running(self):
+        task = self.running_task(phase="running")
+        self.agents(self.row(f"task-{task}"))
+        return task
+
+    def fx_session_gone(self):
+        task = self.running_task(phase="running")
+        self.agents()
+        return task
+
+    def fx_stopped(self):
+        task = self.running_task(phase="stopped")
+        self.add_result(task, "STOPPED", "Reason: recover\nHead: " + "a" * 40 + "\n", by="manager")
+        return task
+
+    def fx_reported(self):
+        task = self.running_task(phase="reported", risk="high")
+        self.add_result(task, "PASS", "Head: " + "b" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    def fx_issues(self):
+        task = self.running_task(phase="reported")
+        self.add_result(task, "ISSUES", "Head: " + "b" * 40 + "\nAsked: none: x\n")
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    def fx_gated(self):
+        task = self.fx_reported()
+        self.tg("add", "Which cache?", "--type", "decision", "--meta", "decider=operator", "--blocks", str(task))
+        return task
+
+    def fx_verifier_running(self):
+        task = self.running_task(phase="verifying", sessions=[self.entry(1), self.entry(1, kind="verify")])
+        self.add_result(task, "PASS", "Head: " + "c" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"), self.row(f"verify-{task}-1"))
+        return task
+
+    def fx_verdict_filed(self):
+        task = self.running_task(phase="verifying", sessions=[self.entry(1), self.entry(1, kind="verify")])
+        self.add_result(task, "PASS", "Head: " + "c" * 40 + "\n")
+        self.add_result(task, "PASS", "Verdict: test-verified\nHead: " + "c" * 40 + "\n", kind="verify", by=f"verify-{task}-1")
+        self.agents(self.finished(f"task-{task}"), self.finished(f"verify-{task}-1"))
+        return task
+
+    def fx_no_verdict_line(self):
+        task = self.running_task(phase="verifying", sessions=[self.entry(1), self.entry(1, kind="verify")])
+        self.add_result(task, "PASS", "Head: " + "c" * 40 + "\n")
+        self.add_result(task, "PASS", "Head: " + "c" * 40 + "\n", kind="verify", by=f"verify-{task}-1")
+        self.agents(self.finished(f"task-{task}"), self.finished(f"verify-{task}-1"))
+        return task
+
+    def fx_lost_verifier(self):
+        task = self.running_task(phase="verifying", sessions=[self.entry(1), self.entry(1, kind="verify")])
+        self.add_result(task, "PASS", "Head: " + "c" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"), self.finished(f"verify-{task}-1"))
+        return task
+
+    def fx_failed_verdict(self):
+        task = self.running_task(phase="verdict_failed", verdict="verify-failed", verdict_ref="d" * 40)
+        self.add_result(task, "PASS", "Head: " + "d" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    def fx_open_ask(self):
+        task = self.fx_running()
+        self.add_result(task, "OPEN", "Question: Which port?\nBlocking: yes\n", kind="ask", by=f"task-{task}-1")
+        return task
+
+    def fx_blocked_answered(self):
+        task = self.running_task(phase="reported")
+        decision = self.tg("add", "Q?", "--type", "decision", "--meta", "decider=operator", "--blocks", str(task))["id"]
+        self.add_result(task, "BLOCKED", "Head: " + "b" * 40 + "\n")
+        self.tg("done", str(decision))
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    def fx_manager_blocked(self):
+        task = self.running_task(phase="stopped")
+        self.add_result(task, "BLOCKED", "Session: sess-x\nReason: stuck\n", by="manager")
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    def fx_awaiting_local(self):
+        task = self.running_task()
+        self.pass_report(task)
+        self.agents(self.finished(f"task-{task}"))
+        self.ok("close", str(task), "--verdict", "test-verified", "--ran", "make test")
+        return task
+
+    def fx_conflict(self):
+        with open(os.path.join(self.root, "f.txt"), "w") as fh:
+            fh.write("one\n")
+        self.git("add", "f.txt")
+        self.git("commit", "-q", "-m", "add f")
+        task = self.running_task()
+        wt = self.worktree("task-1")
+        self.pass_report(task, wt=wt, head=self.wt_commit(wt, "f.txt", "theirs\n"))
+        self.agents(self.finished(f"task-{task}"))
+        with open(os.path.join(self.root, "f.txt"), "w") as fh:
+            fh.write("ours\n")
+        self.git("commit", "-q", "-am", "ours")
+        self.ok("close", str(task), "--verdict", "test-verified", "--ran", "make test")
+        return task
+
+    def fx_unmanaged(self):
+        return self.add_task("Loose", start=True)
+
+    def fx_merged_local(self):
+        task = self.fx_awaiting_local()
+        self.git("merge", "-q", "--no-edit", f"worktree-task-{task}")
+        self.git("worktree", "remove", "--force", self.wt_path(f"task-{task}"))
+        self.agents()
+        for name in (f"proof/task-{task}-1/shot.png", f"inbox/{task}-1.addr", f"inbox/task-{task}-1.flag"):
+            os.makedirs(os.path.dirname(os.path.join(self.root, ".agentic-team", name)), exist_ok=True)
+            self.write_run_file(name, "x")
+        return task
+
+    def fx_salvaged_verifier(self):
+        task = self.running_task()
+        self.record_sessions(task, self.entry(task), self.entry(task, kind="verify"))
+        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nCheckpoint: {CHECKPOINT}\n")
+        self.agents(self.finished(f"verify-{task}-1"))
+        path = os.path.join(self.wt_path(f"verify-{task}-1"), ".agentic-team", f"report-verify-{task}-1.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(RunTest.VERIFIER_REPORT)
+        return task
+
+    def fx_pending_steer(self):
+        task = self.running_task(phase="running")
+        self.agents(self.finished(f"task-{task}"))
+        row = self.add_result(task, "SENT", "Steer: x\nKind: info\n", kind="steer", by="manager")["id"]
+        sent = "2026-01-01T00:00:00Z"
+        DeliveryTest.set_mailbox(self, task, {str(row): {"kind": "steer", "attempt": 1, "via": "pending", "filed": sent,
+                                                        "at": sent, "tries": 0}})
+        return task
+
+    def fx_stuck(self):
+        task = self.running_task(phase="running")
+        self.agents(self.row(f"task-{task}", status="waiting", waitingFor="Bash permission"))
+        return task
+
+    def fx_paused_uncommitted(self):
+        task = self.running_task(phase="stopped")
+        with open(os.path.join(self.worktree(f"task-{task}"), "wip.txt"), "w") as fh:
+            fh.write("x")
+        self.add_result(task, "STOPPED", "Reason: pause\n", by="manager")
+        self.agents()
+        return task
+
+    def fx_launching(self):
+        """A retry that died between the spawn and the attempt write, with its session still running."""
+        tid = self.fx_running()
+        self.agents(self.row(f"task-{tid}"), dict(self.row(f"task-{tid}", 2, startedAt=self.after_spawn())))
+        self.tg("edit", str(tid), "--meta", "launching=" + json.dumps(
+            {"attempt": 2, "at": "2026-12-01T00:00:00Z", "event": "launch",
+             "entry": {k: v for k, v in self.entry(tid, 2).items() if k != "id"}}))
+        return tid
+
+    def fx_launching_no_row(self):
+        """The same mark, a moment old, and no session started."""
+        tid = self.fx_launching()
+        self.agents()
+        mark = self.meta(tid)["launching"]
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.tg("edit", str(tid), "--meta", "launching=" + json.dumps({**mark, "at": now}))
+        return tid
+
+    def fx_held(self):
+        """A passed task that a merge rule holds, with its question open."""
+        self.write_config("[merge_rules]\nenabled = true\nmax_lines = 1\n")
+        self.orders("MERGE: verified branches\n")
+        task = self.running_task()
+        wt, head = self.pass_report(task, wt=self.task_wt(task), head=self.wt_commit(self.task_wt(task), text="a\nb\n"))
+        self.agents(self.finished(f"task-{task}"))
+        self.ok("close", str(task), "--verdict", "test-verified", "--ran", "make test")
+        return task
+
+    def fx_orders_changed(self):
+        """A MERGE: line that the owner has not approved."""
+        task = self.fx_awaiting_local()
+        self.orders("MERGE: verified branches\n", approved=False)
+        return task
+
+    def fx_merged_past_hold(self):
+        task = self.fx_held()
+        self.git("merge", "-q", "--no-edit", f"worktree-task-{task}")
+        self.git("worktree", "remove", "--force", self.wt_path(f"task-{task}"))
+        self.agents()
+        return task
+
+    def fx_new_model(self):
+        """A passed low-risk task whose session a new model served."""
+        task = self.running_task(phase="reported", sessions=[self.launched(1, sessionId="sid-1")])
+        self.write_run_file("models-seen.json", json.dumps({"implementation": {
+            "alias": "sonnet", "aliases": {"sonnet": "claude-sonnet-1"}, "since": "2020-01-01T00:00:00Z",
+            "models": {"claude-sonnet-1": None}, "change": None}}))
+        path = os.path.join(self.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", self.wt_path("task-1")), "sid-1.jsonl")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as fh:
+            fh.write(transcript(5).replace('"id": "m1"', '"id": "m1", "model": "claude-sonnet-2"'))
+        self.add_result(task, "PASS", "Head: " + "b" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"))
+        return task
+
+    STATES = ("new_model", "held", "orders_changed", "merged_past_hold", "merged_local", "salvaged_verifier", "pending_steer", "stuck", "paused_uncommitted", "running", "session_gone", "stopped", "reported", "issues", "gated", "verifier_running", "verdict_filed",
+              "no_verdict_line", "lost_verifier", "failed_verdict", "open_ask", "blocked_answered", "manager_blocked",
+              "awaiting_local", "conflict", "unmanaged", "launching",
+              "launching_no_row")
+
+    NOT_RECORDED = "not recorded yet: run `run.py record` before any step below"
+    ACTS = "record acts here (a step that stops a session, changes state or calls the code host)"
+    # the note of a state's task: what record still has to write, or why prime stopped before its end
+    NOTES = {"merged_local": "record acts here (the cleanup after a merge); " + NOT_RECORDED, "salvaged_verifier": NOT_RECORDED,
+             "pending_steer": "record acts here (a message waits for delivery)", "stuck": ACTS, "paused_uncommitted": ACTS,
+             "session_gone": NOT_RECORDED, "open_ask": NOT_RECORDED,
+             "launching": "record acts here (a launch to record); " + NOT_RECORDED,
+             "merged_past_hold": "record acts here (the cleanup after a merge); " + NOT_RECORDED}
+    STOPS_FIRST = ("pending_steer", "stuck", "paused_uncommitted")  # prime stops before the first line record prints
+
+    def snapshot_of_state(self):
+        """Everything prime must leave as it is: Taskgraph, and each file of the run directory but the Manager's session id."""
+        files = {}
+        for folder, _, names in os.walk(os.path.join(self.root, ".agentic-team")):
+            for name in names:
+                path = os.path.join(folder, name)
+                if name != "manager-session":
+                    files[os.path.relpath(path, self.root)] = (os.path.getsize(path), os.stat(path).st_mtime_ns)
+        export = self.tg("export")
+        export.pop("exported_at", None)
+        return export, files
+
+    def test_prime_shows_record_s_events_and_next_steps_for_each_state_and_writes_nothing(self):
+        for name in self.STATES:
+            with self.subTest(state=name):
+                self.fresh()
+                tid = getattr(self, f"fx_{name}")()
+                before = self.snapshot_of_state()
+                primed = json.loads(self.prime("--json"))
+                self.assertEqual(self.snapshot_of_state(), before, "prime wrote something")
+                row = next(r for r in primed["tasks"] if r["task"] == tid)
+                self.assertEqual("orders-changed:" in primed["text"], name == "orders_changed")
+                recorded = [{"event": e["event"], "detail": e["detail"], "next": e["next"]}
+                            for e in self.events("record") if e["task"] == tid or (e["event"] == "unmanaged" and e["detail"] == f"#{tid}")]
+                self.assertTrue(recorded or name in ("verifier_running",), f"record printed nothing for {name}")
+                if name in self.STOPS_FIRST:
+                    recorded = []
+                if name == "launching":  # prime stops after the line of the launch that record would write
+                    recorded = recorded[:1]
+                if name == "salvaged_verifier":  # prime files no row, so it has no id to show
+                    for e in recorded:
+                        e["detail"] = re.sub(r"result #\d+", "result (not filed yet)", e["detail"])
+                self.assertEqual(row["events"], recorded)
+                self.assertEqual(row["note"], self.NOTES.get(name))
+                line = self.prime_line(primed["text"], tid)
+                for e in recorded:
+                    self.assertIn(f"| {e['event']}: {e['detail']}" + (f" | next: {e['next']}" if e["next"] else ""), line)
+
+    def test_prime_leaves_the_task_alone_that_record_would_change(self):
+        self.fresh()
+        tid = self.fx_session_gone()
+        out = self.prime()
+        line = self.prime_line(out, tid)
+        self.assertIn("died: filed DIED", line)
+        self.assertLess(line.index(self.NOT_RECORDED), line.index("next:"))
+        self.assertEqual([r["status"] for r in self.results(tid)], [])  # prime filed no DIED row
+        self.assertEqual(self.meta(tid)["phase"], "running")
+
+    def test_a_merged_task_keeps_its_files_until_record(self):
+        self.fresh()
+        tid = self.fx_merged_local()
+        files = [os.path.join(self.root, ".agentic-team", name)
+                 for name in (f"proof/task-{tid}-1/shot.png", f"inbox/{tid}-1.addr", f"inbox/task-{tid}-1.flag")]
+        line = self.prime_line(self.prime(), tid)
+        self.assertEqual([os.path.isfile(f) for f in files], [True] * 3)
+        self.assertIn("record acts here (the cleanup after a merge) | next: run.py record", line)
+        self.assertLess(line.index(self.NOT_RECORDED), line.index("next:"))  # a reader meets it before any step
+
+    def test_an_error_in_one_task_hides_no_other_task(self):
+        import run as runner
+        tasks = [{"id": n, "title": f"T{n}", "status": "in_progress", "meta": {"attempt": 1}} for n in (1, 2)]
+        snap = types.SimpleNamespace(in_progress=tasks, awaiting=[], decisions=[], by_id={}, rows=lambda tid: [])
+        run = types.SimpleNamespace(events=[], board=types.SimpleNamespace(held=False))
+
+        def record_task(run, snap, task, unmanaged):
+            if task["id"] == 1:
+                raise KeyError("sid")
+            run.events.append({"task": 2, "event": "running", "detail": "fine", "next": None})
+
+        with unittest.mock.patch.object(runner, "record_task", record_task):
+            sections, rows = runner.prime_state(run, snap)
+        first, second = sections[0][1]
+        self.assertIn("could not be read here (KeyError: 'sid') | next: run.py record", first)
+        self.assertIn("running: fine", second)
+        self.assertEqual([r["note"] is None for r in rows], [False, True])
+
+    def test_a_long_question_and_a_long_task_hide_no_other_task(self):
+        first = self.fx_running()
+        self.add_result(first, "OPEN", "Question: " + "q" * 9000 + "\nBlocking: yes\n", kind="ask", by=f"task-{first}-1")
+        second = self.add_task("Second", start=True, attempt=1, phase="reported")
+        self.add_result(second, "PASS", "Head: " + "b" * 40 + "\n")
+        self.orders("s" * 50000)
+        self.write_run_file("manager-orders.md", "m" * 50000)
+        out = self.prime()
+        self.assertLessEqual(len(self.prime_line(out, first)), 900)
+        self.assertIn("next: run.py answer", self.prime_line(out, first))
+        self.assertIn("arrived: PASS", self.prime_line(out, second))
+
+    def test_many_tasks_leave_room_for_the_decisions_and_the_asks(self):
+        for n in range(25):
+            task = self.add_task(f"Task {n}", start=True, attempt=1, phase="reported")
+            self.add_result(task, "BLOCKED", "Head: " + "b" * 40 + "\n")
+            self.add_result(task, "OPEN", f"Question: port {n}?\nBlocking: yes\n", kind="ask", by=f"task-{task}-1")
+        questions = ["Ship the billing change before the freeze or after it?", "Which cache backend does the sync service use?",
+                     "Drop the old export format in this release?"]
+        for question in questions:
+            self.tg("add", question, "--type", "decision", "--meta", "decider=operator")
+        self.orders("s" * 50000)
+        self.write_run_file("manager-orders.md", "m" * 50000)
+        out = self.prime()
+        self.assertLessEqual(len(out), 20000)
+        for question in questions:
+            self.assertIn(question, out)
+        self.assertIn("port 0?", out.split("## Open asks")[1])
+        self.assertRegex(out, r"\(\d+ more; run\.py status shows them\)")
+
+    def test_a_missing_taskgraph_script_still_prints_the_orders(self):
+        self.orders("1. Keep this rule.\n")
+        out = self.run_cmd("prime", tg=os.path.join(self.dir, "nowhere", "tg.py"), env=self.prime_env())
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("state unavailable: ", out.stdout)
+        self.assertIn("1. Keep this rule.", out.stdout)
+
+    def test_a_pass_whose_report_checks_are_due_says_they_did_not_run(self):
+        config_path = os.path.join(self.root, ".agentic-team.toml")
+        with open(config_path, "a") as fh:
+            fh.write('\n[report]\nchecks = ["true"]\n')
+        task = self.running_task()
+        self.pass_report(task)
+        self.agents(self.finished(f"task-{task}"))
+        self.assertIn("report checks not run", self.prime_line(self.prime(), task))
+
+    def test_prime_asks_no_remote(self):
+        import run as runner
+        board = types.SimpleNamespace(readonly=True, dirty=False)
+        with unittest.mock.patch.object(runner, "ACTIVE_BOARD", board):
+            for command in ("fetch", "ls-remote"):
+                with self.assertRaises(runner.ReadOnlyWrite):
+                    runner.outside(["git", "-C", self.root, command, "origin"])
+
+    def test_an_abandoned_task_is_not_in_flight(self):
+        gone = self.add_task("Gone", start=True, attempt=1, phase="running", abandoned="died")
+        live = self.fx_running()
+        out = self.prime()
+        self.assertIn("## Tasks in flight (1)", out)
+        self.assertNotIn(f"#{gone} ", out)
+        self.assertIn(f"#{live} ", out)
+
+    def test_each_section_is_there_in_order_and_the_session_is_recorded(self):
+        tid = self.fx_open_ask()
+        self.tg("add", "Which cache?", "--type", "decision", "--meta", "decider=operator")
+        self.orders("1. Never push to main.\n")
+        self.write_run_file("manager-orders.md", "1. Report in Chinese.\n")
+        self.ok("record")
+        out = self.prime()
+        marks = [f"## Manager session of demo\n{self.SESSION}", "## Tasks in flight (1)", "## Open decisions (1)", "## Open asks (1)",
+                 "## Last record", "## .agentic-team/standing-orders.md\n1. Never push to main.",
+                 "## .agentic-team/manager-orders.md\n1. Report in Chinese."]
+        at = [out.find(m) for m in marks]
+        self.assertNotIn(-1, at, out)
+        self.assertEqual(at, sorted(at))
+        self.assertNotIn("Pull-request queue", out)  # local mode
+        self.assertIn("Which cache?", out)
+        self.assertIn(f"#{tid} ask #", out)
+        self.assertIn("Which port?", out)
+        self.assertRegex(out, r"## Last record\n.*\(\d+ minutes ago\)")
+        with open(self.manager_session_file()) as fh:
+            self.assertEqual(fh.read(), self.SESSION + "\n")
+
+    def test_prime_names_the_session_it_replaced_and_leaves_the_file_without_a_variable(self):
+        self.write_run_file("manager-session", "sess-old\n")
+        env = {k: v for k, v in self.env.items() if k != "CLAUDE_CODE_SESSION_ID"}
+        out = self.ok("prime", env=env).stdout
+        self.assertIn("sess-old", out)
+        self.assertNotIn("replaced Manager session", out)
+        out = self.prime()
+        self.assertIn(f"replaced Manager session sess-old; run `record --manager` in the Manager session to take it back", out)
+        with open(self.manager_session_file()) as fh:
+            self.assertEqual(fh.read(), self.SESSION + "\n")
+        self.assertNotIn("replaced Manager session", self.prime())  # the same session again replaces nothing
+
+    def test_the_next_hint_waits_for_a_decision_or_adoption(self):
+        task = self.fx_gated()
+        loose = self.fx_unmanaged()
+        out = self.prime()
+        self.assertRegex(self.prime_line(out, task), r"gated: PASS; waits for decision #\d+")
+        self.assertRegex(self.prime_line(out, loose), r"unmanaged: .*next: run\.py adopt")
+
+    def test_a_step_that_acts_or_needs_the_host_is_marked_and_nothing_is_called(self):
+        self.pr_config()
+        task = self.running_task(verify_mode="ci:CI", phase="reported", pushed="f" * 40)
+        self.add_result(task, "PASS", "Head: " + "f" * 40 + "\n")
+        self.agents(self.finished(f"task-{task}"))
+        out = self.prime()
+        self.assertIn("record acts here", self.prime_line(out, task))
+        self.assertIn("next: run.py record", self.prime_line(out, task))
+        for log in ("FAKE_GH_LOG", "FAKE_GLAB_LOG"):
+            self.assertFalse(os.path.exists(self.env[log]), f"{log} was called")
+
+    def test_long_orders_and_a_crowded_state_never_clamp_the_orders(self):
+        for n in range(30):
+            t = self.add_task(f"Task {n} " + "y" * 60, start=True, attempt=1, phase="reported", session=f"s-{n}")
+            self.add_result(t, "BLOCKED", "Head: " + "b" * 40 + "\n")
+            self.add_result(t, "OPEN", "Question: " + "q" * 190 + "\nBlocking: yes\n", kind="ask", by=f"task-{t}-1")
+        for n in range(40):
+            self.tg("add", f"Which choice number {n} " + "x" * 80, "--type", "decision", "--meta", "decider=operator")
+        self.orders("s" * 50000)
+        self.write_run_file("manager-orders.md", "m" * 50000)
+        out = self.prime()
+        self.assertLessEqual(len(out), 20000)
+        for name in ("standing-orders.md", "manager-orders.md"):
+            path = os.path.join(self.root, ".agentic-team", name)
+            self.assertIn(f"(cut at 6000 characters; read {path} in full)", out)
+        self.assertTrue(out.rstrip().endswith("in full)"))
+        self.assertNotIn("s" * 6001, out)
+        self.assertNotIn("m" * 6001, out)
+        for head in ("## Tasks in flight", "## Open decisions", "## Open asks", "## Last record"):
+            self.assertIn(head, out)
+        self.assertRegex(out, r"\(\d+ more; run\.py status shows them\)")
+
+    def test_short_orders_are_inlined_whole_and_missing_ones_say_none(self):
+        self.orders("1. Short rule.\n")
+        out = self.prime()
+        self.assertNotIn("cut at", out)
+        self.assertIn("1. Short rule.", out)
+        self.assertIn("## .agentic-team/manager-orders.md\n(none)", out)
+
+    def test_no_record_yet_and_no_tasks(self):
+        out = self.prime()
+        self.assertIn("## Tasks in flight (0)\nNone.", out)
+        self.assertIn("never", out.split("## Last record")[1])
+
+    def test_a_failing_taskgraph_still_prints_the_session_and_the_orders(self):
+        failing = os.path.join(self.dir, "fail_tg.py")
+        with open(failing, "w") as fh:
+            fh.write("import sys\nsys.stderr.write('boom: database locked\\n')\nsys.exit(1)\n")
+        self.orders("1. Keep this rule.\n")
+        self.write_run_file("manager-orders.md", "1. And this one.\n")
+        out = self.run_cmd("prime", tg=failing, env=self.prime_env())
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn(self.SESSION, out.stdout)
+        self.assertIn("state unavailable: ", out.stdout)
+        self.assertIn("boom: database locked", out.stdout)
+        self.assertIn("1. Keep this rule.", out.stdout)
+        self.assertIn("1. And this one.", out.stdout)
+
+    def test_pr_mode_shows_the_queue_head_and_length_not_the_file(self):
+        self.pr_config()
+        self.write_run_file("pr-queue.md", "1. PR #7 task 3 \u2014 First (ready, pinned abc)\n2. PR #9 task 4 \u2014 Second (draft, pinned def)\n"
+                            "## Notes\n3. not a request\nSecret note text\n")
+        out = self.prime()
+        self.assertIn("## Pull-request queue\nlength 2; head: PR #7 task 3 \u2014 First (ready, pinned abc)", out)
+        self.assertNotIn("Secret note text", out)
+        self.assertNotIn("PR #9", out)
+
+    def test_pr_mode_without_a_queue_file(self):
+        self.pr_config()
+        self.assertIn("## Pull-request queue\nno queue file", self.prime())
+
+    def test_prime_calls_no_code_host_for_a_closed_task_in_pr_mode(self):
+        self.pr_config()
+        task = self.running_task(phase="awaiting_merge", verdict="test-verified", verdict_ref="e" * 40, pr=5)
+        self.assertFalse(os.path.exists(self.env["FAKE_GH"]))  # the fake host answers nothing: any call exits 1
+        out = self.run_cmd("prime", env=self.prime_env())
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for log in ("FAKE_GH_LOG", "FAKE_GLAB_LOG"):
+            self.assertFalse(os.path.exists(self.env[log]), f"{log} was called")
+        self.assertIn(f"#{task} ", out.stdout)
+
+    def test_json_carries_the_text(self):
+        out = json.loads(self.prime("--json"))
+        self.assertEqual(out["session"], self.SESSION)
+        self.assertIn("## Tasks in flight", out["text"])
+
+
 class TransitionTest(unittest.TestCase):
     """#99: run.py changes the phase only through TRANSITIONS."""
 
@@ -17753,6 +18631,316 @@ class TransitionTest(unittest.TestCase):
                 self.assertEqual((len(x["edge"]), bool(x["why"].strip())), (3, True), x)
         self.assertEqual(explain(code - model, exclusions["code"]), ([], []))
         self.assertEqual(explain(model - code, exclusions["model"]), ([], []))
+
+
+class SafeRetryTest(Base):
+    """C2: a command that stops halfway and runs again has the effect of one run."""
+
+    def crash_launch(self, task, attempt=1, **row):
+        """`launch` dies right after `claude --bg` started the session (its row is in the list)."""
+        started = self.row("task-1", attempt, startedAt="at-spawn", **row)
+        out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ROW=json.dumps(started),
+                                                         FAKE_CLAUDE_BG_KILLS_CALLER="1"))
+        self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
+        with open(self.env["FAKE_CLAUDE_AGENTS"]) as fh:
+            return json.load(fh)[0]  # the row as the fake stamped it
+
+    def retry_ready(self, status="ISSUES"):
+        task = self.add_task()
+        self.ok("launch", str(task))
+        wt = self.wt_path("task-1")
+        head = self.wt_commit(wt)
+        self.agents(self.finished("task-1"))
+        self.add_result(task, status, f"Task: 1\nStatus: {status}\nBranch: worktree-task-1\nHead: {head}\n")
+        return task
+
+    def test_l1_a_crash_on_attempt_one_keeps_model_role_and_cause(self):
+        task = self.add_task()
+        self.crash_launch(task)
+        meta = self.meta(task)
+        self.assertEqual((self.status_of(task), meta["launching"]["attempt"]), ("open", 1))
+        self.assertNotIn("attempt", meta)
+        self.assertEqual(meta["launching"]["entry"], {k: v for k, v in self.launched(task, 1).items() if k != "id"})
+        events = self.events("launch", str(task))
+        self.assertIn("adopted session sess-task-1-1", self.one(events, "launched")["detail"])
+        meta = self.meta(task)
+        self.assertNotIn("launching", meta)
+        self.assertEqual((self.status_of(task), meta["attempt"], meta["session"], meta["phase"]), ("in_progress", 1, "task-1-1", "running"))
+        self.assertEqual(meta["sessions"], [self.launched(task, 1)])
+        self.assertEqual(len(self.calls("--bg")), 1)  # no second worker
+        self.assertEqual(self.calls("stop"), [])
+
+    def test_l2_a_crash_on_attempt_two_with_a_busy_worker_records_attempt_two(self):
+        task = self.retry_ready()
+        self.crash_launch(task, 2)
+        self.assertEqual(self.meta(task)["attempt"], 1)
+        self.ok("launch", str(task))
+        meta = self.meta(task)
+        self.assertEqual((meta["attempt"], meta["session"], "launching" in meta), (2, "task-1-2", False))
+        self.assertEqual(meta["sessions"], [self.launched(task, 1), self.launched(task, 2, cause="retry-issues")])
+        self.assertEqual(len(self.calls("--bg")), 2)
+        self.assertEqual(self.calls("stop"), [])
+
+    def test_l3_an_idle_adopted_worker_is_not_stopped(self):
+        task = self.retry_ready()
+        self.crash_launch(task, 2, status="idle", state="blocked")
+        self.ok("launch", str(task))
+        self.assertEqual(self.meta(task)["attempt"], 2)
+        self.assertEqual(self.calls("stop"), [])
+        self.assertEqual(len(self.calls("--bg")), 2)
+
+    def test_l4_a_mark_older_than_a_minute_with_no_row_launches_once(self):
+        task = self.retry_ready()
+        self.crash_launch(task, 2)
+        self.agents()  # the session never started
+        self.age_launching(task, 120)
+        before = len(self.calls("--bg"))
+        events = self.events("launch", str(task))
+        reset = self.one(events, "launch-reset")
+        self.assertIn("an earlier launch left no session", reset["detail"])
+        self.assertEqual(reset["next"], f"unless this command starts it again: run.py launch {task}")
+        self.assertEqual(len(self.calls("--bg")), before + 1)
+        meta = self.meta(task)
+        self.assertEqual((meta["attempt"], "launching" in meta), (2, False))
+
+    def test_l5_a_mark_younger_than_a_minute_with_no_row_refuses(self):
+        task = self.retry_ready()
+        self.crash_launch(task, 2)
+        self.agents()
+        before = len(self.calls("--bg"))
+        out = self.run_cmd("launch", str(task))
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("launch in progress or just crashed; retry in a minute", out.stderr)
+        self.assertEqual(len(self.calls("--bg")), before)
+        self.assertIn("launching", self.meta(task))
+
+    # --- settle: every command finishes or clears a launch that stopped halfway, then does its own work
+
+    def sh(self, *args, rc=0, **env):
+        out = self.run_cmd(*args, env=dict(self.env, FAKE_CLAUDE_STOP_STOPS_ROW="1", **env))
+        self.assertEqual(out.returncode, rc, f"{args}: {out.stdout}{out.stderr}")
+        return out
+
+    def unsettled(self, case):
+        """A retry (attempt 2 after ISSUES) that died in the launch, in one of the settle cases."""
+        task = self.retry_ready()
+        started = self.crash_launch(task, 2)
+        earlier = self.finished("task-1")
+        if case == "results":
+            self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n", attempt=2, by=f"task-{task}-2")
+        if case == "several":
+            self.agents(earlier, dict(started, name="renamed"), dict(started, id="human1", name="peek", status="idle"))
+        elif case != "one":
+            self.agents(earlier)
+        if case == "unreadable":
+            self.tg("edit", str(task), "--meta", 'launching="broken"')
+        if case == "old":
+            self.age_launching(task, 120)
+        return task
+
+    COMMANDS = {"launch": ["launch"], "stop": ["stop"], "drop": ["drop", "--why", "x"], "record": ["record"]}
+
+    def test_every_command_settles_a_launch_that_stopped_halfway(self):
+        for case in ("one", "results", "several", "young", "old", "unreadable"):
+            for name, argv in self.COMMANDS.items():
+                with self.subTest(case=case, command=name):
+                    self.fresh()
+                    task = self.unsettled(case)
+                    spawned = len(self.calls("--bg"))
+                    args = [argv[0], *([] if name == "record" else [str(task)]), *argv[1:]]
+                    held = case in ("several", "young")
+                    # stop needs a live session: with none to stop it refuses, after the settle
+                    rc = 2 if (held and name != "record") or (name == "stop" and case != "one") else 0
+                    out = self.sh(*args, rc=rc)
+                    meta = self.meta(task)
+                    self.assertEqual("launching" in meta, held, out.stdout + out.stderr)
+                    if held:
+                        self.assertEqual((meta["attempt"], self.calls("stop"), len(self.calls("--bg"))), (1, [], spawned))
+                        self.assertIn("human1" if case == "several" else "retry in a minute", out.stdout + out.stderr)
+                        continue
+                    settled = case in ("one", "results")
+                    relaunched = name == "launch" and not settled
+                    self.assertEqual(meta["attempt"], 2 if settled or relaunched else 1)
+                    self.assertEqual(len(self.calls("--bg")), spawned + relaunched)
+                    self.assertEqual(["stop", "sess-task-1-2"] in self.calls("stop"), case == "one" and name in ("stop", "drop"))
+                    if name == "drop":
+                        self.assertEqual(self.status_of(task), "dropped")
+
+    def test_stop_and_drop_stop_the_worker_of_a_first_launch_that_died(self):
+        for argv in (["stop"], ["drop", "--why", "x"]):
+            with self.subTest(argv[0]):
+                self.fresh()
+                task = self.add_task()
+                self.crash_launch(task)
+                self.sh(argv[0], str(task), *argv[1:])
+                self.assertIn(["stop", "sess-task-1-1"], self.calls("stop"))
+                self.assertNotIn("launching", self.meta(task))
+
+    def test_record_leaves_a_task_alone_while_its_launch_runs(self):
+        task = self.add_task()
+        self.crash_launch(task)
+        import mailbox as mbx
+        with mbx.locked(os.path.join(self.root, ".agentic-team", "locks", f"task-{task}.lock")):
+            out = self.run_cmd("--json", "record", env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="0.2"))
+        self.assertIn("another command holds this task", out.stdout, out.stderr)
+        self.assertIn("launching", self.meta(task))
+
+    def test_record_settles_an_open_task(self):
+        task = self.add_task()
+        self.crash_launch(task)
+        events = self.events("record")
+        self.assertIn("adopted session sess-task-1-1", self.one(events, "launched")["detail"])
+        self.assertEqual((self.status_of(task), self.meta(task)["attempt"]), ("in_progress", 1))
+        self.assertEqual(self.calls("stop"), [])
+
+    def test_a_first_attempt_with_no_session_removes_its_clean_leftover_and_relaunches(self):
+        for left in ("clean", "dirty", "moved"):
+            with self.subTest(left):
+                self.fresh()
+                task = self.add_task()
+                self.crash_launch(task)
+                self.agents()
+                self.age_launching(task, 120)
+                if left == "dirty":
+                    self.touch(self.wt_path("task-1"), "left.txt")
+                elif left == "moved":
+                    self.wt_commit(self.wt_path("task-1"))
+                out = self.run_cmd("launch", str(task))
+                self.assertEqual(out.returncode, 0 if left == "clean" else 2, out.stderr)
+                if left == "clean":
+                    self.assertEqual((self.meta(task)["attempt"], len(self.calls("--bg"))), (1, 2))
+                else:
+                    self.assertIn(".claude/worktrees/task-1", out.stderr)
+                    self.assertIn("worktree-task-1", out.stderr)
+                    self.assertTrue(os.path.isdir(self.wt_path("task-1")))
+                    self.assertEqual(len(self.calls("--bg")), 1)
+
+    def test_prime_leaves_the_leftover_of_a_dead_launch(self):
+        task = self.add_task()
+        self.crash_launch(task)
+        self.agents()
+        self.age_launching(task, 120)
+        self.ok("prime")
+        self.assertTrue(os.path.isdir(self.wt_path("task-1")))
+        self.assertIn("launching", self.meta(task))
+
+    def test_adopt_settles_the_mark_first(self):
+        task = self.add_task()
+        self.crash_launch(task)
+        self.agents()
+        self.age_launching(task, 120)
+        self.feature_branch()
+        self.sh("adopt", str(task), "--branch", "feature", "--head", self.git("rev-parse", "feature"))
+        self.assertNotIn("launching", self.meta(task))
+
+    def test_a_rerun_says_which_new_flags_it_ignores(self):
+        task = self.retry_ready()
+        self.crash_launch(task, 2)
+        events = self.events("launch", str(task), "--model", "opus", "--tier", "judgement", "--attempt", "5")
+        said = " ".join(e["detail"] for e in events)
+        for flag in ("--model opus", "--tier judgement", "--attempt 5"):
+            self.assertIn(flag, said)
+        self.assertEqual(self.meta(task)["attempt"], 2)
+
+    def test_a_failed_first_start_that_left_nothing_can_be_run_again_at_once(self):
+        task = self.add_task()
+        out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR="no luck"))
+        self.assertEqual(out.returncode, 1)
+        self.assertNotIn("launching", self.meta(task))
+        self.sh("launch", str(task))
+        self.assertEqual(self.meta(task)["attempt"], 1)
+
+    def test_a_failed_first_start_keeps_everything_while_the_session_list_cannot_be_read(self):
+        task = self.add_task()
+        self.agents()
+        out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR="no luck", FAKE_CLAUDE_BG_BREAKS_AGENTS="1"))
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("cannot tell whether a session uses it", out.stderr)
+        self.assertTrue(os.path.isdir(os.path.join(self.root, ".claude", "worktrees", f"task-{task}")))
+        self.assertTrue(self.meta(task)["launching"]["failed"])
+        self.age_launching(task, 120)
+        self.assertNotEqual(self.run_cmd("launch", str(task)).returncode, 0)
+        self.assertIn("launching", self.meta(task))  # still no evidence, so nothing was started
+        self.agents()
+        self.sh("launch", str(task))
+        self.assertEqual(self.meta(task)["attempt"], 1)
+
+    def test_a_failed_start_that_kept_the_worktree_says_how_long_to_wait(self):
+        task = self.retry_ready()
+        out = self.run_cmd("launch", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ERROR="no luck"))
+        self.assertEqual(out.returncode, 1)
+        self.assertRegex(self.sh("launch", str(task), rc=2).stderr, r"the last start failed.*retry in \d+ seconds")
+        self.age_launching(task, 120)
+        self.sh("launch", str(task))
+        self.assertEqual(self.meta(task)["attempt"], 2)
+
+    def test_record_holds_a_task_whose_settle_failed(self):
+        task = self.retry_ready("PASS")
+        mark = {"attempt": 1, "at": "2026-12-01T00:00:00Z", "event": "verify", "keep": [], "unset": [], "seen": [],
+                "entry": {"kind": "verify", "attempt": 1, "name": f"verify-{task}-1", "worktree": f"verify-{task}-1"}}
+        self.tg("edit", str(task), "--meta", "launching=" + json.dumps(mark), "phase=merged")  # no `verify` from this phase
+        self.add_result(task, "PASS", "Verdict: artifact-verified\n", kind="verify", by=f"verify-{task}-1")
+        rows = self.results(task)
+        self.unlisted_pairs = [("merged", "verify", None)]  # the step that the table refuses
+        out = self.run_cmd("--json", "record")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertEqual([e["event"] for e in json.loads(out.stdout) if e.get("task") == task], ["transition-error"])
+        self.assertEqual((self.results(task), self.calls("stop")), (rows, []))
+        self.assertIn("launching", self.meta(task))
+
+    def test_record_holds_a_task_when_the_store_fails_inside_the_settle(self):
+        task = self.add_task()
+        self.crash_launch(task)
+        path = os.path.join(self.root, "failing_tg.py")
+        with open(path, "w") as fh:
+            fh.write("#!/usr/bin/env python3\nimport os, sys\nif 'apply' in sys.argv:\n    sys.exit('store is down')\n"
+                     f"os.execv(sys.executable, [sys.executable, {TG!r}, *sys.argv[1:]])\n")
+        out = self.run_cmd("record", tg=path)
+        self.assertIn("store is down", out.stdout + out.stderr)
+        self.assertEqual((self.status_of(task), "launching" in self.meta(task), self.calls("stop")), ("open", True, []))
+
+    def test_an_ended_row_or_another_name_does_not_make_a_launch_ambiguous(self):
+        for other in ("ended", "named"):
+            with self.subTest(other):
+                self.fresh()
+                task = self.add_task()
+                started = dict(self.crash_launch(task), name=f"task-{task}-1")
+                extra = dict(started, id="human1", name="peek", status="idle")
+                if other == "ended":
+                    extra = self.finished("task-1", id="human1", startedAt=started["startedAt"], name=started["name"])
+                self.agents(started, extra)
+                self.sh("record")
+                self.assertEqual(self.meta(task)["sessions"][-1]["id"], started["id"])
+
+    def test_a_rerun_of_another_kind_says_what_it_ignores(self):
+        task = self.retry_ready("PASS")
+        out = self.run_cmd("verify", str(task), env=dict(self.env, FAKE_CLAUDE_BG_KILLS_CALLER="1",
+            FAKE_CLAUDE_BG_ROW=json.dumps(dict(self.row("task-1", 1, startedAt="at-spawn", name="renamed"), id="v1"))))
+        self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
+        events = self.events("verify", str(task), "--again")
+        self.assertIn("ignored --again", " ".join(e["detail"] for e in events))
+
+    def test_a_verify_that_died_after_the_spawn_is_recorded_and_no_second_verifier_starts(self):
+        for seat in ("own", "task"):
+            with self.subTest(seat=seat):
+                self.fresh()
+                with open(os.path.join(self.root, ".agentic-team.toml"), "a") as fh:
+                    fh.write(f'\n[verify]\nseat = "{seat}"\n')
+                task = self.retry_ready("PASS")
+                folder = f"task-{task}" if seat == "task" else f"verify-{task}-1"
+                # in the task folder the CLI may rename the row: only the mark says it is the verifier
+                started = dict(self.row(folder, 1, startedAt="at-spawn", name="renamed"), id="v1")
+                before = len(self.calls("--bg"))
+                out = self.run_cmd("verify", str(task), env=dict(self.env, FAKE_CLAUDE_BG_ROW=json.dumps(started),
+                                                                  FAKE_CLAUDE_BG_KILLS_CALLER="1"))
+                self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
+                with open(self.env["FAKE_CLAUDE_AGENTS"]) as fh:
+                    self.agents(self.finished("task-1"), *json.load(fh))  # the row as the fake stamped it
+                self.sh("verify", str(task))
+                meta = self.meta(task)
+                self.assertEqual(len(self.calls("--bg")), before + 1)
+                self.assertEqual([(e["id"], e["kind"]) for e in meta["sessions"]][-1], ("v1", "verify"))
+                self.assertEqual((meta["phase"], "launching" in meta), ("verifying", False))
 
 
 if __name__ == "__main__":

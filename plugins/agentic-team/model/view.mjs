@@ -142,6 +142,8 @@ export const step = (action, from, to) => {
     case "VerifierGhostReturns": return "the Claude CLI starts the verifier session again";
     case "VerifierGhostStays": return "the verifier session's ghost row stays quiet for 30 minutes and counts as ended";
     case "WorkerFilesPass": return "the task session reports PASS";
+    case "Approve": return "the owner approves the held diff";
+    case "SendBack": return "the owner sends the held change back";
     case "WorkerFilesIssues": return "the task session reports ISSUES";
     case "WorkerFilesBlocked": return "the task session reports BLOCKED";
     case "WorkerDirties": case "VerifierLeavesReport": return null;

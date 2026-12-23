@@ -66,16 +66,20 @@ def details_edges(summary, part, parts, fence, eol="\n"):
     return open_.replace("\n", eol), close.replace("\n", eol)
 
 
-def render_result(row, at, key=None):
+def render_result(row, at, key=None, uid=None):
     """The comment bodies (parts) of one result. row has status, kind, attempt, author, body, summary.
+    The marker field "key" groups the parts of one row: a random id, or "k:" and the caller's key when there is one (a reader of
+    1.28 groups by it). The field "rkey" is the caller's key and is present only for a keyed row; a marker without it reads as unkeyed.
     With a summary, each part shows it (part 1 only) above the chunk in a <details> block; the meta keeps the summary
     and the fence length, so parse_comment cuts the same text away."""
-    key = key or uuid.uuid4().hex[:12]
+    uid = uid or (f"k:{key}" if key else uuid.uuid4().hex[:12])  # "k:" keeps a caller key apart from any random id
     summary = row.summary
     fence = fence_for(row.body) if summary else 0
 
     def head(part, parts):
-        data = {"at": at, "attempt": row.attempt, "by": row.author, "key": key, "kind": row.kind, "part": part, "parts": parts, "status": row.status}
+        data = {"at": at, "attempt": row.attempt, "by": row.author, "key": uid, "kind": row.kind, "part": part, "parts": parts, "status": row.status}
+        if key:
+            data["rkey"] = key
         if summary:
             data["fence"] = fence
             if part == 1:
@@ -148,19 +152,30 @@ def parse_comment(comment):
     return found if found["voids"] or "claim" in found else None
 
 
-def join_parts(parsed):
-    """Results from parsed result comments, ordered by id: one per key, parts joined in order."""
+def earliest_parts(parsed):
+    """Result comments grouped by row, then by part number: {group: {part: the earliest comment of that pair}}.
+    A group is ("k", caller key) for a keyed row and ("u", marker id) for an unkeyed one.
+    A race or a rerun may post the same key or the same part twice; the earliest comment is the one that counts."""
     groups = {}
     for p in parsed:
         if "result" in p:
-            groups.setdefault(p["result"]["key"], []).append(p)
+            r = p["result"]
+            parts = groups.setdefault(("k", r["rkey"]) if r.get("rkey") else ("u", r["key"]), {})
+            part = p["result"]["part"]
+            if part not in parts or p["id"] < parts[part]["id"]:
+                parts[part] = p
+    return groups
+
+
+def join_parts(parsed):
+    """Results from parsed result comments, ordered by id: one per key, parts joined in order."""
     out = []
-    for parts in groups.values():
-        parts.sort(key=lambda p: p["result"]["part"])
+    for (flavour, key), by_part in earliest_parts(parsed).items():
+        parts = [by_part[n] for n in sorted(by_part)]
         first = parts[0]["result"]
         body = "".join(p["result"]["text"] for p in parts)
-        if len(parts) != first["parts"]:
+        if sorted(by_part) != list(range(1, first["parts"] + 1)):
             body += f"\n[incomplete: {len(parts)} of {first['parts']} parts]"
         out.append({"id": parts[0]["id"], "at": parts[0]["at"], "status": first["status"], "kind": first.get("kind") or "task",
-                    "attempt": first.get("attempt"), "author": first.get("by"), "body": body, "summary": first.get("summary") or ""})
+                    "attempt": first.get("attempt"), "author": first.get("by"), "body": body, "summary": first.get("summary") or "", "key": key if flavour == "k" else None})
     return sorted(out, key=lambda r: r["id"])

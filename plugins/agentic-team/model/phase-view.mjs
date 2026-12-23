@@ -30,6 +30,7 @@ export const glossary = {
   "abandon": "Event: the Manager abandons the task.",
   "round": "Event: the Manager starts a round: a new attempt of a task that waits for its merge, on the same request (#119).",
   "round_cancel": "Event: the Manager cancels a round; the task waits for its merge again at its verified head.",
+  "send_back": "Event: the owner sends a held change back; the Manager's record files that as a failed verdict.",
   "revise": "Event: the Manager sends the verifier's blocking findings to the same task session, which fixes them in the same attempt (a revision, #127).",
   "record": "Event: any other write of the Manager's record; it never moves the phase.",
   "done": "Event: the task has ended; the Manager has nothing more to do.",
@@ -63,8 +64,13 @@ export const step = (action, from, to) => {
   const after = state(to);
   switch (action) {
     case "Launch": case "LaunchStopsIdleThenRefuses": return "launch";
+    // A command on a task with a `launching` mark writes the launch first (settle_launch), then does its own write.
+    case "Settle": return after === "running" ? "launch" : `launch, seen_${after}`;
+    case "StopUnsettled": return "launch, stopped";
+    case "DropUnsettled": return "launch, abandon";
     case "VerifyPlain": case "VerifyAgain": case "VerifyResume": return "verify";
     case "Revise": return "revise";
+    case "SendBack": return "send_back"; // send_back: a held change the owner sent back
     case "CloseAuto": case "CloseManual":
       if (after === "verdict_failed") return "close_failed";
       if (before === "awaiting_merge") return "merged"; // resume_close: the merge is recorded (mark_merged)

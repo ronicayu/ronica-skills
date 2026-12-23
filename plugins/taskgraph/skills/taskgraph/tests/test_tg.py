@@ -1688,7 +1688,7 @@ def test_result_add_reads_each_body_source(tg, raw, tmp_path):
     assert [r["body"] for r in rows] == ["from flag", "# Report\nnaïve café ✓\n", "from stdin\n", ""]
     assert [r["status"] for r in rows] == ["PASS", "ISSUES", "BLOCKED", "DIED"]
     assert json.loads(p.stdout) == rows[2]
-    assert set(rows[0]) == {"id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary"}
+    assert set(rows[0]) == {"id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary", "key"}
     assert rows[0]["kind"] == "task" and rows[0]["attempt"] is None and rows[0]["author"] is None
     assert len(rows[0]["at"]) == 20 and rows[0]["at"].endswith("Z") and rows[0]["at"][10] == "T"
 
@@ -1913,7 +1913,7 @@ def test_export_includes_results(tg, raw, logged, tmp_path):
     raw("--project", "other", "--json", "result", "add", "3", "--status", "DIED")
     data = json.loads(raw("--project", "demo", "export").stdout)
     assert ids(data["results"]) == log
-    assert data["results"][0] == {"id": log[0], "task_id": a, "at": data["results"][0]["at"], "status": "ISSUES", "kind": "task", "attempt": 1, "author": "w1", "body": "a1", "summary": ""}
+    assert data["results"][0] == {"id": log[0], "task_id": a, "at": data["results"][0]["at"], "status": "ISSUES", "kind": "task", "attempt": 1, "author": "w1", "body": "a1", "summary": "", "key": None}
     assert len(json.loads(raw("--project", "demo", "export", "--all-projects").stdout)["results"]) == 5
     out = tmp_path / "backup.json"
     tg("export", "--out", str(out))
@@ -1953,7 +1953,7 @@ def test_results_table_is_added_to_an_old_database(db, raw, tg):
     assert row["id"] == 1
     assert [r["body"] for r in tg("result", "ls", "1")] == ["late"]
     cols = [r[1] for r in sqlite3.connect(db).execute("PRAGMA table_info(results)")]
-    assert cols == ["id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary"]
+    assert cols == ["id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary", "key"]
 
 
 def test_concurrent_writers_all_land(tg, raw, db):
@@ -2786,3 +2786,50 @@ def test_rm_still_removes_the_task_on_github(tg, fake_state):
     issue = fake_state.issue(a)
     assert (issue["state_reason"], "tg:removed" in issue["labels"]) == ("not_planned", True)
     assert tg("ls", "--all-projects") == []
+
+
+def test_result_add_with_a_key_returns_the_existing_row(tg):
+    t = add(tg, "A")
+    first = tg("result", "add", str(t), "--status", "PASS", "--key", "report:a1", "--body", "one")
+    again = tg("result", "add", str(t), "--status", "FAIL", "--key", "report:a1", "--body", "two")
+    assert first["key"] == "report:a1" and not first["existing"]
+    assert again["existing"] is True and again["id"] == first["id"] and again["status"] == "PASS" and again["body"] == "one"
+    other = tg("result", "add", str(t), "--status", "PASS", "--key", "report:a2")
+    assert other["id"] != first["id"] and not other["existing"]
+    rows = tg("result", "ls", str(t))
+    assert [(r["id"], r["key"]) for r in rows] == [(first["id"], "report:a1"), (other["id"], "report:a2")]
+
+
+def test_a_key_is_one_per_task(tg):
+    a, b = add(tg, "A"), add(tg, "B")
+    one = tg("result", "add", str(a), "--status", "PASS", "--key", "k")
+    two = tg("result", "add", str(b), "--status", "PASS", "--key", "k")
+    assert one["id"] != two["id"] and not two["existing"]
+
+
+def test_result_add_without_a_key_still_adds_every_time(tg):
+    t = add(tg, "A")
+    one = tg("result", "add", str(t), "--status", "PASS", "--body", "same")
+    two = tg("result", "add", str(t), "--status", "PASS", "--body", "same")
+    assert one["id"] != two["id"] and one["key"] is None and "existing" not in two
+    assert len(tg("result", "ls", str(t))) == 2
+
+
+@pytest.mark.parametrize("key", ["", "has space", "a/b", "x" * 201, "<!--", "naïve"])
+def test_result_add_refuses_a_bad_key(tg, fail, key):
+    t = add(tg, "A")
+    p = fail("result", "add", str(t), "--status", "PASS", "--key", key)
+    assert "result key" in p.stderr
+    assert tg("result", "ls", str(t)) == []
+
+
+def test_apply_result_add_takes_a_key(tg, raw):
+    t = add(tg, "A")
+    ops = json.dumps({"ops": [{"op": "result_add", "id": t, "status": "PASS", "key": "k1"}, {"op": "result_add", "id": t, "status": "PASS", "key": "k1"}]})
+    p = raw("--project", "demo", "--json", "apply", input=ops)
+    assert p.returncode == 0, p.stderr
+    done = json.loads(p.stdout)["applied"]
+    assert done[0]["row"] == done[1]["row"] and "existing" not in done[0] and done[1]["existing"] is True
+    assert len(tg("result", "ls", str(t))) == 1
+    bad = raw("--project", "demo", "--json", "apply", input=json.dumps({"ops": [{"op": "result_add", "id": t, "status": "PASS", "key": "a b"}]}))
+    assert bad.returncode == 1 and "result key" in bad.stderr

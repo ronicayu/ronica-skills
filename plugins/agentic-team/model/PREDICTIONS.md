@@ -374,3 +374,10 @@ workers). The phase-edges test passes (`TransitionTest.test_the_table_has_the_ed
 | Prediction | Result |
 |---|---|
 | `phase-edges.json` regenerated from `check.cfg`, `check-pr.cfg`, `overview-revise.cfg` and `escalate.cfg` differs from the W5 fixture by exactly two edges, `reported, escalated, stopped` and `verifying, escalated, stopped`; a failed verdict keeps `verdict_failed`, so it adds no edge. | Confirmed: the three old configs alone reproduce the old file byte for byte (TLC 2.x, Java 27), and `escalate.cfg` adds those two edges (72,227 distinct states, 2 s). The test `test_the_table_has_the_edges_of_the_model` passes with the two `TRANSITIONS` rows. No exclusion entry was needed. |
+
+# 0.53.0: the merge hold
+
+| Prediction | Result |
+|---|---|
+| `check-hold.cfg` and `check-hold-pr.cfg` hold every rule; `regress-hold.cfg` breaks `HeldMergeNeedsApproval`; with `HOLDS` off every other config answers as before. | Confirmed (Java 27): 327,384 and 1,436,232 distinct states, no error; `regress-hold.cfg` breaks `HeldMergeNeedsApproval`; every other Lifecycle config gives its expected result (`check.cfg` 64,518 and `check-pr.cfg` 334,506 distinct states). `phase-edges.json` gained one edge, `awaiting_merge, send_back, verdict_failed`, when the hold was added. |
+| A returned change may have the same diff, and an approval may be taken back before the merge: `regress-hold-answer.cfg` breaks `HeldIsAsked`, both check configs still hold every rule, and `phase-edges.json` does not change. | Confirmed after one correction of the model: the first run of `check-hold.cfg` broke `HeldIsAsked`, because a PASS that an unrecorded session filed before `Settle` counted as no new diff. `Settle` now takes it as one (`NewDiff`); the code asks in `close` and was right. The five dumps give the same `phase-edges.json` byte for byte. |

@@ -17,7 +17,8 @@ the briefs; rules only the Manager follows live in manager-orders.md.
 To halt new launches, add `STOP: <reason>` as the first line. To let the Manager merge
 verified task branches, add a line that starts with `MERGE:`, for example
 `MERGE: verified branches into main`; `run.py` checks for that prefix. `STOP` and `MERGE`
-lines are never scoped. In `merge.mode = "pr"` the same `MERGE:` line lets `run.py record`
+lines are never scoped. A new `MERGE:` line waits for the owner's approval.
+The exact line `MERGE: pr-manager` lets only `run.py pr-merge` merge. In `merge.mode = "pr"` the same `MERGE:` line lets `run.py record`
 merge a clean request.
 -->
 

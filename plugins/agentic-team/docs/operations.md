@@ -1,29 +1,54 @@
 # Operations
 
-Running the plugin day to day: the compaction hook, report checks, worker hooks, notifications, cost in `status`, the lessons retro, the run directory and the permission rules that workers need.
+Running the plugin day to day: the compaction hook, restarting the Manager, report checks, worker hooks, notifications, cost and model changes, the lessons retro, the run directory and the permission rules that workers need.
 
 ## The compaction hook
 
 After a context compaction, the Manager would have only a summary. The plugin
 ships a `SessionStart` hook with the matcher `compact` (`hooks/hooks.json`,
-`scripts/recompact`, `scripts/recompact.py`) that puts the role and the orders
-back, in the Manager session only. `run.py` writes the Manager's session id
-(`$CLAUDE_CODE_SESSION_ID`) to `.agentic-team/manager-session` in `record --manager` (the Manager's pickup step) and `notify-to` (with a name or `--clear`), and in a plain `record` only when the file does not exist yet, so a `record` in another Claude session never takes the
+`scripts/recompact`, `scripts/recompact.py`) that sends the Manager back to its
+role and its state, in the Manager session only. `run.py` writes the Manager's session id
+(`$CLAUDE_CODE_SESSION_ID`) to `.agentic-team/manager-session` in `record --manager` and `prime` (the Manager's pickup steps) and `notify-to` (with a name or `--clear`), and in a plain `record` only when the file does not exist yet, so a `record` in another Claude session never takes the
 Manager's place. The hook finds
 the project from the session's working directory (the nearest directory upward
 with `.agentic-team.toml`) and prints nothing unless the session id equals that
-file's. In the Manager session it adds to the context, in this order: an
-instruction to read `agents/manager.md` in full first (the hook does not inline
-it), `standing-orders.md`, `manager-orders.md` (when it exists), a short
-`run status --brief` (work not yet closed, and open decisions), and an
-instruction to run `run record` and start `run wait` again. The context is at
-most 9000 characters, because Claude Code replaces a longer one with a preview.
-An orders file that does not fit is not inlined: the hook gives its absolute
-path, and the Manager reads it in full. The status has a 5 second limit; when it
-is slow, the hook gives the rest without it. Workers and other sessions get
+file's. In the Manager session it adds to the context a short fixed text: read
+`agents/manager.md` in full, run `run.py prime` now, then act on `record` and
+start `wait` again. The state and the orders come from `prime`, so they have one
+source and the hook output stays small. Workers and other sessions get
 nothing. On any error (no run directory, an unreadable file, bad input) the
 hook exits 0 with no output; it never blocks a session
 start. If you wrote a user-level hook for this, delete it after the upgrade.
+
+## Restarting the Manager
+
+The operator decides when a Manager session restarts: a context that has grown
+too large, a crash, or a handover to another account. Open a new session in the
+project and run the Manager skill. Its pickup steps run `run.py prime` and then
+`run.py record --manager`; run them in the Manager session only. `prime` writes
+the session id to `.agentic-team/manager-session`, as `record --manager` does,
+and prints `replaced Manager session <old>` when it replaced a different id.
+That file and the Manager's own session are all it changes: it files no row,
+writes no Taskgraph meta, deletes nothing, takes no lock, fetches from no remote
+and calls no code host. It then prints,
+state first and in under 20,000 characters: the session id; each task in flight
+as `record` would print it (the same events and `next:` steps, from the same
+code with every write held back; a step that would act, or that needs the code
+host, shows as `record acts here` with `next: run.py record`; a task for which
+`record` still has something to write says `not recorded yet`, and one that
+cannot be read says why, without hiding the others); the open
+decisions and asks; in `pr` mode the head and length of the pull-request queue;
+the time of the previous `record` (which is why `prime` goes first); and
+`standing-orders.md` and `manager-orders.md`, each cut at 6,000 characters with
+its path when longer. The state is cut to fit, never the orders. It reads
+Taskgraph, local files, git and `claude agents`. When Taskgraph cannot be read,
+it prints `state unavailable: <error>`, the session line and both orders files,
+and exits 0. A handover between accounts is the same procedure on the other
+account, with the project checkout and `.agentic-team/` in place.
+
+`prime` restores only what is written down. An instruction from the operator
+that must outlast a conversation goes into `manager-orders.md` in the same turn,
+and the reason for a plan change goes into the task's notes.
 
 ## Report checks
 
@@ -202,7 +227,163 @@ known usage the column does not appear. It is an estimate, with two gaps. Haiku 
 input / output tokens for a request whose prompt is over 100,000 tokens (the usual $0.10 / $0.50 below), and the
 estimate uses the lower price, because a summed usage cannot tell which request was long. Subagent costs are not counted:
 the self-check of a `design-doc` task, the Sonnet reads of a `judgement` task and any other subagent a session starts bill
-under their own transcripts, which `record` does not read.
+under their own transcripts, which `record` does not read. The tokens of the advisor tool are not in it either. `run.py cost`
+counts both.
+
+## Cost per merged task
+
+```
+run.py cost                                  # the last 30 days, by tier
+run.py cost --since 2026-12-01 --by model    # or role, verify_kind, cause; --json for one object
+```
+
+The report shows tokens, never money: a price list goes stale, and the three kinds of tokens have three prices. For each
+group it gives:
+
+| Column | Meaning |
+|---|---|
+| Merged, Measured | The tasks merged in the period, and those whose transcripts were read in full. A task that closed on something other than a commit (`close --ref artifact:...`) counts as merged. |
+| Worker output | By `model` only: the output of the worker sessions, without the verifier's. |
+| Output, Input + cache write, Cache read | Median / 90th percentile / mean for each measured task, worker and verifier together. A group with fewer than 10 of them has no percentile, and a `*`: it gives a direction only. |
+| Attempts, Asks | The mean for each merged task. |
+| First pass | The share of tasks with no revision and no attempt after a failure. A rebase round, an escalated stage and an attempt after `stop` are no failure. |
+| Verifier share | The verifier sessions' part of the output tokens. |
+| Wasted output | The output of the tasks that were abandoned or dropped, and how many. No other column holds them. |
+
+By `cause`, a task is in the group of each cause its attempts had, with the tokens of those attempts only. An attempt
+that counted no tokens is in no token figure. The cause is the one that the attempt started with, also when a revision
+or an answer resumed it; `unknown` is an attempt that `launch` found no cause for (see `sessions` in the
+[reference](reference.md#task-metadata)).
+
+**Two models side by side.** By `model`, a row is one tier and one model, because a judgement task and a mechanical task
+are not the same work. The first 5 code tasks on a new model go to a verifier (see [After a model
+change](#after-a-model-change)), so their total output is higher and their first pass lower than before for that reason
+alone: compare the worker output. It also rises when a verifier's findings send the work back, so read it with First
+pass and Attempts. A model may count the same text as more or fewer tokens than another. A note under the
+table says which of these limits apply to it.
+
+**What is counted.** Each session of the task, with its subagents and the advisor tool's own model. A message counts
+once, by its id: a streamed message has several records, a resumed session is a new file that repeats the old messages,
+and a forked subagent repeats those of its parent. So the figures are higher than `tokens` and `usage`, which hold each
+session's own transcript only. The call that compacts a long session is not counted: Claude Code writes no usage for it.
+
+**When.** Once, at the merge, in the same write as `merged_at`; `abandon` and `drop` do the same with `abandoned`. The
+result is [the `cost` meta](#the-cost-meta). A transcript that is missing, damaged or over 256 MiB, or a session that
+still runs, makes its tokens `partial`. A partial figure is too low, so it stays out of the
+table; the line above the table gives the number of these tasks and what was measured of them, as a lower bound. A
+failure prints a `warn` and the merge goes on. A task merged before 0.54.0 is "not measured", not zero. Claude Code
+deletes old transcripts (`cleanupPeriodDays`, 30 days by default), so the measurement cannot be made up later.
+
+**The Manager's share.** The last two lines have the tokens of the Manager's and of the pr-manager's sessions in the
+period, with their models, in all and divided by the tasks merged in it. Each message goes to the period it was written
+in, because one session can run for weeks. The sessions are those that `record` noted in
+`.agentic-team/manager-sessions` since 0.54.0, the current one, and every session in the repository root that was
+started with `--agent agentic-team:manager` or `agentic-team:pr-manager`. A Manager that was started with the skill
+before 0.54.0 and is no longer the current one is missing. This part reads the transcripts at each call.
+
+### The `cost` meta
+
+One object for each task that ended, for example:
+
+```json
+{
+  "format": 1,
+  "measured_at": "2026-12-22T18:04:11Z",
+  "outcome": "merged",
+  "tier": "implementation",
+  "role": "backend",
+  "verify_kind": "code",
+  "worker_model": "claude-sonnet-5-5",
+  "verifier_model": "claude-opus-5-5",
+  "attempts": 2,
+  "attempt_causes": {"2": "retry-issues"},
+  "revisions": 1,
+  "asks": 0,
+  "tokens": {
+    "worker": {"output": 35000, "input": 200, "cache_read": 10900000, "cache_write": 126000},
+    "verifier": {"output": 44000, "input": 94000, "cache_read": 7300000, "cache_write": 121000},
+    "by_model": {
+      "claude-sonnet-5-5": {"output": 34000, "input": 180, "cache_read": 10700000, "cache_write": 120000},
+      "claude-opus-5-5": {"output": 45000, "input": 94020, "cache_read": 7500000, "cache_write": 127000}
+    },
+    "by_cause": {
+      "first": {"output": 60000, "input": 94100, "cache_read": 13100000, "cache_write": 180000},
+      "retry-issues": {"output": 19000, "input": 100, "cache_read": 5100000, "cache_write": 67000}
+    }
+  }
+}
+```
+
+| Field | Meaning | When it is missing |
+|---|---|---|
+| `format` | The version of this object, now 1. It goes up when a field changes its meaning or when what is counted changes; a new field alone does not raise it. `run.py cost` counts a task in another format as not measured. | Never |
+| `measured_at` | When the transcripts were read (UTC): as `run.py` recorded the merge, the close, `abandon` or `drop`. | Never |
+| `outcome` | `merged`, `abandoned` or `dropped`. A task that closed on something other than a commit is `merged`. | Never |
+| `tier`, `role` | Those of the last launch. | The task had none. |
+| `verify_kind` | The kind of evidence that its verdict needed, for example `code`. | Never |
+| `worker_model`, `verifier_model` | The model that gave most of the answers in the sessions of that kind, over all attempts, without their subagents. | No transcript of that kind was read. |
+| `attempts` | The number of the last attempt; the first is 1. | Never |
+| `attempt_causes` | For each later attempt, by its number, why it was started: a `cause` of [`sessions`](reference.md#task-metadata), or `unknown`. | No session of a later attempt is on record. |
+| `revisions` | How often the Manager sent work back without starting a new attempt, over all attempts. | Never |
+| `asks` | The questions that the task's sessions asked. | Never |
+| `tokens` | Token counts, subagents and the advisor tool included. | Not measured: no transcript was read. It does not mean zero. |
+| `tokens.worker`, `tokens.verifier` | The sum over the sessions of each kind, all attempts together. | Zero: with no `partial`, the task had no such session. |
+| `tokens.by_model` | The same tokens (worker plus verifier) a second time, split by the model that gave the answer: the sessions, their subagents and the advisor tool. `unknown`: the transcript is gone, and an earlier `record` had noted the sum with no model. It does not tell which session used a model: a verifier's and a subagent's tokens on one model are one sum. | Never |
+| `tokens.by_cause` | The same tokens once more, split by the cause of the attempt; `first` is attempt 1. A cause that is not in it counted nothing, and `cost --by cause` leaves it out of the token figures. | There was no later attempt, so all of them are of attempt 1. |
+| `tokens.partial` | `true`: some transcript was missing, damaged or over 256 MiB, or a session still ran, so the counts here are a lower bound. One rare case counts too much: a session whose transcript is gone, but whose resumed copy is still there, counts its messages twice. | Every session was counted in full. |
+
+Each count has the same four numbers, which do not overlap: `output`; `input`, what was sent and neither read from the
+cache nor written to it; `cache_read`; and `cache_write`. All four are always there.
+
+## After a model change
+
+A tier can get another model in two ways: the config names a new alias, or the same alias (`sonnet`) starts to serve a
+new model with no change here. `run.py` keeps what it saw for each tier in `.agentic-team/models-seen.json`. It learns
+the model from the transcript of the worker session, when a result arrives and at `close`.
+
+On a change, `record` prints `model-changed` once, and `status` and `prime` show it until `run.py models --ack`. The
+first 5 code tasks of the tier on each new model go to a verifier whatever their risk: `arrived` hints `run.py verify`,
+and `close` refuses a passing `--verdict` that has no verifier verdict behind it. A task counts when it closes with a
+pass on a verifier's verdict, once however often it closes. The verdict of a CI run (`verify_mode=ci:<name>`) counts as
+one of the 5: such a task is checked by CI alone, on a new model too. Tasks that run at the same time can make it more
+than 5. `--ack` does not end the count.
+
+What is a change, and what is not:
+
+- The first model seen for a tier sets the baseline, in silence, and needs no checks: after an upgrade, and in a new
+  project.
+- A tier that goes back to a model or an alias it had is no change, and each model keeps its own count. So a tier that a
+  router or a fallback moves between two models goes quiet once each has its 5 checks.
+- The model of a session is the one that gave most of its answers. It counts only when it also gave the last one, so a
+  fallback for a few answers, back or not, is no change. A session that a fallback served from start to end does read as
+  a change, once.
+- Only a session on the tier's own alias counts, not one started with `--model` or a `model` meta. A session whose model
+  started before the one on the present model is no change back.
+- Records of `<synthetic>`, which Claude Code writes itself, name no model. The `verifier` tier is not watched.
+
+**Check now, and report to the owner.** The Manager reports the change, runs the verifiers as hinted, and proposes what to
+change. Effort settings, role files, tier notes and limits are the owner's to change. These checks only read:
+
+1. Worker and verifier still differ. Compare `run.py models` with the verifier's model (`config.py get
+   models.verifier`, `models.verifier_by_tier`). Two aliases can name the same model after an update.
+2. The texts that were written for the old model: the notes that the brief gives a tier (`TIER_NOTES` in
+   `scripts/run.py`), the role files and the standing orders. List what may no longer apply.
+3. The limits that a model meets sooner when it works longer or asks more: `messaging.asks_per_attempt`, the task's
+   timebox, `report.check_timeout_seconds`, `hooks.summarize_seconds`, `brief.carried_report_bytes` and
+   `brief.carried_total_bytes`.
+4. The other sessions. The pr-manager, the advisor (`[advisor] model`), the dependency check and any hook that calls a
+   model name theirs apart from the tiers.
+5. Once the owner has answered, `run.py models --ack`.
+
+**After 5 checked tasks, report to the owner.** The `close` that counts the fifth prints `model-checked` once, and
+`run.py models` shows the count. Wait until these 5 are merged: `cost` holds merged tasks only.
+
+1. Compare the two rows of the tier in `run.py cost --by model`: worker output, attempts and asks; and what the verifiers
+   found. Five tasks give a direction, not a size.
+2. Propose a new test of the tier's effort setting. The same level means different work on different models, so the old
+   setting is not carried over as proven. A test is, for example, 2 or 3 tasks one level lower and as many one level
+   higher, compared by worker output and by the verdicts. It spends tokens and changes the config, so the Manager proposes
+   it and does not run it alone.
 
 ## Running a workflow retro
 
@@ -322,11 +503,13 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 
 | Path | Content |
 |------|---------|
-| `standing-orders.md` | Numbered directives, pasted into the briefs they apply to (see [Standing orders](#lessons-retro)). `STOP: <reason>` as the first line makes `launch`, `revise` and new rounds refuse. A line that starts with `MERGE:` lets the Manager merge verified branches into a clean main checkout, or (in `pr` mode) lets `record` merge a clean request. |
+| `standing-orders.md` | Numbered directives, pasted into the briefs they apply to (see [Standing orders](#lessons-retro)). `STOP: <reason>` as the first line makes `launch`, `revise` and new rounds refuse. A line that starts with `MERGE:` lets the Manager merge verified branches into a clean main checkout, or (in `pr` mode) lets `record` merge a clean request; the exact line `MERGE: pr-manager` lets only `pr-merge` merge. Adding either waits for the owner (see [Who may loosen the orders](merge.md#who-may-loosen-the-orders)). |
 | `briefs/task-<id>-<attempt>.md` | Every brief sent, as rendered (`-verify` for a verifier brief, `-verify-<k>` for a second one). A record only; never edited or read as a source. |
 | `proof/task-<id>-<attempt>/` | The files of a worker report's `Proof:` field (screenshots, recordings, CLI transcripts). `launch` creates the folder; the worker writes absolute paths under it; the cleanup after the merge and `abandon` remove it. |
-| `manager-session` | The Manager's session id, one line, written by `run.py` from `$CLAUDE_CODE_SESSION_ID`: `record --manager` and `notify-to` replace it, a plain `record` writes it only when there is none; the compaction hook gives the role and orders back only to the session it names. |
-| `manager-orders.md` | Optional. Orders for the Manager only (not pasted into briefs); the compaction hook shows it in full. |
+| `manager-session` | The Manager's session id, one line, written by `run.py` from `$CLAUDE_CODE_SESSION_ID`: `record --manager`, `prime` and `notify-to` replace it, a plain `record` writes it only when there is none; the compaction hook speaks only to the session it names. |
+| `manager-sessions` | The id of each Manager session that a `record` ran for, one per line, for the Manager's share in `run.py cost`. |
+| `models-seen.json` | For each tier: the alias now, the model last seen behind each alias, the last change, and for each new model the tasks that a verifier checked (see [After a model change](#after-a-model-change)). `locks/models-seen.lock` guards it. Without it, the next `record` starts again in silence; a broken one starts again with a `warn`. |
+| `manager-orders.md` | Optional. Orders for the Manager only (not pasted into briefs); `run.py prime` prints it, cut at 6,000 characters with its path when longer. |
 | `last-report` | Time of the last status report. |
 | `notify-to` | The Manager's session name, one line, from `run.py notify-to`. No brief uses it since 0.51.0. |
 | `notify-queue.jsonl` | The operator notices that events queued and the Manager has not sent: one JSON object a line (`key`, `event`, `task`, `attempt`, `line`, `do`, `default`, `due`, `at`). |

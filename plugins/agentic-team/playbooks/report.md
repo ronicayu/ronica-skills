@@ -31,5 +31,5 @@ data, then add only the judgement the data cannot give.
    4. what is unmet or stuck.
 
 Copy the figures from the script output. Say that token counts cover only each
-session's own transcript, not its sub-agents. Do not call a draft done. Keep
+session's own transcript, not its sub-agents (`run cost` counts them, per merged task). Do not call a draft done. Keep
 it short and follow the project's document style.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -57,6 +58,18 @@ class ResultInput:
     author: str | None
     body: str
     summary: str = ""  # a short readable text; the GitHub comment shows it above the full body
+    key: str | None = None  # one row per (task, key): a second add with the same key returns the first row
+
+
+KEY_PATTERN = re.compile(r"[A-Za-z0-9:._-]{1,200}")
+
+
+def check_key(key):
+    if key is None:
+        return None
+    if not isinstance(key, str) or not KEY_PATTERN.fullmatch(key):
+        raise StoreError(f"a result key is 1 to 200 characters from letters, digits and : . _ -: {key!r}")
+    return key
 
 
 class Store(Protocol):

@@ -156,7 +156,7 @@ the operator's standing permission for `run.py` to push task branches to
    unmerged head, so cleanup keeps it with a `kept` line. `launch` and `adopt`
    refuse a task in a round; `abandon` drops it, and a later `launch` starts a
    plain fix round.
-6. **Combined requests.** To put the changes of several tasks into one request, combine the requests by hand, then run `run.py merged <id> --by operator` for each task once the combined request is merged.
+6. **Combined requests.** To put the changes of several tasks into one request, combine the requests by hand, then run `run.py merged <id> --by operator` for each task once the combined request is merged. A batch that `pr-merge` merged needs no `merged` (below).
 7. `run.py close` posts the verdict on the request as one comment: the level, whether it closes the task, the verified head, the kind, the attempt, who filed it, and the evidence from that verify result (its `Ran:`, `Issues:` and `Follow-ups:` lines; for CI, `Run:` and `Conclusion:`; for an override, `Overrides:` and `Reason:`). A hidden marker is the comment's first line; a later verdict on the task edits that comment instead of adding one. A verdict that does not close the task is posted too, when a request exists; before any push there is none, and nothing is posted. A failed post is one `comment-failed` line with the next step, and `close` still exits 0. GitHub: `gh api` on the issue-comments resource. GitLab: `glab api` on the merge request notes.
 
 ## A PR manager session
@@ -167,10 +167,10 @@ keeps one request ready at the head and every other queued request a draft, so o
 spent at a time; it catches the head up, merges it when its CI is green and clean, and sends
 `ci-failed` and `conflict` back to the Manager. It decides the order itself, from the task
 priorities, the Manager's wishes, the size of each change and its conflict history. It queues only
-agentic-team requests (with the run.py verdict comment, or sent by the Manager) and merges only the
+agentic-team requests (with the run.py verdict comment, or sent by the Manager) and merges only with `run.py pr-merge`, the
 head it pinned: the verified head, or the result of its own update-branch from it. A head that moved
-any other way, and a request it reported as failed, wait for a new `ready` from the Manager. It
-changes no code and no Taskgraph state; `record` records its merges as merges by someone else.
+any other way, a request it reported as failed, and one with the label `agentic-team:hold`, wait for a new `ready` from
+the Manager. It changes no code and gives Taskgraph no command of its own; see "What `pr-merge` writes" below.
 
 **Prerequisites** in the CI workflow, or the draft queue saves nothing and `gh pr ready` starts no run:
 
@@ -180,18 +180,31 @@ changes no code and no Taskgraph state; `record` records its merges as merges by
 
 To use it:
 
-1. Remove the `MERGE:` line from `standing-orders.md`, so `record` does not merge as well.
-   Set `[merge] draft = true`, so new requests open as drafts.
+1. Make the `MERGE:` line of `standing-orders.md` exactly `MERGE: pr-manager`, so `record` does not merge as well, and
+   approve it when `record` asks (any other text after `MERGE:` lets `record` merge too). A project whose queue file existed
+   when `run.py` first stored the approved values needs no change: its pr-manager may merge without a `MERGE:` line, also
+   after another `MERGE:` line came and went. That permission ends when `MERGE: pr-manager` is approved; from then on
+   the line decides. Set `[merge] draft = true`, so new requests open as drafts.
 2. Optional: write `.claude/agentic-team/pr-manager.md` (tracked) with the project's rules: which CI
    jobs do the work and which only summarise, the merge method (for example: fall back to `--squash`
    when a rebase merge is refused for merge commits), order rules, and anything the queue learns. It
    wins over the agent's own text.
 3. Start it from the main checkout:
    `claude --bg --agent agentic-team:pr-manager --permission-mode auto "/loop Run one pr-manager round."`.
-   `/loop` without an interval lets it choose when to wake. Give it `Bash(gh pr ready:*)`,
-   `Bash(gh pr merge:*)`, `Bash(gh pr update-branch:*)`, `Bash(gh run cancel:*)` and
-   `Bash(gh run rerun:*)` in the project's permission rules when the mode needs them.
-4. The Manager sends `ready PR #<n> task <id>` after a passing `close`, and `fixing PR #<n>` before a
+   `/loop` without an interval lets it choose when to wake. In a permission mode that asks for commands, allow its write
+   commands in the project's `.claude/settings.local.json`:
+
+   ```json
+   {"permissions": {"allow": [
+     "Bash(/Users/<you>/.claude/plugins/cache/ronica-skills/agentic-team/*/scripts/run pr-merge *)",
+     "Bash(gh pr ready:*)", "Bash(gh pr update-branch:*)", "Bash(gh run cancel:*)", "Bash(gh run rerun:*)"
+   ]}}
+   ```
+
+   The first rule names the installed plugin; its `*` stands for the version, so the rule survives an update. Write it with
+   ` *` at the end: `:*` does not work in a rule that has a `*` in the path. It allows `pr-merge` and no other subcommand.
+   Mode `auto` runs the command without a rule.
+4. The Manager sends `ready PR #<n> task <id>` after a passing `close` (of a held change, after `hold-approved`), and `fixing PR #<n>` before a
    round on a published request, to the address the agent writes to `.agentic-team/pr-manager.addr`;
    when that send fails, it appends the line to `.agentic-team/to-pr-manager.log`, which the agent
    reads every round. The agent reports `ci-failed`, `conflict`, `stuck` and judgement calls to the Manager's socket in
@@ -202,9 +215,23 @@ With `[merge] after_rebase` set, `record` runs that check on every rebase the ag
 there is a `conflict` line from `record`, not from the agent.
 
 **Batching** is not in the agent. A project that wants it describes it in the project file and lets
-the agent push: build the batch in a separate worktree or clone, never in the main checkout; the agent
-sends the Manager `batch PR #<b> members #a #b`, and the Manager runs `run.py merged <id> --by operator`
-for each member's task once the batch merges (item 6).
+the agent push: build the batch in a separate worktree or clone, never in the main checkout, from the target, with
+`git merge --squash <pinned head>` and one commit for each member. The agent merges it with
+`run.py pr-merge <b> --head <sha> --method rebase --member <a>:<sha> --member <c>:<sha>`, the members in the order in which
+the branch merged them. The members' own requests stay open on the host, or are closed by hand. The next `record` reads the batch
+and records each member's task as merged, `merged_by=pr-manager`, as long as the member's request is still at the head that the batch took.
+Three cases stay unrecorded: the member's head moved after the batch merged, an older batch merged after a newer `pr-merge` had
+replaced its mark, or somebody reopened a closed batch and merged it by hand. Check that the target holds the change, then run `run.py merged <id>`.
+
+`pr-merge` computes what a batch must hold: from the fork point of the target and the batch, it merges each member's sha
+in the order given (`git merge-tree`, no checkout). The result must be the batch's tree. Anything else in the batch, a
+rewritten member, a wrong order or a conflict refuses it and names the files; build the batch again from the pinned heads,
+without a member that conflicts. A member whose request goes into another branch than the batch is refused too. A target that moved on after the batch was
+built does not matter.
+
+**What `pr-merge` writes to Taskgraph:** `merge_requested = {head, by: pr-manager}` on the task of each request it is about
+to merge, for a member with the number and head of the batch, removed again when the host refuses the merge. When a `launch` or `round` of the task crashed, it settles that first, as every
+command does (see [Launch](lifecycle.md#launch)). It writes nothing else: `record` records the merge.
 
 Its state is the queue file `.agentic-team/pr-queue.md`, GitHub and the project file, so a new session
 picks up where the last one stopped. A session can end on its own; when a send to its address fails,
@@ -340,3 +367,116 @@ GitLab differs from GitHub in these ways:
   unprotects.
 - The pushed branch (`[merge] branch`, default `task-<id>`) must not match a protected branch pattern that
   forbids force pushes; a refused push is reported, not forced.
+
+## Merge rules
+
+```toml
+[merge_rules]
+enabled = true
+```
+
+With the table on, `run.py` does two things. It holds a change that hits a rule until the owner approves that diff, and it
+sends a change that edits existing tests to a verifier.
+
+**Before you turn it on,** run `config.py hold-rate [--last 200]`. It replays the table over the last commits of the target
+branch, each against its first parent, and prints how many would have waited for the owner, by rule, and how many would have
+needed a verifier. It reads the values in your config also while the table is off, so you can try a list or a limit. It
+fetches and writes nothing.
+
+**What waits for the owner:**
+
+- a path in `hold_paths` changes (a rename counts by its old and its new path). The default list has only files that say who
+  approves and what runs: `CODEOWNERS`, the GitHub workflows, `.gitlab-ci.yml`, `.gitattributes`, git hooks (`.githooks`,
+  `.husky`), the settings and hooks of Claude Code and `.mcp.json`, the agentic-team config and run folder, and
+  `.claude/agentic-team/pr-manager.md`, which holds the project's merge rules. The rest of `.claude` (skills, agents, roles,
+  lessons) is left out on purpose: tasks change it in normal work, and it neither approves nor merges anything. To hold more,
+  such as `.claude/skills/**` or `**/migrations/**`, list the defaults and add them;
+- more than `max_files` files, or more than `max_lines` added plus deleted lines. Both limits are off by default.
+
+**What goes to a verifier:** a change that removes lines from an existing file in `test_globs`, deletes one, renames it to a
+name that is no test, or adds a line that switches a test off: `skip`, `skipif`, `xfail`, `.only(`, `.skip(`, `.todo(`, `t.Skip`,
+`#[ignore]` and their near forms. So does new or changed test configuration (`conftest.py`, `pytest.ini`, `tox.ini`, the
+config files of jest, vitest and playwright). A new test, or other lines only added to a test, needs none. `record` hints `run.py verify` and names the
+files, whatever the risk of the task, and `close` refuses a passing `--verdict` when no verifier judged the change. The
+verifier's brief names the files too and asks for each whether the task's change justifies the edit; one that weakens a check
+or switches a test off is a blocking finding. The owner is not asked.
+
+Three limits. The list of skip markers is fixed, so it misses a test that added lines switch off in another way: an early
+`return`, a condition that is never true, a second definition of the same name, an option such as `{ skip: true }`, a marker of
+the project's own or of a framework not named here (JUnit's `@Disabled`), or settings in `pyproject.toml`, `setup.cfg` or
+`package.json`. It can also match a call that only shares the name, such as `rows.skip(2)`; that costs one verifier. For a task that CI verifies (`verify_mode=ci:<name>`), the CI verdict counts, and CI cannot see that a test was
+weakened: read the files that the `arrived` line names. And a glob cannot see a test written inside a source file (Rust
+`#[cfg(test)]`): a task with no verifier has no check on those.
+
+The keys and their defaults are in [the reference](reference.md#merge_rules).
+
+```mermaid
+flowchart LR
+    C[close] --> R{rules hit?}
+    R -- no --> M[merge path]
+    R -- yes --> H[held: decision for the owner]
+    H -- approve --> M
+    H -- back --> W[verify-failed: revise, verify, close]
+    W --> R
+    M --> R2{same diff and hits at merge time?}
+    R2 -- yes --> D[merged]
+    R2 -- no --> H
+```
+
+The diff is what the merge would change: the target (the fetched remote branch in `pr` mode, the local target branch in
+`local` mode, whatever is checked out) compared with the result of `git merge-tree <target> <head>`. When the two conflict,
+it is the change since they forked. The check runs at `close` and again before every merge that `run.py` makes: the local
+merge, `record`'s merge of a request, and `pr-merge`.
+
+A held change gets `held for owner: <rules>` on its merge gate and an operator decision, `approve` or `back`, which holds
+until answered. In `pr` mode the verdict comment says **Held** and the request gets the label `agentic-team:hold`. The
+owner answers with `run.py decide <id> --choice approve` or `--choice back`, or on the Taskgraph page, and puts words in the note; an answer
+without a choice is refused. The newest answer counts, so `decide <id> --override --choice back` takes an approval back until the merge. A command reads
+the answers once, past the cache of a GitHub-backed Taskgraph; `record` therefore sees a later answer at its next run.
+
+The approval is for that diff and the rules it hit. Line numbers do not count, so an update-branch that leaves the
+task's own change as it was keeps it. Another change, whitespace and the three lines around it included, or a new hit asks again.
+
+**Sent back** (`run.py decide <id> --choice back --note-file <why>`), the change stays in its attempt. The next `record`
+files the owner's note and the rules hit as a verify row with verdict `verify-failed`, and hints `run.py revise <id>`:
+the same worker session fixes it, then `verify` and `close` run the rules on the new diff. This revision needs only the
+worker's transcript and worktree. It works after the sessions were stopped, without a verifier, and past
+`[verify] revisions_per_attempt`, though it counts toward that number for later verifier findings. A `STOP` order holds
+it. When the worker's conversation cannot be resumed, the hint is the usual fix round. The change that comes back is a new
+question, also when the worker only explained it and the diff is the same.
+
+In a batch, the rules are checked for each member's own change, not for the combined one, and the batch must hold its members
+and nothing else.
+
+A task stacked on an unmerged one waits (`waits for #<parent>`) until the target holds the parent, and the owner is asked only then,
+about the task's own change.
+A change that merged without its approval (on the host, or by hand) is one `merged-past-hold` line.
+
+## Who may loosen the orders
+
+The approved `MERGE:` level and `[merge_rules]` values are in Taskgraph: on the newest decision about the orders that the
+owner approved (meta `hold_for = orders`, `hold_values`). There is no file to edit or delete.
+
+- `STOP`, a removed `MERGE:` line, an added hold path or test glob, a lower limit, and `enabled = true` apply at once.
+  `run.py` files them as an answered decision, so that what was tightened needs an approval to loosen again.
+- A new `MERGE:` line, a removed path or glob, a higher limit, a limit set to `0`, and `enabled = false` print
+  `orders-changed` and open an owner decision (`approve` or `keep`). Until it is approved, the approved values hold.
+- The first `record`, `close` or `launch` of a project with no such decision accepts the present values once and prints
+  `orders-approved`, so that a running project does not stop. When a held change or its decision shows earlier work under
+  approved orders, a `warn` line says that the decision about the orders is gone. In a project where no rule ever held a
+  change, nothing shows it.
+- A decision about the orders that `run.py` did not open (no `opened_by` meta) counts as any other, but every `record`, `close` and
+  `launch` prints a `warn` line about it while it is open or its values are in force.
+- The prose of the standing orders is not gated.
+
+The settings of a worker and of a verifier deny edits of `standing-orders.md` and both config files. A shell write
+is not stopped, but it changes nothing: the approved values hold whatever the files say.
+
+**The limit.** Code cannot tell who approves. On one machine under one user, the Manager runs the same `run.py decide` as the
+owner, and who answers is an argument. A worker could run it from Bash too: nothing stops that today. What stands in the way
+is the instruction of each role and the recorded answer: `record` reports each approval with who gave it.
+
+A check of identity has to come from the host: branch protection on the target with "require review from code owners", and a
+`CODEOWNERS` file that names the hold paths. It needs two things. GitHub offers branch protection for a private repository on a
+paid plan only. And it needs a second account, because the author of a request cannot approve it. Without both, the
+instruction and the recorded answer are all there is.

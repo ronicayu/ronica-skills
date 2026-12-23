@@ -6,6 +6,7 @@ here reaches a real session or socket.
 
 import json
 import os
+import resource
 import shutil
 import signal
 import socket
@@ -80,6 +81,33 @@ class MailboxTest(unittest.TestCase):
             self.tg("edit", str(self.task), "--meta", "mailbox=" + json.dumps(table))
         return row["id"]
 
+    # --- retries
+
+    def report_with(self, status, body="Task: 1\nStatus: {status}\nHead: abc\n"):
+        path = os.path.join(self.dir, "report.md")
+        with open(path, "w") as fh:
+            fh.write(body.format(status=status))
+        return self.mb("report", "--status", status, "--body-file", path)
+
+    def test_a_report_with_another_status_is_a_new_row(self):
+        for status in ("ISSUES", "PASS"):
+            self.assertEqual(self.report_with(status, "Task: 1\nHead: abc\n").returncode, 0)
+        self.assertEqual([r["status"] for r in self.rows("task")], ["ISSUES", "PASS"])
+
+    def test_an_ask_that_differs_below_the_question_line_is_a_new_ask(self):
+        for blocking in ("no", "yes"):
+            self.mb("ask", "--file", self.question(text=f"Question: which?\nDefault: d\nBlocking: {blocking}\n"))
+        self.assertEqual(len(self.rows("ask")), 2)
+
+    def test_a_retried_ask_stays_the_same_ask_after_another_is_answered(self):
+        self.write_ctx(asks_cap=2)
+        for n in (1, 2):
+            self.mb("ask", "--file", self.question(text=f"Question: q{n}\nDefault: d\n"))
+        self.message("answer", f"Re: #{self.rows('ask')[0]['id']}\nAnswer: v\n", status="ANSWERED")
+        out = self.mb("ask", "--file", self.question(text="Question: q2\nDefault: d\n"))
+        self.assertEqual((out.returncode, len(self.rows("ask"))), (0, 2), out.stderr)
+        self.assertIn("already filed", out.stdout)
+
     # --- T1: ask
 
     def test_t1_ask_files_an_open_row_for_this_task_attempt_and_author(self):
@@ -112,9 +140,9 @@ class MailboxTest(unittest.TestCase):
 
     def test_t1_the_cap_counts_the_asks_of_this_attempt_only(self):
         self.write_ctx(asks_cap=2)
-        for _ in range(2):
-            self.assertEqual(self.mb("ask", "--file", self.question()).returncode, 0)
-        out = self.mb("ask", "--file", self.question())
+        for n in range(2):
+            self.assertEqual(self.mb("ask", "--file", self.question(text=f"Question: q{n}\nDefault: d\n")).returncode, 0)
+        out = self.mb("ask", "--file", self.question(text="Question: q2\nDefault: d\n"))
         self.assertEqual(out.returncode, 2)
         self.assertIn("you have filed 2 of 2 asks this attempt", out.stderr)
         self.assertEqual(len(self.rows("ask")), 2)
@@ -127,6 +155,17 @@ class MailboxTest(unittest.TestCase):
         self.assertEqual(out.returncode, 2)
         self.assertIn("allows no asks", out.stderr)
         self.assertEqual(self.rows("ask"), [])
+
+    def test_a_retried_report_and_ask_still_ring_the_manager(self):
+        """The first run may have died between the row and the doorbell."""
+        run_dir, lines = self.manager_socket()
+        self.write_ctx(run_dir=run_dir)
+        for _ in range(2):
+            self.mb("report", "--status", "PASS", "--body-file", self.write_file("r.md", "Status: PASS\n"))
+        self.assertEqual(len(self.settle(lines, 2)), 2)
+        for _ in range(2):
+            self.mb("ask", "--file", self.question())
+        self.assertEqual(len(self.settle(lines, 4)), 4)
 
     def test_t2_ask_posts_to_no_socket_itself(self):
         """With no run_dir in the context (a context of an older version) the script never connects to a socket, even
@@ -296,13 +335,15 @@ class MailboxTest(unittest.TestCase):
         flag = os.path.join(self.dir, "flag")
         with open(flag, "w") as fh:
             fh.write("pointer\n")
-        best = min(self.timed(flag) for _ in range(5))  # the best of five: a loaded machine slows single runs
+        best = min(self.timed(flag) for _ in range(5))
         self.assertLess(best, 0.05, f"{best * 1000:.0f} ms")
 
     def timed(self, flag):
-        start = time.perf_counter()
+        """The CPU seconds of one hook call: elapsed time would measure the load of the machine too."""
+        start = resource.getrusage(resource.RUSAGE_CHILDREN)
         subprocess.run([sys.executable, "-S", MAILBOX, "hook", "--flag", flag], capture_output=True, env=self.env)
-        return time.perf_counter() - start
+        end = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return end.ru_utime + end.ru_stime - start.ru_utime - start.ru_stime
 
     # --- inbox and ack
 
@@ -607,6 +648,62 @@ class MailboxTest(unittest.TestCase):
         self.assertIn("cannot open the lock file", out.stderr)
         self.assertNotIn("Traceback", out.stderr)
         self.assertEqual([r for r in self.rows() if r["kind"] == "task"], [])
+
+
+    # --- C2: safe retries (result keys)
+
+    def test_r5_a_report_run_twice_gives_one_row(self):
+        first = self.report()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        again = self.report()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        (row,) = [r for r in self.rows() if r["kind"] == "task"]
+        self.assertRegex(row["key"], r"^task:%d:a1:r0:PASS:none:[0-9a-f]{12}$" % self.task)
+        self.assertIn(f"result #{row['id']} is already filed", again.stdout)
+
+    def test_r5_a_verdict_run_twice_gives_one_row_keyed_by_head_and_revision(self):
+        self.tg("edit", str(self.task), "--meta", "revision=2")
+        self.assertEqual(self.file_verify(TG).returncode, 0)
+        self.assertEqual(self.file_verify(TG).returncode, 0)
+        (row,) = self.rows("verify")
+        self.assertRegex(row["key"], r"^verify:%d:a1:r2:PASS:abc1234:[0-9a-f]{12}$" % self.task)
+
+    def test_a_second_verifier_with_the_same_verdict_files_its_own_row(self):
+        """`verify --again`: without its own row the Manager would wait for it forever."""
+        self.assertEqual(self.file_verify(TG).returncode, 0)
+        self.assertEqual(self.file_verify(TG, "--by", "verify-1-1-2").returncode, 0)
+        self.assertEqual([r["author"] for r in self.rows("verify")], ["verify-1-1", "verify-1-1-2"])
+
+    def test_r6_an_edited_report_body_files_a_new_row(self):
+        path = os.path.join(self.dir, "report.md")
+        for text in ("Task: 1\nStatus: PASS\nHead: abc1234\n", "Task: 1\nStatus: PASS\nHead: abc1234\nDeviations: none\n"):
+            with open(path, "w") as fh:
+                fh.write(text)
+            self.assertEqual(self.mb("report", "--status", "PASS", "--body-file", path).returncode, 0)
+        rows = [r for r in self.rows() if r["kind"] == "task"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len({r["key"] for r in rows}), 2)
+
+    def test_m2_an_ask_run_twice_is_one_row_and_does_not_use_up_the_cap(self):
+        self.write_ctx(asks_cap=1)
+        self.assertEqual(self.mb("ask", "--file", self.question()).returncode, 0)
+        again = self.mb("ask", "--file", self.question())
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("already filed", again.stdout)
+        (ask,) = self.rows("ask")
+        self.assertRegex(ask["key"], r"^ask:%d:a1:n0:[0-9a-f]{12}$" % self.task)
+        other = self.mb("ask", "--file", self.question(text="Question: another?\nDefault: d\n"))
+        self.assertEqual(other.returncode, 2)  # a different question still meets the cap
+
+    def test_m2_the_same_question_after_an_answer_is_a_new_ask(self):
+        self.write_ctx(asks_cap=3)
+        self.assertEqual(self.mb("ask", "--file", self.question()).returncode, 0)
+        (ask,) = self.rows("ask")
+        self.message("answer", f"Re: #{ask['id']}\nAnswer: v2\n", status="ANSWERED")
+        self.assertEqual(self.mb("ask", "--file", self.question()).returncode, 0)
+        keys = [r["key"] for r in self.rows("ask")]
+        self.assertEqual(len(keys), 2)
+        self.assertRegex(keys[1], r"^ask:%d:a1:n1:" % self.task)
 
 
 if __name__ == "__main__":

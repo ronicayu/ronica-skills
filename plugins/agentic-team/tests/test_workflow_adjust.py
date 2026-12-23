@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -368,6 +369,22 @@ class EscalateTest(Base):
         self.start(impl2, phase="stopped", attempt=3, report=False)
         self.result(impl2, "STOPPED", "Session: s\nReason: recover\nHead: " + SHA + "\nFiles: None", attempt=3)
         self.assertIn("attempt 3 has failed", self.refused("launch", str(impl2), "--dry-run"))
+
+
+class HalfwayLaunchTest(Base):
+    def test_a_stage_with_a_live_worker_of_a_dead_launch_is_not_read_as_not_started(self):
+        for action in (["split", "impl", "--part", "api", "--meta", "scope=src/export/api.py"], ["rechoose", "change"]):
+            with self.subTest(action[0]):
+                self.setUp()
+                inst = self.add("feature")
+                impl = self.stages(inst)["impl"]
+                self.worktree(impl)
+                mark = {"attempt": 1, "at": "2026-12-01T00:00:00Z", "event": "launch", "keep": [], "unset": [], "seen": [],
+                        "entry": {"kind": "task", "attempt": 1, "name": f"task-{impl}-1", "worktree": f"task-{impl}"}}
+                self.tg("edit", str(impl), "--meta", "launching=" + json.dumps(mark))
+                self.agents({**self.worker_row(impl, status="busy"), "startedAt": int(time.time() * 1000)})
+                self.assertIn("has started", self.refused("stage", str(inst), *action))
+                self.assertEqual(self.node(impl)["status"], "in_progress")
 
 
 class DowngradeTest(Base):

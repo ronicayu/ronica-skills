@@ -58,6 +58,28 @@ round); else it asks for `--base`. A failed `claude --bg` on a retry removes
 nothing. `base` in the task's metadata is the commit the branch forked from; it
 is written once and a retry does not change it.
 
+**A launch that stops halfway.** Before it starts a session, `launch`, `round`
+and `verify` write the `launching` meta: the attempt, the time and the
+`sessions` entry they are about to add. The write that records the session
+removes it. They hold the task lock until then, so a mark that another command
+sees with the lock free means that the writer died or its start failed. Every
+command that changes the task, and `record`, settles it first and then goes on:
+
+- one session started in that folder since the mark: it is recorded and not
+  stopped;
+- no session, but the attempt filed a new result row: the attempt is recorded,
+  so the report counts;
+- several sessions: the live one with the entry's name is taken; if that does
+  not single one out, the command refuses and names them: end all but one with
+  `claude stop <id>`;
+- nothing, and the mark is under 60 seconds old: the command refuses, because
+  `claude --bg` may still be starting the session (`record` says so and goes on);
+- nothing, and the mark is older: the mark is cleared (`launch-reset`), and a
+  first launch's worktree and branch are removed when they are clean and still
+  at their base.
+
+A start that fails and removes the worktree it created clears the mark at once.
+
 ### Verifying
 
 `run.py verify` starts the verifier in the task worktree, read only, once the
@@ -148,7 +170,9 @@ The Manager then verifies the commit. For a `risk=low` task it reruns VERIFY
 inside the worker's worktree. For a `risk=high` task, `run.py verify` starts a
 verifier in a worktree of its own, created at the `Head` commit, and its brief adds the
 `principles:blast-radius` skill: prove the one fact the change is safe because of by running real code. A `schema` or
-`design-doc` task always goes to `run.py verify`, whatever its `risk`. The brief
+`design-doc` task always goes to `run.py verify`, whatever its `risk`. So does a task whose `arrived` line gives a reason: the
+model of its tier changed ([After a model change](operations.md#after-a-model-change)), or it edits existing tests or test configuration ([Merge
+rules](merge.md#merge-rules)). The brief
 carries the method for the task's verify kind, names the base and head commits, and names the project verify skill (`.claude/skills/verify/SKILL.md` at the commit under review, else in the main checkout, else none). Only `artifact-verified` closes those two kinds. Then
 `run.py close` records the verdict and the token counts, stops the task's
 sessions, and then follows `merge.mode`. A task is done only when its change is
@@ -160,7 +184,10 @@ checkout. Without that line, during a pause, on a dirty or detached main
 checkout, or on a conflict, the task waits: `close` lists the branch as ready
 to merge, and on a conflict it aborts the merge and prints the decision to add,
 naming both branches. Every merge record goes through one step: it writes
-`merged_at`, `merged_by` and `phase=merged`, then runs `tg done`. That happens
+`merged_at`, `merged_by`, `cost` and `phase=merged`, then runs `tg done`. Before a merge
+that `run.py` makes itself, it writes `merge_requested = {head, by}`, so that
+`record` still names the merger when the command died between the merge and this
+record. That happens
 when `close` merges, when `record` finds the branch in `HEAD` or the request
 merged, and when the operator says a branch is merged, by any method including
 squash or rebase, with `run.py merged <id>`. If a command stops between the two
@@ -328,7 +355,8 @@ than `[verify] keep_sessions_minutes`), and when the verdict is not a verifier
 session's (a CI run's, or the Manager's `close --verdict`). `record` stops a
 kept session once its keep time ends, or once a failed verdict can have no
 revision (`kept-session-stopped`); `launch`, a passing `close` and `abandon`
-stop them too. An idle kept session holds no slot: one with state `done`, and,
+stop them too. A held change that the owner sent back is revised under other
+conditions: see [Merge rules](merge.md#merge-rules). An idle kept session holds no slot: one with state `done`, and,
 while revisions are on for the task, one that reads `idle/working` once its work
 of its revision is filed. With revisions off nothing stops the latter, so it
 keeps its slot. The two sessions take turns

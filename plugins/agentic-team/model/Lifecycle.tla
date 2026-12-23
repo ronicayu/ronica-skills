@@ -49,7 +49,11 @@ CONSTANTS MAX_ATTEMPTS,  \* line 124: MAX_ATTEMPTS = 3; the configs use 2
           ESCALATIONS,   \* TRUE: the Manager may escalate after a report: `stage escalate` stops the kept sessions, writes a
                          \* STOPPED row with `Reason: escalated`, and the next launch (`--cause escalated`) is exempt from the cap
           REGRESS_ESC_CAP, \* the escalated attempt counts toward the cap (launch exempts only a pause)
-          REGRESS_UNREADY \* launch refuses an unscoped task in render, after the stopped-idle stops (before #200)
+          REGRESS_UNREADY, \* launch refuses an unscoped task in render, after the stopped-idle stops (before #200)
+          HOLDS,           \* [merge_rules] is on: a diff may hit a rule, and then no run.py merge takes it without the owner's approval
+          REGRESS_STALE_OK, \* an approval stands for a later diff too (no patch id)
+          REGRESS_OLD_ANSWER, \* a change that comes back with the same diff meets the "send back" that was acted on already
+          REGRESS_LAUNCHING \* no `launching` mark (before 0.52.0): the session of a launch that died is read as the old attempt's worker
 
 ASSUME MERGE_MODE \in {"local", "pr"}
 ASSUME ROUND_VERIFY \in {"always", "by-risk"}
@@ -88,20 +92,56 @@ VARIABLES
                  \* verify is out of the model otherwise, so one environment step stands for it)
   unverifiedMerge, \* record recorded the merge of a head that no verdict covers (a round's pushed head; merged_by=operator)
   \* #127, revisions (run.py revise <id>: the same worker and verifier sessions fix and judge again, in the same attempt):
+  launching,     \* the `launching` meta (0.52.0): "none", "row" (a launch died and its session started), "lost" (it died
+                 \* and no session started)
+  unrecorded,    \* history: a session runs, or ran, whose start no attempt write recorded
+  filedAhead,    \* the report that such a session filed for the attempt that is not written yet
+  second,        \* history: a launch started another session, or stopped one, while a session was unrecorded
   revision,      \* the revision meta: 0, or the revisions of this attempt so far
   workerKept,    \* the attempt's worker filed PASS and is kept for a revision (keep time not over, not stopped)
   verifierKept,  \* the attempt's verifier filed its row and is kept for a resume
   findingsOpen,  \* a finding steer of this revision has no ack
   verifierAt,    \* the revision whose head the verifier's seat shows
-  vvRev          \* the revision whose head the newest verifier row judged
+  vvRev,         \* the revision whose head the newest verifier row judged
+  \* the merge rules (merge_hold):
+  diffHit,       \* the diff of the newest PASS head hits a rule
+  asked,         \* the owner has an open question about it
+  okMark,        \* run.py reads an approval for it (the decision asked for its patch id)
+  okTrue,        \* the owner approved this very diff
+  sentBack       \* the owner sent the held change back: the verify-failed verdict is the owner's
 
-vars == <<status, attempt, abandoned, verdict, merged, pr, mainHas,
+coreVars == <<status, attempt, abandoned, verdict, merged, pr, mainHas,
           lastTask, stopReason, workerResult, vv, vIssues, vManager, vNewer, vfiled,
           worker, verifier, vreport, wtDirty, stopOrder, fault, faulted,
           inRound, roundSame, rounds, mainConflicts, roundPushed, unverifiedMerge,
-          revision, workerKept, verifierKept, findingsOpen, verifierAt, vvRev>>
+          revision, workerKept, verifierKept, findingsOpen, verifierAt, vvRev,
+          launching, unrecorded, filedAhead, second>>
+LaunchVars == <<launching, unrecorded, filedAhead, second>>
+HoldVars == <<diffHit, asked, okMark, okTrue, sentBack>>
+vars == <<coreVars, HoldVars>>
+Held == diffHit /\ ~okMark                          \* check_hold: the merge paths treat it as a pause
 RoundVars == <<inRound, roundSame, rounds, mainConflicts, roundPushed, unverifiedMerge>>
 RevVars == <<revision, workerKept, verifierKept, findingsOpen, verifierAt, vvRev>>
+
+\* The frame of a step: every action says it itself, so that TLC names it (phase-view.mjs and view.mjs read the names).
+EnvStep == UNCHANGED LaunchVars
+\* While a launch is not settled, every command settles it first, so no Manager action runs before Settle.
+SettledStep == launching = "none" /\ UNCHANGED LaunchVars
+LaunchStep == /\ launching = "none" /\ UNCHANGED <<launching, filedAhead>>
+              /\ second' = (second \/ unrecorded) /\ unrecorded' = FALSE
+
+\* A PASS names a new head, so a new diff, unless a round's head carries the same change as round_from. A change that was
+\* sent back may come back as it was: the worker only explains it, and close asks again.
+NewDiff ==
+  /\ sentBack' = FALSE
+  /\ \/ /\ roundSame' \/ sentBack
+        /\ asked' = (asked \/ (sentBack /\ ~REGRESS_OLD_ANSWER))
+        /\ UNCHANGED <<diffHit, okMark, okTrue>>
+     \/ /\ ~roundSame'
+        /\ diffHit' \in (IF HOLDS THEN BOOLEAN ELSE {FALSE})
+        /\ asked' = diffHit'
+        /\ okTrue' = FALSE
+        /\ okMark' = (REGRESS_STALE_OK /\ okMark)
 
 \* ---------------------------------------------------------------- values
 
@@ -238,8 +278,12 @@ ArrivedNext(st) ==                                                      \* recor
      ELSE "closeManual"
   ELSE IF st = "ISSUES" THEN RetryNext                                  \* line 3542
   ELSE RetryNextOld                                                     \* line 3544: "answer it and ..."
+\* revision_possible for the owner's finding: no cap and no verifier; only the worker's conversation, resumable.
+OwnerRevisable ==
+  sentBack /\ verdict = "verify-failed" /\ vv = "verify-failed" /\ worker \in {"finished", "idleBlocked"}
+  /\ ~stopOrder /\ fault = "none"
 UnclosedNext(v) ==                                                      \* unclosed_next, lines 923-934
-  IF v = "verify-failed" THEN (IF RevisionOK THEN "revise" ELSE RetryNextOld)   \* #127 "revise: ...", else "fix round: ..."
+  IF v = "verify-failed" THEN (IF RevisionOK \/ OwnerRevisable THEN "revise" ELSE RetryNextOld)   \* #127 "revise: ...", else "fix round: ..."
   ELSE IF v = "check-only" THEN "verifyAgain"                           \* "verify --again ..., or close ... --override-verifier" (#140)
   ELSE "close"
 \* The unknown hint, lines 3859-3863 (#58): `claude logs <sid>; if it has stopped working, run.py stop <id>,
@@ -264,7 +308,8 @@ Same == [lastTask |-> lastTask, stopReason |-> stopReason, workerResult |-> work
 \* 3744-3746 (the #54 fix); before 0.11.2 it ran only after the verifier and verdict checks (REGRESS_54).
 PauseOutOf(b) ==
   IF worker = "stopping" THEN [b EXCEPT !.ev = "stopping", !.nx = "none"]           \* 3679-3681
-  ELSE [b EXCEPT !.lastTask = "STOPPEDhead", !.wtDirty = FALSE, !.ev = "stopped", !.nx = StoppedNext]  \* 3706-3716
+  ELSE [b EXCEPT !.lastTask = "STOPPEDhead", !.wtDirty = FALSE, !.ev = "stopped",
+                 !.nx = IF sentBack THEN "none" ELSE StoppedNext]  \* stopped_next: the next record shows revise
 PauseOut == PauseOutOf(Same)
 
 \* record_in_progress from line 3844 on: the task rows of the attempt.
@@ -331,6 +376,7 @@ PrStatus(b) ==
   ELSE IF pr = "dirty" THEN [b EXCEPT !.ev = "conflict", !.nx = ConflictNext]  \* a round, or at the cap a decision (#119)
   ELSE IF pr = "behind" THEN [b EXCEPT !.ev = "pr-behind", !.nx = "close"]
   ELSE IF pr = "blocked" THEN [b EXCEPT !.ev = "pr-blocked", !.nx = "none"]    \* record later
+  ELSE IF Held THEN [b EXCEPT !.ev = "held", !.nx = "none"]
   ELSE IF stopOrder THEN [b EXCEPT !.ev = "ready-to-merge", !.nx = "none"]
   ELSE [b EXCEPT !.pr = "merged", !.merged = TRUE, !.ev = "merged", !.nx = "none"]
 
@@ -342,6 +388,8 @@ RecDone ==
      ELSE PrStatus(Same)                                                 \* line 3959
   ELSE IF mainHas THEN [Same EXCEPT !.merged = TRUE, !.ev = "merged", !.nx = "none"]   \* merged_into, 3967
   ELSE IF mainConflicts THEN [Same EXCEPT !.ev = "conflict", !.nx = ConflictNext]   \* git merge-tree (#119)
+  ELSE IF Held THEN [Same EXCEPT !.ev = "held", !.nx = "none"]
+  ELSE IF diffHit /\ ~stopOrder THEN [Same EXCEPT !.merged = TRUE, !.ev = "merged", !.nx = "none"]  \* the approval merges
   ELSE [Same EXCEPT !.ev = "unmerged", !.nx = "none"]                   \* line 3975: no next
 
 RecOut ==
@@ -377,6 +425,8 @@ Record ==
        /\ verifierKept' = (verifierKept /\ o.verifier = verifier)
   /\ UNCHANGED <<attempt, abandoned, verdict, mainHas, stopReason, stopOrder, fault, faulted>>
   /\ UNCHANGED RoundVars /\ UNCHANGED <<revision, findingsOpen, verifierAt>>
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* ---------------------------------------------------------------- launch
 
@@ -410,20 +460,95 @@ LaunchStopsIdle == (Live(worker) \/ Live(verifier)) /\ LiveRowsAllowLaunch /\ at
 \* read of the live rows (2397) refused on it: the field's "None/working" refusal.
 StoppedIdleGhosts == REGRESS_65B /\ ((Live(worker) /\ worker = "idle") \/ (Live(verifier) /\ verifier \in {"idle", "idleQuiet"}))
 
-Launch ==
+\* The attempt write of launch (and of the rerun that adopts a crashed launch's session).
+AttemptWrite(session, report, dirty, reason) ==
+  /\ status' = "in_progress" /\ attempt' = attempt + 1 /\ verdict' = "none"   \* lines 2529-2544
+  /\ lastTask' = report /\ stopReason' = reason
+  /\ workerResult' = IF report \in WorkerStatuses THEN report ELSE "none"
+  /\ vv' = "none" /\ vIssues' = "none" /\ vManager' = "none" /\ vNewer' = FALSE /\ vfiled' = TRUE
+  /\ worker' = session /\ verifier' = "none" /\ vreport' = FALSE
+  /\ wtDirty' = dirty
+  /\ UNCHANGED <<merged, pr, mainHas, stopOrder, fault, faulted>>
+  /\ UNCHANGED RoundVars
+  /\ RevReset                                                           \* launch stops both kept sessions (#127)
+
+AttemptStarts == AttemptWrite("busy", "none", FALSE, "none") /\ UNCHANGED abandoned           \* lines 2489-2499: WIP is committed
+
+LaunchGuard ==
   /\ Hint = "launch"
   /\ EarlyChecks
   /\ LiveRowsAllowLaunch
   /\ LateChecks
   /\ ~StoppedIdleGhosts
-  /\ status' = "in_progress" /\ attempt' = attempt + 1 /\ verdict' = "none"   \* lines 2529-2544
-  /\ lastTask' = "none" /\ stopReason' = "none" /\ workerResult' = "none"
-  /\ vv' = "none" /\ vIssues' = "none" /\ vManager' = "none" /\ vNewer' = FALSE /\ vfiled' = TRUE
-  /\ worker' = "busy" /\ verifier' = "none" /\ vreport' = FALSE
-  /\ wtDirty' = FALSE                                                   \* lines 2489-2499: WIP is committed
-  /\ UNCHANGED <<abandoned, merged, pr, mainHas, stopOrder, fault, faulted>>
-  /\ UNCHANGED RoundVars
-  /\ RevReset                                                           \* launch stops both kept sessions (#127)
+
+Launch == LaunchGuard /\ AttemptStarts
+  /\ LaunchStep
+  /\ UNCHANGED HoldVars
+
+\* launch dies between the `launching` mark and the attempt write (0.52.0): the worktree is committed and the sessions of
+\* the attempt before are stopped. Either the new session started (its row is live, it works, reports and ends on its own)
+\* or none did. Nothing else is written. With REGRESS_LAUNCHING there is no mark, so the new row reads as the current
+\* attempt's worker (a first attempt, which the open-task repair covered, is left out).
+CrashUnchanged ==
+  /\ UNCHANGED <<status, attempt, abandoned, verdict, merged, pr, mainHas, lastTask, stopReason, workerResult,
+                 vv, vIssues, vManager, vNewer, vfiled, vreport, stopOrder, fault, faulted>>
+  /\ UNCHANGED RoundVars /\ UNCHANGED <<revision, findingsOpen, verifierAt, vvRev, second>>
+  /\ verifier' = IF Live(verifier) THEN AfterStop(verifier) ELSE verifier
+  /\ wtDirty' = FALSE /\ workerKept' = FALSE /\ verifierKept' = FALSE /\ filedAhead' = "none"
+
+LaunchCrashes ==
+  /\ LaunchGuard /\ launching = "none" /\ (REGRESS_LAUNCHING => attempt >= 1)
+  /\ worker' = "busy" /\ unrecorded' = TRUE
+  /\ launching' = IF REGRESS_LAUNCHING THEN "none" ELSE "row"
+  /\ CrashUnchanged
+  /\ UNCHANGED HoldVars
+
+LaunchCrashesNoRow ==
+  /\ LaunchGuard /\ launching = "none" /\ ~REGRESS_LAUNCHING
+  /\ worker' = IF Live(worker) THEN AfterStop(worker) ELSE worker
+  /\ launching' = "lost" /\ unrecorded' = unrecorded
+  /\ CrashUnchanged
+  /\ UNCHANGED HoldVars
+
+\* The unrecorded session files its report while the launch is not settled.
+FilesAhead ==
+  /\ launching = "row" /\ worker = "busy" /\ filedAhead = "none"
+  /\ filedAhead' \in WorkerStatuses
+  /\ UNCHANGED <<status, attempt, abandoned, verdict, merged, pr, mainHas, lastTask, stopReason, workerResult,
+                 vv, vIssues, vManager, vNewer, vfiled, worker, verifier, vreport, wtDirty, stopOrder, fault, faulted>>
+  /\ UNCHANGED RoundVars /\ UNCHANGED RevVars /\ UNCHANGED <<launching, unrecorded, second>>
+  /\ UNCHANGED HoldVars
+
+Settled == launching' = "none" /\ unrecorded' = FALSE /\ filedAhead' = "none" /\ UNCHANGED second
+
+\* settle_launch, run by every command that changes the task, and by record, before anything else: the session is
+\* recorded as it is (working or ended, with or without its report) and never stopped. A mark with no session and no
+\* report is cleared (after 60 seconds, which the model leaves out).
+Settle == launching = "row" /\ AttemptWrite(worker, filedAhead, wtDirty, "none") /\ RevReset /\ Settled
+          /\ UNCHANGED <<abandoned, merged, pr, mainHas, stopOrder, fault, faulted>> /\ UNCHANGED RoundVars
+  /\ IF filedAhead = "PASS" THEN NewDiff ELSE UNCHANGED HoldVars
+SettleNoRow == launching = "lost" /\ Settled /\ UNCHANGED <<status, attempt, abandoned, verdict, merged, pr, mainHas,
+                 lastTask, stopReason, workerResult, vv, vIssues, vManager, vNewer, vfiled, worker, verifier, vreport,
+                 wtDirty, stopOrder, fault, faulted>> /\ UNCHANGED RoundVars /\ UNCHANGED RevVars
+  /\ UNCHANGED HoldVars
+
+\* The operator's `stop` and `drop` on a marked task: they settle first, so they act on the new attempt's session.
+StopUnsettled ==
+  /\ launching = "row" /\ Live(worker)
+  /\ AttemptWrite(IF worker = "busy" THEN "stopping" ELSE AfterStop(worker), "STOPPED", wtDirty,
+                  IF stopOrder THEN "pause" ELSE "recover")
+  /\ RevReset /\ Settled
+  /\ UNCHANGED <<abandoned, merged, pr, mainHas, stopOrder, fault, faulted>> /\ UNCHANGED RoundVars
+  /\ UNCHANGED HoldVars
+
+DropUnsettled ==
+  /\ launching = "row"
+  /\ abandoned' = TRUE
+  /\ AttemptWrite(IF Live(worker) THEN AfterStop(worker) ELSE worker,
+                  IF Live(worker) THEN "ABANDONED" ELSE filedAhead, wtDirty, "none")
+  /\ RevReset /\ Settled
+  /\ UNCHANGED <<merged, pr, mainHas, stopOrder, fault, faulted>> /\ UNCHANGED RoundVars
+  /\ UNCHANGED HoldVars
 
 \* The launch stopped the idle sessions (2386-2395) and then refused (2412 or 2413): the rows ended, nothing else.
 LaunchStopsIdleThenRefuses ==
@@ -438,6 +563,8 @@ LaunchStopsIdleThenRefuses ==
   /\ UNCHANGED RoundVars
   /\ workerKept' = FALSE /\ verifierKept' = FALSE                     \* the kept sessions are stopped too (#127)
   /\ UNCHANGED <<revision, findingsOpen, verifierAt, vvRev>>
+  /\ LaunchStep
+  /\ UNCHANGED HoldVars
 
 \* ---------------------------------------------------------------- verify
 
@@ -464,6 +591,8 @@ VerifyPlain ==
   /\ verifier' = "busy" /\ vfiled' = FALSE /\ vreport' = FALSE          \* 2704-2708 stop the old one; 2751 start
   /\ verifierAt' = revision /\ verifierKept' = FALSE
   /\ UNCHANGED vIssues /\ VerifyUnchanged /\ UNCHANGED <<revision, workerKept, findingsOpen, vvRev>>
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* --again also after an unlabelled verify-failed row (its hint since 8006a3c): the row stays, with its Issues:
 \* lines (vIssues describes the vv row, so it changes only with vv), until the new verifier's row replaces it.
@@ -473,6 +602,8 @@ VerifyAgain ==
   /\ verifier' = "busy" /\ vfiled' = FALSE /\ vreport' = FALSE
   /\ verifierAt' = revision /\ verifierKept' = FALSE                   \* a new verifier; the kept one is stopped (#127)
   /\ UNCHANGED vIssues /\ VerifyUnchanged /\ UNCHANGED <<revision, workerKept, findingsOpen, vvRev>>
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* #127: cmd_verify resumes the kept verifier of a revision; with seat own it moves the folder to the new head first.
 VerifyResume ==
@@ -482,6 +613,8 @@ VerifyResume ==
   /\ verifier' = "busy" /\ vfiled' = FALSE /\ vreport' = FALSE
   /\ verifierAt' = IF REGRESS_127H THEN verifierAt ELSE revision
   /\ UNCHANGED <<vIssues, revision, workerKept, verifierKept, findingsOpen, vvRev>> /\ VerifyUnchanged
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* ---------------------------------------------------------------- close
 
@@ -501,8 +634,8 @@ StopLive ==
 \* clean is merged (pr_status), unless a STOP order holds it; behind goes to the host's rebase (host_catch_up,
 \* 4906-4951), which ends rebased (the host recomputes the state), in a conflict (a decision), or not at all.
 PublishAfter(s) ==
-  \/ s = "clean" /\ ~stopOrder /\ pr' = "merged" /\ merged' = TRUE
-  \/ s = "clean" /\ stopOrder /\ pr' = s /\ merged' = merged            \* ready-to-merge: not merged during a pause
+  \/ s = "clean" /\ ~stopOrder /\ ~Held /\ pr' = "merged" /\ merged' = TRUE
+  \/ s = "clean" /\ (stopOrder \/ Held) /\ pr' = s /\ merged' = merged            \* ready-to-merge: not merged during a pause
   \/ s = "behind" /\ merged' = merged /\ pr' \in {"pending", "dirty", "behind"}
   \/ s \in {"pending", "blocked", "dirty", "closed"} /\ pr' = s /\ merged' = merged
   \/ s = "merged" /\ pr' = s /\ merged' = TRUE
@@ -519,13 +652,13 @@ PublishStep ==
 \* A conflict stays until the target changes (mainConflicts); a round's head resolved the conflict it had (#119). A
 \* merge that fails for any other cause (a pause, a dirty checkout, no MERGE: line) leaves no conflict.
 LocalMergeStep ==
-  \/ (~stopOrder /\ (~mainConflicts \/ inRound) /\ merged' = TRUE /\ mainHas' = TRUE /\ mainConflicts' = FALSE)
+  \/ (~stopOrder /\ ~Held /\ (~mainConflicts \/ inRound) /\ merged' = TRUE /\ mainHas' = TRUE /\ mainConflicts' = FALSE)
   \/ (merged' = FALSE /\ mainHas' = mainHas /\ mainConflicts' \in (IF mainConflicts /\ ~inRound THEN {TRUE} ELSE BOOLEAN))
 
 \* 0.12.3 (#72): a verified head with no commit beyond its base is recorded merged at once, with no merge,
 \* push or request (no_change 5414-5426, close_no_change 5429-5436; at 5608-5613 and 5370-5372). A free
 \* choice: the model does not track the commits of the branch. Only before any request exists.
-NoChangeClose == pr = "none" /\ merged' = TRUE /\ UNCHANGED <<pr, mainHas>>
+NoChangeClose == ~diffHit /\ pr = "none" /\ merged' = TRUE /\ UNCHANGED <<pr, mainHas>>
 
 Finish ==
   \/ (NoChangeClose /\ UNCHANGED mainConflicts)
@@ -577,12 +710,16 @@ NormalClose(L) ==
 CloseAuto ==
   /\ Hint = "close"
   /\ ResumeClose \/ NormalClose("auto")
-  /\ vars' # vars
+  /\ SettledStep
+  /\ coreVars' # coreVars
+  /\ UNCHANGED HoldVars
 
 CloseManual ==
   /\ Hint = "closeManual"
   /\ \E L \in Levels : ResumeClose \/ NormalClose(L)
-  /\ vars' # vars
+  /\ SettledStep
+  /\ coreVars' # coreVars
+  /\ UNCHANGED HoldVars
 
 \* ---------------------------------------------------------------- stop, abandon, merged
 
@@ -600,6 +737,8 @@ Stop ==
                  vv, vIssues, vManager, vNewer, vfiled, verifier, vreport, wtDirty, stopOrder, fault, faulted>>
   /\ UNCHANGED RoundVars
   /\ workerKept' = FALSE /\ UNCHANGED <<revision, verifierKept, findingsOpen, verifierAt, vvRev>>
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* W4 (planned; docs/design/workflow-templates.md section 8, owner decision 4): `run.py stage <inst> escalate <type>
 \* --before <stage>` once the attempt's report (or verdict) is filed and no session of the task is busy. It stops the
@@ -624,6 +763,8 @@ Escalate ==
   /\ UNCHANGED RoundVars
   /\ workerKept' = FALSE /\ verifierKept' = FALSE
   /\ UNCHANGED <<revision, findingsOpen, verifierAt, vvRev>>
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* cmd_abandon, lines 5712-5762: stops the task's live worker sessions (5722-5727) and, since 0.12.0 (#57),
 \* its live verifier (5728-5731). At the cap the Manager abandons and re-plans (0.18.0 rule 13): the new task
@@ -639,6 +780,8 @@ Abandon ==
                  vv, vIssues, vManager, vNewer, vfiled, vreport, wtDirty, stopOrder, fault, faulted>>
   /\ UNCHANGED RoundVars
   /\ StopKept
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* cmd_merged, lines 5657-5671, through mark_merged. No modelled event names it, so it never fires (NOTES.md).
 Merged ==
@@ -649,6 +792,8 @@ Merged ==
                  vv, vIssues, vManager, vNewer, vfiled, worker, verifier, vreport, wtDirty, stopOrder, fault, faulted>>
   /\ UNCHANGED RoundVars
   /\ StopKept
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* ---------------------------------------------------------------- round (#119)
 
@@ -669,6 +814,8 @@ StartRound ==
   /\ worker' = "busy" /\ verifier' = "none" /\ vreport' = FALSE /\ wtDirty' = FALSE
   /\ UNCHANGED <<status, abandoned, merged, pr, mainHas, mainConflicts, stopOrder, fault, faulted, unverifiedMerge>>
   /\ RevReset
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* record_round's round-not-needed line: the verified head would merge as it is.
 ConflictGone == inRound /\ IF PrMode THEN pr \in {"clean", "behind", "blocked"} ELSE ~mainConflicts
@@ -686,6 +833,8 @@ RoundCancel ==
   /\ inRound' = FALSE /\ roundSame' = FALSE /\ roundPushed' = FALSE
   /\ UNCHANGED <<status, attempt, abandoned, merged, mainHas, workerResult, vv, vIssues, vreport,
                  stopOrder, fault, faulted, rounds, mainConflicts, unverifiedMerge>>
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* record_round, round_merged (#119): stop the round's sessions and record the merge (`tg done`). The verdict of
 \* round_from carries (a Manager row) only when the merged head is round_from, which no round step pushed over, or the
@@ -703,8 +852,12 @@ RoundMerged ==
   /\ inRound' = FALSE /\ roundSame' = FALSE /\ roundPushed' = FALSE
   /\ UNCHANGED <<attempt, abandoned, pr, mainHas, workerResult, vv, vIssues, vreport, wtDirty,
                  stopOrder, fault, faulted, rounds, mainConflicts>>
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
-Done == End /\ UNCHANGED vars
+Done == End /\ UNCHANGED coreVars
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* ---------------------------------------------------------------- environment
 
@@ -717,16 +870,34 @@ NotSessions == <<status, attempt, abandoned, verdict, merged, pr, mainHas, lastT
                  inRound, roundSame, rounds, mainConflicts, roundPushed, unverifiedMerge>>
 
 WorkerEnds == ~End /\ worker = "busy" /\ worker' = "finished" /\ UNCHANGED verifier /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 WorkerExits == ~End /\ worker = "stopping" /\ worker' = "finished" /\ UNCHANGED verifier /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 WorkerFails == ~End /\ FULL_ENV /\ worker = "busy" /\ worker' = "failed" /\ UNCHANGED verifier /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 WorkerIdles == ~End /\ FULL_ENV /\ worker = "busy" /\ worker' = "idle" /\ UNCHANGED verifier /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 WorkerAsks == ~End /\ FULL_ENV /\ worker = "busy" /\ worker' = "idleBlocked" /\ UNCHANGED verifier /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 WorkerPrompted == ~End /\ FULL_ENV /\ worker = "busy" /\ worker' = "prompt" /\ UNCHANGED verifier /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 \* #65: the process dies (kill -9, a crash): the row stays live with no status and no pid. The CLI may start it
 \* again (status idle, a new pid), or the row stays; after 30 quiet minutes it counts as ended (ghostGone).
 WorkerGhosts == ~End /\ FULL_ENV /\ worker = "busy" /\ worker' = "ghost" /\ UNCHANGED verifier /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 WorkerGhostReturns == ~End /\ FULL_ENV /\ worker = "ghost" /\ worker' = "idle" /\ UNCHANGED verifier /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 WorkerGhostStays == ~End /\ FULL_ENV /\ worker \in {"ghost", "ghostStopped"} /\ worker' = "ghostGone" /\ UNCHANGED verifier /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 
 \* A worker files one result per revision of an attempt, as its last step (worker.md "Report": run check-report, fix what it
@@ -742,7 +913,7 @@ WorkerFilesUnchanged ==
 \* #127: mailbox.py report refuses while a finding steer has no ack (REGRESS_127A drops the check). A worker that filed PASS
 \* is kept for a revision.
 ReportAllowed == ~findingsOpen \/ REGRESS_127A
-WorkerFilesPass ==
+WorkerFilesPassRow ==
   /\ ~End /\ worker = "busy" /\ workerResult = "none" /\ lastTask' = "PASS" /\ workerResult' = "PASS"
   /\ ReportAllowed
   /\ roundSame' \in (IF inRound THEN BOOLEAN ELSE {FALSE})
@@ -751,26 +922,52 @@ WorkerFilesPass ==
 WorkerFilesIssues ==
   ~End /\ worker = "busy" /\ workerResult = "none" /\ lastTask' = "ISSUES" /\ workerResult' = "ISSUES"
   /\ ReportAllowed /\ UNCHANGED roundSame /\ WorkerFilesUnchanged /\ UNCHANGED RevVars
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 WorkerFilesBlocked ==
   ~End /\ worker = "busy" /\ workerResult = "none" /\ lastTask' = "BLOCKED" /\ workerResult' = "BLOCKED"
   /\ ReportAllowed /\ UNCHANGED roundSame /\ WorkerFilesUnchanged /\ UNCHANGED RevVars
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 WorkerDirties ==
   /\ ~End /\ FULL_ENV /\ worker = "busy" /\ ~wtDirty /\ wtDirty' = TRUE
   /\ UNCHANGED <<status, attempt, abandoned, verdict, merged, pr, mainHas, lastTask, stopReason, workerResult,
                  vv, vIssues, vManager, vNewer, vfiled, worker, verifier, vreport, stopOrder, fault, faulted>>
   /\ UNCHANGED RoundVars /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 VerifierEnds == ~End /\ verifier = "busy" /\ verifier' = "finished" /\ UNCHANGED worker /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 VerifierFails == ~End /\ FULL_ENV /\ verifier = "busy" /\ verifier' = "failed" /\ UNCHANGED worker /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 VerifierIdles == ~End /\ FULL_ENV /\ verifier = "busy" /\ verifier' = "idle" /\ UNCHANGED worker /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 VerifierWakes == ~End /\ FULL_ENV /\ verifier = "idle" /\ verifier' = "busy" /\ UNCHANGED worker /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 VerifierQuiet == ~End /\ FULL_ENV /\ verifier = "idle" /\ verifier' = "idleQuiet" /\ UNCHANGED worker /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 VerifierAsks == ~End /\ FULL_ENV /\ verifier = "busy" /\ verifier' = "idleBlocked" /\ UNCHANGED worker /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 VerifierPrompted == ~End /\ FULL_ENV /\ verifier = "busy" /\ verifier' = "prompt" /\ UNCHANGED worker /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 VerifierGhosts == ~End /\ FULL_ENV /\ verifier = "busy" /\ verifier' = "ghost" /\ UNCHANGED worker /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 VerifierGhostReturns == ~End /\ FULL_ENV /\ verifier = "ghost" /\ verifier' = "idle" /\ UNCHANGED worker /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 VerifierGhostStays == ~End /\ FULL_ENV /\ verifier \in {"ghost", "ghostStopped"} /\ verifier' = "ghostGone" /\ UNCHANGED worker /\ UNCHANGED NotSessions /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 \* The verifier files its one verify row (result_command, 1720-1725: a plain `tg result add`). Its brief runs
 \* `check-report --verifier` first (1761, 1775-1780; verifier_problems 5809-5825): an ISSUES report needs a
@@ -788,6 +985,8 @@ VerifierFiles ==
   /\ VerifierFilesUnchanged
   /\ vvRev' = verifierAt /\ verifierKept' = (REVISION_CAP > 0)
   /\ UNCHANGED <<revision, workerKept, findingsOpen, verifierAt>>
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 \* The check is advisory: worker.md "Report" step 1 says that a problem the session cannot fix, or a refused
 \* command, goes on to step 2, the filing, and the filing command checks nothing (ALLOW_UNCHECKED_REPORT). So
@@ -799,12 +998,16 @@ VerifierFilesUnchecked ==
   /\ VerifierFilesUnchanged
   /\ vvRev' = verifierAt /\ verifierKept' = (REVISION_CAP > 0)
   /\ UNCHANGED <<revision, workerKept, findingsOpen, verifierAt>>
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 VerifierLeavesReport ==
   /\ ~End /\ FULL_ENV /\ verifier = "busy" /\ ~vreport /\ vreport' = TRUE
   /\ UNCHANGED <<status, attempt, abandoned, verdict, merged, pr, mainHas, lastTask, stopReason, workerResult,
                  vv, vIssues, vManager, vNewer, vfiled, worker, verifier, wtDirty, stopOrder, fault, faulted>>
   /\ UNCHANGED RoundVars /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 \* The code host, in pr mode. BaseUnchanged leaves out pr and the round variables.
 BaseUnchanged ==
@@ -813,20 +1016,40 @@ BaseUnchanged ==
   /\ UNCHANGED RevVars
 HostUnchanged == BaseUnchanged /\ UNCHANGED RoundVars
 HostDecides == ~End /\ PrMode /\ pr = "pending" /\ pr' \in {"clean", "behind", "blocked", "dirty"} /\ HostUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 TargetMoves == ~End /\ PrMode /\ pr \in {"clean", "blocked"} /\ pr' = "behind" /\ HostUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 CheckFails == ~End /\ PrMode /\ pr = "clean" /\ pr' = "blocked" /\ HostUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 CheckPasses == ~End /\ PrMode /\ pr = "blocked" /\ pr' = "clean" /\ HostUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 SomeoneMerges == ~End /\ PrMode /\ pr \in OpenPr /\ pr' = "merged" /\ HostUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 SomeoneCloses == ~End /\ PrMode /\ pr \in OpenPr /\ pr' = "closed" /\ HostUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 SomeoneReopens == ~End /\ PrMode /\ pr = "closed" /\ pr' = "pending" /\ HostUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 \* #119: another request merges first and its change conflicts with ours; or a later merge or a revert clears it.
 TargetConflicts == ~End /\ FULL_ENV /\ PrMode /\ pr \in {"clean", "behind", "blocked"} /\ pr' = "dirty" /\ HostUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 ConflictClears == ~End /\ FULL_ENV /\ PrMode /\ pr = "dirty" /\ pr' \in {"clean", "behind"} /\ HostUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 \* #119: a CI verify of the round (verify_mode ci:*, otherwise out of the model) pushes the round's head to the request.
 RoundHeadPushed ==
   /\ ~End /\ FULL_ENV /\ PrMode /\ inRound /\ ~roundPushed /\ pr \in OpenPr /\ workerResult = "PASS"
   /\ roundPushed' = TRUE /\ pr' = "pending" /\ BaseUnchanged
   /\ UNCHANGED <<inRound, roundSame, rounds, mainConflicts, unverifiedMerge>>
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 \* Local mode: the operator merges the branch by hand; record then finds it in HEAD (merged_into, 3967).
 OperatorMerges ==
@@ -834,13 +1057,19 @@ OperatorMerges ==
   /\ UNCHANGED <<status, attempt, abandoned, verdict, merged, pr, lastTask, stopReason, workerResult,
                  vv, vIssues, vManager, vNewer, vfiled, worker, verifier, vreport, wtDirty, stopOrder, fault, faulted>>
   /\ UNCHANGED <<inRound, roundSame, rounds, roundPushed, unverifiedMerge>> /\ UNCHANGED RevVars
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 \* #119, local mode: the target branch moves and conflicts with the verified commit (git merge-tree); or it clears.
 MainConflicts ==
   /\ ~End /\ FULL_ENV /\ ~PrMode /\ (Awaiting \/ inRound) /\ ~mainHas /\ ~mainConflicts /\ mainConflicts' = TRUE
   /\ UNCHANGED pr /\ BaseUnchanged /\ UNCHANGED <<inRound, roundSame, rounds, roundPushed, unverifiedMerge>>
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 MainConflictClears ==
   /\ ~End /\ FULL_ENV /\ ~PrMode /\ mainConflicts /\ mainConflicts' = FALSE
   /\ UNCHANGED pr /\ BaseUnchanged /\ UNCHANGED <<inRound, roundSame, rounds, roundPushed, unverifiedMerge>>
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 \* The operator's standing orders: a STOP first line pauses launches and merges (Orders.stop); the operator
 \* lifts it later. A pause is `run.py stop` under that line. Both are behind OPERATOR_PAUSES.
@@ -849,7 +1078,11 @@ OrdersUnchanged ==
               vv, vIssues, vManager, vNewer, vfiled, worker, verifier, vreport, wtDirty, fault, faulted>>
   /\ UNCHANGED RoundVars /\ UNCHANGED RevVars
 OperatorOrdersStop == ~End /\ OPERATOR_PAUSES /\ ~stopOrder /\ stopOrder' = TRUE /\ OrdersUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 OperatorLiftsStop == ~End /\ OPERATOR_PAUSES /\ stopOrder /\ stopOrder' = FALSE /\ OrdersUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 \* 0.18.0 faults (FAULTS), once per run so that a broken-then-fixed copy of a dead end is still a dead end:
 \* the role file of the task (or of [roles] default) goes missing or breaks, which launch (choose, 2353) and
@@ -865,9 +1098,17 @@ FaultUnchanged ==
               vv, vIssues, vManager, vNewer, vfiled, worker, verifier, vreport, wtDirty, stopOrder>>
   /\ UNCHANGED RoundVars /\ UNCHANGED RevVars
 RoleBreaks == ~End /\ FAULTS /\ ~faulted /\ fault' = "role" /\ faulted' = TRUE /\ FaultUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 ExcludeBreaks == ~End /\ FAULTS /\ ~faulted /\ fault' = "exclude" /\ faulted' = TRUE /\ FaultUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 TaskUnscoped == ~End /\ FAULTS /\ ~faulted /\ fault' = "unready" /\ faulted' = TRUE /\ FaultUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 OperatorRepairs == ~End /\ fault # "none" /\ fault' = "none" /\ UNCHANGED faulted /\ FaultUnchanged
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 \* ---------------------------------------------------------------- revisions (#127)
 
@@ -876,7 +1117,7 @@ OperatorRepairs == ~End /\ fault # "none" /\ fault' = "none" /\ UNCHANGED faulte
 \* verifier stays idle.
 Revise ==
   /\ Hint = "revise"
-  /\ status = "in_progress" /\ ~abandoned /\ RevisionOK
+  /\ status = "in_progress" /\ ~abandoned /\ (RevisionOK \/ OwnerRevisable)
   /\ revision' = revision + 1 /\ verdict' = "none"
   /\ lastTask' = "none" /\ stopReason' = "none" /\ workerResult' = "none"
   /\ vv' = "none" /\ vIssues' = "none" /\ vManager' = "none" /\ vNewer' = FALSE /\ vfiled' = TRUE
@@ -884,6 +1125,8 @@ Revise ==
   /\ UNCHANGED <<status, attempt, abandoned, merged, pr, mainHas, verifier, vreport, wtDirty, stopOrder, fault,
                  faulted, workerKept, verifierKept, verifierAt, vvRev,
                  inRound, rounds, mainConflicts, roundPushed, unverifiedMerge>>
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* The woken worker acks the finding steer before it may report: one ack that names every F<n> (mailbox.py ack).
 WorkerAcksFindings ==
@@ -891,14 +1134,20 @@ WorkerAcksFindings ==
   /\ findingsOpen' = FALSE
   /\ UNCHANGED <<revision, workerKept, verifierKept, verifierAt, vvRev, worker, verifier>>
   /\ UNCHANGED NotSessions
+  /\ SettledStep
+  /\ UNCHANGED HoldVars
 
 \* Time: the keep time ends ([verify] keep_sessions_minutes), or the session is gone; record then stops it.
 WorkerKeepEnds ==
   /\ ~End /\ workerKept /\ workerKept' = FALSE
   /\ UNCHANGED <<revision, verifierKept, findingsOpen, verifierAt, vvRev, worker, verifier>> /\ UNCHANGED NotSessions
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 VerifierKeepEnds ==
   /\ ~End /\ verifierKept /\ verifierKept' = FALSE
   /\ UNCHANGED <<revision, workerKept, findingsOpen, verifierAt, vvRev, worker, verifier>> /\ UNCHANGED NotSessions
+  /\ EnvStep
+  /\ UNCHANGED HoldVars
 
 \* ---------------------------------------------------------------- spec
 
@@ -913,23 +1162,42 @@ Init ==
   /\ roundPushed = FALSE /\ unverifiedMerge = FALSE
   /\ revision = 0 /\ workerKept = FALSE /\ verifierKept = FALSE /\ findingsOpen = FALSE
   /\ verifierAt = 0 /\ vvRev = 0
+  /\ diffHit = FALSE /\ asked = FALSE /\ okMark = FALSE /\ okTrue = FALSE /\ sentBack = FALSE
+  /\ launching = "none" /\ unrecorded = FALSE /\ filedAhead = "none" /\ second = FALSE
+
+\* The owner approves the hold's decision (run.py decide).
+Approve ==
+  /\ ~End /\ Awaiting /\ Held /\ asked
+  /\ okMark' = TRUE /\ okTrue' = TRUE /\ asked' = FALSE
+  /\ UNCHANGED <<diffHit, sentBack>> /\ UNCHANGED coreVars
+  /\ SettledStep
+
+\* The owner sends it back, as the answer or as a later one that replaces an approval, and record files that as a failed
+\* verdict of the same attempt (send_back).
+SendBack ==
+  /\ ~End /\ Awaiting /\ diffHit /\ (asked \/ okTrue) /\ ~mainHas /\ pr \notin {"merged", "closed"}
+  /\ verdict' = "verify-failed" /\ vv' = "verify-failed" /\ vIssues' = "blocking" /\ vNewer' = TRUE /\ vvRev' = revision
+  /\ sentBack' = TRUE /\ asked' = FALSE /\ okMark' = FALSE /\ okTrue' = FALSE /\ UNCHANGED diffHit
+  /\ UNCHANGED <<status, attempt, abandoned, merged, pr, mainHas, lastTask, stopReason, workerResult, vManager, vfiled,
+                 worker, verifier, vreport, wtDirty, stopOrder, fault, faulted, revision, workerKept, verifierKept,
+                 findingsOpen, verifierAt>>
+  /\ UNCHANGED RoundVars
+  /\ SettledStep
+
+WorkerFilesPass == WorkerFilesPassRow /\ SettledStep /\ NewDiff
 
 Next ==
-  \/ Launch \/ LaunchStopsIdleThenRefuses \/ VerifyPlain \/ VerifyAgain \/ CloseAuto \/ CloseManual
-  \/ Stop \/ Abandon \/ Merged \/ Record \/ Done
-  \/ WorkerEnds \/ WorkerExits \/ WorkerFails \/ WorkerIdles \/ WorkerAsks \/ WorkerPrompted
-  \/ WorkerGhosts \/ WorkerGhostReturns \/ WorkerGhostStays
-  \/ VerifierGhosts \/ VerifierGhostReturns \/ VerifierGhostStays
-  \/ WorkerFilesPass \/ WorkerFilesIssues \/ WorkerFilesBlocked \/ WorkerDirties
-  \/ VerifierEnds \/ VerifierFails \/ VerifierIdles \/ VerifierWakes \/ VerifierQuiet \/ VerifierAsks
-  \/ VerifierPrompted \/ VerifierFiles \/ VerifierFilesUnchecked \/ VerifierLeavesReport
-  \/ HostDecides \/ TargetMoves \/ CheckFails \/ CheckPasses \/ SomeoneMerges \/ SomeoneCloses \/ SomeoneReopens
-  \/ OperatorMerges \/ OperatorOrdersStop \/ OperatorLiftsStop
-  \/ RoleBreaks \/ ExcludeBreaks \/ TaskUnscoped \/ OperatorRepairs
-  \/ StartRound \/ RoundCancel \/ RoundMerged
-  \/ TargetConflicts \/ ConflictClears \/ RoundHeadPushed \/ MainConflicts \/ MainConflictClears
-  \/ Revise \/ WorkerAcksFindings \/ VerifyResume \/ WorkerKeepEnds \/ VerifierKeepEnds
-  \/ Escalate
+  \/ WorkerEnds \/ WorkerExits \/ WorkerFails \/ WorkerIdles \/ WorkerAsks \/ WorkerPrompted \/ WorkerGhosts
+  \/ WorkerGhostReturns \/ WorkerGhostStays \/ WorkerDirties \/ VerifierGhosts \/ VerifierGhostReturns \/ VerifierGhostStays \/ VerifierEnds
+  \/ VerifierFails \/ VerifierIdles \/ VerifierWakes \/ VerifierQuiet \/ VerifierAsks \/ VerifierPrompted \/ VerifierFiles
+  \/ VerifierFilesUnchecked \/ VerifierLeavesReport \/ HostDecides \/ TargetMoves \/ CheckFails \/ CheckPasses \/ SomeoneMerges
+  \/ SomeoneCloses \/ SomeoneReopens \/ OperatorMerges \/ OperatorOrdersStop \/ OperatorLiftsStop \/ RoleBreaks \/ ExcludeBreaks
+  \/ TaskUnscoped \/ OperatorRepairs \/ TargetConflicts \/ ConflictClears \/ RoundHeadPushed \/ MainConflicts \/ MainConflictClears
+  \/ WorkerKeepEnds \/ VerifierKeepEnds \/ VerifyPlain \/ VerifyAgain \/ CloseAuto \/ CloseManual \/ Stop
+  \/ Abandon \/ Merged \/ Record \/ StartRound \/ RoundCancel \/ RoundMerged \/ Revise
+  \/ VerifyResume \/ Escalate \/ WorkerFilesIssues \/ WorkerFilesBlocked \/ WorkerAcksFindings \/ Done \/ WorkerFilesPass
+  \/ SendBack \/ Approve \/ Launch \/ LaunchStopsIdleThenRefuses \/ LaunchCrashes \/ LaunchCrashesNoRow \/ FilesAhead
+  \/ Settle \/ SettleNoRow \/ StopUnsettled \/ DropUnsettled
 
 Spec == Init /\ [][Next]_vars
 
@@ -957,6 +1225,7 @@ TypeOK ==
   /\ workerKept \in BOOLEAN /\ verifierKept \in BOOLEAN /\ findingsOpen \in BOOLEAN
   /\ verifierAt \in 0..(REVISION_CAP + 2) /\ vvRev \in 0..(REVISION_CAP + 2)
   /\ Hint \in Hints
+  /\ diffHit \in BOOLEAN /\ asked \in BOOLEAN /\ okMark \in BOOLEAN /\ okTrue \in BOOLEAN /\ sentBack \in BOOLEAN
 
 \* Once the verifier's session ended or its turn ended, the attempt has a verify row that covers it, or
 \* record is about to write one, or record says that the verdict is missing (no-verdict). A pending pause
@@ -986,15 +1255,16 @@ AttemptCap ==
 
 \* Owner decision 4: an escalation never costs the task its last attempt: no hint abandons a task whose newest row is
 \* the escalation's STOPPED row. REGRESS_ESC_CAP (the escalated attempt counts) turns the launch after it into a
-\* refused one at the cap.
+\* refused one at the cap. The operator's `drop` of a marked task (DropUnsettled) is no hint: it settles the launch and then
+\* abandons the new attempt, in one step here.
 EscalationKeepsAttempt ==
-  [][(abandoned' /\ ~abandoned) => ~(lastTask = "STOPPEDhead" /\ stopReason = "escalated")]_vars
+  [][(abandoned' /\ ~abandoned /\ launching = "none") => ~(lastTask = "STOPPEDhead" /\ stopReason = "escalated")]_vars
 
 \* cmd_launch line 2489: "A dirty worktree never reaches a worker silently: commit what the last attempt left."
 LaunchCommitsLeftovers == [][Launch => wtDirty' = FALSE]_vars
 
 \* commit_stopped line 3673: "Phase 2 of a pause: commit the WIP of a stopped worker that has exited."
-PausedWipCommitted == (lastTask = "STOPPEDhead") => ~wtDirty
+PausedWipCommitted == (lastTask = "STOPPEDhead" /\ launching = "none") => ~wtDirty   \* unsettled: the worktree is the new session's
 
 \* record_in_progress line 3746: "finish the pause first: launch needs its Head line". Once the stopped worker
 \* has exited, the next step is record, which commits the WIP.
@@ -1044,14 +1314,23 @@ RoundIsInFlight == inRound => (~Closed /\ status = "in_progress")
 \* request. REGRESS_119 (the redo hint at a conflict: abandon, then launch --attempt) breaks it.
 NoHintAbandonsWaitingWork == [][(abandoned' /\ ~abandoned) => ~Awaiting]_vars
 
+\* 0.52.0 (I8): a launch that died after the spawn ends with one session on one attempt: no launch starts a second session
+\* beside the one that is not recorded, and none stops it. REGRESS_LAUNCHING breaks it.
+RerunOneWorker == [](~second)
+
 \* #127: revisions are bounded: a revision starts only below the cap. REGRESS_127C breaks it.
-RevisionCap == [][revision' > revision => revision < REVISION_CAP]_vars
+RevisionCap == [][revision' > revision => revision < REVISION_CAP \/ sentBack]_vars
 
 \* #127: the closing verdict judges the final head: a passing close that rests on a verifier row rests on a row about the
 \* newest revision's head. REGRESS_127H (the resumed verifier still sees the old head) breaks it.
 ClosingVerdictOnFinalHead ==
   (Closed /\ vManager \notin {"manual", "carried"}) => vvRev = revision
 
+\* A merge that run.py makes (not one found on the host or in HEAD) takes a held diff only with its own approval.
+HeldMergeNeedsApproval ==
+  [][(merged' /\ ~merged /\ (IF PrMode THEN pr # "merged" ELSE ~mainHas)) => (~diffHit \/ okTrue)]_vars
+\* A held change that waits for its merge has an open question: the owner can always move it on.
+HeldIsAsked == (Awaiting /\ Held) => asked
 \* #127: with the verifier in the task worktree, the worker and the verifier never work in it at once. REGRESS_127W
 \* breaks it.
 NoConcurrentWriters == (SEAT = "task") => ~(worker = "busy" /\ verifier = "busy")

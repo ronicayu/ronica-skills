@@ -22,12 +22,12 @@ def results(bodies):
 
 def test_result_marker_round_trip():
     row = ResultInput("PASS", "task", 2, "task-12-2", "line 1\nline 2\n\nlast  ")
-    [body] = render_result(row, AT, key="9f2c1d0e7a4b")
+    [body] = render_result(row, AT, uid="9f2c1d0e7a4b")
     first, _, rest = body.partition("\n")
     assert first == '<!-- taskgraph:result v1 {"at":"2026-11-08T09:00:00Z","attempt":2,"by":"task-12-2","key":"9f2c1d0e7a4b","kind":"task","part":1,"parts":1,"status":"PASS"} -->'
     assert rest == row.body
     [out] = results([body])
-    assert out == {"id": 100, "at": "2026-11-08T09:00:00Z", "status": "PASS", "kind": "task", "attempt": 2, "author": "task-12-2", "body": row.body, "summary": ""}
+    assert out == {"id": 100, "at": "2026-11-08T09:00:00Z", "status": "PASS", "kind": "task", "attempt": 2, "author": "task-12-2", "body": row.body, "summary": "", "key": None}
 
 
 def test_result_without_attempt_or_author_or_body():
@@ -110,7 +110,7 @@ def test_a_summary_goes_above_the_full_body_in_a_details_block():
 
 
 def test_a_result_without_a_summary_is_the_same_comment_as_before():
-    [body] = render_result(ResultInput("PASS", "task", 1, "w", "text", ""), AT, key="k1")
+    [body] = render_result(ResultInput("PASS", "task", 1, "w", "text", ""), AT, uid="k1")
     assert body == '<!-- taskgraph:result v1 {"at":"2026-11-08T09:00:00Z","attempt":1,"by":"w","key":"k1","kind":"task","part":1,"parts":1,"status":"PASS"} -->\ntext'
 
 
@@ -167,7 +167,8 @@ def test_a_comment_edited_on_github_is_read_as_it_stands():
 
 
 def test_a_summary_shows_on_part_one_only_and_every_part_joins_exact():
-    text = "".join(f"line {i:06d} {'\u00e9' * 20}\n" for i in range(12000))
+    accent = "\u00e9" * 20
+    text = "".join(f"line {i:06d} {accent}\n" for i in range(12000))
     body = text + "x" * (600_000 - len(text.encode("utf-8")))
     parts = render_result(ResultInput("PASS", "task", 1, "w", body, SUMMARY), AT)
     assert len(parts) == 3 and all(len(p.encode("utf-8")) <= LIMIT for p in parts)

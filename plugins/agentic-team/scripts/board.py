@@ -149,6 +149,8 @@ class Board:
         self.queue = []  # [(operation, Pending)]
         self.group = None
         self.basis = {}  # id -> the guarded meta values as the caller last saw them; it outlives the copy
+        self.readonly = False  # flush sends nothing: a read-only command keeps its edits in memory and drops them
+        self.held = False  # a write was queued while readonly: the caller reads and resets it
         self.effects = 0  # outside effects and flushes that wrote, since the command started; a restart is allowed while it is 0
         self.drop()
 
@@ -403,11 +405,14 @@ class Board:
         """Queue `tg settle`. Its items come with the flush, in the returned Pending's `value["items"]`."""
         return self._queue({"op": "settle"})
 
-    def result_add(self, tid, kind, attempt, by, status, body, summary=""):
-        """Queue a result row. The row id comes with the flush, in the returned Pending's `value` (the row)."""
+    def result_add(self, tid, kind, attempt, by, status, body, summary="", key=None):
+        """Queue a result row. The row id comes with the flush, in the returned Pending's `value` (the row). With a `key`,
+        Taskgraph adds nothing when the task has a row with that key, and the answer says `existing`."""
         op = {"op": "result_add", "id": int(tid), "kind": kind, "attempt": attempt, "by": by, "status": status, "body": body}
         if summary:
             op["summary"] = summary
+        if key:
+            op["key"] = key
         pending = self._queue(op)
         if self.loaded and int(tid) in self.known_results:
             pending.local = {"id": None, "task_id": int(tid), "at": _now(), "status": status, "kind": kind, "attempt": attempt,
@@ -429,6 +434,7 @@ class Board:
     def _queue(self, op):
         pending = Pending()
         pending.group = self.group
+        self.held = self.held or self.readonly
         self.queue.append((op, pending))
         return pending
 
@@ -436,6 +442,9 @@ class Board:
         """Send the queue as one `tg apply`, in order, and replace the changed tasks with the answer. An operation whose guard
         failed is dropped alone and the rest is sent again (a plain write or a status change queued beside it must land); the
         Conflict then names every dropped operation."""
+        if self.readonly:
+            self.queue = []
+            return
         if not self.queue:
             return
         queue, self.queue = self.queue, []
@@ -513,6 +522,12 @@ class Board:
             if op["op"] != "result_add":
                 continue
             if pending.local is None:
+                self.stale.add(op["id"])
+                continue
+            if item.get("existing"):  # a keyed row that was there: the copy added a second one
+                rows = self.results.get(op["id"], [])
+                if pending.local in rows:
+                    rows.remove(pending.local)
                 self.stale.add(op["id"])
                 continue
             pending.local["id"] = item["row"]

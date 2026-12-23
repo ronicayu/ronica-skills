@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 
 from tgstore import open_store as open_tgstore
-from tgstore.base import RemoteError, ResultInput, StoreError, now
+from tgstore.base import RemoteError, ResultInput, StoreError, check_key, now
 from tgstore.changes import DUE_KEYS, PRIORITIES, changeset, event_rows, normal, parse_date, priority_of
 
 FILTERS = ("open", "in_progress", "done", "dropped", "ready", "blocked")
@@ -50,7 +50,7 @@ CHANGE_BUCKETS = {
 VENDOR = Path(__file__).parent / "vendor"
 DEFAULT_GRAPH = Path.home() / ".taskgraph" / "graph.html"
 SUMMARY_MAX = 2000
-RESULT_COLUMNS = ("id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary")
+RESULT_COLUMNS = ("id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary", "key")
 
 
 CONTRACT = 1  # the version of the JSON contract of version, projects, graph-data and decisions; see references/cli.md
@@ -1680,7 +1680,8 @@ def result_rows(conn, where="", params=()):
 def cmd_result_add(store, conn, args):
     row = add_result_row(store, conn, args)
     suffix = f", attempt {row['attempt']}" if row["attempt"] is not None else ""
-    emit(args, without_body(row) if args.brief else row, f"result #{row['id']} added to #{args.id} ({args.kind} {args.status}{suffix})")
+    text = f"result #{row['id']} already on #{args.id} (key {args.key})" if row.get("existing") else f"result #{row['id']} added to #{args.id} ({args.kind} {args.status}{suffix})"
+    emit(args, without_body(row) if args.brief else row, text)
 
 
 def add_result_row(store, conn, args):
@@ -1694,7 +1695,11 @@ def add_result_row(store, conn, args):
     summary = read_text_option(args, "summary").strip()
     if len(summary) > SUMMARY_MAX:
         raise Fail(f"--summary has {len(summary):,} characters; the limit is {SUMMARY_MAX:,}. A summary is a few lines.")
-    return store.add_result(conn, args.id, ResultInput(status, kind, args.attempt, args.by, body, summary))
+    try:
+        key = check_key(args.key)
+    except StoreError as e:
+        raise Fail(str(e))
+    return store.add_result(conn, args.id, ResultInput(status, kind, args.attempt, args.by, body, summary, key))
 
 
 def cmd_result_ls(store, conn, args):
@@ -2567,7 +2572,7 @@ class JoinedStore:
 
     def add_result(self, conn, task_id, row):
         out = self.store.add_result(conn, task_id, row)
-        if self.store.name == "github" and row.kind not in self.store.entry.local_results:
+        if self.store.name == "github" and row.kind not in self.store.entry.local_results and not out.get("existing"):
             self.posted.append(out["id"])  # a comment on GitHub, which a rollback of the cache does not take back
         return out
 
@@ -2588,7 +2593,7 @@ ID_LISTS = ("depends", "blocks")
 OP_FIELDS = {
     "add": {"title", "notes", "meta", "type", "parent", "depends", "blocks", "start", "due", "promised", "priority"},
     "edit": {"id", "title", "notes", "meta", "unset_meta", "type", "parent", "priority"},
-    "result_add": {"id", "status", "kind", "attempt", "by", "body", "summary"},
+    "result_add": {"id", "status", "kind", "attempt", "by", "body", "summary", "key"},
     "start": {"id"},
     "done": {"id", "require_gates"},
     "drop": {"id", "why"},
@@ -2713,6 +2718,7 @@ class Batch:
         self.store, self.conn, self.args, self.ops = store, conn, args, ops
         self.tasks, self.rows, self.applied, self.touched, self.posted = {}, {}, [], {}, []
         self.edges = {}  # operation index -> the (task, depends_on) pairs it adds or removes
+        self.found = set()  # indexes of result_add operations that returned a row which was there before the batch (existing: true)
         self.sent = set()  # indexes of result_add operations whose comment is on GitHub
         self.claims = {}  # operation index -> (task, ClaimOutcome) of a claim comment this batch posted
         self.current = None
@@ -2814,9 +2820,10 @@ class Batch:
         self.conn.executemany("INSERT INTO events (task_id, project, at, field, old, new) VALUES (?, ?, ?, ?, ?, ?)", rows)
         self.last = now_state
 
-    def lost_in_rollback(self, spec):
-        """On GitHub, an operation whose effect is in the cache only (a local result, a local or deferred key) is gone when the failed write rolls back."""
-        if self.store.name != "github":
+    def lost_in_rollback(self, spec, index=None):
+        """On GitHub, an operation whose effect is in the cache only (a local result, a local or deferred key) is gone when the failed write rolls back.
+        A result_add that returned a row which was there before this batch lost nothing."""
+        if self.store.name != "github" or index in self.found:
             return False
         if spec["op"] == "result_add":
             return spec.get("kind", "task") in self.store.entry.local_results
@@ -2890,10 +2897,15 @@ class Batch:
         elif kind == "result_add":
             posted = len(self.posted)
             row = add_result_row(store, self.conn, ns)
+            if row.get("existing") and row["id"] not in self.rows.values():
+                self.found.add(index)
+                self.sent.add(index)
             self.rows[index] = row["id"]
             if len(self.posted) > posted:
                 self.sent.add(index)
             entry.update(id=ns.id, row=row["id"])
+            if row.get("existing"):
+                entry["existing"] = True
         elif kind == "drop":
             drop_task(store, self.conn, ns)
             entry["id"] = ns.id
@@ -2949,6 +2961,8 @@ def batch_failure(batch, error):
     missed = set()
     for i in range(done):
         op, spec = batch.ops[i]["op"], batch.ops[i]
+        if i in batch.found:
+            continue
         if op == "add":
             if any(step == f"create {spec['title']!r}" for step in steps):
                 missed.add(i)
@@ -2958,10 +2972,10 @@ def batch_failure(batch, error):
             missed.add(i)
         if op == "rm" and any(a in batch.touched[i] or b in batch.touched[i] for a, b in pairs):
             missed.add(i)
-        if op not in ("dep_add", "dep_rm", "add") and batch.touched.get(i, set()) & nodes or batch.lost_in_rollback(spec):
+        if op not in ("dep_add", "dep_rm", "add") and batch.touched.get(i, set()) & nodes or batch.lost_in_rollback(spec, i):
             missed.add(i)
     for i in range(done):  # an operation on a task of this batch is as far as the add that creates it
-        if batch.ops[i]["op"] != "add" and any(batch.tasks.get(j) in batch.touched.get(i, set()) for j in missed if j in batch.tasks):
+        if i not in batch.found and batch.ops[i]["op"] != "add" and any(batch.tasks.get(j) in batch.touched.get(i, set()) for j in missed if j in batch.tasks):
             missed.add(i)
     made = [int(m.group(1)) for step in error.applied for m in [re.fullmatch(r"created #(\d+)", step)] if m]
     adds = sorted((batch.tasks[i], i) for i in batch.tasks)  # the plan creates tasks by provisional id
@@ -3121,6 +3135,7 @@ def build_parser():
     p.add_argument("--body-file")
     p.add_argument("--summary")
     p.add_argument("--summary-file")
+    p.add_argument("--key")
     p = command("ls", res_sub)
     p.add_argument("id", type=int, nargs="?")
     p.add_argument("--kind")

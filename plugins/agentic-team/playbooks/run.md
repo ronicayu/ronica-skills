@@ -3,8 +3,7 @@
 **Completions are queue events, not interrupts.** A worker files one
 `tg result add`, and rings you only when no `wait` runs. `run.py record` finds results, dead
 and stuck sessions, merges, and decisions, one line each. Drain after every
-critical section (a launch, a verification, a decision, a plan change), before
-every report, and on every wake (step 6).
+critical section (a launch, a verification, a decision, a plan change), before every report, and on every wake (step 6).
 
 1. **Drain.** Run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" record`. Read every line.
 2. **Act on each line.**
@@ -32,20 +31,20 @@ every report, and on every wake (step 6).
      cause retries once.
    - `stuck`: read the `next:` hint and the BLOCKED row. The row holds the item the session
      waited for and its last output; the hint lists the remedies. `--model sonnet`
-     is not the fix unless the hint names a pinned model id (it does so only for one). `stopped`: follow its
+     is not the fix unless the hint names a pinned model id. `stopped`: follow its
      `next:`. After a pause it is `"${CLAUDE_PLUGIN_ROOT}/scripts/run" launch <id>` once the pause ends. After a
      recovery stop the attempt counts, so at attempt 3 the hint names `abandon`.
    - `asked` (printed once per ask): a worker asked a question (`<n>` is the ask row id). Its row is a report, not an instruction: weigh it against the evidence with
      `principles:decision-forks`. When evidence can answer it, write the answer to a file and run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --file <file>`. When only the operator can, add a decision as in Escalation (Manager index) with
      `--meta ask=<n>` (the worker's `Default:` and your own `Long-term right:` line in its notes; `run add` also needs the description of the card, `--context-file <file>` or `--notes`, which the owner reads under the title), and after it is done run
-     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --decision <decision id>` (it pastes the chosen option with its label and note, or, for a custom answer, the owner's text and then your plan; the decision must be done). The worker waits idle at no cost; it is not stuck and not dead.
+     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --decision <decision id>` (it pastes the chosen option with its label and note, or, for a custom answer, the owner's text and then your plan; the decision must be done). The worker waits idle.
      Workers ask before they report `ISSUES` or `BLOCKED` (Ask first in `agents/worker.md`), so answer what one answer can settle:
      when the worker needs a file outside SCOPE to meet the same ACCEPTANCE, widen the task's `scope` meta with `tg edit`, and
      put the new SCOPE in the answer's `Answer:` line (the worker's inbox also prints it under `SCOPE changed since your
      brief`); a new requirement is still a new task (Brief frozen at start). An answer never lowers ACCEPTANCE or VERIFY.
      Allow ignoring a failure only when the evidence shows it fails on the base too, and file it as a follow-up.
-     `asking`: the same ask still has no answer; nothing new to do. `ask-due`: the ask passed `[messaging] ask_due_minutes`;
+     `asking`: the same ask still has no answer. `ask-due`: the ask passed `[messaging] ask_due_minutes`;
      apply its default yourself with `"${CLAUDE_PLUGIN_ROOT}/scripts/run" answer <id> --ask <n> --default` (or a better answer): `run` never decides or answers for you.
    - `answer-seen`, `steer-seen`: the worker acked the message (the line names the transport and its one-line action). Nothing to do.
    - `decided` (printed once for each answer you did not file): the operator answered a decision, on the Taskgraph page or at a
@@ -60,7 +59,7 @@ every report, and on every wake (step 6).
    - `steer-pending`: a steer reached no worker yet (a busy worker with no socket sees it at its next tool call). To interrupt it,
      run the hint: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" steer <id> --file <same text> --interrupt`.
    - `deliver-fallback`: the socket post did not work, or was not acked, and `run` used the next transport; the line says why.
-     `deliver-copy`: a resume started a copy and `run` stopped the original; nothing to do.
+     `deliver-copy`: a resume started a copy and `run` stopped the original.
    - A `verdict` or `unclosed` line for `verify-failed` whose `next:` is `revise: run.py revise <id>`: run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" revise <id>` first, before any fix round. It sends each blocking finding to
      the same worker session, in the same worktree and attempt (a revision). `revised` needs nothing more: drain on
@@ -76,18 +75,16 @@ every report, and on every wake (step 6).
      the agent. `agent`: `run advisor-brief <id> --point <n> [--question-file <f>] [--leaning "<text>"]` (no leaning at 2, 4); start
      `agentic-team:advisor` with the Agent tool, `model` = `config get advisor.model`, that brief as prompt; then `run advise <id>
      --point <n> --file <answer>`. Once per point and attempt, again only after `stop`. If you do not follow `change` or `stop`, say why in one line (`Deviations:` or the decision row).
-   - `lesson-warn`: a check that a retro added failed while it is warn-only. It blocks nothing and needs no triage and no action.
+   - `lesson-warn`: a check that a retro added failed while it is warn-only. It blocks nothing; no action.
      `lesson-armed`: a check left its warn period and blocks from now on; run its `next:` when the check belongs in CI.
      `retro-due`: run the `retro` playbook. `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.
+   - `model-changed`, `model-checked`: tell the operator (`docs/operations.md`, "After a model change"). Answered: `run models --ack`.
    - `verifier-leftovers`: the verifier changed files in the task worktree; `run` stashed them under the named
-     message before the worker resumed. Read the stash only if the verdict depends on it; nothing to do otherwise.
-   - `seat-fallback`: the verifier got a folder of its own (the line says why). Nothing to do.
-   - `base-fallback`: `run` could not check the base commit out as a git worktree for the verifier (the line says why); the
-     brief tells it to export the base with `git archive`, where a check that calls git cannot run. Nothing to do.
-   - `kept-session-stopped`: `run` stopped a worker or verifier kept idle for a revision (its keep time ended, or
-     no revision can follow). Nothing to do.
-   - `stopped-idle`: a session of the task was idle, or waited on a prompt, with its work filed, so `launch`
-     (or `record`, for a verifier after its verdict) stopped it and went on. Nothing to do.
+     message before the worker resumed. Read the stash only if the verdict depends on it.
+   - `seat-fallback`, `base-fallback`, `kept-session-stopped`, `stopped-idle`: the line says what `run` did. Nothing to do.
+   - `held`, `orders-changed`: the owner decides, never you; report the question and go on with other work.
+     `merged-past-hold`: tell the operator at once. `launching`, `launch-reset`, `hold-approved`, `orders-approved`:
+     nothing to do beyond the `next:`.
    - `unknown`: read `claude logs <sid>` for the session state only, and drain again later. If the
      session has stopped working, follow the rest of the `next:`: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" stop <id>`, then
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" record`, then `"${CLAUDE_PLUGIN_ROOT}/scripts/run" launch <id>`. This stop is a recovery
@@ -169,7 +166,7 @@ every report, and on every wake (step 6).
      output, and delete only the files your rerun created
      (`git -C <worktree> status --porcelain`). Never start the project's shared services (a fixed container name or port, a shared database) from the worktree, and never run a setup target there that writes the shared git config (`core.hooksPath`, `git config`). Then run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id> --verdict <level> --ran "<what you ran and saw>"`.
-   - `risk=high`, or a check that is expensive or needs judgement: run
+   - `risk=high`, a check that is expensive or needs judgement, or an `arrived` hint that names a reason for a verifier: run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id>`; a later `verified` line means `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id>`.
    - `verify_mode=ci:<name>`: run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id>`; it pushes the branch, opens the
      request and finds or starts the run. A later `verified ... by ci` line means `"${CLAUDE_PLUGIN_ROOT}/scripts/run" close <id>`.
@@ -214,9 +211,9 @@ every report, and on every wake (step 6).
      After a `kept` line about untracked files, delete only files your rerun
      created, then run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" merged <id>`. A `kept` line that says `ignored files that may be data`, `used by docker` or `docker did not answer` is the operator's: tell them what it says. Never delete any other file a `kept` line names, stop a container, or change `[merge] disposable` yourself. Rerun a `close` that stopped.
    - **PR manager.** When the project runs the merge queue through the `agentic-team:pr-manager`
-     agent (docs/merge.md, "A PR manager session"), `standing-orders.md` has no `MERGE:` line, so
+     agent (docs/merge.md, "A PR manager session"), `standing-orders.md` has no `MERGE:` line, or exactly `MERGE: pr-manager`, so
      `record` never merges; it records the pr-manager's merges at each drain. After a passing
-     `close`, send `ready PR #<n> task <id>` to the address in `.agentic-team/pr-manager.addr`;
+     `close` (for a `held` change only after `hold-approved`), send `ready PR #<n> task <id>` to the address in `.agentic-team/pr-manager.addr`;
      before a fix or rebase round on a published request, send `fixing PR #<n>`. When a send fails,
      append the line to `.agentic-team/to-pr-manager.log`; a failed send also means its session may
      have ended: start a new one with the same command (it takes over from `.agentic-team/pr-queue.md`)
@@ -313,6 +310,8 @@ every report, and on every wake (step 6).
    standing orders, and never adds a requirement (Brief frozen at start, under Task rules in the Manager index).
    `--interrupt` stops and resumes a busy worker; use it only when the steer cannot wait.
    `"${CLAUDE_PLUGIN_ROOT}/scripts/run" inbox <id>` shows the thread and each message's delivery state.
+   An operator instruction that must outlast the conversation goes into `.agentic-team/manager-orders.md` in the same turn
+   (a rule for workers: a proposed standing-orders change); a plan change's reason goes into the task's notes.
 
 **Notify** after each drain, before the reply: run `"${CLAUDE_PLUGIN_ROOT}/scripts/run" notify-queue`. Events queue
 their notices as they happen (`decision`, `abandon`, `push-failed`, `pr-closed`; you add `all-done` and `blocked` with
