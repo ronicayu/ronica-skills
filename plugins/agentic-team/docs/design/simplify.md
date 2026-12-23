@@ -124,9 +124,9 @@ Add the hook later if `DIED` rows of sessions that ended by themselves (`done`, 
 
 ### B3. One message transport
 
-The mailbox rows, their ids and the ack check stay. With profiles gone (A7), delivery is one post of the fixed doorbell line to the worker's messaging socket (the documented `CLAUDE_CODE_MESSAGING_SOCKET` interface), and `claude --resume <id> --bg` for a stopped worker. The pid and registry socket discovery, the pointer flag, the retry counter and `[messaging] doorbell` go.
+The mailbox rows, their ids and the ack check stay. A message is posted once to the socket that the worker's check-in file names. With no ack in time, or with no process, the session is stopped and resumed once (`claude --bg --resume`). After that `record` tells the Manager and delivers nothing more. A busy worker is stopped only with `--interrupt`. The state of a delivery is one word in the entry (`pending`, `socket`, `resume`). The registry lookup, the pointer flag with its hook after every tool call, the try counter and `[messaging] doorbell` go.
 
-Lines: about −1,160. The model in `model/mailbox` is rerun on the changed delivery.
+The model in `model/mailbox` was rerun on the changed delivery: every rule holds, except for one known limit (a running session that has no row), and each sensitivity config breaks as it must.
 
 ### B4. Worktree cleanup through `claude rm`
 
