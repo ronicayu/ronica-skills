@@ -2,7 +2,7 @@
 // and answer, one for its steer, one for the task. Use with every config; overview-ask.cfg and
 // overview-steer.cfg are small enough (< 500 states) for the whole chart.
 
-export const title = "Ask, answer and steer between the Manager and a worker (ADR 2026-11-09; code 3330fc7)";
+export const title = "Ask, answer and steer between the Manager and a worker";
 
 // A TLA+ sequence or function on 1..n arrives as an object with keys from 1 (or as an array).
 const list = (x) => (x == null ? [] : Array.isArray(x) ? x : Object.values(x));
@@ -33,14 +33,14 @@ const workerLabel = (v) => {
 
 const MAIL = {
   pending: "not delivered yet",
-  delivered: "resumed with the doorbell",
+  socket: "doorbell posted to the socket",
+  resume: "resumed with the doorbell",
   copied: "resume started a copy",
   acked: "acked by the worker",
   carried: "carried to the next brief",
   superseded: "replaced by a newer answer",
 };
-const mailLabel = (m) =>
-  m.st === "rung" ? (m.via === "hook" ? "pointer waits for the hook" : "doorbell posted to the socket") : MAIL[m.st];
+const mailLabel = (m) => MAIL[m.st];
 
 const msgsOf = (v, kind) => list(v.msgs).filter((m) => m.kind === kind && m.att === v.attempt);
 
@@ -81,9 +81,7 @@ const changedMsg = (from, to) => {
   }
   return null;
 };
-// The operator's run.py moved when its pc changed, or when it alone was deciding (a refused post keeps the pc).
-const opMoved = (from, to) =>
-  from.dpc.op !== to.dpc.op || (from.dpc.mgr === to.dpc.mgr && from.dpc.op === "decide" && from.dpc.mgr !== "decide");
+const opMoved = (from, to) => from.dpc.op !== to.dpc.op;
 const who = (from, to) => (opMoved(from, to) ? "the operator's run.py" : "run.py");
 const newBell = (from, to) => Object.keys(to.bell).some((s) => to.bell[s] && !from.bell[s]);
 const strayAdded = (from, to) => list(to.stray).length > list(from.stray).length;
@@ -94,19 +92,18 @@ const decideLabel = (from, to) => {
   const d = opMoved(from, to) ? "op" : "mgr";
   if (c && c.after.st === "carried") return `${r} drops a message of an ended attempt (Carried)`;
   if (to.dpc[d] === "resume") return `${r} stops the worker for a resume`;
-  if (c && c.after.via === "hook" && to.dpc[d] === "idle")
-    return c.before && c.before.via === "hook" ? `${r} touches the hook flag again` : `${r} touches the hook flag`;
-  if (c && c.after.st === "rung") {
+  if (c && c.after.st === "socket") {
     if (strayAdded(from, to)) return `${r} posts the doorbell to a socket of the wrong session`;
     return newBell(from, to) ? `${r} posts the doorbell to the socket` : `${r} posts the doorbell; the worker holds it`;
   }
-  if (c && c.after.sockF && !(c.before && c.before.sockF) && c.after.st === "pending" && c.after.tries === c.before.tries
-      && to.dpc[d] === "decide") return `${r}'s socket post is refused`;
-  if (c && c.after.st === "pending") return `${r} stops the worker; the process does not exit (the row stays pending)`;
   const t = at(from.cur, from.attempt);
   if (list(from.rowGone).includes(t) && to.dpc[d] === "idle") return `${r} finds no session row (record tries again)`;
-  if (from.proc[t] === "failed" && from.dpc[d] === "decide" && list(from.msgs).some((m) => m.st === "pending"))
-    return `${r} does not resume a failed session`;
+  const m = at(from.msgs, from.dmsg[d]);
+  if (m.st === "pending" || m.st === "socket") {
+    if (from.proc[t] === "failed") return `${r} does not resume a failed session`;
+    if (from.proc[t] === "busy" && from.dpc[d] === "decide") return `${r} leaves the message for the busy worker (record tries again)`;
+    return `${r} stops the worker; the process does not exit (record tries again)`;
+  }
   return `${r} finds the message already handled`;
 };
 
@@ -138,7 +135,6 @@ export const step = (action, from, to) => {
     case "ManagerSteers": return "the Manager steers";
     case "OperatorSteers": return "the operator steers from a terminal";
     case "RecordRetries": return "record retries the delivery";
-    case "RecordTimesOut": return "no ack within pending_minutes";
     case "RecordFilesDied": {
       const k = Object.keys(to.ends).find((a) => to.ends[a] !== from.ends[a]);
       return to.ends[k] === "report" ? "record files the report it salvaged"
