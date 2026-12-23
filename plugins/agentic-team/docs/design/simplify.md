@@ -130,9 +130,15 @@ The model in `model/mailbox` was rerun on the changed delivery: every rule holds
 
 ### B4. Worktree cleanup through `claude rm`
 
-`claude rm` (Claude Code 2.1.208 and later) refuses unpushed commits, uncommitted changes and a worktree another live session uses. Cleanup keeps one check before it: ignored files outside the disposable list, and docker bind mounts. Without it #40 comes back (a container's bind-mounted data was deleted). The sweep cache (#117) and the folder-check ladder go.
+One function removes a folder, after a merge and after a verdict:
 
-Lines: about −570.
+1. **Check what a removal would lose:** a live session, a container's bind mount (#40), an uncommitted change, an ignored file outside the disposable list, or a HEAD that is not merged and that no branch holds. Any of these keeps the folder, with one line that says why.
+2. **`claude rm`** for each session of the folder. Its `--discard-unpushed` is passed only for a commit that is merged or that another branch holds.
+3. **If the folder is still there**, check sessions, lock and processes again, then a plain `git worktree remove`. This is the path for a folder whose session belongs to another account (I7).
+
+`record` tries the kept folders again at most once in 30 minutes, and `run.py merged <id>` retries one task at once. This replaces the cache of #117: with 50 kept folders, a `record` between two sweeps makes 5 git calls (6 before), and a sweep makes 63 (112 before).
+
+Lines: about −90, not the −570 of the first estimate: the checks are the part that prevents data loss, and they stay.
 
 ### B5. Smaller cuts
 
