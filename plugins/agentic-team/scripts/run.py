@@ -10045,7 +10045,7 @@ def own_messages(path, seen, limit=None):
 
 
 def message_tokens(message):
-    return [message[key] + extra for key, extra in zip(USAGE_KEYS, message["advisor"])]
+    return {name: message[key] + extra for name, key, extra in zip(cst.TOKENS, USAGE_KEYS, message["advisor"])}
 
 
 def measure_sessions(run, task, entries):
@@ -10064,7 +10064,7 @@ def measure_sessions(run, task, entries):
                           **({} if whole else {"partial": True})}
             found[e["id"]] = (e, cst.add(*(message_tokens(m) for m, _ in messages)), mine)
         elif whole:
-            found[e["id"]] = (e, [0] * 4, [])
+            found[e["id"]] = (e, cst.add(), [])
         elif e.get("id") and isinstance(e.get("usage"), dict):  # its transcript is gone, but an earlier `record` counted it
             found[e["id"]] = (e, [e["usage"].get(k) or 0 for k in ("out", "in", "cache_read", "cache_write")], [])
     return list(found.values()), complete
@@ -10076,32 +10076,31 @@ def attempt_causes(entries):
     for e in entries:
         if e.get("kind") == "task" and e.get("cause"):
             causes.setdefault(e.get("attempt"), e["cause"])
-    return {n: causes.get(n) or ("first" if n == 1 else cst.UNKNOWN) for n in {e.get("attempt") for e in entries if e.get("kind") == "task"}}
+    return {n: causes.get(n) or ("first" if n == 1 else cst.UNKNOWN) for n in dict.fromkeys(e.get("attempt") for e in entries)}
 
 
 def measure_cost(run, task, outcome):
-    """(cost, sessions) of a task that just ended: the `cost` meta, and its `sessions` entries with `usage` filled.
-    `partial` when a session still runs, or a transcript is missing, too large or damaged; no token figures when none was read."""
+    """(cost, sessions) of a task that just ended: the `cost` meta, and its `sessions` entries with `usage` filled. Nobody can
+    measure it again once Claude Code deletes the transcripts, so its names must say what they hold (docs/reference.md)."""
     node = run.show(task["id"])
     meta, rows, entries = node.get("meta") or {}, run.results_for(task["id"]), recorded_sessions(node)
     causes = attempt_causes(entries)
     counted, complete = measure_sessions(run, node, entries)
-    tokens, later, worker = {"task": [0] * 4, "verify": [0] * 4}, {}, []
+    parts, by_cause, worker = {}, {}, []
     for e, spent, messages in counted:
-        kind, cause = "verify" if e.get("kind") == "verify" else "task", causes.get(e.get("attempt"), cst.UNKNOWN)
-        tokens[kind] = cst.add(tokens[kind], spent)
-        if cause != "first":
-            later[cause] = cst.add(later.get(cause, [0] * 4), spent)
-        worker += messages if kind == "task" else []
-    if not any(tokens["task"] + tokens["verify"]):
-        tokens = {}
+        part, cause = "verifier" if e.get("kind") == "verify" else "worker", causes[e.get("attempt")]
+        parts[part] = cst.add(parts.get(part) or cst.add(), spent)
+        by_cause[cause] = cst.add(by_cause.get(cause) or cst.add(), spent)
+        worker += messages if part == "worker" else []
+    parts, by_cause = ({name: spent for name, spent in split.items() if any(spent.values())} for split in (parts, by_cause))
+    later = {str(n): cause for n, cause in causes.items() if cause != "first"}
     main, stored = mwatch.served_by(worker), stored_choice(node) or {}
-    cost = {"at": run.now(), "outcome": outcome, "tier": stored.get("tier") or meta.get("tier"),
-            "role": stored.get("role") or meta.get("role"), "kind": known_kind(node) or run.config["verify"]["kind"],
-            "model": main and main["model"], "attempts": wanted_attempt(node) or 1,
+    cost = {"measured_at": run.now(), "outcome": outcome, "tier": stored.get("tier") or meta.get("tier"),
+            "role": stored.get("role") or meta.get("role"), "verify_kind": known_kind(node) or run.config["verify"]["kind"],
+            "worker_model": main and main["model"], "attempts": wanted_attempt(node) or 1, "attempt_causes": later or None,
             "revisions": sum(1 for r in rows if r["kind"] == REVISE and r.get("author") == "manager"),
-            "asks": sum(1 for r in rows if r["kind"] == mbx.ASK), **tokens,
-            "causes": {**{c: [0] * 4 for c in causes.values() if c != "first"}, **later} or None, "partial": not complete or None}
+            "asks": sum(1 for r in rows if r["kind"] == mbx.ASK),
+            "tokens": {**parts, **({"by_cause": by_cause} if later else {}), **({} if complete else {"partial": True})} if parts else None}
     return {k: v for k, v in cost.items() if v is not None}, entries
 
 
@@ -10289,7 +10288,7 @@ def manager_tokens(run, since):
             continue
         spent = [(m, inside) for m, inside in own_messages(path, seen)[0] if m["at"] and m["at"] >= start]
         if spent:
-            total, sessions, models = found.get(part, ([0] * 4, 0, set()))
+            total, sessions, models = found.get(part, (cst.add(), 0, set()))
             found[part] = (cst.add(total, *(message_tokens(m) for m, _ in spent)), sessions + 1,
                            models | {m["model"] for m, inside in spent if m["model"] and not inside} - {mwatch.SYNTHETIC})
     return {part: found.get(part) for part in MANAGER_AGENTS.values()}
@@ -10308,7 +10307,7 @@ def cmd_cost(run, args):
         cost = meta.get("cost") if isinstance(meta.get("cost"), dict) else None
         ended = bool(meta.get("abandoned")) or task["status"] in FINISHED  # a task that closed outside git has no merged_at
         outcome = "merged" if meta.get("merged_at") else cost["outcome"] if cost and ended else None
-        at = stamp_of(meta.get("merged_at") or (cost or {}).get("at"))
+        at = stamp_of(meta.get("merged_at") or (cost or {}).get("measured_at"))
         if outcome and at and at >= since:
             forced = task["id"] in checked and meta.get("risk") != "high" and not str(meta.get("verify_mode") or "").startswith("ci:")
             tasks.append({"id": task["id"], "outcome": outcome, "cost": cost, "forced": forced})

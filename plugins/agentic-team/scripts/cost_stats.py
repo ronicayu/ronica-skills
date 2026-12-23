@@ -2,9 +2,8 @@
 
 Pure functions over plain data. A task dict holds: id, outcome ("merged", "abandoned" or "dropped"), cost (the `cost` meta
 that run.py wrote at that moment, or None for a task from before it did) and forced (it had to go to a verifier only
-because the model of its tier was new). In a `cost`, `task` and `verify` are the
-tokens of the worker and the verifier sessions as [output, input, cache read, cache write]; they are left out when no
-transcript was read, and such a task is "not measured", never zero.
+because the model of its tier was new). `tokens` of a `cost` is left out when no transcript was read, and such a task is
+"not measured", never zero; within `tokens`, a part that is left out is zero.
 """
 
 import math
@@ -12,43 +11,53 @@ import statistics
 from typing import Any
 
 FEW = 10  # a group with fewer measured tasks shows no 90th percentile, and gives a direction only
-BY = {"tier": "tier", "role": "role", "verify_kind": "kind", "model": "model", "cause": None}  # the key of `cost`; by model, a group is one tier and model
+BY = {"tier": "tier", "role": "role", "verify_kind": "verify_kind", "model": "worker_model", "cause": None}  # the key of `cost`; by model, a group is one tier and model
 KINDS = ("out", "in", "cache_read")
 NO_REPAIR = ("first", "rebase", "escalated", "retry-stopped")  # causes of an attempt that repairs nothing
 UNKNOWN = "unknown"
 
-Tokens = list[int]
+TOKENS = ("output", "input", "cache_read", "cache_write")  # four counts that do not overlap: `input` is what no cache gave or took
+
+Tokens = dict[str, int]
 
 
 def add(*many: Tokens) -> Tokens:
-    return [sum(values) for values in zip([0, 0, 0, 0], *many)]
+    return {key: sum(tokens[key] for tokens in many) for key in TOKENS}
 
 
 def shown(tokens: Tokens) -> dict[str, int]:
     """The three figures of a report: output, what was sent uncached (input plus cache write), and cache read."""
-    return {"out": tokens[0], "in": tokens[1] + tokens[3], "cache_read": tokens[2]}
+    return {"out": tokens["output"], "in": tokens["input"] + tokens["cache_write"], "cache_read": tokens["cache_read"]}
 
 
 def measured(cost: dict[str, Any] | None) -> bool:
-    return cost is not None and "task" in cost
+    return cost is not None and "tokens" in cost
+
+
+def part(cost: dict[str, Any], name: str) -> Tokens:
+    """The tokens of the `worker` or the `verifier` sessions of a measured task."""
+    return cost["tokens"].get(name) or add()
+
+
+def later_causes(cost: dict[str, Any]) -> list[str]:
+    return list(dict.fromkeys((cost.get("attempt_causes") or {}).values()))
 
 
 def first_pass(cost: dict[str, Any]) -> bool:
     """True when nothing repaired the work: no revision, and no attempt after a failure."""
-    return not cost.get("revisions") and all(cause in NO_REPAIR for cause in cost.get("causes") or {})
+    return not cost.get("revisions") and all(cause in NO_REPAIR for cause in later_causes(cost))
 
 
 def pieces(cost: dict[str, Any], by: str) -> list[tuple[str, Tokens | None, Tokens | None]]:
     """[(group, all tokens, verifier tokens)] of one task. By cause, a task is in the group of each cause that its attempts
     had, with the tokens of those attempts; else it is in one group."""
-    total = add(cost["task"], cost["verify"]) if measured(cost) else None
+    total = add(part(cost, "worker"), part(cost, "verifier")) if measured(cost) else None
     key = BY[by]
     if key is not None:
         name = str(cost.get(key) or UNKNOWN)
-        return [(f"{cost.get('tier') or UNKNOWN} / {name}" if by == "model" else name, total, cost["verify"] if total else None)]
-    later = cost.get("causes") or {}
-    first = [t - l for t, l in zip(total, add(*later.values()))] if total else None
-    return [("first", first, None), *((cause, tokens if total else None, None) for cause, tokens in later.items())]
+        return [(f"{cost.get('tier') or UNKNOWN} / {name}" if by == "model" else name, total, part(cost, "verifier") if total else None)]
+    split = cost["tokens"].get("by_cause", {"first": total}) if total else {}
+    return [(cause, (split.get(cause) or add()) if total else None, None) for cause in ("first", *later_causes(cost))]
 
 
 def figures(values: list[int]) -> dict[str, float | int | None]:
@@ -67,12 +76,12 @@ def group_row(name: str, by: str, found: list[tuple[str, dict[str, Any], Tokens 
     """One group. The token figures come from the complete measurements only: a partial one is too low."""
     merged = [f for f in found if f[0] == "merged"]
     lost = [f for f in found if f[0] != "merged"]
-    whole = [(cost, tokens, verify) for _, cost, tokens, verify in merged if tokens and not cost.get("partial")]
+    whole = [(cost, tokens, verify) for _, cost, tokens, verify in merged if tokens and not cost["tokens"].get("partial")]
     split = [shown(tokens) for _, tokens, _ in whole]
-    checks = [verify[0] for _, _, verify in whole if verify]
+    checks = [verify["output"] for _, _, verify in whole if verify]
     spent = sum(s["out"] for s in split)
     return {"group": name, "merged": len(merged), "measured": len(whole),
-            "tokens": {**({"worker_out": figures([cost["task"][0] for cost, _, _ in whole])} if by == "model" else {}),
+            "tokens": {**({"worker_out": figures([part(cost, "worker")["output"] for cost, _, _ in whole])} if by == "model" else {}),
                        **{kind: figures([s[kind] for s in split]) for kind in KINDS}},
             "attempts": mean([cost["attempts"] for _, cost, _, _ in merged]),
             "first_pass": mean([float(first_pass(cost)) for _, cost, _, _ in merged]),
@@ -89,11 +98,11 @@ def compute(tasks: list[dict[str, Any]], by: str) -> dict[str, Any]:
                 groups.setdefault(name, []).append((task["outcome"], task["cost"], tokens, verify))
     rows = [group_row(name, by, found) for name, found in groups.items()]
     merged = [t for t in tasks if t["outcome"] == "merged"]
-    partial = [add(t["cost"]["task"], t["cost"]["verify"]) for t in merged if measured(t["cost"]) and t["cost"].get("partial")]
+    partial = [add(part(t["cost"], "worker"), part(t["cost"], "verifier")) for t in merged if measured(t["cost"]) and t["cost"]["tokens"].get("partial")]
     return {"by": by, "merged": len(merged), "not_measured": sum(not measured(t["cost"]) for t in merged),
             "partial": {"tasks": len(partial), **shown(add(*partial))},
             **({"forced_checks": sum(t["forced"] for t in merged),
-                "models": sorted({t["cost"]["model"] for t in merged if measured(t["cost"]) and t["cost"].get("model")})} if by == "model" else {}),
+                "models": sorted({t["cost"]["worker_model"] for t in merged if measured(t["cost"]) and t["cost"].get("worker_model")})} if by == "model" else {}),
             "groups": sorted(rows, key=lambda r: (r["group"].split(" / ")[0] if by == "model" else "", -r["merged"], r["group"]))}
 
 

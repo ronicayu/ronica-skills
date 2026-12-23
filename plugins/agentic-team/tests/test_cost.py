@@ -20,8 +20,14 @@ CLOSE = ("--verdict", "test-verified", "--ran", "make test")
 OLD, NEW, OTHER = "claude-sonnet-1", "claude-sonnet-2", "claude-opus-1"
 
 
-def cost(out=100, verify=0, **over):
-    return {"task": [out, 10, 1000, 20], "verify": [verify, 0, 0, 0], "attempts": 1, "revisions": 0, "asks": 0, "tier": "implementation", **over}
+def count(output, uncached=0, cache_read=0, cache_write=0):
+    return {"output": output, "input": uncached, "cache_read": cache_read, "cache_write": cache_write}
+
+
+def cost(out=100, verify=0, partial=False, by_cause=None, **over):
+    tokens = {"worker": count(out, 10, 1000, 20), **({"verifier": count(verify)} if verify else {}),
+              **({"by_cause": by_cause} if by_cause else {}), **({"partial": True} if partial else {})}
+    return {"attempts": 1, "revisions": 0, "asks": 0, "tier": "implementation", "tokens": tokens, **over}
 
 
 def merged(*costs, forced=0):
@@ -48,7 +54,8 @@ class CostStatsTest(unittest.TestCase):
         self.assertEqual(self.group([*nine, *merged(cost(100))])["tokens"]["out"]["p90"], 9)
 
     def test_tasks_group_by_each_dimension(self):
-        tasks = merged(cost(role="ui", kind="code", model=OLD), cost(role="ui", kind="design-doc", model=NEW), cost(kind="code", model=NEW))
+        tasks = merged(cost(role="ui", verify_kind="code", worker_model=OLD), cost(role="ui", verify_kind="design-doc", worker_model=NEW),
+                       cost(verify_kind="code", worker_model=NEW))
         for by, want in (("tier", {"implementation": 3}), ("role", {"ui": 2, "unknown": 1}), ("verify_kind", {"code": 2, "design-doc": 1}),
                          ("model", {f"implementation / {OLD}": 1, f"implementation / {NEW}": 2})):
             with self.subTest(by):
@@ -58,7 +65,7 @@ class CostStatsTest(unittest.TestCase):
         return cst.render({**cst.compute(tasks, by), "overhead": NO_OVERHEAD}, "2026-12-01")
 
     def test_by_model_a_group_is_one_tier_and_the_workers_own_output_stands_apart(self):
-        tasks = merged(cost(100, verify=70, model=NEW), cost(80, model=OLD), cost(60, model=NEW, tier="judgement"))
+        tasks = merged(cost(100, verify=70, worker_model=NEW), cost(80, worker_model=OLD), cost(60, worker_model=NEW, tier="judgement"))
         self.assertEqual([g["group"] for g in cst.compute(tasks, "model")["groups"]],
                          [f"implementation / {OLD}", f"implementation / {NEW}", f"judgement / {NEW}"])
         tokens = self.group(tasks, "model", f"implementation / {NEW}")["tokens"]
@@ -67,16 +74,16 @@ class CostStatsTest(unittest.TestCase):
 
     def test_the_note_says_only_what_applies(self):
         few, forced, units = "Fewer than 10 measured tasks", "went to a verifier only because", "not one unit"
-        ten = [cost(model=NEW)] * 10
+        ten = [cost(worker_model=NEW)] * 10
         for name, tasks, by, want in (("ten of one model", merged(*ten), "model", ()), ("nine", merged(*ten[:9]), "model", (few,)),
                                       ("forced", merged(*ten, forced=5), "model", (forced,)), ("by tier", merged(*ten, forced=5), "tier", ()),
-                                      ("two models", merged(*ten, cost(model=OLD)), "model", (few, units))):
+                                      ("two models", merged(*ten, cost(worker_model=OLD)), "model", (few, units))):
             with self.subTest(name):
                 text = self.text(tasks, by)
                 self.assertEqual(tuple(n for n in (few, forced, units) if n in text), want)
         self.assertIn("5 tasks went to a verifier", self.text(merged(*ten, forced=5)))
         self.assertIn("read it with First pass and Attempts", self.text(merged(*ten, forced=5)))
-        self.assertIn(f"| implementation / {OLD} * | 1 |", self.text(merged(*ten, cost(model=OLD))))
+        self.assertIn(f"| implementation / {OLD} * | 1 |", self.text(merged(*ten, cost(worker_model=OLD))))
 
     def test_partial_tasks_show_their_output_as_a_lower_bound(self):
         tasks = merged(cost(1000), cost(300, verify=20, partial=True), cost(80, partial=True))
@@ -84,19 +91,20 @@ class CostStatsTest(unittest.TestCase):
         self.assertNotIn("measured in part", self.text(tasks[:1], "tier"))
 
     def test_by_cause_a_task_gives_each_cause_its_own_tokens(self):
-        tasks = merged(cost(100), cost(100, verify=50, attempts=2, causes={"retry-issues": [60, 1, 1, 1]}))
+        tasks = merged(cost(100), cost(100, verify=50, attempts=2, attempt_causes={"2": "retry-issues"},
+                                        by_cause={"first": count(90, 9, 999, 19), "retry-issues": count(60, 1, 1, 1)}))
         self.assertEqual(self.group(tasks, "cause", "first")["tokens"]["out"], {"median": 95, "p90": None, "mean": 95})
         repair = self.group(tasks, "cause", "retry-issues")
         self.assertEqual((repair["merged"], repair["tokens"]["out"]["median"]), (1, 60))
 
     def test_a_task_that_was_not_measured_is_counted_and_never_zero(self):
-        result = cst.compute(merged(None, {k: v for k, v in cost().items() if k not in ("task", "verify")}, cost(5, partial=True), cost(40)), "tier")
+        result = cst.compute(merged(None, {k: v for k, v in cost().items() if k != "tokens"}, cost(5, partial=True), cost(40)), "tier")
         self.assertEqual((result["merged"], result["not_measured"], result["partial"]["tasks"], result["partial"]["out"]), (4, 2, 1, 5))
         self.assertEqual((result["groups"][0]["measured"], result["groups"][0]["tokens"]["out"]["median"]), (1, 40))
 
     def test_first_pass_asks_and_the_verifier_share(self):
-        group = self.group(merged(cost(60, verify=40, asks=3), cost(revisions=1), cost(causes={"rebase": [1, 0, 0, 0]}),
-                                  cost(causes={"review-fix": [1, 0, 0, 0]})))
+        group = self.group(merged(cost(60, verify=40, asks=3), cost(revisions=1), cost(attempt_causes={"2": "rebase"}),
+                                  cost(attempt_causes={"2": "review-fix"})))
         self.assertEqual((group["first_pass"], group["asks"], group["verifier_share"]), (0.5, 0.75, 0.1))
 
     def test_the_tokens_of_an_abandoned_task_are_wasted_and_in_no_mean(self):
@@ -106,9 +114,9 @@ class CostStatsTest(unittest.TestCase):
         self.assertEqual((group["merged"], group["tokens"]["out"]["mean"], group["wasted"]["tasks"], group["wasted"]["out"]), (1, 10, 2, 501))
 
     def test_the_overhead_is_shared_over_the_merged_tasks(self):
-        self.assertEqual(cst.overhead([100, 10, 400, 30], 4), {"out": 100, "in": 40, "cache_read": 400,
+        self.assertEqual(cst.overhead(count(100, 10, 400, 30), 4), {"out": 100, "in": 40, "cache_read": 400,
                                                                "per_task": {"out": 25, "in": 10, "cache_read": 100}})
-        self.assertIsNone(cst.overhead([100, 0, 0, 0], 0)["per_task"])
+        self.assertIsNone(cst.overhead(count(100), 0)["per_task"])
 
     def test_a_report_of_nothing_says_so(self):
         text = cst.render({**cst.compute([], "tier"), "overhead": NO_OVERHEAD}, "2026-12-01")
@@ -307,10 +315,9 @@ class CostTest(Base):
         meta = self.meta(task)
         self.assertEqual([e["usage"]["out"] for e in meta["sessions"]], [20, 4])
         found = meta["cost"]
-        self.assertEqual((found["task"], found["verify"]), ([20, 2, 200, 4], [4, 1, 100, 2]))
-        self.assertEqual({k: found.get(k) for k in ("outcome", "tier", "kind", "model", "attempts", "revisions", "asks", "partial")},
-                         {"outcome": "merged", "tier": "implementation", "kind": "code", "model": OLD, "attempts": 1, "revisions": 0,
-                          "asks": 0, "partial": None})
+        self.assertRegex(found.pop("measured_at"), r"^\d{4}-\d\d-\d\dT")
+        self.assertEqual(found, {"outcome": "merged", "tier": "implementation", "verify_kind": "code", "worker_model": OLD, "attempts": 1,
+                                 "revisions": 0, "asks": 0, "tokens": {"worker": count(20, 2, 200, 4), "verifier": count(4, 1, 100, 2)}})
 
     def test_a_rerun_keeps_the_first_cost(self):
         task = self.passed()
@@ -329,23 +336,24 @@ class CostTest(Base):
         self.write_transcript("sid-1", self.lines({"id": "s1", "out": 100}), sub="agent-a")
         self.write_transcript("sid-1", self.lines("m1", {"id": "s2", "out": 200}), sub="deep/agent-fork")  # a fork repeats m1
         meta = self.closed(task)
-        self.assertEqual(meta["cost"]["task"][0], 9 + 10 + 10 + 100 + 200)
-        self.assertNotIn("partial", meta["cost"])
+        self.assertEqual(meta["cost"]["tokens"]["worker"]["output"], 9 + 10 + 10 + 100 + 200)
+        self.assertEqual(set(meta["cost"]["tokens"]), {"worker"})
         self.assertEqual([e["usage"]["out"] for e in meta["sessions"]], [19, 10])  # `usage` stays that of the session's own transcript
 
     def test_the_tokens_of_the_advisor_tool_are_in_the_cost(self):
         task = self.passed({"id": "m1", "advisor": 50}, {"id": "m1", "advisor": 50})
-        self.assertEqual(self.closed(task)["cost"]["task"][0], 60)
+        self.assertEqual(self.closed(task)["cost"]["tokens"]["worker"]["output"], 60)
 
     def test_the_model_of_a_task_is_the_one_of_most_of_the_workers_answers(self):
         task = self.passed("m1", "m2", {"id": "m3", "model": NEW}, {"id": "x", "model": mwatch.SYNTHETIC, "out": 0, "read": 0})
-        self.assertEqual(self.closed(task)["cost"]["model"], OLD)
+        self.assertEqual(self.closed(task)["cost"]["worker_model"], OLD)
 
     def test_a_task_that_closes_outside_git_is_in_the_report(self):
         task = self.passed()
         self.ok("close", str(task), *CLOSE, "--ref", "artifact:report-v1")
         meta = self.meta(task)
-        self.assertEqual((self.status_of(task), "merged_at" in meta, meta["cost"]["outcome"], meta["cost"]["task"][0]), ("done", False, "merged", 10))
+        self.assertEqual((self.status_of(task), "merged_at" in meta, meta["cost"]["outcome"]), ("done", False, "merged"))
+        self.assertEqual(meta["cost"]["tokens"]["worker"]["output"], 10)
         self.assertEqual(meta["sessions"][0]["usage"]["out"], 10)
         self.assertEqual((self.costs()["merged"], self.costs()["groups"][0]["measured"]), (1, 1))
 
@@ -356,7 +364,7 @@ class CostTest(Base):
                 task = self.passed()
                 self.tg("edit", str(task), "--meta", "phase=merged", "verdict=test-verified", "verdict_ref=artifact:report-v1")
                 self.ok(*command)
-                self.assertEqual((self.status_of(task), self.meta(task)["cost"]["task"][0]), ("done", 10))
+                self.assertEqual((self.status_of(task), self.meta(task)["cost"]["tokens"]["worker"]["output"]), ("done", 10))
 
     def test_what_makes_a_measurement_partial(self):
         def missing(task):
@@ -376,7 +384,7 @@ class CostTest(Base):
                 task = self.passed("m1")
                 state(task)
                 found = self.closed(task)["cost"]
-                self.assertEqual((found["partial"], found["task"][0]), (True, 10))
+                self.assertEqual((found["tokens"]["partial"], found["tokens"]["worker"]["output"]), (True, 10))
 
     def measured(self, task):
         run, node = self.in_process(task)
@@ -386,19 +394,19 @@ class CostTest(Base):
     def test_a_session_that_still_runs_makes_the_measurement_partial(self):
         task = self.passed("m1")
         self.agents(self.row(f"task-{task}"))
-        self.assertEqual((self.measured(task)["partial"], self.measured(task)["task"][0]), (True, 10))
+        self.assertEqual(self.measured(task)["tokens"], {"worker": count(10, 1, 100, 2), "partial": True})
 
     def test_a_huge_transcript_is_not_read(self):
         task = self.passed("m1")
         with unittest.mock.patch.object(runner, "TRANSCRIPT_MAX_BYTES", 10):
             found = self.measured(task)
-        self.assertEqual((found["partial"], "task" in found), (True, False))
+        self.assertEqual(("tokens" in found, found["attempts"]), (False, 1))
 
     def test_no_transcript_gives_no_figures_and_the_task_still_merges(self):
         task = self.passed()
         os.remove(os.path.join(self.folder_of(self.wt_path(f"task-{task}")), f"sid-{task}.jsonl"))
         found = self.closed(task)["cost"]
-        self.assertEqual((found["partial"], "task" in found, found["attempts"]), (True, False, 1))
+        self.assertEqual(("tokens" in found, found["attempts"]), (False, 1))
         self.assertEqual((self.costs()["merged"], self.costs()["not_measured"]), (1, 1))
 
     def test_a_conflict_in_the_cost_step_reaches_the_command(self):
@@ -439,7 +447,7 @@ class CostTest(Base):
         self.assertNotIn("merged_at", self.meta(task))  # nothing half written: the merge is recorded again, with its cost
         self.assertEqual(self.merge_in_process(task), ([], None))
         first = self.meta(task)
-        self.assertEqual((self.status_of(task), first["cost"]["task"][0]), ("done", 10))
+        self.assertEqual((self.status_of(task), first["cost"]["tokens"]["worker"]["output"]), ("done", 10))
         self.merge_in_process(task, killed)  # a rerun reads no transcript
         self.assertEqual({k: self.meta(task)[k] for k in ("merged_at", "cost")}, {k: first[k] for k in ("merged_at", "cost")})
 
@@ -450,7 +458,7 @@ class CostTest(Base):
                 self.orders(MERGE)
                 task = self.passed()
                 self.ok(*command, "--why", "not needed")
-                self.assertEqual((self.meta(task)["cost"]["outcome"], self.meta(task)["cost"]["task"][0]), (outcome, 10))
+                self.assertEqual((self.meta(task)["cost"]["outcome"], self.meta(task)["cost"]["tokens"]["worker"]["output"]), (outcome, 10))
                 self.assertEqual(self.costs()["groups"][0]["wasted"], {"tasks": 1, "out": 10, "in": 3, "cache_read": 100})
         self.fresh()
         task = self.passed()
@@ -467,7 +475,8 @@ class CostTest(Base):
         for kind, by in (("ask", f"task-{task}-1"), ("ask", f"task-{task}-2"), ("revise", "manager")):
             self.add_result(task, "OPEN", "Question: x\n", kind=kind, by=by)
         found = self.measured(task)
-        self.assertEqual((found["causes"], found["attempts"], found["asks"], found["revisions"]), ({"retry-issues": [7, 1, 100, 2]}, 2, 2, 1))
+        self.assertEqual((found["attempt_causes"], found["attempts"], found["asks"], found["revisions"]), ({"2": "retry-issues"}, 2, 2, 1))
+        self.assertEqual(found["tokens"]["by_cause"], {"first": count(10, 1, 100, 2), "retry-issues": count(7, 1, 100, 2)})
 
     def test_a_resumed_attempt_keeps_the_cause_it_started_with(self):
         for attempt, cause in ((2, "rebase"), (1, None)):
@@ -480,7 +489,9 @@ class CostTest(Base):
                 self.tg("edit", str(task), "--meta", f"attempt={attempt}")
                 self.write_transcript("sid-copy", self.lines(f"m{task}", {"id": "n1", "out": 7}))
                 found = self.measured(task)
-                self.assertEqual((found.get("causes"), found["task"][0]), ({"rebase": [17, 2, 200, 4]} if cause else None, 17))
+                self.assertEqual((found.get("attempt_causes"), found["tokens"].get("by_cause")),
+                                 ({"2": "rebase"}, {"rebase": count(17, 2, 200, 4)}) if cause else (None, None))
+                self.assertEqual(found["tokens"]["worker"]["output"], 17)
 
     def test_the_overhead_counts_each_manager_session_of_the_period_once(self):
         for session in ("mgr-one", "mgr-two", "mgr-two"):

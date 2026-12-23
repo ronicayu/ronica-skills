@@ -161,12 +161,10 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "`merged_by` is `manager`, `operator`, `pr-manager` or `no-change`. In `pr` mode `record` sets them from the request "
       "state.")),
     (("cost",), "`close`, `merged`, `record`, `abandon`, `drop`",
-     ("What the task took, written once: in the same write as `merged_at`, with `abandoned`, or at the end of a `close` outside git. `task` and `verify` are the tokens of "
-      "the worker and the verifier sessions, subagents and the advisor tool included, as `[output, input, cache read, cache write]`; "
-      "`causes` is the part of each later attempt's cause. With them: `at`, `outcome` (`merged`, `abandoned` or `dropped`), "
-      "`tier`, `role`, `kind`, `model` (the one that gave most of the workers' answers), `attempts`, `revisions`, `asks`. "
-      "`partial` is true when a transcript was missing, damaged or over 256 MiB, or a session still ran; no `task` and `verify` when "
-      "none was read. A launch or `adopt` after an abandon removes it. See [Cost per merged task](operations.md#cost-per-merged-task).")),
+     ("What the task took, written once: in the same write as `merged_at`, with `abandoned`, or at the end of a `close` outside git. An object: `measured_at`, `outcome`, "
+      "`tier`, `role`, `verify_kind`, `worker_model`, `attempts`, `attempt_causes`, `revisions`, `asks`, and `tokens` with `worker`, `verifier`, "
+      "`by_cause` and `partial`. No `tokens`: not measured. A launch or `adopt` after an abandon removes it. For an example, each field and what "
+      "a missing one means, see [The `cost` meta](operations.md#the-cost-meta).")),
     (("phase",), "`launch`, `adopt`, `verify`, `record`, `close`, `stop`, `merged`, `abandon`",
      ("Where the task is: `running` (a worker runs), `stopped` (the attempt ended with no report: `STOPPED`, `DIED`, "
       "or the Manager's `BLOCKED`), `reported` (the worker filed its result), `verifying` (a verifier or a CI run "

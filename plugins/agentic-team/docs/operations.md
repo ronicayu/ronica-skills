@@ -267,8 +267,8 @@ and a forked subagent repeats those of its parent. So the figures are higher tha
 session's own transcript only. The call that compacts a long session is not counted: Claude Code writes no usage for it.
 
 **When.** Once, at the merge, in the same write as `merged_at`; `abandon` and `drop` do the same with `abandoned`. The
-result is the `cost` meta (see the [reference](reference.md#task-metadata)). A transcript that is missing, damaged or
-over 256 MiB, or a session that still runs, makes it `partial`. A partial figure is too low, so it stays out of the
+result is [the `cost` meta](#the-cost-meta). A transcript that is missing, damaged or over 256 MiB, or a session that
+still runs, makes its tokens `partial`. A partial figure is too low, so it stays out of the
 table; the line above the table gives the number of these tasks and what was measured of them, as a lower bound. A
 failure prints a `warn` and the merge goes on. A task merged before 0.54.0 is "not measured", not zero. Claude Code
 deletes old transcripts (`cleanupPeriodDays`, 30 days by default), so the measurement cannot be made up later.
@@ -279,6 +279,52 @@ in, because one session can run for weeks. The sessions are those that `record` 
 `.agentic-team/manager-sessions` since 0.54.0, the current one, and every session in the repository root that was
 started with `--agent agentic-team:manager` or `agentic-team:pr-manager`. A Manager that was started with the skill
 before 0.54.0 and is no longer the current one is missing. This part reads the transcripts at each call.
+
+### The `cost` meta
+
+One object for each task that ended, for example:
+
+```json
+{
+  "measured_at": "2026-12-22T18:04:11Z",
+  "outcome": "merged",
+  "tier": "implementation",
+  "role": "backend",
+  "verify_kind": "code",
+  "worker_model": "claude-sonnet-5-5",
+  "attempts": 2,
+  "attempt_causes": {"2": "retry-issues"},
+  "revisions": 1,
+  "asks": 0,
+  "tokens": {
+    "worker": {"output": 35000, "input": 200, "cache_read": 10900000, "cache_write": 126000},
+    "verifier": {"output": 44000, "input": 94000, "cache_read": 7300000, "cache_write": 121000},
+    "by_cause": {
+      "first": {"output": 60000, "input": 94100, "cache_read": 13100000, "cache_write": 180000},
+      "retry-issues": {"output": 19000, "input": 100, "cache_read": 5100000, "cache_write": 67000}
+    }
+  }
+}
+```
+
+| Field | Meaning | When it is missing |
+|---|---|---|
+| `measured_at` | When the transcripts were read (UTC): as `run.py` recorded the merge, the close, `abandon` or `drop`. | Never |
+| `outcome` | `merged`, `abandoned` or `dropped`. A task that closed on something other than a commit is `merged`. | Never |
+| `tier`, `role` | Those of the last launch. | The task had none. |
+| `verify_kind` | The kind of evidence that its verdict needed, for example `code`. | Never |
+| `worker_model` | The model that gave most of the workers' answers, over all attempts. | No worker transcript was read. |
+| `attempts` | The number of the last attempt; the first is 1. | Never |
+| `attempt_causes` | For each later attempt, by its number, why it was started: a `cause` of [`sessions`](reference.md#task-metadata), or `unknown`. | No session of a later attempt is on record. |
+| `revisions` | How often the Manager sent work back without starting a new attempt, over all attempts. | Never |
+| `asks` | The questions that the task's sessions asked. | Never |
+| `tokens` | Token counts, subagents and the advisor tool included. | Not measured: no transcript was read. It does not mean zero. |
+| `tokens.worker`, `tokens.verifier` | The sum over the sessions of each kind, all attempts together. | Zero: with no `partial`, the task had no such session. |
+| `tokens.by_cause` | The same tokens (worker plus verifier) a second time, split by the cause of the attempt; `first` is attempt 1. A cause that is not in it had zero. | There was no later attempt, so all of them are of attempt 1. |
+| `tokens.partial` | `true`: some transcript was missing, damaged or over 256 MiB, or a session still ran, so every count here is a lower bound. | Every session was counted in full. |
+
+Each count has the same four numbers, which do not overlap: `output`; `input`, what was sent and neither read from the
+cache nor written to it; `cache_read`; and `cache_write`. All four are always there.
 
 ## After a model change
 
