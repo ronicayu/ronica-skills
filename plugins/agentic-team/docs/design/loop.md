@@ -60,7 +60,8 @@ Blue is a model, green is the program. The program holds Taskgraph as its only s
 | Step | Program | Model |
 | --- | --- | --- |
 | Queue order | Task priority, then first in, first out; `urgent` first | The Manager sets priority or `urgent` |
-| Build a batch, open it, watch CI, merge, catch up, rerun a cancelled run | Yes, with `pr-merge` as the only way to merge | No |
+| Build a batch, open it, watch CI, catch up, rerun a cancelled run | Yes | No |
+| Merge | Says that a head is ready, and wakes the pr-manager | The pr-manager confirms and runs `pr-merge`, or holds ([The merge confirmation](#the-merge-confirmation)) |
 | A red run | Rerun once when it matches a flake pattern that the project lists; else take the batch apart as the analysis says | Names the cause and the request at fault |
 | A conflict | Take the request out and report it | The Manager decides the fix |
 | Record results, start the reviewer and the verifier, close on their pass | Yes | No |
@@ -110,6 +111,94 @@ The stage 3 figure assumes that the mechanical 25% of the Manager's turns is als
 - **The Manager gets digests.** The program sends one message when something needs judgement, not one per event. The Manager no longer runs `wait`.
 - **Account handover.** The program stops with the Manager of account A and starts with the Manager of account B, because the sessions it starts belong to the login it runs under.
 
+### The merge confirmation
+
+Added on 2026-12-24 for the owner's answer to Q1. It is not built and not model-checked: the rules at the end go into the stage 1 model.
+
+**The pr-manager's memory is never needed for a correct merge.** Every fact that a confirmation needs comes from a command, and every answer is a state change that a command makes. So a new session can confirm as safely as an old one, and a lost session costs time, not correctness. What the old session adds is what it noticed in earlier merges.
+
+**What the pr-manager judges.** The fixed checks stay in `pr-merge`: the permission, the verdict at that head, the merge rules, the pinned commit, CI against the present target. The pr-manager looks for what no rule checks:
+
+- a change that does not fit its task, for example a documentation task that edits a migration;
+- members of one batch that should not land together;
+- a green run that looks wrong: jobs skipped that normally run, or a pass after a rerun of a failure that is not a known flake;
+- something it has seen before, for example the same test failing in the last two batches.
+
+**The wake message is a pointer.** It carries no facts and no instruction other than one command, like the doorbell of a worker:
+
+    agentic-team: request #<n> at <sha7> waits for you. Run: "<run>" pr-confirm <n>
+
+`pr-confirm <n>` changes nothing. It prints the case (a merge that is ready, or a red run), each member with its task, pinned head, verdict and who gave it, the files and line counts of each member's change, the CI run with its jobs, reruns and skipped jobs, what waits behind it in the queue, and the commands that answer it. When nothing waits it says so. A forged or repeated message can therefore do one thing: make the pr-manager read the present state.
+
+**The answer is a command, not a reply.** The program reads the answer from Taskgraph and the host.
+
+| Case | Answer | Effect |
+| --- | --- | --- |
+| Ready | `pr-merge <n> --head <sha> ...`, as today | Merges, after all its own checks |
+| Ready | `pr-hold <n> --head <sha> --why "<one line>"` (new) | Files a `hold` row on each member task and takes the request out of the queue. The Manager gets it in its digest and decides: fix, or `pr-release <n> --hold-was right\|wrong` (new), which puts it back |
+| Red run | `pr-blame <n> --member <m> --cause "<one line>"` or `pr-blame <n> --flake` (new) | The program takes the member out and reports it, or reruns once |
+
+`pr-merge` refuses while a hold of that head is open, and `pr-hold` refuses a request that is merged. So when two sessions answer the same head, the first answer stands.
+
+**One confirmation at a time.** Only the head of the queue is asked. The program keeps `confirm = {request, head, asked_at, via}` in the meta of the head's task, as a key that stays on this machine. A confirmation belongs to one head commit: a push or a catch-up ends it, and `pr-merge --head` refuses the old commit already.
+
+```mermaid
+stateDiagram-v2
+    [*] --> ready: CI green on the pinned head
+    ready --> asked: post to the socket
+    ready --> resumed: no socket, or no process
+    asked --> resumed: no answer in confirm_minutes, session not busy
+    asked --> asked: session busy, wait one more period
+    resumed --> unconfirmed: no answer in confirm_minutes
+    asked --> merged: pr-merge
+    resumed --> merged: pr-merge
+    asked --> held: pr-hold
+    resumed --> held: pr-hold
+    unconfirmed --> merged: pr-merge, by a restarted pr-manager or the Manager
+    unconfirmed --> held: pr-hold
+    held --> ready: pr-release
+    ready --> [*]: head moved
+    asked --> [*]: head moved
+    resumed --> [*]: head moved
+    unconfirmed --> [*]: head moved
+    held --> [*]: head moved
+    merged --> [*]
+```
+
+`confirm_minutes` is a new `[merge]` setting. Its default comes from step 1a: the time that the pr-manager takes today from a green run to its merge.
+
+### When the pr-manager session is lost
+
+The program finds the session through the check-in file that a `SessionStart` hook writes, as for a worker; the pr-manager no longer writes its own address. The program starts and resumes the session with the same options each time (`--agent`, `--model`, `--permission-mode`, `--name`, `--settings`), because a resumed session is a copy that has only the options of the command (measured on CLI 2.1.357, 0.55.0).
+
+| What the program finds | What it does |
+| --- | --- |
+| A process, and the socket takes the post | Posts the pointer once. No second post |
+| No process, or the socket refuses, and the conversation exists | Stops the old row, resumes the recorded session id with the pointer as the prompt, and records the new session id |
+| The conversation is gone, or belongs to another account (an account handover) | Starts a new pr-manager session with the pointer as the prompt. No handover file: `pr-confirm` gives it everything |
+| The session waits on a permission prompt | No post and no resume, which would lose the prompt. The digest names `claude attach <id>` |
+| A busy session with no answer after `confirm_minutes` | Waits one more period, then stops and resumes it once |
+| No answer after the resume and another `confirm_minutes` | State `unconfirmed`: the digest says `merge-unconfirmed #<n>`, and the program wakes nobody again for this head. Nothing merges. The Manager restarts the pr-manager, or answers with the same commands itself |
+| The session's context has passed a limit, and no confirmation is open | Stops it and starts a new one at the next confirmation. This replaces the pr-manager's handover |
+| The program died after it asked | The next start reads `confirm` and goes on from that state. A second wake does no harm |
+| `STOP` in the standing orders | No wake. `pr-merge` refuses, as today |
+
+The queue stops while a confirmation is open, so a pr-manager that never answers delays every merge by at most two periods before the Manager hears of it.
+
+**Open points, with my defaults.** The owner has not seen these:
+
+- The Manager may answer an `unconfirmed` head itself. It is a model, so the answer to Q1 still holds; the other choice is that only a pr-manager may.
+- No notes file carries what a session noticed to the next one. Add one only if the holds show that a new session missed what the old one knew.
+- The off switch that [principle 6](../architecture.md#design-principles) asks for is `[merge] confirm = "pr-manager"` or `"none"`. `"none"` is the program merging alone, which the owner turned down on 2026-12-23, so the owner decides when to ask again. The number: over at least 200 confirmations, how many holds were marked `right`. With none, the step has shown no use.
+
+**Rules for the stage 1 model:**
+
+1. No merge without a `pr-merge` that a model session ran for that head.
+2. At most one merge for each request, with any number of pr-manager sessions and any number of wakes.
+3. No merge of a head that has an open hold.
+4. Every ready head ends as merged, held, moved or `unconfirmed` and reported: none waits for ever in silence.
+5. A crash of the program or of the session at any step breaks none of these.
+
 ## 6. What it does not fix
 
 **It is not a security boundary by itself.** The program and the sessions run as the same user. The permission rules can drop `pr-merge` and `gh pr merge` for every model session, because none needs them any more. That stops a mistake, not a session that writes its own script. A real boundary needs a host credential that only the program can read, for example under another macOS user. That is a separate decision.
@@ -121,7 +210,7 @@ The stage 3 figure assumes that the mechanical 25% of the Manager's turns is als
 | A bug repeats faster than a model would | At most 3 tries of one step on one task, then it stops that task and reports; a limit on launches and merges per hour |
 | Nobody notices an odd case that fits the rules | Shadow mode first (section 8); each action is an event in the log and in the Manager's digest |
 | The review misses a defect that a verifier would find | Shadow mode first (step 2a). `risk` decides who gets a verifier, so a task without a risk counts as high |
-| The program dies in silence | launchd restarts it; it writes a heartbeat; `status` and `prime` say when that is old |
+| The program dies in silence | It writes a heartbeat; `status` and `prime` say when that is old, and the Manager starts it again (Q3: no launchd) |
 | Project rules are prose today (honest-router has about 1,400 words for its pr-manager) | They become settings: batch size, merge method, flake patterns, summary jobs. A rule that fits no setting stays with the analyst. Every rule must have a place before the switch |
 | More code in a code base that is already too large | It comes after B2 to B5, in a module of its own, and each stage deletes what it replaces |
 
@@ -158,7 +247,7 @@ The stage 3 figure assumes that the mechanical 25% of the Manager's turns is als
 
 | # | Question | Default or answer |
 | --- | --- | --- |
-| Q1 | May the program merge with no model in between? | **Answered 2026-12-23: no.** The program orders the queue and catches requests up. The pr-manager session stays, without its own loop: the program wakes it when a request or a batch is ready, it reads the change summary, the verdict, the CI result and the queue, and it merges with `pr-merge` or holds with a reason, which goes to the Manager. It keeps its memory of earlier merges, so its session still needs a handover. Still to design: the wake message, and what the program does while the session is lost. The diagrams of section 3 still show a program that merges alone |
+| Q1 | May the program merge with no model in between? | **Answered 2026-12-23: no.** The program orders the queue and catches requests up. The pr-manager session stays, without its own loop: the program wakes it when a request or a batch is ready, it reads the change summary, the verdict, the CI result and the queue, and it merges with `pr-merge` or holds with a reason, which goes to the Manager. It keeps its memory of earlier merges, so its session still needs a handover. The wake message and a lost session are in [The merge confirmation](#the-merge-confirmation). The diagrams of section 3 still show a program that merges alone |
 | Q2 | May it launch tasks itself? | **Answered 2026-12-23:** decide at step 3a |
 | Q3 | What keeps the program running? | **Answered 2026-12-23:** the Manager session starts it, as it starts the pr-manager today. No launchd. The program ends with the Manager's session, which also fits an account handover |
 | Q4 | Is agentic-team better than one session with subagents? | Not known: section 4 compares the review steps only. **Accepted 2026-12-23:** run 10 similar tasks each way and compare tokens, time and first-pass rate, before stage 3 and again with each major model ([principle 6](../architecture.md#design-principles)). When the simple way is as good, cut the flow further. The first run is before stage 3. Its limits: 10 tasks show only a large difference, in one project, and not what many parallel tasks or a lost session cost |
