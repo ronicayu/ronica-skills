@@ -16,7 +16,23 @@ The owner accepted these on 2026-12-23. Use them to decide whether to add, keep 
 
 ## How it works
 
-![The Manager reads config through config.py and runs run.py, one command per step. run.py renders briefs from Taskgraph and the run directory, launches worker and verifier sessions, and reads their results from Taskgraph. The Manager reports to the operator](../assets/diagrams/overview.svg)
+The three pictures use the two upper levels of the [C4 model](https://c4model.com): the system in its surroundings, and the parts that run or store data. The order of events is in [One task, end to end](#one-task-end-to-end), the [lifecycle](lifecycle.md) and the TLA+ models under `model/`. Colours: orange is a person, blue a model session, green a program, purple a store, grey something outside.
+
+**The system in its surroundings.**
+
+![The owner gives agentic-team goals, answers and standing orders, and gets reports and open decisions. agentic-team starts sessions through Claude Code, gives each task a worktree and branch in the project repository, exchanges branches, requests and CI state with GitHub or GitLab, and can send notifications](../assets/diagrams/context.svg)
+
+**The parts today.**
+
+![Inside one macOS user with one Claude login and one gh or glab login: the Manager runs run.py one command per step and edits the plan in Taskgraph; the optional pr-manager keeps the merge queue in the run directory, talks to the host and merges through run.py; run.py starts workers and verifiers, which write to Taskgraph; the Taskgraph page answers decisions through run.py](../assets/diagrams/containers-now.svg)
+
+The frame is the only boundary: every part in it runs as the same user. "For issues and reading CI" says what a session needs the host login for: issues only when Taskgraph keeps the plan on GitHub, and CI runs when it looks at one. The login itself allows more: any session could push or merge with it. The advisor and the dependency check are subagents inside the Manager's session, so they have no box.
+
+**The parts after the three stages of [the loop design](design/loop.md) (planned, not built).**
+
+![In the same single-user frame, a long-lived run.py loop replaces the pr-manager and the Manager's fixed steps: it starts workers, reviewers, verifiers and a red-run analyst, keeps the merge queue in Taskgraph and is the only part that merges. The Manager plans and gets a digest of what needs judgement](../assets/diagrams/containers-planned.svg)
+
+The program files the reviewer's findings, so the reviewer needs no login. "No merge command" and "no host access" are permission rules of the sessions, not a boundary: the frame stays. A real one needs a merge credential that only the program can read, and that is a separate decision. The login for issues must then be another one that cannot merge.
 
 | Part | Role |
 |------|------|

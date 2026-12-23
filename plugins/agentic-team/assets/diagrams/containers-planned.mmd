@@ -1,0 +1,32 @@
+flowchart TD
+  OWNER([Owner]):::person
+  subgraph MAC ["One macOS user: one Claude login, one gh or glab login"]
+    MGR["Manager<br/>Claude session: plans, exceptions<br/>host login: for issues and reading CI, no merge command"]:::model
+    PAGE["Taskgraph page<br/>local web server"]:::prog
+    LOOP["run.py loop<br/>Python, one long-lived process per project<br/>host login: for all host work, the only one that merges"]:::prog
+    WORK["Workers<br/>Claude sessions, one per attempt<br/>host login: for issues and reading CI, no merge command"]:::model
+    READ["Reviewer<br/>Claude session, one per change, read-only<br/>host login: not needed, no host access"]:::model
+    REV["Verifier, red-run analyst<br/>Claude sessions, one per check<br/>host login: for issues and reading CI, no merge command"]:::model
+    FILES[("Run directory .agentic-team/<br/>orders, briefs")]:::store
+    TG[("Taskgraph<br/>plan, tasks, results, decisions, merge queue<br/>SQLite, or GitHub issues with a local cache")]:::store
+  end
+  HOST["GitHub or GitLab"]:::ext
+
+  OWNER <-->|"requests, reports"| MGR
+  OWNER -->|"answers decisions"| PAGE
+  PAGE -->|"answers"| TG
+  MGR -->|"plan, releases, answers"| TG
+  LOOP -->|"digest: what needs judgement"| MGR
+  LOOP <-->|"state, queue, results"| TG
+  LOOP <-->|"orders, briefs"| FILES
+  LOOP -->|"starts with a brief"| WORK
+  LOOP <-->|"one change, findings"| READ
+  LOOP -->|"starts for one commit or run"| REV
+  WORK -->|"results, asks"| TG
+  REV -->|"verdicts, causes"| TG
+  LOOP <-->|"push, request, CI, merge"| HOST
+  classDef person fill:#ffe9c7,stroke:#b9770e,color:#4a2f04
+  classDef model fill:#dbe7ff,stroke:#3b66c4,color:#10244f
+  classDef prog fill:#d9f2e0,stroke:#2f8a4e,color:#0f3a1e
+  classDef store fill:#f1e6fa,stroke:#7d4fa3,color:#351a4d
+  classDef ext fill:#eeeeee,stroke:#777777,color:#222222

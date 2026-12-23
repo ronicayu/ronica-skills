@@ -77,7 +77,7 @@ Blue is a model, green is the program. The program holds Taskgraph as its only s
 | --- | --- |
 | Gets | The task text, the diff against the base, and the code at the pinned commit |
 | Does not get | The worker's report, or the verdicts of earlier rounds |
-| May | Read. It runs no build or test, writes nothing except its findings, and has no host access |
+| May | Read. It runs no build or test, writes nothing except its findings file, which the program files in Taskgraph, and has no host access |
 | Returns | At most 6 findings. Each has a label, a `file:line` and the input or sequence that fails |
 | Runs again | After each attempt that changes the diff; not after a rebase that keeps it |
 
