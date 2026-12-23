@@ -13,6 +13,7 @@ The owner accepted these on 2026-12-23. Use them to decide whether to add, keep 
 | 3 | Trust evidence, not reports, and ask for more evidence when the risk is higher. | A `PASS` is a claim. The depth of a check follows the risk of the task, and only a product or test defect sends code back. | Partly. The verdict is tied to the exact commit, but 87 of 123 low-risk tasks measured in honest-router got a full verifier too; stage 2 of the loop design changes that. |
 | 4 | Permissions and programs hold the limits that matter. A prompt only explains them. | A rule that must never break needs a check that refuses, or a credential that the session does not have. | Partly. `run.py` refuses many steps, but all sessions share one user and its credentials, so a session can go around it. |
 | 5 | A mechanism proves its use with data, or it goes. | A change that adds a role, subcommand, setting or event says in its pull request which number justifies it and which number would remove it. | No. Nothing reviews old mechanisms yet, except [simplify.md](design/simplify.md), which did it once. |
+| 6 | A mechanism that makes up for a weakness of today's models is built to be removed. | Rules that a stronger model does not make more true stay in the program: state, order, permissions, CI results. A verifier, a review, a retry limit, a report format, a split into roles or a fixed stage exists because a model makes mistakes. Each of these can be turned off in the config, names the number that removes it, and is measured again when a tier gets a new model. With each major model, the whole flow is compared with one session that uses subagents ([loop design](design/loop.md), Q4). | Partly. `run.py` notices a model change and has a verifier check the first 5 code tasks (0.54.0). No mechanism names its removal number yet, and the comparison has not been run. |
 
 ## How it works
 
@@ -32,7 +33,7 @@ The frame is the only boundary: every part in it runs as the same user. "For iss
 
 ![In the same single-user frame, a long-lived run.py loop replaces the pr-manager and the Manager's fixed steps: it starts workers, reviewers, verifiers and a red-run analyst, keeps the merge queue in Taskgraph and is the only part that merges. The Manager plans and gets a digest of what needs judgement](../assets/diagrams/containers-planned.svg)
 
-The program files the reviewer's findings, so the reviewer needs no login. "No merge command" and "no host access" are permission rules of the sessions, not a boundary: the frame stays. A real one needs a merge credential that only the program can read, and that is a separate decision. The login for issues must then be another one that cannot merge.
+The picture is older than one decision of 2026-12-23: the pr-manager session stays, without its own loop, and confirms each merge when the program wakes it ([loop design](design/loop.md), Q1). The program files the reviewer's findings, so the reviewer needs no login. "No merge command" and "no host access" are permission rules of the sessions, not a boundary: the frame stays. A real one needs a merge credential that only the program can read, and that is a separate decision. The login for issues must then be another one that cannot merge.
 
 | Part | Role |
 |------|------|
