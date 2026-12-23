@@ -9743,8 +9743,8 @@ USAGE_KEYS = ("output_tokens", "input_tokens", "cache_read_input_tokens", "cache
 def read_messages(path):
     """({message id: usage}, damaged) of the assistant messages of a transcript, oldest first. A streamed message has several
     records with the same id; a record may carry only part of the usage, so each count is the largest any record of the id
-    shows. Beside the usage: `model`, `at` (the time of the first record) and `advisor`, the tokens of the advisor tool's own
-    model, which the usage of the message leaves out. `damaged` says that a line could not be read."""
+    shows. Beside the usage: `model`, `at` (the time of the first record) and `advisor`, the usage of the advisor tool, which
+    that of the message leaves out, by the tool's own model. `damaged` says that a line could not be read."""
     found, damaged = {}, False
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -9762,11 +9762,14 @@ def read_messages(path):
                     and isinstance(message.get("usage"), dict)):
                 usage = message["usage"]
                 seen = found.setdefault(message["id"], {"model": message.get("model"), "at": record.get("timestamp"),
-                                                        "advisor": [0] * len(USAGE_KEYS)})
+                                                        "advisor": {}})
                 asked = [i for i in usage.get("iterations") or [] if isinstance(i, dict) and i.get("type") == "advisor_message"]
-                for n, key in enumerate(USAGE_KEYS):
+                for key in USAGE_KEYS:
                     seen[key] = max(seen.get(key, 0), usage.get(key) or 0)
-                    seen["advisor"][n] = max(seen["advisor"][n], sum(i.get(key) or 0 for i in asked))
+                for model in {i.get("model") for i in asked}:
+                    best = seen["advisor"].setdefault(model, dict.fromkeys(USAGE_KEYS, 0))
+                    for key in USAGE_KEYS:
+                        best[key] = max(best[key], sum(i.get(key) or 0 for i in asked if i.get("model") == model))
     return found, damaged
 
 
@@ -10044,12 +10047,15 @@ def own_messages(path, seen, limit=None):
     return found, complete
 
 
-def message_tokens(message):
-    return {name: message[key] + extra for name, key, extra in zip(cst.TOKENS, USAGE_KEYS, message["advisor"])}
+def tokens_by_model(messages):
+    """{model: tokens} of the messages, with the advisor tool's under its own model. A record that Claude Code wrote itself counts nowhere."""
+    asked = [(model, usage) for m in messages for model, usage in m["advisor"].items()]
+    return cst.merge(*({model or cst.UNKNOWN: {name: usage[key] for name, key in zip(cst.TOKENS, USAGE_KEYS)}}
+                       for model, usage in [*((m["model"], m) for m in messages), *asked] if model != mwatch.SYNTHETIC))
 
 
 def measure_sessions(run, task, entries):
-    """[(entry, tokens, own messages)] of the `sessions` entries that could be counted, and whether that is all of them, in full.
+    """[(entry, tokens by model, own messages)] of the `sessions` entries that could be counted, and whether that is all of them, in full.
     Every transcript of the task is read here, once, and each message id counts once. Fills the `usage` of the entries."""
     listed, seen, found, complete = {s.sid: s for s in run.sessions()}, set(), {}, True
     for e in entries:
@@ -10062,11 +10068,12 @@ def measure_sessions(run, task, entries):
             out, uncached, cached, written = (sum(m[key] for m in mine) for key in USAGE_KEYS)
             e["usage"] = {"out": out, "in": uncached, "cache_read": cached, "cache_write": written,
                           **({} if whole else {"partial": True})}
-            found[e["id"]] = (e, cst.add(*(message_tokens(m) for m, _ in messages)), mine)
+            found[e["id"]] = (e, tokens_by_model([m for m, _ in messages]), mine)
         elif whole:
-            found[e["id"]] = (e, cst.add(), [])
+            found[e["id"]] = (e, {}, [])
         elif e.get("id") and isinstance(e.get("usage"), dict):  # its transcript is gone, but an earlier `record` counted it
-            found[e["id"]] = (e, [e["usage"].get(k) or 0 for k in ("out", "in", "cache_read", "cache_write")], [])
+            kept = zip(cst.TOKENS, ("out", "in", "cache_read", "cache_write"))
+            found[e["id"]] = (e, {cst.UNKNOWN: {name: e["usage"].get(key) or 0 for name, key in kept}}, [])
     return list(found.values()), complete
 
 
@@ -10079,6 +10086,9 @@ def attempt_causes(entries):
     return {n: causes.get(n) or ("first" if n == 1 else cst.UNKNOWN) for n in dict.fromkeys(e.get("attempt") for e in entries)}
 
 
+COST_FORMAT = 1  # goes up when a field of `cost` changes its meaning, or what is counted changes; a new field alone is no change
+
+
 def measure_cost(run, task, outcome):
     """(cost, sessions) of a task that just ended: the `cost` meta, and its `sessions` entries with `usage` filled. Nobody can
     measure it again once Claude Code deletes the transcripts, so its names must say what they hold (docs/reference.md)."""
@@ -10086,21 +10096,20 @@ def measure_cost(run, task, outcome):
     meta, rows, entries = node.get("meta") or {}, run.results_for(task["id"]), recorded_sessions(node)
     causes = attempt_causes(entries)
     counted, complete = measure_sessions(run, node, entries)
-    parts, by_cause, worker = {}, {}, []
-    for e, spent, messages in counted:
-        part, cause = "verifier" if e.get("kind") == "verify" else "worker", causes[e.get("attempt")]
-        parts[part] = cst.add(parts.get(part) or cst.add(), spent)
-        by_cause[cause] = cst.add(by_cause.get(cause) or cst.add(), spent)
-        worker += messages if part == "worker" else []
-    parts, by_cause = ({name: spent for name, spent in split.items() if any(spent.values())} for split in (parts, by_cause))
+    parts, by_cause, by_model, answers = {}, {}, {}, {"worker": [], "verifier": []}
+    for e, split, messages in counted:
+        part, cause, spent = "verifier" if e.get("kind") == "verify" else "worker", causes[e.get("attempt")], cst.add(*split.values())
+        parts, by_cause, by_model = cst.merge(parts, {part: spent}), cst.merge(by_cause, {cause: spent}), cst.merge(by_model, split)
+        answers[part] += messages
     later = {str(n): cause for n, cause in causes.items() if cause != "first"}
-    main, stored = mwatch.served_by(worker), stored_choice(node) or {}
-    cost = {"measured_at": run.now(), "outcome": outcome, "tier": stored.get("tier") or meta.get("tier"),
+    models, stored = {part: (mwatch.served_by(found) or {}).get("model") for part, found in answers.items()}, stored_choice(node) or {}
+    cost = {"format": COST_FORMAT, "measured_at": run.now(), "outcome": outcome, "tier": stored.get("tier") or meta.get("tier"),
             "role": stored.get("role") or meta.get("role"), "verify_kind": known_kind(node) or run.config["verify"]["kind"],
-            "worker_model": main and main["model"], "attempts": wanted_attempt(node) or 1, "attempt_causes": later or None,
+            "worker_model": models["worker"], "verifier_model": models["verifier"], "attempts": wanted_attempt(node) or 1, "attempt_causes": later or None,
             "revisions": sum(1 for r in rows if r["kind"] == REVISE and r.get("author") == "manager"),
             "asks": sum(1 for r in rows if r["kind"] == mbx.ASK),
-            "tokens": {**parts, **({"by_cause": by_cause} if later else {}), **({} if complete else {"partial": True})} if parts else None}
+            "tokens": {**parts, "by_model": by_model, **({"by_cause": by_cause} if later else {}),
+                       **({} if complete else {"partial": True})} if parts else None}
     return {k: v for k, v in cost.items() if v is not None}, entries
 
 
@@ -10122,7 +10131,7 @@ def try_cost(run, task, outcome):
 MODELS_SEEN = "models-seen.json"  # in the run directory: the model that serves each tier (model_watch.py)
 MODEL_CHANGED_NEXT = ("report it to the owner with what you propose to change (docs/operations.md, After a model change); once the owner has "
                       "answered, run.py models --ack")
-MODEL_CHECKED_NEXT = "compare run.py cost --by model and report to the owner (docs/operations.md, After a model change)"
+MODEL_CHECKED_NEXT = "once these 5 are merged, compare run.py cost --by model and report to the owner (docs/operations.md, After a model change)"
 
 
 def read_models(run):
@@ -10289,7 +10298,7 @@ def manager_tokens(run, since):
         spent = [(m, inside) for m, inside in own_messages(path, seen)[0] if m["at"] and m["at"] >= start]
         if spent:
             total, sessions, models = found.get(part, (cst.add(), 0, set()))
-            found[part] = (cst.add(total, *(message_tokens(m) for m, _ in spent)), sessions + 1,
+            found[part] = (cst.add(total, *tokens_by_model([m for m, _ in spent]).values()), sessions + 1,
                            models | {m["model"] for m, inside in spent if m["model"] and not inside} - {mwatch.SYNTHETIC})
     return {part: found.get(part) for part in MANAGER_AGENTS.values()}
 

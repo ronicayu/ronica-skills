@@ -25,6 +25,12 @@ def add(*many: Tokens) -> Tokens:
     return {key: sum(tokens[key] for tokens in many) for key in TOKENS}
 
 
+def merge(*many: dict[str, Tokens]) -> dict[str, Tokens]:
+    """The sum of several splits, name by name; a name that counted nothing is left out."""
+    total = {name: add(*(split[name] for split in many if name in split)) for name in dict.fromkeys(name for split in many for name in split)}
+    return {name: tokens for name, tokens in total.items() if any(tokens.values())}
+
+
 def shown(tokens: Tokens) -> dict[str, int]:
     """The three figures of a report: output, what was sent uncached (input plus cache write), and cache read."""
     return {"out": tokens["output"], "in": tokens["input"] + tokens["cache_write"], "cache_read": tokens["cache_read"]}
@@ -50,14 +56,15 @@ def first_pass(cost: dict[str, Any]) -> bool:
 
 def pieces(cost: dict[str, Any], by: str) -> list[tuple[str, Tokens | None, Tokens | None]]:
     """[(group, all tokens, verifier tokens)] of one task. By cause, a task is in the group of each cause that its attempts
-    had, with the tokens of those attempts; else it is in one group."""
+    had, with the tokens of those attempts, or None when they counted none; else it is in one group."""
     total = add(part(cost, "worker"), part(cost, "verifier")) if measured(cost) else None
     key = BY[by]
     if key is not None:
         name = str(cost.get(key) or UNKNOWN)
         return [(f"{cost.get('tier') or UNKNOWN} / {name}" if by == "model" else name, total, part(cost, "verifier") if total else None)]
     split = cost["tokens"].get("by_cause", {"first": total}) if total else {}
-    return [(cause, (split.get(cause) or add()) if total else None, None) for cause in ("first", *later_causes(cost))]
+    first = () if "1" in (cost.get("attempt_causes") or {}) else ("first",)
+    return [(cause, split.get(cause), None) for cause in (*first, *later_causes(cost))]
 
 
 def figures(values: list[int]) -> dict[str, float | int | None]:

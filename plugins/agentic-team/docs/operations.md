@@ -250,9 +250,10 @@ group it gives:
 | Verifier share | The verifier sessions' part of the output tokens. |
 | Wasted output | The output of the tasks that were abandoned or dropped, and how many. No other column holds them. |
 
-By `cause`, a task is in the group of each cause its attempts had, with the tokens of those attempts only. The cause is
-the one that the attempt started with, also when a revision or an answer resumed it; `unknown` is an attempt that
-`launch` found no cause for (see `sessions` in the [reference](reference.md#task-metadata)).
+By `cause`, a task is in the group of each cause its attempts had, with the tokens of those attempts only. An attempt
+that counted no tokens is in no token figure. The cause is the one that the attempt started with, also when a revision
+or an answer resumed it; `unknown` is an attempt that `launch` found no cause for (see `sessions` in the
+[reference](reference.md#task-metadata)).
 
 **Two models side by side.** By `model`, a row is one tier and one model, because a judgement task and a mechanical task
 are not the same work. The first 5 code tasks on a new model go to a verifier (see [After a model
@@ -286,12 +287,14 @@ One object for each task that ended, for example:
 
 ```json
 {
+  "format": 1,
   "measured_at": "2026-12-22T18:04:11Z",
   "outcome": "merged",
   "tier": "implementation",
   "role": "backend",
   "verify_kind": "code",
   "worker_model": "claude-sonnet-5-5",
+  "verifier_model": "claude-opus-5-5",
   "attempts": 2,
   "attempt_causes": {"2": "retry-issues"},
   "revisions": 1,
@@ -299,6 +302,10 @@ One object for each task that ended, for example:
   "tokens": {
     "worker": {"output": 35000, "input": 200, "cache_read": 10900000, "cache_write": 126000},
     "verifier": {"output": 44000, "input": 94000, "cache_read": 7300000, "cache_write": 121000},
+    "by_model": {
+      "claude-sonnet-5-5": {"output": 34000, "input": 180, "cache_read": 10700000, "cache_write": 120000},
+      "claude-opus-5-5": {"output": 45000, "input": 94020, "cache_read": 7500000, "cache_write": 127000}
+    },
     "by_cause": {
       "first": {"output": 60000, "input": 94100, "cache_read": 13100000, "cache_write": 180000},
       "retry-issues": {"output": 19000, "input": 100, "cache_read": 5100000, "cache_write": 67000}
@@ -309,18 +316,20 @@ One object for each task that ended, for example:
 
 | Field | Meaning | When it is missing |
 |---|---|---|
+| `format` | The version of this object, now 1. It goes up when a field changes its meaning or when what is counted changes; a new field alone does not raise it. | Never |
 | `measured_at` | When the transcripts were read (UTC): as `run.py` recorded the merge, the close, `abandon` or `drop`. | Never |
 | `outcome` | `merged`, `abandoned` or `dropped`. A task that closed on something other than a commit is `merged`. | Never |
 | `tier`, `role` | Those of the last launch. | The task had none. |
 | `verify_kind` | The kind of evidence that its verdict needed, for example `code`. | Never |
-| `worker_model` | The model that gave most of the workers' answers, over all attempts. | No worker transcript was read. |
+| `worker_model`, `verifier_model` | The model that gave most of the answers in the sessions of that kind, over all attempts, without their subagents. | No transcript of that kind was read. |
 | `attempts` | The number of the last attempt; the first is 1. | Never |
 | `attempt_causes` | For each later attempt, by its number, why it was started: a `cause` of [`sessions`](reference.md#task-metadata), or `unknown`. | No session of a later attempt is on record. |
 | `revisions` | How often the Manager sent work back without starting a new attempt, over all attempts. | Never |
 | `asks` | The questions that the task's sessions asked. | Never |
 | `tokens` | Token counts, subagents and the advisor tool included. | Not measured: no transcript was read. It does not mean zero. |
 | `tokens.worker`, `tokens.verifier` | The sum over the sessions of each kind, all attempts together. | Zero: with no `partial`, the task had no such session. |
-| `tokens.by_cause` | The same tokens (worker plus verifier) a second time, split by the cause of the attempt; `first` is attempt 1. A cause that is not in it had zero. | There was no later attempt, so all of them are of attempt 1. |
+| `tokens.by_model` | The same tokens (worker plus verifier) a second time, split by the model that gave the answer: the sessions, their subagents and the advisor tool. `unknown`: the transcript is gone, and an earlier `record` had noted the sum with no model. It does not tell which session used a model: a verifier's and a subagent's tokens on one model are one sum. | Never |
+| `tokens.by_cause` | The same tokens once more, split by the cause of the attempt; `first` is attempt 1. A cause that is not in it had zero. | There was no later attempt, so all of them are of attempt 1. |
 | `tokens.partial` | `true`: some transcript was missing, damaged or over 256 MiB, or a session still ran, so every count here is a lower bound. | Every session was counted in full. |
 
 Each count has the same four numbers, which do not overlap: `output`; `input`, what was sent and neither read from the
@@ -367,7 +376,7 @@ change. Effort settings, role files, tier notes and limits are the owner's to ch
 5. Once the owner has answered, `run.py models --ack`.
 
 **After 5 checked tasks, report to the owner.** The `close` that counts the fifth prints `model-checked` once, and
-`run.py models` shows the count.
+`run.py models` shows the count. Wait until these 5 are merged: `cost` holds merged tasks only.
 
 1. Compare the two rows of the tier in `run.py cost --by model`: worker output, attempts and asks; and what the verifiers
    found. Five tasks give a direction, not a size.

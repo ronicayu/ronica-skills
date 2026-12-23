@@ -161,9 +161,9 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "`merged_by` is `manager`, `operator`, `pr-manager` or `no-change`. In `pr` mode `record` sets them from the request "
       "state.")),
     (("cost",), "`close`, `merged`, `record`, `abandon`, `drop`",
-     ("What the task took, written once: in the same write as `merged_at`, with `abandoned`, or at the end of a `close` outside git. An object: `measured_at`, `outcome`, "
-      "`tier`, `role`, `verify_kind`, `worker_model`, `attempts`, `attempt_causes`, `revisions`, `asks`, and `tokens` with `worker`, `verifier`, "
-      "`by_cause` and `partial`. No `tokens`: not measured. A launch or `adopt` after an abandon removes it. For an example, each field and what "
+     ("What the task took, written once: in the same write as `merged_at`, with `abandoned`, or at the end of a `close` outside git. An object: `format`, `measured_at`, `outcome`, "
+      "`tier`, `role`, `verify_kind`, `worker_model`, `verifier_model`, `attempts`, `attempt_causes`, `revisions`, `asks`, and `tokens` with `worker`, `verifier`, "
+      "`by_model`, `by_cause` and `partial`. No `tokens`: not measured. A launch or `adopt` after an abandon removes it. For an example, each field and what "
       "a missing one means, see [The `cost` meta](operations.md#the-cost-meta).")),
     (("phase",), "`launch`, `adopt`, `verify`, `record`, `close`, `stop`, `merged`, `abandon`",
      ("Where the task is: `running` (a worker runs), `stopped` (the attempt ended with no report: `STOPPED`, `DIED`, "

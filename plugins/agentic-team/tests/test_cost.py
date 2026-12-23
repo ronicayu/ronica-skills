@@ -26,6 +26,7 @@ def count(output, uncached=0, cache_read=0, cache_write=0):
 
 def cost(out=100, verify=0, partial=False, by_cause=None, **over):
     tokens = {"worker": count(out, 10, 1000, 20), **({"verifier": count(verify)} if verify else {}),
+              "by_model": {over.get("worker_model", OLD): count(out + verify, 10, 1000, 20)},
               **({"by_cause": by_cause} if by_cause else {}), **({"partial": True} if partial else {})}
     return {"attempts": 1, "revisions": 0, "asks": 0, "tier": "implementation", "tokens": tokens, **over}
 
@@ -96,6 +97,12 @@ class CostStatsTest(unittest.TestCase):
         self.assertEqual(self.group(tasks, "cause", "first")["tokens"]["out"], {"median": 95, "p90": None, "mean": 95})
         repair = self.group(tasks, "cause", "retry-issues")
         self.assertEqual((repair["merged"], repair["tokens"]["out"]["median"]), (1, 60))
+
+    def test_by_cause_an_attempt_that_counted_nothing_is_in_no_token_figure(self):
+        retry = {"retry-issues": count(60)}
+        tasks = merged(cost(100), cost(60, attempt_causes={"2": "retry-issues"}, by_cause=retry), cost(60, attempt_causes={"1": "retry-issues"}, by_cause=retry))
+        rows = {g["group"]: (g["merged"], g["measured"], g["tokens"]["out"]["median"]) for g in cst.compute(tasks, "cause")["groups"]}
+        self.assertEqual(rows, {"first": (2, 1, 100), "retry-issues": (2, 2, 60)})
 
     def test_a_task_that_was_not_measured_is_counted_and_never_zero(self):
         result = cst.compute(merged(None, {k: v for k, v in cost().items() if k != "tokens"}, cost(5, partial=True), cost(40)), "tier")
@@ -246,7 +253,7 @@ class Base(T.Base):
                  **(m if isinstance(m, dict) else {"id": m})}
             usage = {"output_tokens": m["out"], "input_tokens": 1, "cache_read_input_tokens": m["read"], "cache_creation_input_tokens": 2}
             if m["advisor"]:
-                usage["iterations"] = [{"type": "message", "output_tokens": m["out"]}, {"type": "advisor_message", "output_tokens": m["advisor"]}]
+                usage["iterations"] = [{"type": "message", "output_tokens": m["out"]}, {"type": "advisor_message", "model": OTHER, "output_tokens": m["advisor"]}]
             records.append({"type": "assistant", "timestamp": m["at"], "message": {"id": m["id"], "model": m["model"], "usage": usage}})
         return "".join(json.dumps(r) + "\n" for r in records)
 
@@ -316,8 +323,10 @@ class CostTest(Base):
         self.assertEqual([e["usage"]["out"] for e in meta["sessions"]], [20, 4])
         found = meta["cost"]
         self.assertRegex(found.pop("measured_at"), r"^\d{4}-\d\d-\d\dT")
-        self.assertEqual(found, {"outcome": "merged", "tier": "implementation", "verify_kind": "code", "worker_model": OLD, "attempts": 1,
-                                 "revisions": 0, "asks": 0, "tokens": {"worker": count(20, 2, 200, 4), "verifier": count(4, 1, 100, 2)}})
+        self.assertEqual(found, {"format": 1, "outcome": "merged", "tier": "implementation", "verify_kind": "code", "worker_model": OLD,
+                                 "verifier_model": OTHER, "attempts": 1, "revisions": 0, "asks": 0,
+                                 "tokens": {"worker": count(20, 2, 200, 4), "verifier": count(4, 1, 100, 2),
+                                            "by_model": {OLD: count(20, 2, 200, 4), OTHER: count(4, 1, 100, 2)}}})
 
     def test_a_rerun_keeps_the_first_cost(self):
         task = self.passed()
@@ -337,16 +346,29 @@ class CostTest(Base):
         self.write_transcript("sid-1", self.lines("m1", {"id": "s2", "out": 200}), sub="deep/agent-fork")  # a fork repeats m1
         meta = self.closed(task)
         self.assertEqual(meta["cost"]["tokens"]["worker"]["output"], 9 + 10 + 10 + 100 + 200)
-        self.assertEqual(set(meta["cost"]["tokens"]), {"worker"})
+        self.assertEqual(set(meta["cost"]["tokens"]), {"worker", "by_model"})
         self.assertEqual([e["usage"]["out"] for e in meta["sessions"]], [19, 10])  # `usage` stays that of the session's own transcript
 
     def test_the_tokens_of_the_advisor_tool_are_in_the_cost(self):
         task = self.passed({"id": "m1", "advisor": 50}, {"id": "m1", "advisor": 50})
-        self.assertEqual(self.closed(task)["cost"]["tokens"]["worker"]["output"], 60)
+        self.assertEqual(self.closed(task)["cost"]["tokens"],
+                         {"worker": count(60, 1, 100, 2), "by_model": {OLD: count(10, 1, 100, 2), OTHER: count(50)}})
 
     def test_the_model_of_a_task_is_the_one_of_most_of_the_workers_answers(self):
         task = self.passed("m1", "m2", {"id": "m3", "model": NEW}, {"id": "x", "model": mwatch.SYNTHETIC, "out": 0, "read": 0})
-        self.assertEqual(self.closed(task)["cost"]["worker_model"], OLD)
+        found = self.closed(task)["cost"]
+        self.assertEqual(found["worker_model"], OLD)
+        self.assertEqual(found["tokens"], {"worker": count(30, 3, 300, 6), "by_model": {OLD: count(20, 2, 200, 4), NEW: count(10, 1, 100, 2)}})
+
+    def test_a_transcript_that_is_gone_counts_with_the_usage_that_a_record_noted(self):
+        task = self.passed()
+        first = {**self.meta(task)["sessions"][0], "sessionId": "sid-gone", "usage": {"out": 70, "in": 5, "cache_read": 600, "cache_write": 8}}
+        self.record_sessions(task, first, self.launched(task, 2, cause="retry-issues", sessionId="sid-second"))
+        self.tg("edit", str(task), "--meta", "attempt=2")
+        self.write_transcript("sid-second", self.lines({"id": "n1", "out": 7}))
+        gone, read = count(70, 5, 600, 8), count(7, 1, 100, 2)
+        self.assertEqual(self.measured(task)["tokens"], {"worker": count(77, 6, 700, 10), "by_model": {runner.cst.UNKNOWN: gone, OLD: read},
+                                                         "by_cause": {"first": gone, "retry-issues": read}, "partial": True})
 
     def test_a_task_that_closes_outside_git_is_in_the_report(self):
         task = self.passed()
@@ -394,7 +416,7 @@ class CostTest(Base):
     def test_a_session_that_still_runs_makes_the_measurement_partial(self):
         task = self.passed("m1")
         self.agents(self.row(f"task-{task}"))
-        self.assertEqual(self.measured(task)["tokens"], {"worker": count(10, 1, 100, 2), "partial": True})
+        self.assertEqual(self.measured(task)["tokens"], {"worker": count(10, 1, 100, 2), "by_model": {OLD: count(10, 1, 100, 2)}, "partial": True})
 
     def test_a_huge_transcript_is_not_read(self):
         task = self.passed("m1")
@@ -617,7 +639,7 @@ class ModelChangeTest(Base):
             self.assertEqual(len(checked), int(n == 5), n)
         self.assertEqual(checked[0]["detail"], f"tier implementation: 5 of 5 code tasks checked on {NEW}")
         self.assertIn("run.py cost --by model and report to the owner", checked[0]["next"])
-        self.assertIn(f"{NEW}: 5 of 5 code tasks checked; compare run.py cost --by model", self.ok("models").stdout)
+        self.assertIn(f"{NEW}: 5 of 5 code tasks checked; once these 5 are merged, compare run.py cost --by model", self.ok("models").stdout)
         self.assertEqual(self.named(self.events("close", str(self.new_task(6)), *CLOSE), "model-checked"), [])
         self.assertEqual(len(self.checked()), 5)
 
