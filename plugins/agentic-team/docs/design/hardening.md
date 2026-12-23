@@ -19,12 +19,12 @@ Accepted by the owner on 2026-12-20, as proposed:
 
 | # | Decision |
 | --- | --- |
-| H1 | Merge rules: `hold_paths` holds the files that say who approves and what runs (CODEOWNERS, `.github/workflows/**`, `.gitattributes`, git hooks, the settings and hooks of Claude Code, the agentic-team config and run folder). `max_files` and `max_lines` are 0, off. The table is off until a project turns it on; `config.py hold-rate` replays it over past merges first |
-| H2 | With the table on, a change that removes lines from an existing test, deletes one or changes existing test configuration needs a verifier's verdict, whatever the risk of the task. It never waits for the owner. The worker brief says: change an existing test only when the task's change makes it wrong, and list it |
+| H1 | Merge rules: `hold_paths` holds the files that say who approves and what runs (CODEOWNERS, `.github/workflows/**`, `.gitlab-ci.yml`, `.gitattributes`, git hooks, the settings and hooks of Claude Code, `.mcp.json`, the agentic-team config and run folder, the project's `pr-manager.md`). `max_files` and `max_lines` are 0, off. The table is off until a project turns it on; `config.py hold-rate` replays it over past merges first |
+| H2 | With the table on, a change that removes lines from an existing test, deletes one, adds a skip marker to one, or adds or changes test configuration needs a verifier's verdict, whatever the risk of the task. It never waits for the owner. The worker brief says: change an existing test only when the task's change makes it wrong, and list it |
 | H3 | `MERGE:` and any other loosening of the orders or merge rules take effect only after the owner approves them. `STOP` and any tightening take effect at once. Workers may not edit the run folder or the config. Narrowed on 2026-12-22 (accepted): code gates only `MERGE:` and `[merge_rules]`, and binds the Manager by instruction (section 5) |
 | H4 | After a model change, the next 5 code tasks of that tier to pass their close need a verdict from a verifier (or CI), then the first-pass rate and tokens are compared with before |
 
-**H1 and H2 changed on 2026-12-23, before the release.** The first version also held migrations, all of `.claude`, 25 files or 800 lines, and every change to an existing test. Replayed over the 856 merges of honest-router since 2026-11-23, it would have sent 670 (78%) to the owner. The present H1 holds 44 (5%). Editing tests is normal work there (561 of the 856 change an existing test file, 443 fall under H2), so a verifier judges it.
+**H1 and H2 changed on 2026-12-23, before the release.** The first version also held migrations, all of `.claude`, 25 files or 800 lines, and every change to an existing test. Replayed over the 856 merges of honest-router since 2026-11-23, it would have sent 670 (78%) to the owner. The present H1 holds 47 (5%). Editing tests is normal work there (561 of the 856 change an existing test file, 451 fall under H2), so a verifier judges it.
 
 Decided within this spec (the owner's standing grant for implementation choices):
 
@@ -153,9 +153,9 @@ It writes no other Taskgraph row, except that it settles a member's `launching` 
 
 git 2.38 or later is required for the table and for pr mode; `config.py check` says so. There is no fallback for an older one.
 
-**Edited tests (H2).** `merge_rules.test_edits` reads the change that the verifier reviews, from the task's base (in a round, the round's target commit) to its head: an existing file in `test_globs` that loses lines, is deleted or gets a name that is no test, and any change to existing test configuration (`conftest.py`, `pytest.ini`, `tox.ini`, the config files of jest, vitest and playwright). Added tests, lines only added and a rename from one test name to another do not count. `verifier_reasons` puts this beside the check after a model change (section 6): one list of reasons, which `record` prints with the hint `run.py verify` and `close` names when it refuses a manual passing `--verdict`.
+**Edited tests (H2).** `merge_rules.test_edits` reads the change that the verifier reviews, from the task's base (in a round, the round's target commit) to its head: an existing file in `test_globs` that loses lines, is deleted, gets a name that is no test or gets an added line with a skip marker (the fixed list `SKIP`), and any new or changed test configuration (`conftest.py`, `pytest.ini`, `tox.ini`, the config files of jest, vitest and playwright). Added tests, other added lines and a rename from one test name to another do not count. What the list misses is in `docs/merge.md`. `verifier_reasons` puts this beside the check after a model change (section 6): one list of reasons, which `record` prints with the hint `run.py verify` and `close` names when it refuses a manual passing `--verdict`.
 
-The verifier's brief names the files and asks for each whether the task's change justifies the edit; an edit that weakens a check is a blocking finding (`templates/verify-code.md` says so for every code task). A task with `verify_mode=ci:<name>` closes on CI's verdict, because the owner chose that; the `arrived` line names the files, because CI cannot see a weakened test.
+The verifier's brief names the files and asks for each whether the task's change justifies the edit; an edit that weakens a check or switches a test off is a blocking finding (`templates/verify-code.md` says so for every code task). A task with `verify_mode=ci:<name>` closes on CI's verdict, because the owner chose that; the `arrived` line names the files, because CI cannot see a weakened test.
 
 A test edit cannot enter after the verdict unseen. A catch-up, a rebase on the host and an update-branch keep the verdict only when the change is the same. A round with a conflict to resolve and a sent-back change give a new head, which needs a verdict again. `pr-merge` takes only the head that was judged or a rebase of it. `close` compares the head that the verifier judged with the one it closes on, and refuses another change that edits existing tests.
 
@@ -210,7 +210,7 @@ The invariants I1 to I7 of the simplification spec hold. This spec adds:
 | I8 | A retried command has the effect of one run: one worker per attempt, one row per key | task lock, `launching`, result keys |
 | I9 | No merge through `run.py` of a change that a merge rule holds, unless the owner approved that diff | `merge_rule_hits` in every merge path, `pr-merge`; `merged-past-hold` reports a merge outside it |
 | I10 | `MERGE:` and `[merge_rules]` loosen only by owner approval | approved values in Taskgraph; named-file deny rules; the limit in Q1 |
-| I11 | With `[merge_rules]` on, no task closes with a pass on a change that edits existing tests unless a verifier or CI judged that change | `verifier_reasons` in `record` and `close`; the same change under every later move of the head |
+| I11 | With `[merge_rules]` on, no task closes with a pass on a change that edits existing tests or test configuration (H2) unless a verifier or CI judged that change | `verifier_reasons` in `record` and `close`; the same change under every later move of the head |
 
 `model/Lifecycle.tla` gets the hold: a held task reaches merged only through an approval of its current diff, and a held task that waits for its merge always has an open question.
 

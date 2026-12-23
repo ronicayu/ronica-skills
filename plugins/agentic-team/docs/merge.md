@@ -386,19 +386,25 @@ fetches and writes nothing.
 **What waits for the owner:**
 
 - a path in `hold_paths` changes (a rename counts by its old and its new path). The default list has only files that say who
-  approves and what runs: `CODEOWNERS`, the GitHub workflows, `.gitattributes`, git hooks (`.githooks`, `.husky`), the settings
-  and hooks of Claude Code, and the agentic-team config and run folder. To hold more, such as `**/migrations/**`, list the
-  defaults and add them;
+  approves and what runs: `CODEOWNERS`, the GitHub workflows, `.gitlab-ci.yml`, `.gitattributes`, git hooks (`.githooks`,
+  `.husky`), the settings and hooks of Claude Code and `.mcp.json`, the agentic-team config and run folder, and
+  `.claude/agentic-team/pr-manager.md`, which holds the project's merge rules. The rest of `.claude` (skills, agents, roles,
+  lessons) is left out on purpose: tasks change it in normal work, and it neither approves nor merges anything. To hold more,
+  such as `.claude/skills/**` or `**/migrations/**`, list the defaults and add them;
 - more than `max_files` files, or more than `max_lines` added plus deleted lines. Both limits are off by default.
 
-**What goes to a verifier:** a change that removes lines from an existing file in `test_globs`, deletes one or renames it to a
-name that is no test, or changes existing test configuration (`conftest.py`, `pytest.ini`, `tox.ini`, the config files of jest,
-vitest and playwright). A new test, or lines only added to a test, needs none. `record` hints `run.py verify` and names the
+**What goes to a verifier:** a change that removes lines from an existing file in `test_globs`, deletes one, renames it to a
+name that is no test, or adds a line that switches a test off: `skip`, `skipif`, `xfail`, `.only(`, `.skip(`, `.todo(`, `t.Skip`,
+`#[ignore]` and their near forms. So does new or changed test configuration (`conftest.py`, `pytest.ini`, `tox.ini`, the
+config files of jest, vitest and playwright). A new test, or other lines only added to a test, needs none. `record` hints `run.py verify` and names the
 files, whatever the risk of the task, and `close` refuses a passing `--verdict` when no verifier judged the change. The
 verifier's brief names the files too and asks for each whether the task's change justifies the edit; one that weakens a check
-is a blocking finding. The owner is not asked.
+or switches a test off is a blocking finding. The owner is not asked.
 
-Two limits. For a task that CI verifies (`verify_mode=ci:<name>`), the CI verdict counts, and CI cannot see that a test was
+Three limits. The list of skip markers is fixed, so it misses a test that added lines switch off in another way: an early
+`return`, a condition that is never true, a second definition of the same name, an option such as `{ skip: true }`, a marker of
+the project's own or of a framework not named here (JUnit's `@Disabled`), or settings in `pyproject.toml`, `setup.cfg` or
+`package.json`. It can also match a call that only shares the name, such as `rows.skip(2)`; that costs one verifier. For a task that CI verifies (`verify_mode=ci:<name>`), the CI verdict counts, and CI cannot see that a test was
 weakened: read the files that the `arrived` line names. And a glob cannot see a test written inside a source file (Rust
 `#[cfg(test)]`): a task with no verifier has no check on those.
 

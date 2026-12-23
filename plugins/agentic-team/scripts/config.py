@@ -413,8 +413,8 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
                        "counts by its old and its new path. A list here replaces the default list, so repeat the entries you keep."),
         "max_files": "A diff that changes more files than this is held. `0` turns the limit off.",
         "max_lines": "A diff that adds and deletes more lines than this is held. `0` turns the limit off.",
-        "test_globs": ("Globs of test files. A change that removes lines from an existing one or deletes it needs a verifier's "
-                       "verdict, whatever the risk of the task. So does any change to existing test configuration "
+        "test_globs": ("Globs of test files. A change that removes lines from an existing one, deletes it or adds a line that "
+                       "skips a test needs a verifier's verdict, whatever the risk of the task. So does new or changed test configuration "
                        "(`conftest.py`, `pytest.ini`, `tox.ini`, `jest`, `vitest` and `playwright` config files), whatever this "
                        "list says. A list here replaces the default list."),
     },
@@ -1323,7 +1323,9 @@ def replay_target(config):
     try:
         return read_git(config.root, "rev-parse", "--abbrev-ref", ref).strip() or ref
     except ConfigError:
-        raise ConfigError(f"this clone has no {ref}: git fetch, or set merge.base") from None
+        fix = (f"set merge.base to a branch of {config.root}" if merge["mode"] != "pr" else f"git fetch {merge['remote']}, or correct merge.base"
+               if merge["base"] else f"git remote set-head {merge['remote']} -a, or set merge.base")
+        raise ConfigError(f"this clone has no {ref}: {fix}") from None
 
 
 def hold_rate(config, last):
@@ -1342,7 +1344,8 @@ def hold_rate(config, last):
         for name in found:
             by_rule[name] += 1
         held += bool(found)
-        tests += bool(merge_rules.test_edits(rules, entries, counts))
+        tests += bool(merge_rules.test_edits(rules, entries, counts, lambda paths, sha=sha: read_git(
+            config.root, *merge_rules.DIFF, "-U0", "--no-color", f"{sha}^1", sha, "--", *paths)))
 
     def share(count):
         return f"{count} of {len(commits)} ({count / len(commits):.0%})"
@@ -1352,7 +1355,7 @@ def hold_rate(config, last):
     return "\n".join([
         f"{len(commits)} commits of {target}, {commits[-1][1]} to {commits[0][1]}; [merge_rules] is {'on' if rules['enabled'] else 'off'}",
         f"would wait for the owner: {share(held)}", *(f"  {name}: {count}" for name, count in by_rule.items() if count),
-        f"would need a verifier, because they edit existing tests: {share(tests)}"])
+        f"would need a verifier, because they edit existing tests or test configuration: {share(tests)}"])
 
 
 def positive(text):

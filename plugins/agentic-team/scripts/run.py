@@ -2869,12 +2869,13 @@ def worker_settings(run, tid, attempt):
 
 
 def tests_line(run, task, head):
-    """The verifier's question about each existing test that the change edits."""
+    """The verifier's question about each test file of test_edits."""
     edited = test_edits(run, task, head)
     if not edited:
         return ""
-    return (f"\n- Existing tests that this change edits: {', '.join(f'`{path}`' for path in edited)}. For each, say under `Ran:` whether "
-            "the task's change justifies the edit. One that weakens a check is a `blocking[test]:` finding.")
+    return (f"\n- Existing tests and test configuration that this change edits: {', '.join(f'`{path}`' for path in edited)}. For each, "
+            "say under `Ran:` whether the task's change justifies the edit. One that weakens a check or switches a test off is a "
+            "`blocking[test]:` finding.")
 
 
 def fenced(body, lang="sh"):
@@ -10427,20 +10428,23 @@ def resume_close(run, task):
 
 
 def test_edits(run, task, head):
-    """The existing tests that the change under review edits (merge_rules.test_edits), with the merge rules on. The change is
-    the one that the verifier's brief names."""
+    """The test files of merge_rules.test_edits in the change under review, with the merge rules on. The change is the one that
+    the verifier's brief names."""
     rules = run.orders().rules
     if not rules["enabled"] or not is_sha(head) or not commit_of(run, head):
         return []
     base, how = verify_base(run, task, head)
-    return mrules.test_edits(rules, *read_diff(run, base, head)) if base else [f"not known ({how})"]
+    if not base:
+        return [f"not known ({how})"]
+    return mrules.test_edits(rules, *read_diff(run, base, head),
+                             lambda paths: diff_output(run, base, head, "-U0", "--no-color", paths=paths))
 
 
 def verifier_reasons(run, task, head):
     """Why the change at `head` needs a verifier's verdict whatever the risk of the task, one text each."""
     due, edited = checks_due(run, task), test_edits(run, task, head)
     return ([f"the model of its tier changed: {due} more code tasks go to a verifier"] if due else []) + (
-        [f"it edits existing tests: {hits_text(edited, 10)}"] if edited else [])
+        [f"it edits existing tests or test configuration: {hits_text(edited, 10)}"] if edited else [])
 
 
 def refuse_unjudged_tests(run, task, rows, attempt, ref):
@@ -10451,8 +10455,8 @@ def refuse_unjudged_tests(run, task, rows, attempt, ref):
     row = [r for r in verifier_rows(rows, attempt) if verdict_of(r) and r.get("author") != OWNER][-1]
     judged = tail_or_none(HEAD_ANY.search(row.get("body") or ""))
     if not is_sha(judged) or commit_of(run, judged) != commit_of(run, ref) and not same_change(run, task, judged, ref)[0]:
-        raise Refused(f"the verifier judged {str(judged or 'no commit')[:7]}, and {ref[:7]} is another change that edits existing "
-                      f"tests: {hits_text(edited, 10)}; run run.py verify {task['id']} --again --ref {ref[:12]}")
+        raise Refused(f"the verifier judged {judged[:7] if is_sha(judged) else 'no commit'}, and {ref[:7]} is another change that "
+                      f"edits existing tests or test configuration: {hits_text(edited, 10)}; run run.py verify {task['id']} --again --ref {ref[:12]}")
 
 
 def choose_verdict(run, args, task, rows, attempt, ref):
@@ -10755,8 +10759,8 @@ def change_of(run, target, ref):
     return base, ref
 
 
-def diff_output(run, before, after, *args):
-    out = subprocess.run(["git", "-C", run.root, *mrules.DIFF, *args, before, after, "--"], capture_output=True)
+def diff_output(run, before, after, *args, paths=()):
+    out = subprocess.run(["git", "-C", run.root, *mrules.DIFF, *args, before, after, "--", *paths], capture_output=True)
     if out.returncode != 0:
         raise Refused(f"git diff {before[:12]} {after[:12]} failed: {first_line(out.stderr.decode('utf-8', 'replace'))}", 1)
     return out.stdout.decode("utf-8", "backslashreplace")

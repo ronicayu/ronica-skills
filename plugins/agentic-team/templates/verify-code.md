@@ -42,7 +42,7 @@ worktree, so git commands work in it). It stays in place; you delete nothing.
    cast, a raised timeout, or a new exemption or baseline entry without a
    stated root cause. For each existing test or assertion that the diff changes or
    deletes, decide whether the task's change justifies the edit. One that weakens
-   a check is a `blocking[test]:` finding.
+   a check or switches a test off is a `blocking[test]:` finding.
 5. Stop only the processes you started. Never stop a process by name.
 
 A change that only CI runs (a CI workflow or job file, such as

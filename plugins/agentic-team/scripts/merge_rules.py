@@ -8,13 +8,20 @@ from __future__ import annotations
 import re
 
 DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-M", "-z")  # the git diff that the rules read
-HOLD_PATHS = ["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", "**/.gitattributes", ".agentic-team.toml",
-              ".agentic-team.local.toml", ".agentic-team/**", ".claude/settings*.json", ".claude/hooks/**", ".githooks/**",
-              ".husky/**"]
+HOLD_PATHS = ["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", ".gitlab-ci.yml", "**/.gitattributes", ".agentic-team.toml",
+              ".agentic-team.local.toml", ".agentic-team/**", ".claude/agentic-team/pr-manager.md", ".claude/settings*.json",
+              ".claude/hooks/**", ".mcp.json", ".githooks/**", ".husky/**"]
 JS_FAMILY = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
 TEST_GLOBS = ["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/tests/**", "**/__tests__/**", "**/*_test.go",
               f"**/*.test.{JS_FAMILY}", f"**/*.spec.{JS_FAMILY}", "**/__snapshots__/**", "**/fixtures/**", "**/testdata/**"]
 TEST_CONFIG = ["**/conftest.py", "**/pytest.ini", "**/tox.ini", "**/{jest,vitest,playwright}.config.*"]
+SKIP = re.compile("|".join((  # an added line that switches a test off
+    r"\bmark\.(?:skip|skipif|xfail)\b", r"@(?:\w+\.)*(?:skip|skipIf|skipUnless|expectedFailure)\b",  # pytest, unittest
+    r"\b(?:skip|xfail|skipTest|SkipTest|importorskip)\s*\(",
+    r"\.(?:only|todo|fixme|failing|fails|skipIf|runIf)\s*\(", r"\.(?:only|skip)\.\w",  # jest, vitest, playwright, mocha
+    r"\b(?:xit|xtest|xdescribe|xcontext)\b", r"(?<![\w.])(?:fit|fdescribe|fcontext)\s*\(\s*[\"'`]",
+    r"\.Skip(?:f|Now)?\s*\(",  # Go
+    r"#\[\s*ignore\b", r"#\[\s*cfg_attr\([^\]]*\bignore\b")))  # Rust
 LIMITS = ("max_files", "max_lines")
 SETS = ("hold_paths", "test_globs")
 LEVELS = ("none", "pr-manager", "any")  # who the standing orders let merge, from the strictest
@@ -105,16 +112,28 @@ def hits(rules, entries, counts):
     return sorted(found)
 
 
-def test_edits(rules, entries, counts):
-    """The existing tests whose edit a verifier must judge, sorted: one that loses lines (a binary file may), is deleted or
-    gets a name that is no test, and an existing test configuration that changes at all."""
-    found = set()
+def test_edits(rules, entries, counts, patch):
+    """The test files whose edit a verifier must judge, sorted: an existing test that loses lines (a binary file may), is
+    deleted, gets a name that is no test or a line that switches a test off, and any new or changed test configuration.
+    `patch(pathspecs)` gives the `git diff -U0 --no-color` of these files."""
+    found, grown = set(), []
     for status, old, new in entries:
-        if status not in ("M", "D", "R", "T"):
-            continue
-        if matches(old, TEST_CONFIG) or matches(old, rules["test_globs"]) and (
-                status in ("D", "T") or counts.get(old, (0, 0))[1] != 0 or not matches(new, rules["test_globs"])):
-            found.add(old)
+        config = [path for path in (old, new) if matches(path, TEST_CONFIG)]
+        if config:
+            found.add(config[0])
+        elif status != "A" and matches(old, rules["test_globs"]):
+            added, deleted = counts.get(old, (0, 0))
+            if status in ("D", "T") or deleted != 0 or not matches(new, rules["test_globs"]):
+                found.add(old)
+            elif added:
+                grown.append((old, new))
+
+    def switched_off(files):
+        raw = patch([f":(top,literal){path}" for path in sorted({path for pair in files for path in pair})])
+        return any(SKIP.search(line) for line in re.findall(r"^\+(?!\+\+ )(.*)", raw, re.M))
+
+    if grown and switched_off(grown):
+        found.update(pair[0] for pair in grown if switched_off([pair]))
     return sorted(found)
 
 

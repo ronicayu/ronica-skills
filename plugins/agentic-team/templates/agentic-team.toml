@@ -55,7 +55,7 @@ always_pause = []           # decisions that always need the operator
 
 [merge_rules]
 # enabled = false           # true holds a change that hits a rule until the owner approves it, and sends a change that edits existing tests to a verifier; run `config.py hold-rate` first (docs/merge.md: Merge rules)
-# hold_paths = [...]        # a list here replaces the defaults: CODEOWNERS, CI workflows, .gitattributes, git hooks, Claude Code settings and hooks, the agentic-team files
+# hold_paths = [...]        # a list here replaces the defaults: CODEOWNERS, CI workflows, .gitattributes, git hooks, Claude Code settings, hooks and .mcp.json, the agentic-team files, the project's pr-manager.md
 # max_files = 0             # hold a change to more files than this; 0 turns the limit off
 # max_lines = 0             # added plus deleted; 0 turns the limit off
 # test_globs = [...]        # the test files; a list here replaces the defaults
