@@ -127,10 +127,9 @@ line that says so, then the full output.
 Lint and type checks are not in the default `commands`: `make lint`, `ruff`, `eslint`, `tsc`, `pnpm typecheck` and `pnpm lint`. A project may add them (`commands = [..., "ruff", "eslint", "tsc", "pnpm typecheck"]`), knowing what the reducer does with them. `tsc` lines (`src/a.ts(1,14): error TS2322: ...`) are error lines; they never merge, and at most 60 are kept (the first 30 and the last 30), the rest counted. `ruff` lines (`apps/x.py:2:12: F821 ...`) are `file:line` references: the first 90 lines in all are kept, the rest counted. `eslint` in its default stylish format keeps the `N:N  error` rows (never merged, at most 60) under their file name and the `✖ N problems` line; its `warning` rows are not kept. Other formats (`--format unix` is a `file:line` list) follow the ruff rule. Whatever is not kept is in the saved file, so a worker that needs every finding opens it. Output under `passthrough_chars` is passed through whole anyway.
 
 A verifier gets no worker hooks. It judges raw evidence, its session is short, and it runs the tests itself, so a reduced
-output would be a different thing from the one it reports. A resume (`answer`, `steer`, a revision) uses the full session id
-(`sessionId`), which wakes the session with the settings it was started with, hooks included; the saved options are replayed
-only for a full id, and a short id makes a copy. When the job is gone and `run.py` resumes the conversation with the launch
-flags, it passes the hooks again and always writes the config file again.
+output would be a different thing from the one it reports. A resume (`answer`, `steer`, a revision) passes the
+hooks again with the other launch options, and writes the config file again, because the copy of the session that it starts
+has only the options that are passed ([Messaging](messaging.md#messaging)).
 
 Risks. `config.py check` reports a problem when `[hooks] enabled` is set and `sessions.permission_mode` is not `auto` or `bypassPermissions`: an allow rule such as `Bash(pytest:*)` does not match the rewritten command. The layered hook rewrites the command the session runs, so the command shown in the transcript is the wrapper. It
 was tested in `auto` permission mode only; another mode may ask for permission on the rewritten command. A command that reads

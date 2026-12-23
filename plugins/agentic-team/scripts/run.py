@@ -2807,11 +2807,11 @@ def worker_settings(run, tid, attempt):
     """The --settings JSON of a worker: the SessionStart hook that writes its socket address, and, for a worker in
     bypassPermissions, crossSessionInbound accept (that mode holds a peer message for approval otherwise; a doorbell
     has no authority, so accepting it is safe). Commands are in exec form with absolute paths. With [hooks] enabled it
-    adds the worker hooks (scripts/hooks/): the output reducer and the compaction pins. A resume with the full session
-    id wakes the session with these saved settings, so only a start passes them."""
+    adds the worker hooks (scripts/hooks/): the output reducer and the compaction pins. A resume passes them
+    again (session_options), and the SessionStart source of the copy that it starts is `fork`."""
     script, py = mailbox_script(), sys.executable
     settings = {"hooks": {
-        "SessionStart": [{"matcher": "startup|resume", "hooks": [{"type": "command", "command": py, "args": [
+        "SessionStart": [{"matcher": "startup|resume|fork", "hooks": [{"type": "command", "command": py, "args": [
             script, "--ctx", attempt_file(run, tid, attempt, "ctx.json"), "checkin"]}]}]}}
     hooks = run.config["hooks"]
     if hooks["enabled"]:
@@ -3297,10 +3297,19 @@ def advisor_mode(run):
 
 
 def session_args(run, worktree, name, model, effort, settings=None):
-    cmd = ["--bg", "--worktree", worktree, "--agent", "agentic-team:worker", "--model", model]
+    return ["--bg", "--worktree", worktree, *session_options(run, name, model, effort, settings)]
+
+
+def session_options(run, name, model, effort, settings=None):
+    """The options of a session, which its start and each resume pass. A resume with an option starts a copy of the
+    conversation, and so does one without when the CLI cannot read which sessions run (CLI 2.1.357). A copy has none of the
+    job's saved options: without these it would lose the check-in hook and the deny rules."""
+    cmd = ["--agent", "agentic-team:worker"]
+    if model:
+        cmd += ["--model", model]
     if effort:
         cmd += ["--effort", effort]
-    if advisor_mode(run) == "builtin":  # a resume of a rowless session passes these args again; a resume with a job keeps its saved flags
+    if advisor_mode(run) == "builtin":
         cmd += ["--advisor", run.config["advisor"]["model"]]
     cmd += ["--permission-mode", run.config["sessions"]["permission_mode"], "--name", name]
     return cmd + (["--settings", settings] if settings else [])
@@ -4645,9 +4654,13 @@ def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=F
     if getattr(args, "model", None) or run.config["models"]["verifier_by_tier"]:
         print(f"note: the resumed verifier keeps model {kept}; --model and [models.verifier_by_tier] choose the model of a "
               f"new verifier only (run.py verify {tid} --again starts one)", file=sys.stderr)
+    chosen = verifier_model(run.config, (stored_choice(task) or {}).get("tier") or choose(run, task, strict=False).tier)
+    options = session_options(run, f"{name}-r{revision}", None if kept == "unknown" else kept,
+                              chosen["effort"] if chosen and chosen["model"] == kept else None, verifier_settings(run))
     brief = f"task-{tid}-{attempt}-verify-r{revision}.md"
     if args.dry_run:
-        print(f"claude --bg --resume {entry.get('sessionId')} --name {name}-r{revision} <pointer to {brief}>", file=sys.stderr)
+        print(f"claude --bg --resume {entry.get('sessionId')} "
+              + " ".join(shlex.quote(a) if a.startswith("{") else a for a in options) + f" <pointer to {brief}>", file=sys.stderr)
         if run.json:
             run.emit("dry-run", tid, attempt, name, text)
         else:
@@ -4665,7 +4678,7 @@ def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=F
                                          "model": entry.get("model") or session_model(task, entry["id"]), **plugin_field(),
                                          "resumed_from": s.sid, "revision": revision})
     called = time.time()
-    out = run.claude("--bg", "--resume", entry["sessionId"], "--name", f"{name}-r{revision}", pointer, check=False, cwd=path)
+    out = run.claude("--bg", "--resume", entry["sessionId"], *options, pointer, check=False, cwd=path)
     if out.returncode != 0:
         note_failed_start(run, tid)
         raise Refused(f"claude --resume of the verifier failed: {first_line(out.stderr.strip() or out.stdout.strip())}; "
@@ -5090,15 +5103,14 @@ def working(s):
 
 
 def deliver(run, task, row, interrupt=False, name=None):
-    """Hand a message row to its worker. Returns the word for the event line: "socket", "resume", "copy", "pending" (record
+    """Hand a message row to its worker. Returns the word for the event line: "socket", "resume", "pending" (record
     tries again), "died" or "carried". The entry's `via` in the `mailbox` meta is the whole delivery state:
     - `pending`: post the doorbell to the socket of the attempt's check-in file (`socket`); with no address or a failed
       post, resume a worker that is not busy (`resume`), and leave the row pending for a busy one.
     - `socket`: a post that the worker did not ack in time. It is not posted again: the worker is resumed, once it is not
       busy.
     `interrupt` posts nothing and resumes at once, also a busy worker. A post that succeeds proves nothing: only the
-    worker's ack does. `name` is the session name of a revision's resume (#127): it is passed with --name, and the new
-    session id that the resume makes is recorded as the next entry of the chain."""
+    worker's ack does. `name` is the session name of a revision's resume (#127)."""
     tid, table = task["id"], mailbox_table(task)
     entry = table.setdefault(str(row["id"]), {"kind": row["kind"], "attempt": row["attempt"], "via": "pending", "filed": utc_stamp()})
     attempt, text = entry["attempt"], doorbell_text(run, tid, entry["attempt"], row)
@@ -5152,10 +5164,8 @@ def deliver(run, task, row, interrupt=False, name=None):
     return resume_with(run, task, entry, row, s, text, settle, name)
 
 
-def rowless_flags(run, task, s):
-    """The flags a launch passes, for a resume of a session whose job is gone: the job's saved options went with it. The same
-    --agent, --model, --effort, --permission-mode, --name and --settings, and no --bg or --worktree (the resume runs in
-    the worktree). With a job present a flag would start a copy, so this is only for a row that is not listed."""
+def resume_options(run, task, s, name=None):
+    """The options that a worker's resume passes: those of its launch (session_options), under `name` or its own name."""
     entry = recorded_entry(task, wanted_attempt(task)) or {}
     tier = (stored_choice(task) or {}).get("tier") or choose(run, task, strict=False).tier  # a --tier at launch survives
     try:
@@ -5166,9 +5176,8 @@ def rowless_flags(run, task, s):
     effort = chosen.get("effort") if chosen and chosen.get("model") == model else None
     attempt = entry.get("attempt") or wanted_attempt(task)
     write_hooks_config(run, task["id"], attempt)
-    args = session_args(run, f"task-{task['id']}", s.name or entry.get("name") or f"task-{task['id']}", model, effort,
-                        worker_settings(run, task["id"], attempt))
-    return [a for i, a in enumerate(args) if a != "--bg" and a != "--worktree" and not (i and args[i - 1] == "--worktree")]
+    return session_options(run, name or entry.get("name") or s.name or f"task-{task['id']}", model, effort,
+                           worker_settings(run, task["id"], attempt))
 
 
 GONE_CONVERSATION = re.compile(r"(?i)no (such )?(conversation|session)|(conversation|session)\b[^\n]*not found")
@@ -5203,16 +5212,12 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
     if not os.path.isdir(wt):  # a resume outside the worktree would run the worker in the main checkout
         file_died(run, task, attempt, s, "the conversation cannot be resumed: its worktree is gone")
         return "died"
-    # No flag after --resume: on CLI 2.1.319 a flag (--settings, --name ...) starts a copy under a new id, and without
-    # flags the same command wakes the same session with its saved options, hooks included.
     effect()
     if os.path.lexists(attempt_file(run, tid, attempt, "addr")):
-        os.remove(attempt_file(run, tid, attempt, "addr"))  # its socket is the old process's: the wake's SessionStart writes a new one
-    flags = rowless_flags(run, task, s) if getattr(s, "rowless", False) else []
+        os.remove(attempt_file(run, tid, attempt, "addr"))  # its socket is the old process's: the resume's SessionStart writes a new one
+    options = resume_options(run, task, s, name)
     called = time.time()
-    if name:  # a revision: CLI 2.1.325 renames a resumed session and gives it a new id, so name it and record the id
-        flags = [f for i, f in enumerate(flags) if f != "--name" and not (i and flags[i - 1] == "--name")] + ["--name", name]
-    out = run.claude("--bg", "--resume", session_id, *flags, text, check=False, cwd=wt)
+    out = run.claude("--bg", "--resume", session_id, *options, text, check=False, cwd=wt)
     run._sessions = None
     if out.returncode != 0:
         said = first_line(out.stderr.strip() or out.stdout.strip())
@@ -5222,29 +5227,17 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: claude --resume failed ({said}); record tries again")
         return "pending"
     match = BACKGROUNDED.search(out.stdout)
-    new = match.group(1) if match else (new_row(run, wt, called, {s.sid}) if name else None)
-    if name and new and new != s.sid:
+    new = match.group(1) if match else new_row(run, wt, called, {s.sid})
+    if new and new != s.sid:  # a copy of the conversation, the usual case: the next entry of the chain
         record_resumed(run, task, "task", attempt, s, new)
-        run.resumed.add((tid, attempt))
-        return settle("resume", "resume")
-    if match and match.group(1) != s.sid:  # a copy was started anyway (stdout and stderr both say so): never leave it unrecorded
-        new = match.group(1)
-        row_of_copy = next((r for r in run.agents() if isinstance(r, dict) and r.get("id") == new), None) or {}
-        copy = {"id": new, "kind": "task", "attempt": attempt, "name": s.name or s.wtname, "worktree": s.wtname,
-                "model": session_model(task, s.sid), **plugin_field(),
-                **({"sessionId": row_of_copy["sessionId"]} if row_of_copy.get("sessionId") else {}),
-                "resumed_from": s.sid, **({"revision": revision_of(task)} if revision_of(task) else {})}
-        run.set_meta(task, sessions=recorded_sessions(task) + [copy])
-        stop_session(run, s.sid, check=False)  # keep one live session
-        run._sessions = None
-        run.emit("deliver-copy", tid, attempt, new, f"#{row['id']}: the resume started a copy {new} of {s.sid}; "
-                 "stopped the original")
-        run.resumed.add((tid, attempt))
-        return settle("resume", "copy")
-    if getattr(s, "rowless", False) and not any(isinstance(r, dict) and r.get("id") == s.sid for r in run.agents()):
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: resumed {s.sid}, but claude agents does not list it yet")
-    forget_stopped(run, s.sid)
-    mark_revision(run, task, s.sid)
+        if s.live and not s.row.get("pid"):  # the CLI can start a row with no process again: end it, so one session stays
+            stop_session(run, s.sid, check=False)
+            run._sessions = None
+    else:  # the job was gone, so the conversation goes on under its own id
+        if getattr(s, "rowless", False) and not any(isinstance(r, dict) and r.get("id") == s.sid for r in run.agents()):
+            run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: resumed {s.sid}, but claude agents does not list it yet")
+        forget_stopped(run, s.sid)
+        mark_revision(run, task, s.sid)
     run.resumed.add((tid, attempt))
     return settle("resume", "resume")
 
@@ -5465,7 +5458,6 @@ def file_message(run, task, attempt, kind, by, status, body, rows=None):
 DELIVERED = {"carried": "its attempt has ended; the next brief carries it",
              "socket": "posted to its socket; the worker's ack proves delivery",
              "resume": "the session was resumed with the doorbell",
-             "copy": "the resume started a copy (the original is stopped)",
              "pending": "not delivered yet; run.py record tries again",
              "died": "the session could not be resumed; filed DIED"}
 

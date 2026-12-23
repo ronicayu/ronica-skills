@@ -17,7 +17,8 @@ period, group them by judgement, and propose one enforcer for each repeated mist
    ```
 
    When a group needs the role, verify kind or risk of its tasks, read the meta with
-   `"${CLAUDE_PLUGIN_ROOT}/scripts/tg" --project <project> --json ls --type task`. All rows of one task:
+   `"${CLAUDE_PLUGIN_ROOT}/scripts/tg" --project <project> --json ls --type task --status open in_progress done dropped` (without
+   `--status` it leaves out the tasks that are done). All rows of one task:
    `"${CLAUDE_PLUGIN_ROOT}/scripts/tg" --project <project> result ls <task>`.
 3. **Group and propose.** A group is the same mistake in 2 or more tasks. Two failures of one task are a premise question (run
    playbook, `premise-hint`), not a group. Skip work that was found and is not an agent error. Order by how often it happened and

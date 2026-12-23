@@ -113,7 +113,6 @@ EVENTS: dict[str, str] = {
     "steer-seen": "The worker acknowledged a steer.",
     "steer-pending": "An answer or a steer has no ack after `messaging.pending_minutes`, and run.py does not resume the session by itself; the line says why.",
     "deliver-fallback": "A doorbell was not delivered in the first way, or not at all; the line says why and what happens next.",
-    "deliver-copy": "A resume started a copy of the session; run.py stopped the original.",
     "inbox": "`inbox` found no messages for the task.",
     "message": "One message of a task, as `inbox` shows it.",
     # notifications

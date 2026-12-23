@@ -75,7 +75,7 @@ if cmd == "agents":
     open(counter, "w").write(str(count))
     if os.environ.get("FAKE_CLAUDE_AGENTS_AFTER") and count > int(os.environ["FAKE_CLAUDE_AGENTS_AFTER"]):
         agents_path = os.environ["FAKE_CLAUDE_AGENTS_NEW"]
-    wake = agents_path + ".wake" if agents_path else ""  # a resume whose row lags: it reads stopped for one more `agents`
+    wake = agents_path + ".wake" if agents_path else ""  # a resume whose row lags: the list lacks it for one more `agents`
     if wake and os.path.isfile(wake):
         pending = json.load(open(wake))
         if pending["reads"] > 0:
@@ -83,13 +83,10 @@ if cmd == "agents":
             json.dump(pending, open(wake, "w"))
         else:
             rows = json.load(open(agents_path))
-            for row in rows:
-                if row.get("id") == pending["id"]:
-                    row.update(status="busy", state="working", pid=4300)
-            open(agents_path, "w").write(json.dumps(rows))
+            open(agents_path, "w").write(json.dumps(rows + [pending["row"]]))
             os.remove(wake)
     print((open(agents_path).read() if agents_path and os.path.isfile(agents_path) else None) or "[]")
-elif cmd == "--bg" and "--resume" in argv:  # `claude --bg --resume <sessionId> [flags] "<prompt>"`, as CLI 2.1.319 does it
+elif cmd == "--bg" and "--resume" in argv:  # `claude --bg --resume <sessionId> [flags] "<prompt>"`, as CLI 2.1.357 does it
     at = argv.index("--resume")
     wanted, after = argv[at + 1], argv[at + 2:]
     if os.environ.get("FAKE_CLAUDE_RESUME_FAIL"):
@@ -105,37 +102,32 @@ elif cmd == "--bg" and "--resume" in argv:  # `claude --bg --resume <sessionId> 
                      "status": "busy", "state": "working", "pid": 4500})
         open(agents_path, "w").write(json.dumps(rows))
         sys.stdout.write("backgrounded \u00b7 %s \u00b7 %s\n" % (os.environ["FAKE_CLAUDE_REMOVED_ID"], name))
-    elif found and (flags or os.environ.get("FAKE_CLAUDE_RESUME_FORCE_COPY")):
-        # a flag after --resume starts a COPY: a new job id and a new sessionId; the note is on stderr
+    elif found:
+        # an option after --resume starts a COPY: a new job id and a new sessionId, and only the options that are passed
         copy, taken = "sess-copy", [row.get("id") for row in rows]
         while copy in taken:  # each resume makes a new id (CLI 2.1.325)
             copy += "-2"
-        rows.append(dict(found[0], id=copy, sessionId="copy-" + wanted, status="busy", state="working", pid=4400,
-                         startedAt=int(time.time() * 1000)))
-        open(agents_path, "w").write(json.dumps(rows))
-        sys.stderr.write("note: background session %s keeps its own saved options, so the flags you passed started a copy "
-                         "as %s. Without flags, the same command continues %s itself.\n" % (found[0]["id"], copy, found[0]["id"]))
-        sys.stdout.write("backgrounded \u00b7 %s \u00b7 %s\n" % (copy, found[0].get("name")))
-    else:  # no flag: the same session wakes, same id and sessionId, a new process
-        for row in found:
-            if os.environ.get("FAKE_CLAUDE_RESUME_LAGS"):
-                json.dump({"id": row["id"], "reads": int(os.environ["FAKE_CLAUDE_RESUME_LAGS"])}, open(agents_path + ".wake", "w"))
-                break
-            row.update(status="busy", state="working", pid=4300)
-            if os.environ.get("FAKE_CLAUDE_RESUME_ROW_FAILS"):  # the session starts and fails at once (credit balance too low)
-                row.update(state="failed")
-                row.pop("status"), row.pop("pid")
-        if found:
-            open(agents_path, "w").write(json.dumps(rows))
-            sys.stderr.write("note: woke session %s with its saved options (--name, --settings, --model).\n" % found[0]["id"])
-        saved = os.environ.get("FAKE_CLAUDE_WAKE_SETTINGS")  # run the SessionStart hooks of the saved --settings
-        if found and saved:
-            for group in json.load(open(saved))["hooks"].get("SessionStart", []):
-                for hook in group["hooks"]:
+        name = after[after.index("--name") + 1] if "--name" in after else ""
+        row = dict(found[0], id=copy, name=name, sessionId="copy-" + wanted, status="busy", state="working", pid=4400,
+                   startedAt=int(time.time() * 1000))
+        if os.environ.get("FAKE_CLAUDE_RESUME_ROW_FAILS"):  # the session starts and fails at once (credit balance too low)
+            row.update(state="failed")
+            row.pop("status"), row.pop("pid")
+        if os.environ.get("FAKE_CLAUDE_RESUME_LAGS"):
+            json.dump({"row": row, "reads": int(os.environ["FAKE_CLAUDE_RESUME_LAGS"])}, open(agents_path + ".wake", "w"))
+        else:
+            open(agents_path, "w").write(json.dumps(rows + [row]))
+        if os.environ.get("FAKE_CLAUDE_WAKE_SOCKET") and "--settings" in after:  # run the SessionStart hooks of a copy
+            for group in json.loads(after[after.index("--settings") + 1])["hooks"].get("SessionStart", []):
+                for hook in group["hooks"] if "fork" in group.get("matcher", "fork").split("|") else []:
                     subprocess.run([hook["command"], *hook.get("args", [])], input=json.dumps(
-                        {"session_id": wanted, "source": "resume"}), text=True,
+                        {"session_id": row["sessionId"], "source": "fork"}), text=True,
                         env=dict(os.environ, CLAUDE_CODE_MESSAGING_SOCKET=os.environ["FAKE_CLAUDE_WAKE_SOCKET"]))
-        sys.stdout.write("backgrounded \u00b7 %s \u00b7 %s\n" % (found[0]["id"] if found else wanted, found[0].get("name") if found else ""))
+        sys.stderr.write("note: background session %s keeps its own saved options, so the flags you passed started a copy "
+                         "as %s.\n" % (found[0]["id"], copy))
+        sys.stdout.write("backgrounded \u00b7 %s \u00b7 %s\n" % (copy, name))
+    else:
+        sys.stdout.write("backgrounded \u00b7 %s \u00b7 \n" % wanted)
     if os.environ.get("FAKE_CLAUDE_RESUME_KILLS_CALLER"):  # the resume happened; the command that ran it dies here
         os.kill(os.getppid(), signal.SIGKILL)
 elif cmd == "--bg":
@@ -686,10 +678,15 @@ class Base(unittest.TestCase):
     def inbox_file(self, name):
         return os.path.join(self.root, ".agentic-team", "inbox", name)
 
+    def launch_options(self, name, task=1, attempt=1):
+        """The options that a launch and each resume pass for a default worker."""
+        return ["--agent", "agentic-team:worker", "--model", "sonnet", "--effort", "high", "--permission-mode", "auto",
+                "--name", name, "--settings", self.worker_settings(task, attempt)]
+
     def worker_settings(self, task, attempt, bypass=False):
         """The --settings JSON a launch passes: the check-in hook in exec form, and crossSessionInbound for bypass."""
         settings = {"hooks": {
-            "SessionStart": [{"matcher": "startup|resume", "hooks": [{"type": "command", "command": sys.executable, "args": [
+            "SessionStart": [{"matcher": "startup|resume|fork", "hooks": [{"type": "command", "command": sys.executable, "args": [
                 self.MAILBOX_PY, "--ctx", self.inbox_file(f"{task}-{attempt}.ctx.json"), "checkin"]}]}]}}
         paths = [os.path.join(self.root, ".agentic-team", "standing-orders.md"),
                  os.path.join(self.root, ".agentic-team.toml"), os.path.join(self.root, ".agentic-team.local.toml")]
@@ -10410,7 +10407,7 @@ class MessagingTest(Base):
                 self.assertEqual("crossSessionInbound" in settings, bypass)
                 self.assertEqual(set(settings["hooks"]), {"SessionStart"})
                 start = settings["hooks"]["SessionStart"][0]
-                self.assertEqual(start["matcher"], "startup|resume")
+                self.assertEqual(start["matcher"], "startup|resume|fork")
 
     def test_03_a_verifier_gets_no_hooks_no_mailbox_and_no_settings(self):
         task = self.running_task()
@@ -11057,13 +11054,13 @@ class DeliveryTest(Base):
         self.assertEqual([a for a, _ in stops], [["stop", "sess-task-1-1"]])
         (resume,) = [(a, cwd) for a, cwd in self.calls_in("--bg", self.c2) if "--resume" in a]
         argv, cwd = resume
-        # no flag after --resume: on CLI 2.1.319 a flag starts a copy; the saved --settings keep the hooks
-        self.assertEqual(argv, ["--bg", "--resume", UUID1, self.doorbell(answer["id"], "answer")])
+        # a copy has only the options that are passed: without --settings it has no check-in hook and no deny rules
+        self.assertEqual(argv, ["--bg", "--resume", UUID1, *self.launch_options("task-1-1"), self.doorbell(answer["id"], "answer")])
         self.assertEqual(os.path.realpath(cwd), os.path.realpath(self.wt_path("task-1")))
         self.assertIn("the session was resumed with the doorbell", self.one(events, "answered")["detail"])
         self.assertEqual(self.mailbox_meta(task)[str(answer["id"])]["via"], "resume")
-        self.assertEqual(self.stopped_ids(), [])  # resumed: not stopped any more
-        self.assertEqual(self.one(self.events("record"), "running")["session"], "sess-task-1-1")  # the same row, busy again
+        self.assertEqual(self.stopped_ids(), ["sess-task-1-1"])  # the copy goes on; the original has ended
+        self.assertEqual(self.one(self.events("record"), "running")["session"], "sess-copy")
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes a read-only file")
     def test_t9_a_read_only_exclude_leaves_the_process_running_and_the_message_pending(self):
@@ -11098,19 +11095,24 @@ class DeliveryTest(Base):
         self.assertEqual(self.resumes(), [])
         self.assertEqual(list(self.mailbox_meta(task).values())[0]["via"], "pending")
 
-    def test_t10_a_resume_that_starts_a_copy_records_it_and_stops_the_original(self):
+    def test_t10_a_resume_records_its_copy_as_the_next_session(self):
         task = self.worker(status="idle", state="blocked", pid=4242)
         self.ask()
-        events = self.events("answer", str(task), "--file", self.text_file("v2"), env=dict(self.env, FAKE_CLAUDE_RESUME_FORCE_COPY="1"))  # as if a flag was passed
-        copy = self.one(events, "deliver-copy")
-        self.assertEqual(copy["session"], "sess-copy")
+        events = self.events("answer", str(task), "--file", self.text_file("v2"))
         ids = [e["id"] for e in self.meta(task)["sessions"]]
         self.assertEqual(ids, ["sess-task-1-1", "sess-copy"])
         self.assertEqual(self.meta(task)["sessions"][1]["sessionId"], "copy-" + UUID1)  # read from the copy's agents row
-        self.assertEqual(self.meta(task)["sessions"][1]["name"], "task-1")  # the row's own name, kept
+        self.assertEqual(self.meta(task)["sessions"][1]["name"], "task-1-1")  # the recorded name, not the row's
         self.assertEqual(self.meta(task)["sessions"][1]["resumed_from"], "sess-task-1-1")  # so its usage skips the parent's
-        self.assertEqual([a for a, _ in self.calls_in("stop", self.c2)], [["stop", "sess-task-1-1"], ["stop", "sess-task-1-1"]])
-        self.assertIn("the resume started a copy (the original is stopped)", self.one(events, "answered")["detail"])
+        self.assertEqual([a for a, _ in self.calls_in("stop", self.c2)], [["stop", "sess-task-1-1"]])
+        self.assertIn("the session was resumed with the doorbell", self.one(events, "answered")["detail"])
+
+    def test_t10_the_original_of_a_copy_is_ended_also_when_no_process_runs_it(self):
+        task = self.worker(status=None, state="blocked")  # the CLI could start this row again next to the copy
+        self.ask()
+        self.ok("answer", str(task), "--file", self.text_file("v2"))
+        self.assertEqual([a for a, _ in self.calls_in("stop", self.c2)], [["stop", "sess-task-1-1"]])
+        self.assertEqual(self.one(self.events("record"), "running")["session"], "sess-copy")
 
     # --- T11, T12: a busy worker with no address, acks
 
@@ -11457,31 +11459,27 @@ class DeliveryTest(Base):
                        "by": f"task-{task}-{attempt}", "asks_cap": 3, "scope": "src/", "inbox_dir": os.path.dirname(self.inbox_file("x")),
                        "lock": os.path.join(self.dir, "task.lock")}, fh)
 
-    def test_a1_a_resume_passes_no_flag_so_the_same_session_wakes_in_place(self):
+    def test_a1_a_resume_passes_the_options_of_the_launch(self):
         task = self.worker(status=None, state="done")
         self.ask()
         self.ok("answer", str(task), "--file", self.text_file("v2"))
         (argv,) = [a for a, _ in self.calls_in("--bg", self.c2) if "--resume" in a]
-        self.assertEqual([a for a in argv[3:-1]], [])  # nothing between the session id and the prompt
-        self.assertNotIn("--settings", argv)
-        self.assertEqual([e["id"] for e in self.meta(task)["sessions"]], ["sess-task-1-1"])  # no copy
-        self.assertEqual(self.one(self.events("record"), "running")["session"], "sess-task-1-1")
+        self.assertEqual(argv[3:-1], self.launch_options("task-1-1"))
+        self.assertEqual([e["id"] for e in self.meta(task)["sessions"]], ["sess-task-1-1", "sess-copy"])
+        self.assertEqual(self.one(self.events("record"), "running")["session"], "sess-copy")
 
-    def test_a3_the_old_socket_address_goes_before_the_wake_and_the_saved_hook_writes_a_new_one(self):
+    def test_a3_the_old_socket_address_goes_before_the_resume_and_the_hook_of_the_copy_writes_a_new_one(self):
         task = self.worker(status=None, state="done", startedAt=(time.time() - 600) * 1000)
         self.checkin_ctx()
         old, new = self.bell(), Doorbell(pid=4300)
         self.bells.append(new)
         self.checkin(old)  # the old process's address, not older than the row's start
         self.ask()
-        settings = os.path.join(self.dir, "saved-settings.json")
-        with open(settings, "w") as fh:
-            fh.write(self.worker_settings(task, 1))
-        env = dict(self.env, FAKE_CLAUDE_WAKE_SETTINGS=settings, FAKE_CLAUDE_WAKE_SOCKET=new.path)
+        env = dict(self.env, FAKE_CLAUDE_WAKE_SOCKET=new.path)
         self.ok("answer", str(task), "--file", self.text_file("v2"), env=env)
         with open(self.inbox_file("1-1.addr")) as fh:
             addr = json.load(fh)
-        self.assertEqual((addr["socket"], addr["session_id"]), (new.path, UUID1))  # written by the wake's SessionStart
+        self.assertEqual((addr["socket"], addr["session_id"]), (new.path, "copy-" + UUID1))  # written by the SessionStart of the copy
         # without the hook (a CLI that did not run it) the old address is simply gone: nothing is posted to it
         self.fresh()
         task = self.worker(status=None, state="done")
@@ -11760,7 +11758,7 @@ class DeliveryTest(Base):
     def test_r3_6_a_copy_is_recorded_with_its_own_session_id_and_later_resumes_use_it(self):
         task = self.worker(status="idle", state="blocked", pid=4242)
         self.ask()
-        self.ok("answer", str(task), "--file", self.text_file("v2"), env=dict(self.env, FAKE_CLAUDE_RESUME_FORCE_COPY="1"))
+        self.ok("answer", str(task), "--file", self.text_file("v2"))
         copy = self.meta(task)["sessions"][1]
         self.assertEqual((copy["id"], copy["sessionId"]), ("sess-copy", "copy-" + UUID1))
         # the copy's conversation has a transcript of its own; the original's session id is never resumed again
@@ -11829,7 +11827,6 @@ class DeliveryTest(Base):
                                 self.doorbell(answer["id"], "answer")])  # the flags a launch passes, but no --worktree
         self.assertEqual(os.path.realpath(cwd), os.path.realpath(self.wt_path("task-1")))
         self.assertIn("the session was resumed with the doorbell", self.one(events, "answered")["detail"])
-        self.assertEqual(self.named(events, "deliver-copy"), [])
         self.assertEqual([e["id"] for e in self.meta(task)["sessions"]], ["sess-task-1-1"])  # the same id: no copy entry
         self.assertEqual(self.mailbox_meta(task)[str(answer["id"])]["via"], "resume")
         self.assertEqual(self.one(self.events("record"), "running")["session"], "sess-task-1-1")  # the row is listed again
@@ -11908,11 +11905,11 @@ class DeliveryTest(Base):
         self.ask()
         self.ok("answer", str(task), "--file", self.text_file("v2"), env=dict(self.env, FAKE_CLAUDE_RESUME_FAIL="Credit balance is too low"))
         self.assertEqual(len(self.resumes()), 1)  # that resume failed softly: the answer is pending
-        events = self.events("record", env=dict(self.env, FAKE_CLAUDE_RESUME_LAGS="1"))  # the next `agents` read still says stopped
+        events = self.events("record", env=dict(self.env, FAKE_CLAUDE_RESUME_LAGS="1"))  # the next `agents` read lacks the copy
         self.assertEqual(len(self.resumes()), 2)
         self.assertEqual(self.named(events, "died"), [])
         self.assertEqual([r["status"] for r in self.results(task) if r["kind"] == "task"], [])
-        self.assertEqual(self.one(self.events("record"), "running")["session"], "sess-task-1-1")  # the row caught up
+        self.assertEqual(self.one(self.events("record"), "running")["session"], "sess-copy")  # the row is listed
 
     def test_r4_5_the_live_process_is_stopped_before_a_missing_transcript_files_died(self):
         task = self.worker(status="idle", state="blocked", pid=4242, transcript=False)
@@ -12125,7 +12122,7 @@ class DeliveryTest(Base):
         self.assertEqual(pre["hooks"][0]["args"], ["-S", os.path.join(hooks_dir, "layered.py"), "pre", "--config", cfg_file])
         (precompact,) = settings["hooks"]["PreCompact"]
         self.assertEqual(precompact["hooks"][0]["args"], ["-S", os.path.join(hooks_dir, "compact.py"), "--config", cfg_file])
-        self.assertEqual([e.get("matcher") for e in settings["hooks"]["SessionStart"]], ["startup|resume", "compact"])
+        self.assertEqual([e.get("matcher") for e in settings["hooks"]["SessionStart"]], ["startup|resume|fork", "compact"])
         self.assertEqual(settings["hooks"]["SessionStart"][1]["hooks"][0]["args"][1], os.path.join(hooks_dir, "compact.py"))
         for entry in (pre, precompact, settings["hooks"]["SessionStart"][1]):
             self.assertTrue(os.path.isfile(entry["hooks"][0]["args"][1]))
@@ -12164,14 +12161,14 @@ class DeliveryTest(Base):
         argv = self.calls("--bg")[0]
         self.assertEqual(argv[argv.index("--settings") + 1], self.verifier_settings())  # deny rules only
 
-    def test_h6_a_resume_with_the_full_session_id_passes_no_flag_and_the_saved_settings_keep_the_hooks(self):
+    def test_h6_a_resume_passes_the_full_session_id_and_the_worker_hooks(self):
         self.write_config(self.HOOKS_ON, sessions="max_parallel = 3\n")
         task = self.worker(status="idle", state="blocked", pid=4242)
         self.ask()
         self.events("answer", str(task), "--file", self.text_file("v2"))
         (argv,) = [a for a, _ in self.calls_in("--bg", self.c2) if "--resume" in a]
-        self.assertEqual(argv[:3], ["--bg", "--resume", UUID1])  # the full id, not the short one that makes a copy
-        self.assertNotIn("--settings", argv)
+        self.assertEqual(argv[:3], ["--bg", "--resume", UUID1])
+        self.assertEqual(set(self.settings_of(argv)["hooks"]), {"SessionStart", "PreToolUse", "PreCompact"})
 
     def test_h7_a_rowless_resume_passes_the_hooks_again(self):
         argv = self.rowless_resume(hooks=self.HOOKS_ON)
@@ -14412,6 +14409,16 @@ class RevisionTest(Base):
         self.agents(*rows, *extra)
         return rows
 
+    def assert_resumed(self, argv, sid, name):
+        """A resume of session `sid` under `name`, with the model, permission mode and settings of a start."""
+        self.assertEqual(argv[:5], ["--bg", "--resume", sid, "--agent", "agentic-team:worker"])
+        options = {a: argv[i + 1] for i, a in enumerate(argv[:-1]) if a.startswith("--") and a != "--bg"}
+        settings = self.verifier_settings() if name.startswith("verify") else self.worker_settings(1, 1)
+        self.assertEqual((options["--name"], options["--permission-mode"], options["--settings"]), (name, "auto", settings))
+        entry = next(e for e in self.meta(1)["sessions"] if sid.endswith(str(e.get("sessionId"))))
+        self.assertEqual(options["--model"], entry["model"])
+        self.assertNotIn("--worktree", argv)
+
     def issues(self, lines=("src/a.py:1: a check fails",), by="verify-1-1"):
         return (f"Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nIssues:\n" + "".join(f"- blocking: {x}\n" for x in lines)
                 + f"Checkpoint: {CHECKPOINT}\n")
@@ -14558,7 +14565,7 @@ class RevisionTest(Base):
         self.assertEqual(sorted(self.meta(task)["mailbox"]), sorted(str(r["id"]) for r in steers))
         resumes = [c for c in self.calls("--bg") if "--resume" in c]
         self.assertEqual(len(resumes), 1)  # one doorbell: the inbox prints every open steer
-        self.assertEqual(resumes[0][:5], ["--bg", "--resume", self.W, "--name", "task-1-1-r1"])
+        self.assert_resumed(resumes[0], self.W, "task-1-1-r1")
         chain = self.meta(task)["sessions"][-1]
         self.assertEqual((chain["id"], chain["kind"], chain["resumed_from"], chain["revision"], chain["sessionId"]),
                          ("sess-copy", "task", "sess-task-1-1", 1, "copy-" + self.W))
@@ -14833,8 +14840,8 @@ class RevisionTest(Base):
         events = self.events("verify", str(task))
         resume = [c for c in self.calls("--bg") if "--resume" in c][-1]
         brief = os.path.join(self.root, ".agentic-team", "briefs", "task-1-1-verify-r1.md")
-        self.assertEqual(resume, ["--bg", "--resume", self.V, "--name", "verify-1-1-r1",
-                                  f"agentic-team: task 1 attempt 1 revision 1: read {brief} and follow it."])
+        self.assert_resumed(resume, self.V, "verify-1-1-r1")
+        self.assertEqual(resume[-1], f"agentic-team: task 1 attempt 1 revision 1: read {brief} and follow it.")
         self.assertEqual(len([c for c in self.calls("--bg") if "--resume" not in c]), 1)  # only the launch started one
         chain = self.meta(task)["sessions"][-1]
         self.assertEqual((chain["kind"], chain["name"], chain["worktree"], chain["resumed_from"], chain["revision"]),
@@ -15360,7 +15367,7 @@ class RevisionTest(Base):
         self.set_row("sess-copy", status="idle", state="working")
         events = self.events("verify", str(task))
         resume = [c for c in self.calls("--bg") if "--resume" in c][-1]
-        self.assertEqual(resume[:5], ["--bg", "--resume", self.V, "--name", "verify-1-1-r1"])
+        self.assert_resumed(resume, self.V, "verify-1-1-r1")
         self.assertIn("seat task-1", self.one(events, "verifying")["detail"])
         self.assertEqual(self.named(events, "seat-fallback"), [])
         self.assertNotIn(["stop", "sess-copy"], self.calls("stop"))
@@ -15405,12 +15412,12 @@ class RevisionTest(Base):
         self.assertEqual(self.one(self.events("close", str(task)), "verdict")["next"], "revise: run.py revise 1")
         self.one(self.events("revise", str(task)), "revised")
         resume = [c for c in self.calls("--bg") if "--resume" in c][-1]
-        self.assertEqual(resume[:5], ["--bg", "--resume", "copy-" + self.W, "--name", "task-1-1-r2"])
+        self.assert_resumed(resume, "copy-" + self.W, "task-1-1-r2")
         self.second_pass(task, wt, text="fix 2\n")
         self.set_row("sess-copy-2", status="idle", state="working")
         self.ok("verify", str(task))
         resume = [c for c in self.calls("--bg") if "--resume" in c][-1]
-        self.assertEqual(resume[:5], ["--bg", "--resume", "copy-" + self.V, "--name", "verify-1-1-r2"])
+        self.assert_resumed(resume, "copy-" + self.V, "verify-1-1-r2")
 
     def test_137_idle_working_worker_with_report_is_kept_then_stopped(self):
         task, wt, head, _ = self.failed(close=False)
@@ -15442,12 +15449,12 @@ class RevisionTest(Base):
         task, wt, head, _ = self.failed()
         self.events("revise", str(task), env=dict(self.env, FAKE_CLAUDE_RESUME_FAIL="rate limited"))
         self.assertEqual({e["via"] for e in self.meta(task)["mailbox"].values()}, {"pending"})
-        self.events("record")  # the retry wakes the same session id
-        worker = [e for e in self.meta(task)["sessions"] if e["id"] == "sess-task-1-1"][0]
+        self.events("record")  # the retry resumes the session
+        worker = [e for e in self.meta(task)["sessions"] if e["id"] == "sess-copy"][0]
         self.assertEqual(worker.get("revision"), 1)
-        self.set_row("sess-task-1-1", status="idle", state="working", pid=4300)
+        self.set_row("sess-copy", status="idle", state="working", pid=4300)
         events = self.events("record")  # mid-revision: the PASS of revision 0 does not end its turn
-        self.assertNotIn("sess-task-1-1", [e["session"] for e in self.named(events, "kept-session-stopped")])
+        self.assertNotIn("sess-copy", [e["session"] for e in self.named(events, "kept-session-stopped")])
         self.assertEqual(self.one(events, "slots")["detail"], "1/2 live")
 
     def test_137_a_report_before_the_row_started_does_not_end_its_turn(self):

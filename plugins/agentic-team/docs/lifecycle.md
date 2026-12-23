@@ -320,7 +320,7 @@ sequence:
    `verdict_failed -> running` with `revision=<r>` and no verdict, files one
    steer of kind `finding` that lists every `blocking:` line as `F1` to `Fn`
    (see [Messaging](messaging.md#messaging), Finding steers), and wakes the same worker
-   session (`claude --bg --resume <sessionId> --name <name>-r<r>`).
+   session (`claude --bg --resume <sessionId>` with the options of its launch, under the name `<name>-r<r>`).
 5. The worker acks the steer once, with one `F<n>: <action>` line per finding
    (`mailbox.py report` refuses while the ack does not name each finding),
    fixes each finding in the same worktree, runs VERIFY again and files a new,

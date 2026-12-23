@@ -631,7 +631,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 146 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 145 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -737,7 +737,6 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `steer-seen` | The worker acknowledged a steer. |
 | `steer-pending` | An answer or a steer has no ack after `messaging.pending_minutes`, and run.py does not resume the session by itself; the line says why. |
 | `deliver-fallback` | A doorbell was not delivered in the first way, or not at all; the line says why and what happens next. |
-| `deliver-copy` | A resume started a copy of the session; run.py stopped the original. |
 | `inbox` | `inbox` found no messages for the task. |
 | `message` | One message of a task, as `inbox` shows it. |
 | `notify-to` | A session name that no brief uses: set, cleared or shown. |

@@ -73,12 +73,13 @@ For a busy worker, a row that is still `pending` or `socket` after `pending_minu
   `.agentic-team/inbox/<task>-<attempt>.addr` (the socket from `$CLAUDE_CODE_MESSAGING_SOCKET` and the hook's
   `session_id`). `run.py` posts only when the worker's process runs, that id equals the `sessionId` of the `claude agents`
   row, and the file is not older than the row's start. A post that works proves nothing: only the worker's `ack` row does.
-- **Stop plus resume.** `claude stop <id>` (when its process runs), then `claude --bg --resume <sessionId> "<doorbell>"` with
-  no other flag, run in its worktree. On CLI 2.1.319 a flag after `--resume` starts a copy under a new
-  id, while the bare command wakes the same session (same id and session id, a new process and socket) with its saved
-  options, hooks included; so `run.py` passes none, and removes the old socket address first (the wake's
-  `SessionStart` hook writes a new one). If a copy starts anyway (the printed id differs), `run.py` records it as a
-  new `sessions` entry with its session id, stops the original and prints `deliver-copy`.
+- **Stop plus resume.** `claude stop <id>` (when its process runs), then `claude --bg --resume <sessionId> <options> "<doorbell>"`,
+  run in its worktree, with the options of a launch: `--agent`, `--model`, `--effort`, `--permission-mode`, `--name` and
+  `--settings`. The CLI then starts a copy of the conversation under a new id, and `run.py` records it as the next `sessions`
+  entry (`resumed_from`). A copy has only the options that the command passes. Without `--settings` it has no check-in hook, so
+  no later message reaches it by socket, and no deny rules for the owner's files. A resume with no option is not safe either: the
+  CLI makes a copy also when it cannot read which sessions run (seen on CLI 2.1.357). `run.py` removes the old socket address
+  first; the copy's `SessionStart` hook (source `fork`) writes a new one.
 
 A resume files `DIED` only when the conversation cannot be resumed (no transcript, no worktree, or the CLI says the session
 is not found): only then is a waiting worker called dead. After any other failure, and when the process does not exit after
@@ -88,9 +89,8 @@ thread holds, carries the open asks and unacked messages, and the hint names `ru
 `abandon`.
 `run.py stop` also accepts a parked or failed session that holds an open thread (there is nothing to kill).
 `claude rm` removes a job's row and keeps its transcript: a blocking ask with no session row still holds while the
-transcript exists. A delivery then resumes the recorded session id in the worktree with the flags a launch passes
-(`--agent`, `--model`, `--effort`, `--permission-mode`, `--name`, `--settings`; no `--worktree`), because the job's saved
-options went with it; with no transcript `record` files `DIED` and carries the thread. A Manager on
+transcript exists. A delivery then resumes the recorded session id in the same way, and the conversation keeps its id;
+with no transcript `record` files `DIED` and carries the thread. A Manager on
 another account sees neither the row nor the transcript of a worker of the first account, so it does the same: it resumes nothing, and the next brief
 pastes the open thread. `stop` and
 `abandon` accept such an attempt: `abandon` files the end row (`ABANDONED`) and carries, so `launch --attempt` works.
