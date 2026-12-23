@@ -6,7 +6,7 @@ Status: the owner accepted the order on 2026-12-23: the merge queue first, the t
 
 Two model sessions run loops today: the pr-manager and the Manager. Replace the mechanical part of both with one program, `run.py loop`, and put a cheap review before the verifier. Three stages, and each can be the last:
 
-1. **The merge queue.** The program takes over the pr-manager's work. A model is started only to explain a red run.
+1. **The merge queue.** The program takes over the pr-manager's fixed work: it orders the queue, catches requests up and waits for CI. The pr-manager session stays, smaller: the program wakes it when a merge is ready, and it confirms and merges (the owner's answer to Q1). It also explains a red run.
 2. **The review.** A fresh session reads every change once. Only tasks with `risk=high` or no risk then go to a verifier (section 4).
 3. **The task steps.** The program records, starts verifiers, closes passed tasks and launches the tasks that the Manager released. The Manager plans, answers, handles failures and talks to the owner.
 
@@ -46,13 +46,13 @@ flowchart TD
     found2 -->|no| queue
     queue --> ci{{"CI"}}
     ci -->|red| again
-    ci -->|green| merge["Program: merges the checked commit, asks the host"]
+    ci -->|green| merge["pr-manager, woken by the program: confirms and merges the checked commit"]
     merge --> record["Program: records; other findings become follow-ups"]
     record -->|next task| launch
     classDef model fill:#dbe7ff,stroke:#3b66c4,color:#10244f
     classDef prog fill:#d9f2e0,stroke:#2f8a4e,color:#0f3a1e
-    class plan,work,review,verify,except model
-    class launch,take,found1,again,risk,found2,queue,merge,record prog
+    class plan,work,review,verify,except,merge model
+    class launch,take,found1,again,risk,found2,queue,record prog
 ```
 
 Blue is a model, green is the program. The program holds Taskgraph as its only state and sends the Manager one digest of what needs judgement.
@@ -130,15 +130,15 @@ The stage 3 figure assumes that the mechanical 25% of the Manager's turns is als
 | Step | What | Go on when |
 | --- | --- | --- |
 | 0 | Upgrade honest-router; do B2 to B5; measure one week | The new count of turns exists |
-| 1a | The queue program runs in shadow mode: it logs what it would do next and does nothing | Over at least 50 merges, every difference from the pr-manager is explained, and no merge would have been wrong |
-| 1b | It takes over; the pr-manager stays as the way back for two weeks | No wrong merge; median time from verified to merged is no worse |
-| 1c | Delete `agents/pr-manager.md`, its address files and its messages | |
+| 1a | The queue program runs in shadow mode: it logs what it would do next, and when it would wake the pr-manager, and does nothing | Over at least 50 merges, every difference from the pr-manager is explained, and no merge would have been wrong |
+| 1b | It takes over the queue. The pr-manager stops its own rounds: the program wakes it for each merge that is ready and for each red run. For two weeks the old pr-manager loop is the way back | No wrong merge; median time from verified to merged is no worse |
+| 1c | Cut `agents/pr-manager.md` down to the confirmation and the red-run analysis; delete its loop, its queue file and its queue messages. Record each hold with whether it was right ([principle 6](../architecture.md#design-principles)) | |
 | 2a | `run.py review` runs beside the verifier and decides nothing | Over at least 50 code tasks with `medium` or `low`, it misses no serious defect that the verifier finds |
 | 2b | It decides for `medium` and `low`, and runs before the verifier for the rest. Until stage 3 the Manager starts it from `record`'s hint | One month: no serious defect found after a merge that only a review had passed |
 | 3a | Measure again. Shadow mode for record, review, verify, close and launch | Mechanical wake-ups are still at least 15% of the Manager's turns; else stop here |
 | 3b | It takes over these steps; `wait` goes | As 1b, and no task launched that the Manager would have held back |
 
-**Turns saved.** Stage 1: most of the pr-manager's 14,500 turns a month; what stays is the analysis of red runs (about 190 reports of a failure, conflict or stuck request in the month, counted by keyword). Stage 3: 25% of the Manager's turns at most by whole wake-ups, less what 0.51.0 has already saved. Neither has been tested.
+**Turns saved.** Stage 1: the pr-manager's rounds that changed nothing (4,426 turns in the month) and its waiting and catch-up steps; what stays is one wake for each merge and the analysis of red runs (about 190 reports of a failure, conflict or stuck request in the month, counted by keyword). Stage 3: 25% of the Manager's turns at most by whole wake-ups, less what 0.51.0 has already saved. Neither has been tested.
 
 **Size.** My guess is 500 to 800 lines for stage 1 and 300 to 500 for stage 3, before tests and deletions. No prototype backs this.
 
@@ -158,7 +158,7 @@ The stage 3 figure assumes that the mechanical 25% of the Manager's turns is als
 
 | # | Question | Default or answer |
 | --- | --- | --- |
-| Q1 | May the program merge with no model in between? | **Answered 2026-12-23: no.** The program orders the queue and catches requests up; a model confirms each merge. Not designed yet: the proposal is a short session per merge, started by the program, in place of the long-lived pr-manager. Sections 3, 5 and 8 still describe a program that merges alone, and the turns saved in stage 1 will be fewer |
+| Q1 | May the program merge with no model in between? | **Answered 2026-12-23: no.** The program orders the queue and catches requests up. The pr-manager session stays, without its own loop: the program wakes it when a request or a batch is ready, it reads the change summary, the verdict, the CI result and the queue, and it merges with `pr-merge` or holds with a reason, which goes to the Manager. It keeps its memory of earlier merges, so its session still needs a handover. Still to design: the wake message, and what the program does while the session is lost. The diagrams of section 3 still show a program that merges alone |
 | Q2 | May it launch tasks itself? | **Answered 2026-12-23:** decide at step 3a |
 | Q3 | What keeps the program running? | **Answered 2026-12-23:** the Manager session starts it, as it starts the pr-manager today. No launchd. The program ends with the Manager's session, which also fits an account handover |
 | Q4 | Is agentic-team better than one session with subagents? | Not known: section 4 compares the review steps only. Proposed: run 10 similar tasks each way and compare tokens, time and first-pass rate, before stage 3 and again with each major model ([principle 6](../architecture.md#design-principles)). When the simple way is as good, cut the flow further. The owner has not said when the first run happens |

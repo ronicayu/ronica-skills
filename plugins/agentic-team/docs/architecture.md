@@ -33,7 +33,7 @@ The frame is the only boundary: every part in it runs as the same user. "For iss
 
 ![In the same single-user frame, a long-lived run.py loop replaces the pr-manager and the Manager's fixed steps: it starts workers, reviewers, verifiers and a red-run analyst, keeps the merge queue in Taskgraph and is the only part that merges. The Manager plans and gets a digest of what needs judgement](../assets/diagrams/containers-planned.svg)
 
-The program files the reviewer's findings, so the reviewer needs no login. "No merge command" and "no host access" are permission rules of the sessions, not a boundary: the frame stays. A real one needs a merge credential that only the program can read, and that is a separate decision. The login for issues must then be another one that cannot merge.
+The picture is older than one decision of 2026-12-23: the pr-manager session stays, without its own loop, and confirms each merge when the program wakes it ([loop design](design/loop.md), Q1). The program files the reviewer's findings, so the reviewer needs no login. "No merge command" and "no host access" are permission rules of the sessions, not a boundary: the frame stays. A real one needs a merge credential that only the program can read, and that is a separate decision. The login for issues must then be another one that cannot merge.
 
 | Part | Role |
 |------|------|
