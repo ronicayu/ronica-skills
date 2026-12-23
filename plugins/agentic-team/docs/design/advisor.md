@@ -55,7 +55,7 @@ The advisor sees only what it is given, and a summary written by the session tha
    - `tg show <task>` and `tg result ls <task>`: notes, every attempt's report, verifier reports and findings, decisions and answers;
    - each worker and verifier session's transcript path (the JSONL that `run session` tails), with the tail command;
    - each attempt's head commit, the base commit, and `git diff <base> <head>`;
-   - the spec or design doc the task cites (its notes or workflow instance), `.agentic-team/standing-orders.md`, `.claude/agentic-team/lessons.md` rows of the task's classes.
+   - the spec or design doc the task cites (its notes or workflow instance), `.agentic-team/standing-orders.md`.
 3. **EVIDENCE**: the raw failing lines the record holds (blocking findings, red test lines, failed check output, CI run links), quoted as recorded.
 4. **CALLER'S LEANING**, last and marked as such; left out at point 2 and 4, where the choice is contested.
 

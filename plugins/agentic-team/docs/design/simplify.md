@@ -1,6 +1,6 @@
 # Spec: a smaller agentic-team
 
-Status: draft, 2026-12-19. On 2026-12-19 the owner kept workflows, CI-only verify, GitLab and the advisor agent mode, and removed 0.6.0 handling, repoint and several profiles under one Manager. Base: agentic-team 0.49.0, taskgraph 1.28.0. The owner accepted the four defaults in section 2 on 2026-12-19.
+Status: draft, 2026-12-19. On 2026-12-19 the owner kept workflows, CI-only verify, GitLab and the advisor agent mode, and removed 0.6.0 handling, repoint and several profiles under one Manager. Base: agentic-team 0.49.0, taskgraph 1.28.0. The owner accepted the four defaults in section 2 on 2026-12-19. Part A and B1 are merged (0.50.0, 0.51.0). B2 to B5 were changed on 2026-12-23 after a new count (section 4, "What a month of use shows") and ship together in 0.55.0.
 
 ## 1. Problem and goal
 
@@ -63,7 +63,7 @@ Total: about 850 lines of scripts, plus their tests and configs.
 
 ## 4. Part B: keep the guarantee, shrink the mechanism
 
-Each step adds the new path first, runs it in honest-router (the only active project; video-making-tools has been idle since 11-21) for at least a week, then deletes the old path in a later version. Each step ships as its own version and can be reverted alone.
+B1 adds the new path first and deletes the old one after its measure has passed in honest-router. B2 to B5 delete in one version, on the evidence in "What a month of use shows".
 
 ### B1. Wake the Manager only for events it must act on
 
@@ -99,40 +99,63 @@ Safety: `record` still reads everything, so nothing it files depends on what `wa
 
 Lines: about −60 (notify-to, brief step); `wait` itself stays about the same size.
 
+### What a month of use shows
+
+Counted on 2026-12-23 in honest-router, 2026-11-23 to 12-23, from its Taskgraph rows (1,784 `task` rows, 1,408 `verify` rows) and the Manager's transcripts:
+
+| Mechanism | Used |
+| --- | --- |
+| Report salvage, all three sources | 0 times; 11 sessions were filed `DIED`: 6 died at work, 4 failed, 1 ended with no report |
+| Messages sent | 785 answers, 85 steers |
+| Second try, pointer flag, a failed socket post | 0 in the 44 entries still on file; no `deliver-fallback`, `deliver-copy` or `steer-pending` event |
+| How acked messages arrived | 439 by socket, 17 by resume |
+| Worktrees removed after a merge | 370 session rows through `claude rm`, 6 through the folder path |
+| Worktrees kept | about 270 `kept` lines, nearly all for ignored files that may be data |
+| Lessons retro | `retro-due` printed 189 times, `run lessons` run 0 times; no project has a `lessons.md` table |
+| Premise gate | `premise-hint` printed 106 times; 44 tasks have a premise |
+
+So steps B2 to B5 need no week of running old and new paths side by side: a month of real use has already shown that the old paths are idle. The limit of this evidence: one project, one Mac, and transcripts show only what the Manager printed.
+
 ### B2. A Stop hook instead of report salvage
 
-Today `record` digs a lost report out of the report file, the transcript and `claude logs` (#42/#43). The worker's `--settings` JSON gets a Stop hook that blocks the session from ending (exit 2) until `check-report` passes on its report file or the attempt is already marked stopped or abandoned. A session that ends anyway (crash, kill, usage limit) is still filed DIED by `record`, from the report file if there is one.
+Changed on 2026-12-23: no Stop hook. The plan was a hook that blocks a worker from ending until its report passes. In the month above it could have helped at most 1 of about 1,800 attempts, and it would add a new way to block a session that waits for an answer. `record` keeps one source, the report file, for a session that wrote its report and ended before it filed it. The transcript and `claude logs` sources go.
 
-Measure first: count `salvaged` events and DIED rows for one week with the hook. Delete the transcript and `claude logs` tiers only if the hook caught every report that one of them would have found.
-
-Lines: about −340.
+Add the hook later if `DIED` rows of sessions that ended by themselves (`done`, not `failed` or `working`) pass 1% of the attempts in a month.
 
 ### B3. One message transport
 
-The mailbox rows, their ids and the ack check stay. With profiles gone (A7), delivery is one post of the fixed doorbell line to the worker's messaging socket (the documented `CLAUDE_CODE_MESSAGING_SOCKET` interface), and `claude --resume <id> --bg` for a stopped worker. The pid and registry socket discovery, the pointer flag, the retry counter and `[messaging] doorbell` go.
+The mailbox rows, their ids and the ack check stay. A message is posted once to the socket that the worker's check-in file names. With no ack in time, or with no process, the session is stopped and resumed once (`claude --bg --resume` with the options of its launch). After that `record` tells the Manager and delivers nothing more; a resume that did not start is tried again at the next `record`. A busy worker is stopped only with `--interrupt`. The state of a delivery is one word in the entry (`pending`, `socket`, `resume`). The registry lookup, the pointer flag with its hook after every tool call, the try counter and `[messaging] doorbell` go.
 
-Lines: about −1,160. The model in `model/mailbox` is rerun on the changed delivery.
+A test with the real CLI (2.1.357) found that a resumed session could lose its settings. The CLI starts a copy when an option is passed, as each revision did with `--name`, and also when it cannot read which sessions run. The copy has only the options that are passed, and its `SessionStart` source is `fork`, which the check-in hook did not match. All 24 revision sessions still listed in honest-router had no settings: no socket address and no deny rules. Every resume now passes all options, and the hook matches `fork`; the special case for an unexpected copy and its `deliver-copy` event go.
+
+The model in `model/mailbox` was rerun on the changed delivery: every rule holds, except for one known limit (a running session that has no row), and each sensitivity config breaks as it must.
 
 ### B4. Worktree cleanup through `claude rm`
 
-`claude rm` (Claude Code 2.1.208 and later) refuses unpushed commits, uncommitted changes and a worktree another live session uses. Cleanup keeps one check before it: ignored files outside the disposable list, and docker bind mounts. Without it #40 comes back (a container's bind-mounted data was deleted). The sweep cache (#117) and the folder-check ladder go.
+One function removes a folder, after a merge and after a verdict:
 
-Lines: about −570.
+1. **Check what a removal would lose:** a live session, a container's bind mount (#40), an uncommitted change, an ignored file outside the disposable list, or a HEAD or branch tip that is not merged and that no other branch holds. For a verifier folder before the merge also a lock or a process. Any of these keeps the folder, with one line that says why.
+2. **`claude rm`** for each session of the folder. Its `--discard-unpushed` is passed only for a commit that is merged or that another branch holds.
+3. **If the folder is still there**, check sessions, lock and processes again, then a plain `git worktree remove`. This is the path for a folder whose session belongs to another account (I7).
+
+`record` tries the kept folders again at most once in 30 minutes, and `run.py merged <id>` retries one task at once. This replaces the cache of #117: with 50 kept folders, a `record` between two sweeps makes 5 git calls (6 before), and a sweep makes 63 (112 before).
+
+Lines: about −90, not the −570 of the first estimate: the checks are the part that prevents data loss, and they stay.
 
 ### B5. Smaller cuts
 
-| Cut | Lines | What is lost |
-| --- | --- | --- |
-| Lesson retro becomes a playbook that reads the rows; the premise gate after two same-category failures stays (honest-router wrote 34 premises) | −760 | The no-model class counting |
-| Cost: keep token sums per session, drop the price table | −180 | Dollar estimates in `status` (decision D6) |
-| CLI text, `config.py`, `reference_data.py`, `events.py` shrink with the removed features | −1,600 | Nothing beyond the features |
+| Cut | What is lost |
+| --- | --- |
+| `run.py lessons`, the `lessons.md` table with its warn period, and `retro-due`. The retro is a playbook that reads the rows when the operator asks for it. The premise gate stays | The no-model class counting; a check that warns before it blocks |
+| The price table. `run.py cost` keeps the token sums | Dollar estimates in `status` (decision D6) |
+| The config keys, events, help texts and docs of the features that B2 to B5 remove | Nothing beyond the features |
 
 ## 5. Invariants every step keeps
 
 | # | Invariant | Held by |
 | --- | --- | --- |
 | I1 | At most one live worker or verifier per task | task lock, `tg start --if-open`, live-session check in `launch` |
-| I2 | Every attempt ends in exactly one row: a report, STOPPED or DIED | `record`; B2 adds the Stop hook |
+| I2 | Every attempt ends in exactly one row: a report, STOPPED or DIED | `record`; B2 keeps the report file as the one way to recover a report |
 | I3 | Close only on a verdict for the exact head commit | `verify`, `close` |
 | I4 | Done only when merged | `mark_merged`, `record`'s `pr_status` |
 | I5 | No lost meta update between writers | guarded writes (`board.py`, #214) |
@@ -149,11 +172,10 @@ The hardening spec (`docs/design/hardening.md`, 2026-12-20) serves the first two
 | --- | --- | --- |
 | 0.50.0 | Part A | revert the commit |
 | 0.51.0 | B1 new path: filtered `wait`, no `{{NOTIFY}}`, pr-manager report rules | revert; workers on old briefs still message, which is harmless |
-| 0.55.0 | B2 Stop hook next to the salvage; B4 `claude rm` with the data check | revert |
-| 0.56.0 | B3 one transport | revert; the row format does not change |
-| 0.57.0 | Delete the old paths of B1 (`notify-to` only; `manager.addr` stays) and B2 if their measures passed; B5 | revert |
+| 0.55.0 | B2, B3, B4 and B5, as changed in section 4 | revert the pull request; the row format does not change |
+| later | Delete `notify-to`, the old path of B1, when B1's measure has passed in honest-router | revert |
 
-All steps go on one branch with one pull request per version; the branch merges into main after each version's review, so the two projects can update one version at a time.
+B2 to B5 go on one branch with one pull request, one commit or more for each step.
 
 ## 7. Later decisions
 

@@ -64,7 +64,6 @@ always_pause = []           # decisions that always need the operator
 # asks_per_attempt = 3      # asks a worker may file per attempt; 0 forbids them (a task's `asks` meta overrides; the mechanical tier defaults to 0)
 # ask_due_minutes = 60      # an ask with no answer after this long prints ask-due
 # pending_minutes = 10      # a message with no ack after this long counts as not delivered
-# doorbell = "socket"       # "socket": post to the receiver's inbox socket, fall back to stop plus resume; "resume": stop plus resume only
 # tg_poll_seconds = 5       # run.py wait reads Taskgraph this often (claude agents is read at --interval)
 
 [verify]
@@ -129,7 +128,3 @@ always_pause = []           # decisions that always need the operator
 
 [maintenance]
 # verify_skill_days = 30    # `record` prints maintenance-due when no verify-skill maintenance task was done within this many days; 0 is off
-# lessons_days = 30         # `record` prints retro-due when `run.py lessons --mark` is older than this; 0 is off
-
-[lessons]
-# warn_days = 14            # days a check from a retro only warns (`Warn until` in .claude/agentic-team/lessons.md); 0 blocks at once

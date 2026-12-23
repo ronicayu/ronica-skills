@@ -22,8 +22,8 @@ critical section (a launch, a verification, a decision, a plan change), before e
      decision's notes are pasted into the next brief.
    - `salvaged`: `run` found a report that the session did not file and filed it. The next line
      (`verified` or `arrived`) says what to do.
-   - `no-verdict`: a verifier ended or went idle with no result, and `run` found no report in its
-     report file, its transcript, or `claude logs`. If you have its report, write it to a file and run
+   - `no-verdict`: a verifier ended or went idle with no result, and `run` found no complete report in its
+     report file. If you have its report, write it to a file and run
      the `tg result add` command from the line through `"${CLAUDE_PLUGIN_ROOT}/scripts/tg"`. Otherwise run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" verify <id> --again`, which stops the old session. Every drain prints the line until one of the two is done.
    - `died`: retry by failure mode. Infrastructure failures retry as they are.
@@ -56,10 +56,9 @@ critical section (a launch, a verification, a decision, a plan change), before e
      `decision-repaired`: an answer was recorded and its state was not written; `record` wrote it. `decision-replanned`: the re-plan is filed.
      `decision-closed-unanswered`: someone closed the decision with `tg done`, so no answer is recorded; ask again with a new decision if the
      tasks still need one.
-   - `steer-pending`: a steer reached no worker yet (a busy worker with no socket sees it at its next tool call). To interrupt it,
-     run the hint: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" steer <id> --file <same text> --interrupt`.
-   - `deliver-fallback`: the socket post did not work, or was not acked, and `run` used the next transport; the line says why.
-     `deliver-copy`: a resume started a copy and `run` stopped the original.
+   - `steer-pending`: an answer or a steer has no ack, and `run` does not stop the worker by itself. Run the hint of the line:
+     `"${CLAUDE_PLUGIN_ROOT}/scripts/run" steer <id> --file <same text> --interrupt` for a busy worker, or `stop <id>` after a resume that brought no ack.
+   - `deliver-fallback`: the socket post did not work, or was not acked; the line says why, and whether `run` resumed the session or tries again at the next `record`.
    - A `verdict` or `unclosed` line for `verify-failed` whose `next:` is `revise: run.py revise <id>`: run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" revise <id>` first, before any fix round. It sends each blocking finding to
      the same worker session, in the same worktree and attempt (a revision). `revised` needs nothing more: drain on
@@ -75,9 +74,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
      the agent. `agent`: `run advisor-brief <id> --point <n> [--question-file <f>] [--leaning "<text>"]` (no leaning at 2, 4); start
      `agentic-team:advisor` with the Agent tool, `model` = `config get advisor.model`, that brief as prompt; then `run advise <id>
      --point <n> --file <answer>`. Once per point and attempt, again only after `stop`. If you do not follow `change` or `stop`, say why in one line (`Deviations:` or the decision row).
-   - `lesson-warn`: a check that a retro added failed while it is warn-only. It blocks nothing; no action.
-     `lesson-armed`: a check left its warn period and blocks from now on; run its `next:` when the check belongs in CI.
-     `retro-due`: run the `retro` playbook. `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.
+   - `maintenance-due`: run the `next:` command; it creates the task, which you launch like any other.
    - `model-changed`, `model-checked`: tell the operator (`docs/operations.md`, "After a model change"). Answered: `run models --ack`.
    - `verifier-leftovers`: the verifier changed files in the task worktree; `run` stashed them under the named
      message before the worker resumed. Read the stash only if the verdict depends on it.
@@ -191,7 +188,7 @@ critical section (a launch, a verification, a decision, a plan change), before e
      decision (see Escalation in the Manager index); it does not lower the verdict.
    - Before `close`, the operator must have confirmed every step that needs a
      person. A request a person must send is not done until they send it.
-   - Before you close a task, triage every `Follow-ups:` line of its reports, and every verifier `Issues:` line that no new attempt fixes: a new task, the tail of a later task's notes, or won't-fix with a one-line reason in the task's notes. Never leave one untriaged. Record each `Follow-ups:` line's outcome as a row: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" triage <id> --row <result id>#<line> --to task <id> | issue <n> | dismissed --why "<reason>"` (`<line>` counts the report's `Follow-ups:` lines from 1). A `flake:` line becomes a task to fix the flaky check, or won't-fix with a reason; it never opens a fix round of this task. A `nonblocking:` follow-up (a verifier's finding that does not block; the verifier reports `PASS` with it) is triaged the same way and never opens a fix round. A `lesson-warn:` line is not triaged: `record` counts it.
+   - Before you close a task, triage every `Follow-ups:` line of its reports, and every verifier `Issues:` line that no new attempt fixes: a new task, the tail of a later task's notes, or won't-fix with a one-line reason in the task's notes. Never leave one untriaged. Record each `Follow-ups:` line's outcome as a row: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" triage <id> --row <result id>#<line> --to task <id> | issue <n> | dismissed --why "<reason>"` (`<line>` counts the report's `Follow-ups:` lines from 1). A `flake:` line becomes a task to fix the flaky check, or won't-fix with a reason; it never opens a fix round of this task. A `nonblocking:` follow-up (a verifier's finding that does not block; the verifier reports `PASS` with it) is triaged the same way and never opens a fix round.
    - `close` accepts a rebased branch when the change is the same, records the
      verdict and tokens, and then follows `merge.mode`. The task is done only
      when its change is merged; until then it stays in progress with
@@ -204,8 +201,8 @@ critical section (a launch, a verification, a decision, a plan change), before e
      says a branch is merged and `record` cannot see it, run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" merged <id> --by operator`. Run it too when a first publish was refused because
      the target already holds the head (someone merged it by hand); a task with no verdict needs `close` first.
-     After a merge, `run` removes the task's worktrees and sessions by itself, only when no session,
-     process or Docker container uses them, the tree is clean, every ignored file is on the disposable
+     After a merge, `run` removes the task's worktrees and sessions by itself, only when no live
+     session or Docker container uses them, the tree is clean, every ignored file is on the disposable
      list, and its `HEAD` is merged, and it never forces; if `merge.remove_worktrees` is `false`, it
      removes nothing. A `kept` line names what stayed and why; what stays is the operator's to decide.
      After a `kept` line about untracked files, delete only files your rerun

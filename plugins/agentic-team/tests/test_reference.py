@@ -116,18 +116,12 @@ class ReferenceTest(unittest.TestCase):
         for keys, _ in reference_data.META_WHY:
             gen_reference.meta_class(keys)  # one class per row
 
-    def test_the_lesson_warn_label_and_the_new_meta_keys_are_in_the_tables(self):
-        text = " ".join(" ".join(row) for row in reference_data.RESULT_KINDS)
-        self.assertIn("`lesson-warn`", text)
-        self.assertEqual(text.count("`lesson-warn` (`lesson-warn: <class>"), 1)
+    def test_the_premise_and_maintenance_keys_and_events_are_in_the_tables(self):
         keys = {k for keys, _, _ in reference_data.META_KEYS for k in keys}
-        self.assertLessEqual({"premise", "premise_for", "lesson_class", "maintenance"}, keys)
-        import run
-        self.assertIn("lesson-warn", run.FOLLOW_UP_LABELS)
-        for event in ("premise-hint", "lesson-warn", "lesson-armed", "retro-due", "maintenance-due"):
+        self.assertLessEqual({"premise", "premise_for", "maintenance"}, keys)
+        for event in ("premise-hint", "maintenance-due"):
             self.assertIn(event, events.EVENTS)
             self.assertIn(f"| `{event}` |", read("docs/reference.md"))
-        self.assertIn("#### `run.py lessons`", read("docs/reference.md"))
 
     def test_every_skill_in_both_plugins_has_its_own_name_and_a_description(self):
         def front_of(folder, name):

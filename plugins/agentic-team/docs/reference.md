@@ -36,7 +36,6 @@ and the Manager runs `record` when the end of `wait` or a pr-manager message wak
 | [`verify`](#runpy-verify) | start a verifier for a PASS result |
 | [`record`](#runpy-record) | read the queue and print one line per event |
 | [`prime`](#runpy-prime) | a new Manager session's restart read: record this session's id as the Manager, then print the state (tasks in flight as `record` would print them, decisions, asks, queue, last record) and the orders; writes nothing else, no host call. Run it only in the Manager session |
-| [`lessons`](#runpy-lessons) | the retro read: group the recorded mistakes into classes (two cases make a class) and report their enforcers; read only, no model |
 | [`cost`](#runpy-cost) | the tokens per merged task, by group, with the Manager's share; read only, no money |
 | [`models`](#runpy-models) | the models that served each tier, and how many tasks a verifier checked for each new one |
 | [`revise`](#runpy-revise) | after a verifier's verify-failed verdict, send its blocking findings to the same worker session, which fixes them in the same attempt (a revision) |
@@ -130,7 +129,7 @@ Starts a verifier for a `PASS` result, pinned to its `Head`, in the task worktre
 run.py record [--manager]
 ```
 
-Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, the CI runs, and merges. For decisions it applies the deadline default of each open operator decision whose `default` is not `hold`, finishes an answer whose state was not written, and prints each answer once (`decided`, `decision-override`, `decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`. It also prints `premise-hint` while a task has failed twice on one blocking category or reported `ISSUES` twice, `lesson-warn` once for each new `lesson-warn:` follow-up, `lesson-armed` once when a check leaves its warn period, `retro-due` and `maintenance-due` (see [Lessons retro](operations.md#lessons-retro)), and `model-changed` once when a tier gets an alias or a model that it never had (see [After a model change](operations.md#after-a-model-change)).
+Reads the queue and prints one line per event: results that arrived, dead, stuck, and stopped sessions, verdicts, merges, open decisions, free slots, and ready tasks. In `pr` mode it also reads the request state, the CI runs, and merges. For decisions it applies the deadline default of each open operator decision whose `default` is not `hold`, finishes an answer whose state was not written, and prints each answer once (`decided`, `decision-override`, `decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`. It also prints `premise-hint` while a task has failed twice on one blocking category or reported `ISSUES` twice (see [Attack the premise](operations.md#attack-the-premise)), `maintenance-due` (see [Maintenance](operations.md#maintenance)), and `model-changed` once when a tier gets an alias or a model that it never had (see [After a model change](operations.md#after-a-model-change)).
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -143,19 +142,6 @@ run.py prime
 ```
 
 The restart read of a new Manager session; run it in the Manager session only, before `record --manager`. It writes this session's id to `.agentic-team/manager-session` as `record --manager` does (and prints `replaced Manager session <old>` when it replaced another id), and nothing else: no row, no meta, no lock, no code host call. It then prints, state first and in under 20,000 characters: the session id; each task in flight (or closed and waiting for its merge, abandoned ones left out) as `record` prints it, with the same events and `next:` steps, because it runs `record`'s own per-task code with every write held back (a step that would act, or needs the code host, shows as `record acts here`, with `next: run.py record`; the report checks of a PASS are not rerun); the open decisions; the open asks; in `pr` mode the head and the length of the pr-manager's queue (`.agentic-team/pr-queue.md` itself is not printed); the time of the previous `record`; and `standing-orders.md` and `manager-orders.md`, each cut at 6,000 characters with its path when longer. The state is cut to fit (a section says how many lines it leaves out); the orders never are. It reads Taskgraph, local files, git and `claude agents`. When Taskgraph cannot be read it prints `state unavailable: <error>`, the session line and both orders files, and exits 0. The skill `agentic-team:manager` runs it first; the compaction hook tells the Manager to run it. See [Restarting the Manager](operations.md#restarting-the-manager). `--json` prints `{project, session, replaced, state_error, tasks, text}`.
-
-#### `run.py lessons`
-
-```text
-run.py lessons [--since WHEN] [--mark]
-```
-
-The retro read: groups the recorded mistakes into classes with no model and no network, and says what enforces each class. A case is one recorded mistake with a key: a verifier's `blocking[<category>]:` line (`finding:<category>`), a worker `ISSUES` report (`issues:<role>`), a `flake:` or `found:` follow-up, a `Deviations:` line (`deviation:<label>`), a dismissed follow-up, an operator steer or answer, a decision override or custom answer, a workflow override, an abandon. A class is a key with 2 or more cases from 2 or more distinct tasks (a decision counts as its own task). Statuses, from `.claude/agentic-team/lessons.md` and the retro cards: `new` (no row), `enforced` (a row and no case after its `Since`), `recurred` (a case after it; for a check, after the day it armed), `declined` (the newest card was answered `C`, fewer than 2 cases since), `withdrawn` (the row's Level), and `warn-period` (a check whose `Warn until` is ahead: its `lesson-warn:` hits, each with how its attempt ended: passed review, failed review or open; the Manager judges each hit). The default is every row; `--json` prints `{since, rows, tasks, classes, singles, warnings}`. See [Lessons retro](operations.md#lessons-retro).
-
-| Option | Argument | Default | Meaning |
-|---|---|---|---|
-| `--since` | `WHEN` |  | 7d, 4w or a date such as 2026-11-01 (default: every row) |
-| `--mark` |  |  | write .agentic-team/last-retro, so that retro-due waits for the next interval |
 
 #### `run.py cost`
 
@@ -403,7 +389,7 @@ Records the verdict of the dependency check as a `check` row (status `OK`, `MISS
 run.py advisor-brief ID --point POINT [--question-file QUESTION_FILE] [--leaning LEANING]
 ```
 
-Prints the index brief for the `agentic-team:advisor` subagent, only with `[advisor] mode = "agent"` (else exit 2 with the fix). `--point 1|2|3|4` is the decision point: a second failed fix round, a re-plan, a one-way door, retro proposals. The brief has QUESTION (`--question-file`, else the question of the point), RECORD (the `tg show` and `tg result ls` commands, each session's transcript path, each attempt's head, the base and the `git diff` commands, the spec the task cites, the standing orders and the lessons rows of the task's classes: paths and commands, never contents), EVIDENCE (the blocking findings and failing lines, quoted as recorded) and last the caller's leaning (`--leaning`, left out at points 2 and 4). It writes nothing.
+Prints the index brief for the `agentic-team:advisor` subagent, only with `[advisor] mode = "agent"` (else exit 2 with the fix). `--point 1|2|3|4` is the decision point: a second failed fix round, a re-plan, a one-way door, retro proposals. The brief has QUESTION (`--question-file`, else the question of the point), RECORD (the `tg show` and `tg result ls` commands, each session's transcript path, each attempt's head, the base and the `git diff` commands, the spec the task cites, the standing orders: paths and commands, never contents), EVIDENCE (the blocking findings and failing lines, quoted as recorded) and last the caller's leaning (`--leaning`, left out at points 2 and 4). It writes nothing.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -447,7 +433,7 @@ Records where a `Follow-ups:` line of one of the task's results went, as a `tria
 run.py status [--since SINCE] [--limit LIMIT] [--mark] [--brief]
 ```
 
-Prints the status report as Markdown tables. Options: `--since`, `--limit`, `--mark`. A task that waits for its merge is listed under "Closed, awaiting merge" (`awaiting_merge` in `--json`), not under "In flight"; it is listed as done once merged. It also counts the `Follow-ups:` lines of the worker reports filed in the period by label, with `unlabelled` for a line without a known label (verifier reports, the Manager's `DIED`, `STOPPED`, `ABANDONED` and `BLOCKED` rows, and `leftover ...` lines are not counted), and gives the mean attempts of the tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{"tasks", "mean"}`). When a session's token usage is known, the Done and In flight tables gain an `Est. cost` column (see [Cost in status](operations.md#cost-in-status)). A `Model changed:` line, also with `--brief`, stays until `models --ack`.
+Prints the status report as Markdown tables. Options: `--since`, `--limit`, `--mark`. A task that waits for its merge is listed under "Closed, awaiting merge" (`awaiting_merge` in `--json`), not under "In flight"; it is listed as done once merged. It also counts the `Follow-ups:` lines of the worker reports filed in the period by label, with `unlabelled` for a line without a known label (verifier reports, the Manager's `DIED`, `STOPPED`, `ABANDONED` and `BLOCKED` rows, and `leftover ...` lines are not counted), and gives the mean attempts of the tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{"tasks", "mean"}`). A `Model changed:` line, also with `--brief`, stays until `models --ack`.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -516,10 +502,10 @@ run.py stage ID ACTION [STAGE] [--before STAGE] [--why WHY] [--from-row ROW] [--
 #### `run.py check-report`
 
 ```text
-run.py check-report FILE [--mailbox CTX] [--verifier] [--acceptance N] [--proof] [--proof-dir DIR] [--require-ran PREFIX] [--check COMMAND] [--warn-check COMMAND] [--warn-class CLASS] [--check-timeout SECONDS] [--base SHA] [--target REF]
+run.py check-report FILE [--mailbox CTX] [--verifier] [--acceptance N] [--proof] [--proof-dir DIR] [--require-ran PREFIX] [--check COMMAND] [--check-timeout SECONDS] [--base SHA] [--target REF]
 ```
 
-Checks a report file before a session files it: a `Status:` line with `PASS`, `ISSUES` or `BLOCKED`, a `Checkpoint:` line, and a label on each `Follow-ups:` line. A leading `- ` or `* ` is ignored; `None` and `leftover ...` lines pass. With `--acceptance <n>`, a `PASS` report also needs at least `<n>` non-empty lines under `Evidence:` (the first may sit on the `Evidence:` line; the lines run to the next field; a `None` line does not count), else the problem is ``PASS needs one `Evidence:` line per ACCEPTANCE line: found <k>, ACCEPTANCE has <n>``; `ISSUES` and `BLOCKED` reports are not counted, and without the option nothing changes. Without `--verifier`, an `ISSUES` or `BLOCKED` report needs an `Asked:` line: ask ids (`Asked: #12, #15`) or `Asked: none: <one-line reason>`, else the problem is ``<STATUS> needs an `Asked:` line: ...``. Prints `ok`, or one `run.py: <problem>` line per problem on stderr and exits 2. It reads only the file, so it needs no config, no Taskgraph and no repository; `--json` does not change its output. Each `--warn-check <command>`, with a `--warn-class <key>` in the same position, is a check of a `lessons.md` row in its warn period: it runs after the `--check` commands and never refuses a `PASS` for failing, but a failure needs the follow-up `lesson-warn: <class>: <command>: <first failing line>` that the problem prints. The brief's REPORT section names it with the session's report file. A worker's brief adds `--mailbox <context file>`: the command then also reads Taskgraph through that file and names a steer of the worker's attempt that has no ack (if Taskgraph cannot be read, it behaves as without the option) and `--acceptance <n>` with the number of ACCEPTANCE items of the task. The brief adds more for a worker: `--base <sha>` (the task's `base` meta, else the attempt's start) with `--target <ref>` (the fetched remote target branch in `pr` mode, else the branch of the main checkout), and one `--require-ran <prefix>` for each prefix that `[report] require_ran` lists for the task's verify kind, and `--proof-dir <run_dir>/proof/task-<id>-<attempt>` (`launch` creates the folder) with `--proof` for a `code` task. A rebase round gets none of these. With `--proof`, a worker `PASS` needs 1 to 3 `Proof:` lines, one artifact each as `<kind>: <path or URL>: <what it shows>`, the kind one of `test`, `shot`, `video`, `cli`, `before-after`, `doc`, `url`; a `test:` line names its `red` run at base and its `green` run at head; a relative worktree path must exist; an absolute path must be a file under `--proof-dir`; a URL is `https://`. Without `--proof`, a present field is checked for that format only; `ISSUES` and `BLOCKED` reports and a verifier's report are not checked. With `--base`, a `PASS` report must name under `Files:` every file that `git diff --name-only <start>...HEAD` lists in the worker's worktree, where `<start>` is the newer of `--base` and the merge base of HEAD with `--target`: the task's own commits only, never what a rebase onto the target brought in (a stacked base that is still unmerged is newer than the merge base, so it stays the start; after a restack the merge base is); a deleted file counts as its path and a renamed file as its new path; when more than 20 files changed, a directory entry (`src/`, `src/**`) names the files under it; `ISSUES` and `BLOCKED` reports are not checked, and when git cannot say (an unknown base) nothing is checked. With `--require-ran`, a `PASS` report needs a `Ran:` line that starts with each prefix (a list marker and backticks in front are ignored), else the problem names the missing ones. A verifier's check command has neither: a verifier's report has no `Evidence:` line. With `--verifier`, a report that has more than one `Issues:` field gets the warning "write a single `Issues:` field, one finding per line" (exit code unchanged); every `Issues:` field is read all the same, and a line may be `blocking:` or `blocking[<category>]:` with a category from `stale-ref`, `claim`, `test`, `scope`, `shots`, `behaviour`, `evidence`, `design`. `record` does not check the evidence, `Files:` or `Ran:` lines of a report that it recovers from a transcript or a file; it does run the `[report] checks` of a worker `PASS` (see [Report checks](operations.md#report-checks)). With `--check`, the command also refuses a `PASS` while `git status --porcelain` lists changes before or after the checks.
+Checks a report file before a session files it: a `Status:` line with `PASS`, `ISSUES` or `BLOCKED`, a `Checkpoint:` line, and a label on each `Follow-ups:` line. A leading `- ` or `* ` is ignored; `None` and `leftover ...` lines pass. With `--acceptance <n>`, a `PASS` report also needs at least `<n>` non-empty lines under `Evidence:` (the first may sit on the `Evidence:` line; the lines run to the next field; a `None` line does not count), else the problem is ``PASS needs one `Evidence:` line per ACCEPTANCE line: found <k>, ACCEPTANCE has <n>``; `ISSUES` and `BLOCKED` reports are not counted, and without the option nothing changes. Without `--verifier`, an `ISSUES` or `BLOCKED` report needs an `Asked:` line: ask ids (`Asked: #12, #15`) or `Asked: none: <one-line reason>`, else the problem is ``<STATUS> needs an `Asked:` line: ...``. Prints `ok`, or one `run.py: <problem>` line per problem on stderr and exits 2. It reads only the file, so it needs no config, no Taskgraph and no repository; `--json` does not change its output. The brief's REPORT section names it with the session's report file. A worker's brief adds `--mailbox <context file>`: the command then also reads Taskgraph through that file and names a steer of the worker's attempt that has no ack (if Taskgraph cannot be read, it behaves as without the option) and `--acceptance <n>` with the number of ACCEPTANCE items of the task. The brief adds more for a worker: `--base <sha>` (the task's `base` meta, else the attempt's start) with `--target <ref>` (the fetched remote target branch in `pr` mode, else the branch of the main checkout), and one `--require-ran <prefix>` for each prefix that `[report] require_ran` lists for the task's verify kind, and `--proof-dir <run_dir>/proof/task-<id>-<attempt>` (`launch` creates the folder) with `--proof` for a `code` task. A rebase round gets none of these. With `--proof`, a worker `PASS` needs 1 to 3 `Proof:` lines, one artifact each as `<kind>: <path or URL>: <what it shows>`, the kind one of `test`, `shot`, `video`, `cli`, `before-after`, `doc`, `url`; a `test:` line names its `red` run at base and its `green` run at head; a relative worktree path must exist; an absolute path must be a file under `--proof-dir`; a URL is `https://`. Without `--proof`, a present field is checked for that format only; `ISSUES` and `BLOCKED` reports and a verifier's report are not checked. With `--base`, a `PASS` report must name under `Files:` every file that `git diff --name-only <start>...HEAD` lists in the worker's worktree, where `<start>` is the newer of `--base` and the merge base of HEAD with `--target`: the task's own commits only, never what a rebase onto the target brought in (a stacked base that is still unmerged is newer than the merge base, so it stays the start; after a restack the merge base is); a deleted file counts as its path and a renamed file as its new path; when more than 20 files changed, a directory entry (`src/`, `src/**`) names the files under it; `ISSUES` and `BLOCKED` reports are not checked, and when git cannot say (an unknown base) nothing is checked. With `--require-ran`, a `PASS` report needs a `Ran:` line that starts with each prefix (a list marker and backticks in front are ignored), else the problem names the missing ones. A verifier's check command has neither: a verifier's report has no `Evidence:` line. With `--verifier`, a report that has more than one `Issues:` field gets the warning "write a single `Issues:` field, one finding per line" (exit code unchanged); every `Issues:` field is read all the same, and a line may be `blocking:` or `blocking[<category>]:` with a category from `stale-ref`, `claim`, `test`, `scope`, `shots`, `behaviour`, `evidence`, `design`. `record` does not check the evidence, `Files:` or `Ran:` lines of a report that it recovers from a transcript or a file; it does run the `[report] checks` of a worker `PASS` (see [Report checks](operations.md#report-checks)). With `--check`, the command also refuses a `PASS` while `git status --porcelain` lists changes before or after the checks.
 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
@@ -531,8 +517,6 @@ Checks a report file before a session files it: a `Status:` line with `PASS`, `I
 | `--proof-dir` | `DIR` |  | the folder for the files of `Proof:`: an absolute path in a `Proof:` line must be a file under it |
 | `--require-ran` | `PREFIX` |  | a worker PASS report needs a `Ran:` line that starts with PREFIX (repeat it; the brief passes [report] require_ran) |
 | `--check` | `COMMAND` |  | a worker PASS report needs this command to exit 0 in the worktree (repeat it; the brief passes [report] checks) |
-| `--warn-check` | `COMMAND` |  | a warn-only check (a lessons.md row in its warn period): it runs after the --check commands; a failure does not refuse a PASS, but the report needs the `lesson-warn:` follow-up line that this command prints (repeat it, with one --warn-class each) |
-| `--warn-class` | `CLASS` |  | the class key of the --warn-check before it in the same position |
 | `--check-timeout` | `SECONDS` | `600` | the time each --check command may take (default: the [report] check_timeout_seconds default; the brief passes the project's value) |
 | `--base` | `SHA` |  | the commit the task's own change starts from: a worker PASS report must name under `Files:` each file that `git diff --name-only \<start\>...HEAD` lists, \<start\> being the newer of SHA and the merge base of HEAD with --target |
 | `--target` | `REF` |  | the branch the task merges into (with --base) |
@@ -647,7 +631,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 149 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 145 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -706,7 +690,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `died` | A session ended with no result; run.py filed DIED. |
 | `stuck` | A session waits on a permission prompt; run.py filed BLOCKED. |
 | `gated` | The task waits for a decision that blocks it. |
-| `salvaged` | run.py recovered a report from a transcript or a file and filed it. |
+| `salvaged` | run.py filed the report file of a session that ended without filing it. |
 | `stopping` | A session that run.py stopped has not exited yet. |
 | `stopped` | A worker was stopped (`stop`, a recovery or a close) and a STOPPED result filed, or nothing was left to commit. |
 | `kept-session-stopped` | A worker or verifier that waited for a revision was stopped after `keep_sessions_minutes`. |
@@ -722,9 +706,6 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `tokens` | The tokens of the attempt's sessions, summed from the transcripts, or why none were found. |
 | `model-changed` | The config gave a tier an alias that it never had, or its alias is served by a model that never served the tier. Printed once; `status` shows it until `run.py models --ack`, and the first 5 code tasks of the tier on the new model go to a verifier. |
 | `model-checked` | `close` counted the last of the 5 code tasks that a verifier checks on a tier's new model: once they are merged, compare the two models and report to the owner. Printed once; `run.py models` shows it. |
-| `lesson-warn` | A warn-only check of the lessons table failed: a `lesson-warn:` follow-up arrived (its class, and how many hits since the row's `Since`), or `record` ran a warn-only report check that the worker had not run. It blocks nothing. |
-| `lesson-armed` | A check of the lessons table left its warn period and blocks from now on: its enforcer, the date, and how many warn hits passed review, failed review or are open. Printed once. |
-| `retro-due` | The last `run.py lessons --mark` is older than `[maintenance] lessons_days`, or there is none: the retro playbook is due. |
 | `maintenance-due` | A maintenance task of the project is due (the verify skill, `[maintenance] verify_skill_days`); the next step is the `run.py add` that creates it. |
 | `unmanaged` | Tasks in progress that run.py did not start. |
 | `decision` | An open decision task: its title, decider, due date and what it blocks; or an answered one that waits for a re-plan (`needs re-plan since ...`), listed again at every drain. |
@@ -750,13 +731,12 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `asked` | A worker asked the Manager a question. |
 | `asking` | A worker waits for an answer to an ask. |
 | `ask-due` | An ask has had no answer for `messaging.ask_due_minutes`. |
-| `answered` | `answer` filed an answer row and delivered the doorbell. |
+| `answered` | `answer` filed an answer row; the line says how its doorbell was delivered. |
 | `answer-seen` | The worker acknowledged an answer. |
-| `steered` | `steer` filed a steer row and delivered the doorbell. |
+| `steered` | `steer` filed a steer row; the line says how its doorbell was delivered. |
 | `steer-seen` | The worker acknowledged a steer. |
-| `steer-pending` | A steer was delivered several times and never acknowledged. |
-| `deliver-fallback` | The doorbell could not reach the session; record ends the attempt. |
-| `deliver-copy` | A resume started a copy of the session; run.py stopped the original. |
+| `steer-pending` | An answer or a steer has no ack after `messaging.pending_minutes`, and run.py does not resume the session by itself; the line says why. |
+| `deliver-fallback` | A doorbell was not delivered in the first way, or not at all; the line says why and what happens next. |
 | `inbox` | `inbox` found no messages for the task. |
 | `message` | One message of a task, as `inbox` shows it. |
 | `notify-to` | A session name that no brief uses: set, cleared or shown. |
@@ -831,7 +811,7 @@ and optionally `require_stage`, `approval` (a table of stage = level, for exampl
 owner with no deadline). See [Workflows](roles-and-briefs.md#workflows). How agents read the config, and what `check`
 reports, is in [Configuration](configuration.md).
 
-The config has 22 sections and 79 keys.
+The config has 21 sections and 76 keys.
 
 ### `[taskgraph]`
 
@@ -887,7 +867,7 @@ The grant never overrides safety rules, required approvals, or constraints. See 
 | `catch_up` | one of "host", "local" | `"host"` | How `close` catches up a request that is behind its target, in `pr` mode. `host`: it asks the host to rebase the request (GitHub `gh pr update-branch --rebase`, GitLab `PUT merge_requests/<iid>/rebase`) and pushes nothing; a host that cannot rebase or refuses this user falls back to `local`. `local`: it rebases the branch in its idle worktree and pushes it under the lease. |
 | `after_rebase` | a string | `""` | A shell command that checks the tree after every rebase that `run.py` does, takes from the host, or accepts from someone else, and on a rebase onto a newer target that `close` is about to push (the result of a rebase round or of a rebase by hand). Empty means no check. It runs in its own process group with a 10-minute timeout; an event keeps the last 5 lines of its output. A timeout, and a problem on this machine (a temporary worktree that cannot be made), are not a failure: nothing is accepted, pushed or started, a line says the check could not run, and the result is not kept. A pass or a failure is kept per (head, target, command) in `.agentic-team/after-rebase-cache.json`, so `record` runs the command once for each head. A non-zero exit counts as a conflict: `run.py round <id> rebase` starts a round when the merge of the head into the target passes `git merge-tree` but fails the check (the check runs in a temporary worktree of that merge); a local catch-up rebase (`catch_up = "local"`) runs it in the task worktree and, on a failure, puts the old head back and prints `conflict`; a rebase taken from the host or from someone else (#138) runs it in a temporary detached worktree of the new head under `.claude/worktrees/after-rebase-<id>`, which `run.py` always removes, and on a failure `pushed` stays and `conflict` is printed. Example: `after_rebase = 'test "$(alembic heads \| wc -l)" -eq 1'` fails a rebase that leaves two Alembic heads. |
 | `draft` | true or false | `false` | `true` opens each request as a draft (GitHub `gh pr create --draft`, GitLab a `Draft: ` title), so it starts no full CI run until someone marks it ready; `record` reports `pr-draft` until it is. `false`: the request opens ready. |
-| `remove_worktrees` | true or false | `true` | `true`: after a merge, `run.py` removes the task's worktrees and sessions when they are safe to remove (no session, process or container uses them, a clean tree whose ignored files are all disposable, a merged `HEAD`); see the cleanup in [Lifecycle](lifecycle.md#verdict-and-close). `false`: it removes nothing, and prints `kept <folder>: merge.remove_worktrees is false` once, at the merge. |
+| `remove_worktrees` | true or false | `true` | `true`: after a merge, `run.py` removes the task's worktrees and sessions when they are safe to remove (no live session or container uses them, a clean tree whose ignored files are all disposable, a `HEAD` that is merged or that a branch holds); see the cleanup in [Lifecycle](lifecycle.md#verdict-and-close). `false`: it removes nothing, and prints `kept <folder>: merge.remove_worktrees is false` once, at the merge. |
 | `disposable` | a list of path patterns | `[]` | Ignored paths that `run.py` may delete with a merged worktree, added to the default list. An entry `"!<pattern>"` turns off one default pattern. See [Disposable patterns](configuration.md#disposable-patterns). |
 
 ### `[merge_rules]`
@@ -952,8 +932,7 @@ The grant never overrides safety rules, required approvals, or constraints. See 
 |---|---|---|---|
 | `asks_per_attempt` | an integer that is 0 or more | `3` | How many asks a worker may file in one attempt. `0` forbids asks. A task's `asks` meta overrides it; the `mechanical` tier defaults to `0`. |
 | `ask_due_minutes` | a positive integer | `60` | An ask with no answer after this long prints `ask-due` at each `record`, with the hint `run.py answer <id> --default`. |
-| `pending_minutes` | a positive integer | `10` | A message that was posted to a socket and has no ack after this long goes back to pending, and the next delivery resumes the session. A message that a busy worker has not seen after this long prints `steer-pending`. |
-| `doorbell` | one of "socket", "resume" | `"socket"` | `"socket"`: post the doorbell to the worker's inbox socket, and fall back to stop plus resume. `"resume"`: always stop plus resume. `config.py check` warns when it is `"socket"` and a settings file puts the Manager in `bypassPermissions`. |
+| `pending_minutes` | a positive integer | `10` | A message that was posted to a socket and has no ack after this long is delivered once more, by stopping and resuming the session when the worker is not busy. `steer-pending` is printed when a message has no ack this long after a resume, or a busy worker has not received or acked it after this long. |
 | `tg_poll_seconds` | a positive integer | `5` | The default of `run.py wait --tg-interval`. |
 
 ### `[brief]`
@@ -1018,17 +997,10 @@ Worker hooks (see [Worker hooks](operations.md#worker-hooks)). All off until `en
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `verify_skill_days` | an integer that is 0 or more | `30` | When `.claude/skills/verify/SKILL.md` exists and no task with meta `maintenance=verify-skill` was done within this many days, `record` prints `maintenance-due verify-skill` with the `run.py add` command for the monthly maintenance task. `0` is off. |
-| `lessons_days` | an integer that is 0 or more | `30` | `record` prints `retro-due` when `.agentic-team/last-retro` is older than this many days, or missing in a project with finished tasks. `run.py lessons --mark` writes the file. `0` is off. |
-
-### `[lessons]`
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `warn_days` | an integer that is 0 or more | `14` | The warn period of a check that a retro adds: the retro task writes `Warn until` = the report date + `warn_days` into `.claude/agentic-team/lessons.md`. During it a failure is a `lesson-warn:` follow-up and blocks nothing. `0` writes `-`: the check blocks at once. Existing rows keep their date when the key changes. See [Lessons retro](operations.md#lessons-retro). |
 
 ## Task metadata
 
-Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 92 keys.
+Task notes hold the purpose and acceptance criteria, following the Taskgraph skill. Metadata holds everything else. There are 91 keys.
 
 | Key | Set by | Meaning |
 |---|---|---|
@@ -1058,7 +1030,7 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `ci_refs` | `verify`, `close`, `abandon`, `round --cancel`, merge | A JSON list `[{"ref", "head", "attempt"}]` of the scratch branches that `verify --ci-ref` pushed for CI runs. A passing `close`, `abandon`, `round --cancel` and a recorded merge delete the branches on the remote and the key; one that could not be deleted stays listed. |
 | `pr` | publish, `adopt` | The request number (GitHub PR number, GitLab MR `iid`). |
 | `pr_branch` | publish, `adopt` | The branch on the remote that the request's head is. Default: `[merge] branch` filled in for the task. |
-| `mailbox` | `answer`, `steer`, `record` | A JSON object `{"<row id>": {"kind", "attempt", "via" (socket, resume or pending), "filed", "at", "tries", ...}}` for each `answer` and `steer` row that `run.py` filed, plus `{"kind": "ask", "seen": true}` for an ask that `record` printed. The delivery state of a message is meta, not a row, so a retry adds no row. `launch` drops the entries of earlier attempts; `cleanup` of a merged task and `abandon` remove the key. |
+| `mailbox` | `answer`, `steer`, `record` | A JSON object `{"<row id>": {"kind", "attempt", "via" (socket, resume or pending), "filed", "at", ...}}` for each `answer` and `steer` row that `run.py` filed, plus `{"kind": "ask", "seen": true}` for an ask that `record` printed. The delivery state of a message is meta, not a row, so a retry adds no row. `launch` drops the entries of earlier attempts; `cleanup` of a merged task and `abandon` remove the key. |
 | `mailbox_ids` | `answer`, `steer` | `{"<attempt>": [row ids]}`: the answer and steer rows that `run.py` filed, which nothing prunes. A later brief pastes only these from an earlier attempt, so a row that a worker filed `--by manager` is never carried as the Manager's. `abandon` keeps it; the cleanup of a merged task removes it. |
 | `cleanup_kept` | `cleanup` | A JSON object `{folder: reason}` for the worktree folders of a merged task that `run.py` kept, so `record` repeats a `kept` line only when its reason changes. |
 | `pushed` | publish, `adopt`, `record` | The request head SHA as `run.py` last pushed it or last saw it merged. The lease for every later push and the guard for every merge. |
@@ -1075,7 +1047,6 @@ Task notes hold the purpose and acceptance criteria, following the Taskgraph ski
 | `revision` | `revise` | How many revisions the current attempt has had (see [Revisions](lifecycle.md#revisions-fix-in-place)). `launch` and `round` remove it. |
 | `revisions` | plan | The revisions one attempt of this task may have; overrides `[verify] revisions_per_attempt` (`0` turns them off for the task). |
 | `premise`, `premise_for` | `launch --premise`, `revise --premise`, `--no-premise` | The premise of a fix after two failures on one blocking category (principle attack-the-premise), and the id of the newest failing row it was written for. `premise` is the Manager's one sentence, or `none: <why>` for `--no-premise`. A fresh attempt's brief carries it as a PREMISE line while `premise_for` is the newest failing row; a revision's finding steer carries it as `P0: premise: ...`. `launch` and `revise` refuse while `record` shows a `premise-hint` newer than `premise_for`. |
-| `lesson_class` | plan (the retro playbook) | On a retro decision card and on the task that carries out its answer: the class key, such as `finding:stale-ref`. `lessons` reads the newest card of a class: a card answered `C` keeps the class `declined` until 2 new cases. |
 | `maintenance` | `record`'s next step | On a maintenance task: `verify-skill`. `record` prints `maintenance-due verify-skill` while no such task is open and none was done within `[maintenance] verify_skill_days`. |
 
 `launch` never unsets `pr`, `pr_branch`, `pushed`, or `target`: a task has one request across attempts.
@@ -1098,7 +1069,7 @@ writes, and its class. The block to add to `.taskgraph.toml`, and what happens w
 | `session` | local | The newest worker session's name: this machine's report file name and the `status` line. |
 | `cleanup_kept` | local | Why this machine kept a worktree folder; it only stops `record` from repeating a `kept` line. |
 | `host_rebase` | local | A host rebase that this machine's `close` asked for and has not seen end; most `close` runs set and remove it. |
-| `mailbox` | local | The delivery state of each answer and steer (socket, resume, pending, tries); it changes at each delivery try. |
+| `mailbox` | local | The delivery state of each answer and steer (socket, resume, pending); it changes at each delivery. |
 | `mailbox_ids` | local | Which answer and steer rows this machine's `run.py` filed. Only this machine's `run.py` and its workers, which read the same cache, check it. |
 | `tokens` | deferred | Shown by `status` and the report; nothing acts on it. |
 | `model` | deferred | The current attempt's model, for `status` and for the verifier's model; read on this machine, where the cache already holds it. |
@@ -1118,7 +1089,7 @@ writes, and its class. The block to add to `.taskgraph.toml`, and what happens w
 | `gates` | on the issue | Written by `tg gate`, not `--meta`; the issue shows the open merge gate. |
 | `workflow`, `workflow_record`, `stage`, `stage_part`, `stage_origin`, `split_declined`, `workflow_notes`, `approval_id`, `approval_for`, `approval_stage`, `approval_level`, `approval_state`, `on_timeout`, `due_at`, `decide_by`, `default`, `opened_at`, `approval_outcome`, `approved_by`, `answered_at`, `stage_state`, `skipped_why`, `replaced_from`, `replaced_by` | on the issue | Another machine must see the workflow and where each stage and approval stands; none of them is local. |
 | `options`, `recommended`, `long_term`, `context`, `asked_by`, `decided_choice`, `decided_by`, `decided_at`, `decided_row`, `decided_delivery`, `decided_seen`, `needs_replan`, `replanned_row`, `replanned_at`, `legacy_default_warned` | on the issue | The card and the answer of a decision: another machine, and the Taskgraph page, must see them. |
-| `premise`, `premise_for`, `lesson_class`, `maintenance` | on the issue | Another machine must see the premise a fix round got, which retro cards exist, and whether a maintenance task is open; none is local. |
+| `premise`, `premise_for`, `maintenance` | on the issue | Another machine must see the premise a fix round got, and whether a maintenance task is open; none is local. |
 
 The plan keys (`scope`, `verify`, `verify_kind`, `verify_mode`, `tier`, `role`, `risk`, `estimate`) and a decision's
 `decider` and `ask` are written by the Manager or you with `tg`, not by `run.py`; they stay on the issue.
@@ -1143,7 +1114,7 @@ a `status`, an `attempt`, and an author (`--by`).
 
 | Kind | Status | Written by | Meaning |
 |---|---|---|---|
-| `task` | `PASS`, `ISSUES`, `BLOCKED` | The worker, at the end of its work | The report: Task, Status, Branch, Head, Worktree, Ran, Proof, Evidence, Files, Issues, Asked, Deviations, Follow-ups, Checkpoint. `Asked:` lists the ask ids an `ISSUES` or `BLOCKED` report relied on, or says `none: <one-line reason>` (see [Messaging](messaging.md#messaging), Ask first). Each `Follow-ups:` line is `<label>: <path or question>: <why>`, with a label from `caller`, `doc`, `test`, `other`, `found`, `split` (`split: timebox: <what remains>`), `design` (`design: <question>: <why>`: a design question that an earlier stage should answer; on a workflow stage `record` prints an `escalation-hint`), `lesson-warn` (`lesson-warn: <class>: <command>: <first failing line>`: a check of `.claude/agentic-team/lessons.md` that is in its warn period failed; `check-report` prints the line to add; it blocks nothing and the Manager does not triage it) and `flake` (`flake: <check>: <the failing run and the passing rerun>`: a check that failed once, not plainly because of the change (a timeout, a network error, a test order problem), and passed on one rerun with no change; the status stays `PASS`. A failing check that runs code the task changed is not a flake unless it also fails on the base. A verifier writes a flake as a `flake:` follow-up, not a `blocking:` finding); a `leftover ...` line keeps its own form. A verifier also uses `decision:`, `nonblocking:` and `lesson-warn:`. The Manager triages a `flake:` line like any follow-up: a task to fix the flaky check, or won't-fix with a reason. |
+| `task` | `PASS`, `ISSUES`, `BLOCKED` | The worker, at the end of its work | The report: Task, Status, Branch, Head, Worktree, Ran, Proof, Evidence, Files, Issues, Asked, Deviations, Follow-ups, Checkpoint. `Asked:` lists the ask ids an `ISSUES` or `BLOCKED` report relied on, or says `none: <one-line reason>` (see [Messaging](messaging.md#messaging), Ask first). Each `Follow-ups:` line is `<label>: <path or question>: <why>`, with a label from `caller`, `doc`, `test`, `other`, `found`, `split` (`split: timebox: <what remains>`), `design` (`design: <question>: <why>`: a design question that an earlier stage should answer; on a workflow stage `record` prints an `escalation-hint`) and `flake` (`flake: <check>: <the failing run and the passing rerun>`: a check that failed once, not plainly because of the change (a timeout, a network error, a test order problem), and passed on one rerun with no change; the status stays `PASS`. A failing check that runs code the task changed is not a flake unless it also fails on the base. A verifier writes a flake as a `flake:` follow-up, not a `blocking:` finding); a `leftover ...` line keeps its own form. A verifier also uses `decision:` and `nonblocking:`. The Manager triages a `flake:` line like any follow-up: a task to fix the flaky check, or won't-fix with a reason. |
 | `task` | `DIED`, `BLOCKED` | The Manager (`--by manager`) | `DIED`: a session that ended with no result. `BLOCKED`: a session stopped while waiting on a permission prompt; the body has the session, worktree, the item waited for, the model, and the last output. A worker report that `record` recovered keeps the worker's own status. |
 | `task` | `STOPPED` | The Manager | A worker that `stop` stopped (a second row carries the WIP commit `Head:`), or a worker session `close` stopped. A `Reason:` line says why: `pause` (a `STOP` line was set), `recover` (no `STOP` line), `close`, or `escalated` (`stage escalate` stopped an attempt that had reported, after it committed the WIP: one row, with the `Head:`). Only `Reason: pause` and `Reason: escalated` keep the attempt from counting toward the cap; a row with no `Reason:` line counts. |
 | `task` | `ABANDONED` | The Manager | A session `abandon` or `drop` stopped: `Abandoned: <reason>` and `Why: <text>`. |

@@ -132,7 +132,7 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
     (("pr_branch",), "publish, `adopt`",
      "The branch on the remote that the request's head is. Default: `[merge] branch` filled in for the task."),
     (("mailbox",), "`answer`, `steer`, `record`",
-     ("A JSON object `{\"<row id>\": {\"kind\", \"attempt\", \"via\" (socket, resume or pending), \"filed\", \"at\", \"tries\", "
+     ("A JSON object `{\"<row id>\": {\"kind\", \"attempt\", \"via\" (socket, resume or pending), \"filed\", \"at\", "
       "...}}` for each `answer` and `steer` row that `run.py` filed, plus `{\"kind\": \"ask\", \"seen\": true}` for an ask "
       "that `record` printed. The delivery state of a message is meta, not a row, so a retry adds no row. `launch` "
       "drops the entries of earlier attempts; `cleanup` of a merged task and `abandon` remove the key.")),
@@ -204,9 +204,6 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "row it was written for. `premise` is the Manager's one sentence, or `none: <why>` for `--no-premise`. A fresh attempt's brief carries "
       "it as a PREMISE line while `premise_for` is the newest failing row; a revision's finding steer carries it as `P0: premise: ...`. "
       "`launch` and `revise` refuse while `record` shows a `premise-hint` newer than `premise_for`.")),
-    (("lesson_class",), "plan (the retro playbook)",
-     ("On a retro decision card and on the task that carries out its answer: the class key, such as `finding:stale-ref`. `lessons` reads "
-      "the newest card of a class: a card answered `C` keeps the class `declined` until 2 new cases.")),
     (("maintenance",), "`record`'s next step",
      ("On a maintenance task: `verify-skill`. `record` prints `maintenance-due verify-skill` while no such task is open and none was done "
       "within `[maintenance] verify_skill_days`.")),
@@ -224,7 +221,7 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
     (("host_rebase",),
      "A host rebase that this machine's `close` asked for and has not seen end; most `close` runs set and remove it."),
     (("mailbox",),
-     "The delivery state of each answer and steer (socket, resume, pending, tries); it changes at each delivery try."),
+     "The delivery state of each answer and steer (socket, resume, pending); it changes at each delivery."),
     (("mailbox_ids",),
      ("Which answer and steer rows this machine's `run.py` filed. Only this machine's `run.py` and its workers, which "
       "read the same cache, check it.")),
@@ -270,8 +267,8 @@ META_WHY: list[tuple[tuple[str, ...], str]] = [
     (("options", "recommended", "long_term", "context", "asked_by", "decided_choice", "decided_by", "decided_at", "decided_row",
       "decided_delivery", "decided_seen", "needs_replan", "replanned_row", "replanned_at", "legacy_default_warned"),
      "The card and the answer of a decision: another machine, and the Taskgraph page, must see them."),
-    (("premise", "premise_for", "lesson_class", "maintenance"),
-     "Another machine must see the premise a fix round got, which retro cards exist, and whether a maintenance task is open; none is local."),
+    (("premise", "premise_for", "maintenance"),
+     "Another machine must see the premise a fix round got, and whether a maintenance task is open; none is local."),
 ]
 
 # (kind, status, written by, meaning)
@@ -282,13 +279,11 @@ RESULT_KINDS: list[tuple[str, str, str, str]] = [
       "reason>` (see [Messaging](messaging.md#messaging), Ask first). Each `Follow-ups:` line is `<label>: <path or "
       "question>: <why>`, with a label from `caller`, `doc`, `test`, `other`, `found`, `split` (`split: timebox: "
       "<what remains>`), `design` (`design: <question>: <why>`: a design question that an earlier stage should answer; on a "
-      "workflow stage `record` prints an `escalation-hint`), `lesson-warn` (`lesson-warn: <class>: <command>: <first failing "
-      "line>`: a check of `.claude/agentic-team/lessons.md` that is in its warn period failed; `check-report` prints the line to add; "
-      "it blocks nothing and the Manager does not triage it) and `flake` (`flake: <check>: <the failing run and the passing rerun>`: a check that failed "
+      "workflow stage `record` prints an `escalation-hint`) and `flake` (`flake: <check>: <the failing run and the passing rerun>`: a check that failed "
       "once, not plainly because of the change (a timeout, a network error, a test order problem), and passed on one "
       "rerun with no change; the status stays `PASS`. A failing check that runs code the task changed is not a flake "
       "unless it also fails on the base. A verifier writes a flake as a `flake:` follow-up, not a `blocking:` "
-      "finding); a `leftover ...` line keeps its own form. A verifier also uses `decision:`, `nonblocking:` and `lesson-warn:`. The "
+      "finding); a `leftover ...` line keeps its own form. A verifier also uses `decision:` and `nonblocking:`. The "
       "Manager triages a `flake:` line like any follow-up: a task to fix the flaky check, or won't-fix with a reason.")),
     ("`task`", "`DIED`, `BLOCKED`", "The Manager (`--by manager`)",
      ("`DIED`: a session that ended with no result. `BLOCKED`: a session stopped while waiting on a permission "
@@ -370,15 +365,6 @@ COMMAND_DOCS: dict[str, str] = {
      "line to the steer, which the worker's ack must name like each `F<n>`). Refused when no revision is possible (the message names the "
      "old path, `launch` or `abandon`), under a STOP order (exit 3), while the verifier still works, and on a full "
      "session cap. Prints `revised`, and `verifier-leftovers` when it stashed the verifier's changes."),
-    "lessons": ("The retro read: groups the recorded mistakes into classes with no model and no network, and says what enforces each class. "
-     "A case is one recorded mistake with a key: a verifier's `blocking[<category>]:` line (`finding:<category>`), a worker `ISSUES` report "
-     "(`issues:<role>`), a `flake:` or `found:` follow-up, a `Deviations:` line (`deviation:<label>`), a dismissed follow-up, an operator "
-     "steer or answer, a decision override or custom answer, a workflow override, an abandon. A class is a key with 2 or more cases "
-     "from 2 or more distinct tasks (a decision counts as its own task). Statuses, from `.claude/agentic-team/lessons.md` and the retro "
-     "cards: `new` (no row), `enforced` (a row and no case after its `Since`), `recurred` (a case after it; for a check, after the day it armed), `declined` (the newest card "
-     "was answered `C`, fewer than 2 cases since), `withdrawn` (the row's Level), and `warn-period` (a check whose `Warn until` is ahead: "
-     "its `lesson-warn:` hits, each with how its attempt ended: passed review, failed review or open; the Manager judges each hit). The default is every row; `--json` prints "
-     "`{since, rows, tasks, classes, singles, warnings}`. See [Lessons retro](operations.md#lessons-retro)."),
     "prime": ("The restart read of a new Manager session; run it in the Manager session only, before `record --manager`. It writes this "
      "session's id to `.agentic-team/manager-session` as `record --manager` does (and prints `replaced Manager session <old>` when it "
      "replaced another id), and nothing else: no row, no meta, no lock, no code host call. It then prints, state first and in under "
@@ -398,9 +384,8 @@ COMMAND_DOCS: dict[str, str] = {
      "the CI runs, and merges. For decisions it applies the deadline default of each open operator decision whose `default` "
      "is not `hold`, finishes an answer whose state was not written, and prints each answer once (`decided`, `decision-override`, "
      "`decision-replanned`), the `needs re-plan` line of a custom answer at every drain, and `decision-closed-unanswered`. It also "
-     "prints `premise-hint` while a task has failed twice on one blocking category or reported `ISSUES` twice, `lesson-warn` once for "
-     "each new `lesson-warn:` follow-up, `lesson-armed` once when a check leaves its warn period, `retro-due` and `maintenance-due` "
-     "(see [Lessons retro](operations.md#lessons-retro)), and `model-changed` once when a tier gets an alias or a model that it never had "
+     "prints `premise-hint` while a task has failed twice on one blocking category or reported `ISSUES` twice "
+     "(see [Attack the premise](operations.md#attack-the-premise)), `maintenance-due` (see [Maintenance](operations.md#maintenance)), and `model-changed` once when a tier gets an alias or a model that it never had "
      "(see [After a model change](operations.md#after-a-model-change))."),
     "session": ("The session provider that Taskgraph calls (see [Decisions and the session view](operations.md#decisions-and-the-session-view)): "
      "reads a JSON request on stdin, `{\"version\": 1, \"tasks\": [<ids>], \"tail\": 40, \"max_chars\": 600}`, and prints one JSON reply "
@@ -529,9 +514,8 @@ COMMAND_DOCS: dict[str, str] = {
      "listed as done once merged. It also counts the `Follow-ups:` lines of the worker reports filed in the period by "
      "label, with `unlabelled` for a line without a known label (verifier reports, the Manager's `DIED`, `STOPPED`, "
      "`ABANDONED` and `BLOCKED` rows, and `leftover ...` lines are not counted), and gives the mean attempts of the "
-     "tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{\"tasks\", \"mean\"}`). When a "
-     "session's token usage is known, the Done and In flight tables gain an `Est. cost` column (see "
-     "[Cost in status](operations.md#cost-in-status)). A `Model changed:` line, also with `--brief`, stays until `models --ack`."),
+     "tasks done in the period. `--json` has them as `follow_ups` and `attempts` (`{\"tasks\", \"mean\"}`). A "
+     "`Model changed:` line, also with `--brief`, stays until `models --ack`."),
     "roles": ("Lists every task role, one line each: the name, its source (`plugin`, `project`, `project, overrides plugin`, "
      "or `project, extends plugin:<name>`), what it fits, its tier, verify kind and skills. `--json` prints one "
      "object per role. Read only. A broken role file is listed with its error, and the command exits 1, so you see it "
@@ -559,10 +543,7 @@ COMMAND_DOCS: dict[str, str] = {
      "Without `--verifier`, an `ISSUES` or `BLOCKED` report needs an `Asked:` line: ask ids (`Asked: #12, #15`) or "
      "`Asked: none: <one-line reason>`, else the problem is ``<STATUS> needs an `Asked:` line: ...``. Prints `ok`, or "
      "one `run.py: <problem>` line per problem on stderr and exits 2. It reads only the file, so it needs no config, "
-     "no Taskgraph and no repository; `--json` does not change its output. Each `--warn-check <command>`, with a `--warn-class <key>` "
-     "in the same position, is a check of a `lessons.md` row in its warn period: it runs after the `--check` commands and never "
-     "refuses a `PASS` for failing, but a failure needs the follow-up `lesson-warn: <class>: <command>: <first failing line>` that "
-     "the problem prints. The brief's REPORT section names it with "
+     "no Taskgraph and no repository; `--json` does not change its output. The brief's REPORT section names it with "
      "the session's report file. A worker's brief adds `--mailbox <context file>`: the command then also reads "
      "Taskgraph through that file and names a steer of the worker's attempt that has no ack (if Taskgraph cannot be "
      "read, it behaves as without the option) and `--acceptance <n>` with the number of ACCEPTANCE items of the task. "
@@ -618,7 +599,7 @@ COMMAND_DOCS: dict[str, str] = {
      "with the fix). `--point 1|2|3|4` is the decision point: a second failed fix round, a re-plan, a one-way door, retro proposals. "
      "The brief has QUESTION (`--question-file`, else the question of the point), RECORD (the `tg show` and `tg result ls` commands, "
      "each session's transcript path, each attempt's head, the base and the `git diff` commands, the spec the task cites, the standing "
-     "orders and the lessons rows of the task's classes: paths and commands, never contents), EVIDENCE (the blocking findings and failing "
+     "orders: paths and commands, never contents), EVIDENCE (the blocking findings and failing "
      "lines, quoted as recorded) and last the caller's leaning (`--leaning`, left out at points 2 and 4). It writes nothing."),
     "advise": ("Records the advisor subagent's answer as a `check` row of author `advisor` (status `PROCEED`, `CHANGE` or `STOP`) "
      "of the task's current attempt: `Check: advisor`, `Point:`, then the answer. It refuses (exit 2) an answer without `Verdict:` "

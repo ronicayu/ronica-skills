@@ -70,9 +70,6 @@ Usage:
                    model or cause, with the Manager's share; read only
     models         the model that serves each tier; `--ack` ends the
                    `model-changed` line of `status`
-    lessons        group the recorded mistakes into classes (two cases make a
-                   class) with the status of each class's enforcer in
-                   .claude/agentic-team/lessons.md; read only, no model
 
 Run from the repository root. Taskgraph is the only source of task content;
 this script copies it and never invents it. Only `wait` and the host
@@ -94,7 +91,8 @@ A worker may ask the Manager, and the Manager may answer or steer it (`answer`, 
 Taskgraph result row (kind ask, answer, steer, ack); the row id is the message id. `run.py` lists the id of each
 answer and steer row it files in the task's `mailbox` meta, with its delivery state, and the worker acts only on listed
 ids. A doorbell wakes the receiver and carries no instructions: a socket post to the worker's inbox socket (when its
-process runs and its session id is matched), else `claude stop` plus `claude --bg --resume <sessionId>`, else a flag file that the worker's PostToolUse hook shows. Only the worker's ack row proves
+process runs and its session id is matched), else `claude stop` plus `claude --bg --resume <sessionId>`. A busy worker is
+resumed only with --interrupt; its message stays pending until a post works. Only the worker's ack row proves
 delivery. A worker that waits for an answer is `asking` in `record`, never `stuck` or `DIED`. Attempts stay fresh
 sessions: a resume happens only inside an attempt, through `answer` and `steer`.
 
@@ -153,7 +151,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import host as codehost  # noqa: E402
 import workflows as wfl  # noqa: E402
 import workflow_stats as wst  # noqa: E402
-import lessons as lsn  # noqa: E402
 import merge_rules as mrules  # noqa: E402
 import cost_stats as cst  # noqa: E402
 import model_watch as mwatch  # noqa: E402
@@ -241,7 +238,7 @@ diagram edge that no later task depends on); on a task that is not `risk=high` (
 concern about a change that works today and can be reverted. A finding that fits neither list is blocking. Report `ISSUES` only when at least one blocking finding exists; with only \
 non-blocking findings, report `PASS` and list them under `Follow-ups:`. `check-report --verifier` refuses an `ISSUES` \
 report whose `Issues:` lines do not all start with `blocking:`."""
-FOLLOW_UP_LABELS = ("caller", "doc", "test", "other", "found", "split", "flake", "decision", "nonblocking", "design", "lesson-warn")  # decision, nonblocking: a verifier's lines; design: a design question that an earlier stage should answer (a workflow stage: the escalation-hint); lesson-warn: a warn-only check of the lessons table failed (the Manager does not triage it)
+FOLLOW_UP_LABELS = ("caller", "doc", "test", "other", "found", "split", "flake", "decision", "nonblocking", "design")  # decision, nonblocking: a verifier's lines; design: a design question that an earlier stage should answer (a workflow stage: the escalation-hint)
 BLOCKING_CATEGORIES = ("stale-ref", "claim", "test", "scope", "shots", "behaviour", "evidence", "design")  # the optional category of a `blocking[...]:` line
 BLOCKING_LINE = re.compile(r"blocking(?:\[(" + "|".join(BLOCKING_CATEGORIES) + r")\])?:")  # `blocking:` or `blocking[claim]:`, at the start of an Issues line
 FOLLOW_UP_BULLET = re.compile(r"^[-*]\s+")  # a list marker in front of a Follow-ups line
@@ -280,7 +277,7 @@ RECORD_SEEN = "record-seen.json"  # in the run directory: the result row ids of 
 WAIT_PID = mbx.WAIT_PID  # in the run directory: the pid of a running `wait`
 MANAGER_ADDR = "manager.addr"  # in the run directory: the Manager's inbox socket
 HOOKS_DIR = "hooks"  # in the run directory: each attempt's worker-hooks config
-INBOX_DIR = "inbox"  # in the run directory: each attempt's context file and socket address, each task's pointer flag
+INBOX_DIR = "inbox"  # in the run directory: each attempt's context file and socket address
 STOPPED_FILE = "stopped-sessions"  # in the run directory: the session ids that run.py stopped, one per line
 NOTIFY_NAME = re.compile(r"[^\x00-\x1f\x7f`]{1,200}")  # one line, no backtick: the brief shows it in backticks
 NOTIFY_REF = re.compile(r" \[[^\]]*\]$")  # a ListAgents [ref] after the name; a session that did not list it cannot use it
@@ -342,7 +339,7 @@ SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `s
     "merge_hold", "hold_for", "hold_patch", "hold_values", "merge_requested", "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "opened_by", "options", "phase", "pr", "pr_branch", "premise", "pushed",
     "recommended", "replanned_at", "replanned_row", "revision",
     "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
-    "stage_part", "stage_state", "premise_for", "ask", "lesson_class", "approval_stage", "approved_by", "approval_outcome", "answered_at",
+    "stage_part", "stage_state", "premise_for", "ask", "approval_stage", "approved_by", "approval_outcome", "answered_at",
     "opened_at", "skipped_why", "split_declined", "replaced_by", "decided_at", "estimate", "started_at", "target", "tier", "tokens", "verdict", "verdict_ref", "verify", "verify_kind",
     "verify_mode", "workflow", "workflow_notes", "workflow_record", "launching")
 ACTIVE_BOARD = None  # the Board of this command; `sh` checks it under tests (AGENTIC_TEAM_TEST_EFFECT_CHECK)
@@ -580,8 +577,8 @@ class Run:
 
     def reset_command(self):
         """The state that one run of the command builds up: it starts empty, and a restart after a Conflict empties it again."""
-        self._sessions = self._users = self._worktrees = self._sweep_cache = None
-        self.sweep_dirty = False
+        self._sessions = self._worktrees = None
+        self.sweep = False  # cleanup tries the folders of tasks that merged earlier again (sweep_due)
         self.host_failed = False
         self.warned = set()  # role problems already printed as a warn event by this command
         self.settled = None  # what settle_launch did for this command's task
@@ -589,7 +586,6 @@ class Run:
         self.resumed = set()  # (task, attempt) that this command resumed: the CLI's rows may lag, so it holds for the rest of the command
         self.marked_done = []  # the tasks this command marked done after their merge: `tg ready` changed
         self.locks = {}  # task id -> how deep this command holds the task's lock (task_lock)
-        self.socket_failures, self.socket_off = 0, False  # failed socket posts of this command; two turn them off
         self.exit_code = 0  # a command that ends with a code of its own (`decide`) sets it; main exits with it after the output
         self.payload = None  # `status` prints this instead of the events
         self.text = None
@@ -2306,30 +2302,6 @@ def workflow_stats_command(run, args):
         run.text = wst.render(stats, proposals, label)
 
 
-def collect_lessons(run):
-    """The data of `lessons.compute`: every result row of the project, and every task and decision. One snapshot, whatever the
-    number of tasks."""
-    rows = run.all_rows()
-    return {"rows": rows, "tasks": run.listing(("task", "decision"), STAGE_STATUSES)}
-
-
-def cmd_lessons(run, args):
-    """`lessons [--since 30d|4w|<date>] [--json] [--mark]`: the retro read of the recorded mistakes, grouped into classes. Read
-    only, deterministic, no model; `--mark` writes `.agentic-team/last-retro`."""
-    since = parse_since(args.since, run.run_dir) if args.since else None
-    result = lsn.compute(collect_lessons(run), lsn.load_table(run.root), lesson_today(run), since,
-                         {"checks": run.config["report"]["checks"], "checks_by_kind": run.config["report"]["checks_by_kind"]},
-                         ZoneInfo(run.config["sessions"]["timezone"]))
-    if run.json:
-        run.payload = result
-    else:
-        run.text = lsn.render(result)
-    if args.mark:
-        os.makedirs(run.run_dir, exist_ok=True)
-        with open(os.path.join(run.run_dir, LAST_RETRO), "w", encoding="utf-8") as fh:
-            fh.write(run.now() + "\n")
-
-
 def cmd_workflows(run, args):
     """List every workflow with its source, description and stages. Read only. Exits 1 when a file is broken. With --check
     only the problems are printed; with --pick-prompt, the pick prompt."""
@@ -2708,16 +2680,6 @@ def attempt_file(run, tid, attempt, ext):
     return inbox_path(run, f"{tid}-{attempt}.{ext}")
 
 
-def flag_file(run, tid, attempt):
-    """The pointer flag of one attempt: while it exists, that worker's PostToolUse hook shows its text after each tool
-    call. It is per attempt, so a flag of an ended attempt can never reach the next attempt's worker."""
-    return inbox_path(run, f"task-{tid}-{attempt}.flag")
-
-
-def doorbell_prefix(tid, attempt):
-    return f"agentic-team: task {tid} attempt {attempt} "
-
-
 def lock_file(run, tid):
     """The lock of one task: every run.py command that changes the task, and the worker's report command, hold it."""
     return os.path.join(run.run_dir, "locks", f"task-{tid}.lock")
@@ -2782,9 +2744,9 @@ def write_ctx(run, task, attempt, session, cap):
     """Write the attempt's context file for mailbox.py, and drop a socket address that an earlier session of the same
     attempt number left."""
     tid = task["id"]
-    armed, warn = ([], []) if in_round(task) else split_checks(run, verify_kind(run, task, strict=False))  # frozen with the brief
+    checks = [] if in_round(task) else report_checks(run.config, verify_kind(run, task, strict=False))  # frozen with the brief
     ctx = {"python": sys.executable, "tg": run.tg_path, "db": run.db, "project": run.project, "task": tid,
-           "report_checks": {"armed": armed, "warn": [list(w) for w in warn]},
+           "report_checks": {"armed": checks},
            "attempt": attempt, "by": session, "asks_cap": cap, "lock": lock_file(run, tid), "run_dir": run.run_dir,
            "scope": str((task.get("meta") or {}).get("scope", "")).strip(),
            "inbox_dir": os.path.join(run.run_dir, INBOX_DIR)}
@@ -2842,18 +2804,15 @@ def verifier_settings(run):
 
 
 def worker_settings(run, tid, attempt):
-    """The --settings JSON of a worker: the SessionStart hook that writes its socket address, the PostToolUse hook that
-    shows the pointer flag, and, for a worker in bypassPermissions, crossSessionInbound accept (that mode holds a
-    peer message for approval otherwise; a doorbell has no authority, so accepting it is safe). Commands are in exec
-    form with absolute paths. The pointer hook runs after every tool call, so it starts Python without `site`. With
-    [hooks] enabled it adds the worker hooks (scripts/hooks/): the output reducer and the compaction pins. A resume
-    with the full session id wakes the session with these saved settings, so only a start passes them."""
+    """The --settings JSON of a worker: the SessionStart hook that writes its socket address, and, for a worker in
+    bypassPermissions, crossSessionInbound accept (that mode holds a peer message for approval otherwise; a doorbell
+    has no authority, so accepting it is safe). Commands are in exec form with absolute paths. With [hooks] enabled it
+    adds the worker hooks (scripts/hooks/): the output reducer and the compaction pins. A resume passes them
+    again (session_options), and the SessionStart source of the copy that it starts is `fork`."""
     script, py = mailbox_script(), sys.executable
     settings = {"hooks": {
-        "SessionStart": [{"matcher": "startup|resume", "hooks": [{"type": "command", "command": py, "args": [
-            script, "--ctx", attempt_file(run, tid, attempt, "ctx.json"), "checkin"]}]}],
-        "PostToolUse": [{"hooks": [{"type": "command", "command": py, "args": [
-            "-S", script, "hook", "--flag", flag_file(run, tid, attempt), "--match", doorbell_prefix(tid, attempt)]}]}]}}
+        "SessionStart": [{"matcher": "startup|resume|fork", "hooks": [{"type": "command", "command": py, "args": [
+            script, "--ctx", attempt_file(run, tid, attempt, "ctx.json"), "checkin"]}]}]}}
     hooks = run.config["hooks"]
     if hooks["enabled"]:
         cfg = ["--config", hooks_config_file(run, tid, attempt)]
@@ -3079,12 +3038,9 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
     if kind != "verify":
         for prefix in ([] if in_round(task) else config["report"]["require_ran"].get(verify_kind(run, task, strict=False), [])):
             worker_args += f" --require-ran {quote(prefix)}"
-        armed, warn = ([], []) if in_round(task) else split_checks(run, verify_kind(run, task, strict=False))
-        checks = armed + [c for c, _ in warn]
-        for command in armed:
+        checks = [] if in_round(task) else report_checks(config, verify_kind(run, task, strict=False))
+        for command in checks:
             worker_args += f" --check={quote(command)}"
-        for command, key in warn:
-            worker_args += f" --warn-check={quote(command)} --warn-class={quote(key)}"
         if premise_now(task, worker_rows) and not in_round(task):
             worker_args += f" --require-ran {quote('premise:')}"
         if checks:
@@ -3096,9 +3052,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                            "seconds of margin), or in the background and watch it with Monitor"
                            + ("; Bash allows 600 seconds in the foreground at most, so use the background here" if wait > 600 else "")
                            + ". It also refuses a `PASS` while the worktree has uncommitted changes, before the checks "
-                           "run (commit first) and after them (a check left files behind)."
-                           + (" A warn-only check (`--warn-check`) never refuses the `PASS`, but when it fails the report needs "
-                              "the `lesson-warn:` follow-up line that the command prints." if warn else ""))
+                           "run (commit first) and after them (a check left files behind).")
         if own_base := task_own_base(run, task, base):
             worker_args += f" --base {own_base}"
             if target := check_target(run, task):
@@ -3112,7 +3066,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
         "TIMEZONE": config["sessions"]["timezone_label"] or config["sessions"]["timezone"],
         "TASKGRAPH_COMMAND": tg_cmd,
         "ACCEPTANCE": "\n".join(f"- {item}" for item in acceptance),
-        "VERIFY": str(meta["verify"]).strip() + retro_verify_text(run, verify_kind(run, task, strict=False)),
+        "VERIFY": str(meta["verify"]).strip(),
         "TIMEBOX": timebox,
         "FORBIDDEN": "\n".join(forbidden) or "None beyond the worker rules.",
         "ROLE": role_section(role, kind, {"TASK_ID": str(tid), "TASK_TITLE": task["title"], "PROJECT": run.project,
@@ -3223,7 +3177,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                 [{"head": f"### Worker report ({describe_result(worker)})", "row": worker, "task": tid, "rank": 0,
                   "keep": ("Deviations",), "only": None, "always": True, "label": ""}],
                 config["brief"]["carried_report_bytes"], config["brief"]["carried_total_bytes"], tg_cmd)),
-            "VERIFY": values["VERIFY"] + "\n\n" + skill + retro_skill_text(run) + "\n\n" + method + "\n\n" + VERIFIER_FINDINGS + (
+            "VERIFY": values["VERIFY"] + "\n\n" + skill + "\n\n" + method + "\n\n" + VERIFIER_FINDINGS + (
                 f"\n\n### Adjacent changes\n\nThe project allows these changes outside SCOPE, nothing more: "
                 f"{adjacent_text(config)}. Check that each `adjacent: <kind>: <path>` line under the worker's "
                 "`Deviations:` is of an allowed kind and the change does only that. Any other change outside SCOPE "
@@ -3343,10 +3297,19 @@ def advisor_mode(run):
 
 
 def session_args(run, worktree, name, model, effort, settings=None):
-    cmd = ["--bg", "--worktree", worktree, "--agent", "agentic-team:worker", "--model", model]
+    return ["--bg", "--worktree", worktree, *session_options(run, name, model, effort, settings)]
+
+
+def session_options(run, name, model, effort, settings=None):
+    """The options of a session, which its start and each resume pass. A resume with an option starts a copy of the
+    conversation, and so does one without when the CLI cannot read which sessions run (CLI 2.1.357). A copy has none of the
+    job's saved options: without these it would lose the check-in hook and the deny rules."""
+    cmd = ["--agent", "agentic-team:worker"]
+    if model:
+        cmd += ["--model", model]
     if effort:
         cmd += ["--effort", effort]
-    if advisor_mode(run) == "builtin":  # a resume of a rowless session passes these args again; a resume with a job keeps its saved flags
+    if advisor_mode(run) == "builtin":
         cmd += ["--advisor", run.config["advisor"]["model"]]
     cmd += ["--permission-mode", run.config["sessions"]["permission_mode"], "--name", name]
     return cmd + (["--settings", settings] if settings else [])
@@ -4253,7 +4216,6 @@ def attempt_edit(run, task, attempt, session, model, entry, event, keep, unset):
     left = {k: v for k, v in table.items() if isinstance(v, dict) and (v.get("attempt") or 0) >= attempt}
     if left != table and left:
         keep = keep + [meta_arg("mailbox", left)]
-    lower_flag(run, tid)
     run.edit_args(tid, [meta_arg("session", session), meta_arg("model", model), meta_arg("attempt", attempt),
                         meta_arg("started_at", run.now()), meta_arg("sessions", recorded_sessions(task) + [entry]),
                         meta_arg("phase", phase), *keep], [*unset, *(["mailbox"] if table and not left else [])])
@@ -4692,9 +4654,13 @@ def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=F
     if getattr(args, "model", None) or run.config["models"]["verifier_by_tier"]:
         print(f"note: the resumed verifier keeps model {kept}; --model and [models.verifier_by_tier] choose the model of a "
               f"new verifier only (run.py verify {tid} --again starts one)", file=sys.stderr)
+    chosen = verifier_model(run.config, (stored_choice(task) or {}).get("tier") or choose(run, task, strict=False).tier)
+    options = session_options(run, f"{name}-r{revision}", None if kept == "unknown" else kept,
+                              chosen["effort"] if chosen and chosen["model"] == kept else None, verifier_settings(run))
     brief = f"task-{tid}-{attempt}-verify-r{revision}.md"
     if args.dry_run:
-        print(f"claude --bg --resume {entry.get('sessionId')} --name {name}-r{revision} <pointer to {brief}>", file=sys.stderr)
+        print(f"claude --bg --resume {entry.get('sessionId')} "
+              + " ".join(shlex.quote(a) if a.startswith("{") else a for a in options) + f" <pointer to {brief}>", file=sys.stderr)
         if run.json:
             run.emit("dry-run", tid, attempt, name, text)
         else:
@@ -4712,7 +4678,7 @@ def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=F
                                          "model": entry.get("model") or session_model(task, entry["id"]), **plugin_field(),
                                          "resumed_from": s.sid, "revision": revision})
     called = time.time()
-    out = run.claude("--bg", "--resume", entry["sessionId"], "--name", f"{name}-r{revision}", pointer, check=False, cwd=path)
+    out = run.claude("--bg", "--resume", entry["sessionId"], *options, pointer, check=False, cwd=path)
     if out.returncode != 0:
         note_failed_start(run, tid)
         raise Refused(f"claude --resume of the verifier failed: {first_line(out.stderr.strip() or out.stdout.strip())}; "
@@ -4956,7 +4922,6 @@ def emit_verified(run, tid, attempt, row, kind, task=None):
 
 RESUME_POLLS = 20  # reads of `claude agents` after a stop, at most, before a resume
 RESUME_WAIT = 0.5  # seconds between two of those reads
-SOCKET_FAILURES_MAX = 2  # failed socket posts in one run.py command; after that it posts no more
 
 DOORBELL = "agentic-team: task {tid} attempt {attempt} has message #{row} ({kind}). Run: {inbox}"
 
@@ -5082,54 +5047,20 @@ def resume_id(task, s):
     return s.row.get("sessionId") or next((e.get("sessionId") for e in recorded_sessions(task) if e.get("id") == s.sid), None)
 
 
-def registry_socket(run, s, session_id):
-    """The socket of a session from Claude Code's own session registry. Used only when the check-in file is missing
-    or stale. The file format is internal to Claude Code and was observed on CLI 2.1.319: <config dir>/sessions/<pid>.json
-    holds `messagingSocketPath` and `sessionId`. The path is returned only when that file's sessionId equals the
-    agents row's, so a reused pid never gets a post."""
-    pid = s.row.get("pid")
-    if not isinstance(pid, int):
-        return None
-    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    try:
-        with open(os.path.join(base, "sessions", f"{pid}.json"), encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    path = data.get("messagingSocketPath") if isinstance(data, dict) else None
-    return path if isinstance(path, str) and path and data.get("sessionId") == session_id else None
-
-
-def names_pid(path, pid):
-    """True when a socket path is `<something>/<pid>.sock` for this pid. Claude Code names each session's socket after
-    its process, so a socket named for another pid belongs to another process: a pid that was reused."""
-    match = re.search(r"(?:^|/)(\d+)\.sock$", str(path))
-    return bool(match) and isinstance(pid, int) and int(match.group(1)) == pid
-
-
 def socket_address(run, tid, attempt, s):
-    """(path, token, why): where to post a doorbell for session `s`, or why there is no address. The row must have a
-    pid; the socket path must name that pid; the check-in file of the attempt counts when its session id equals the
-    row's sessionId and it is not older than the row's start; otherwise the registry is read (registry_socket). A
-    socket is never used for a session id that was not matched, nor for a pid that the path does not name."""
-    session_id, pid = s.row.get("sessionId"), s.row.get("pid")
+    """(path, token, why): where to post a doorbell for session `s`, or why there is no address. The attempt's check-in
+    file counts only when its session id equals the row's sessionId and it is not older than the row's start: a wake
+    starts a new process with a new socket, and changes the row's start."""
+    session_id, started = s.row.get("sessionId"), s.row.get("startedAt")
     if not session_id:
         return None, None, "the agents row has no sessionId"
-    if not isinstance(pid, int):
-        return None, None, "the agents row has no pid"
     addr = mbx.read_addr(attempt_file(run, tid, attempt, "addr"))
-    started = s.row.get("startedAt")
-    fresh = not isinstance(started, (int, float)) or (addr or {}).get("at", 0) >= started / 1000 - 1
-    if addr and addr.get("session_id") == session_id and addr.get("socket") and fresh:
-        if names_pid(addr["socket"], pid):
-            return addr["socket"], addr.get("token"), None
-        return None, None, f"the check-in socket {addr['socket']} does not name pid {pid}"
-    path = registry_socket(run, s, session_id)
-    if path:
-        if names_pid(path, pid):
-            return path, None, None
-        return None, None, f"the registry socket {path} does not name pid {pid}"
-    return None, None, ("the check-in file is stale or for another session" if addr else "no check-in file")
+    if not addr:
+        return None, None, "no check-in file"
+    fresh = not isinstance(started, (int, float)) or addr.get("at", 0) >= started / 1000 - 1
+    if addr.get("session_id") != session_id or not addr.get("socket") or not fresh:
+        return None, None, "the check-in file is stale or for another session"
+    return addr["socket"], addr.get("token"), None
 
 
 def forget_stopped(run, sid):
@@ -5145,28 +5076,6 @@ def forget_stopped(run, sid):
                 fh.write("".join(f"{line}\n" for line in kept))
     except (OSError, mbx.Fail):
         pass
-
-
-def touch_flag(run, tid, attempt, text):
-    """Raise the attempt's pointer flag: the worker's PostToolUse hook shows its text after each tool call."""
-    if run.readonly:
-        return
-    effect()
-    os.makedirs(os.path.dirname(flag_file(run, tid, attempt)), exist_ok=True)
-    with open(flag_file(run, tid, attempt), "w", encoding="utf-8") as fh:
-        fh.write(text + "\n")
-
-
-def lower_flag(run, tid, attempt=None):
-    """Remove the pointer flag of one attempt, or of every attempt of the task."""
-    if run.readonly:
-        return
-    effect()
-    folder = inbox_path(run, "")
-    for name in (os.listdir(folder) if os.path.isdir(folder) else []):
-        m = re.fullmatch(rf"task-{tid}-(\d+)\.flag", name)
-        if m and (attempt is None or int(m.group(1)) == attempt):
-            os.remove(os.path.join(folder, name))
 
 
 def wait_for_exit(run, s):
@@ -5188,73 +5097,75 @@ def file_died(run, task, attempt, s, why):
     run.emit("died", tid, attempt, s.sid, f"filed DIED ({why})", retry_next(tid, attempt, "died", task=task))
 
 
+def working(s):
+    """True while the session's process runs a turn; `waiting` with no waitingFor still works."""
+    return bool(s.live and s.row.get("pid") and s.status in ("busy", "waiting") and not s.stuck)
+
+
 def deliver(run, task, row, interrupt=False, name=None):
-    """Hand a message row to its worker. Returns the word for the event line: "socket", "resume", "hook" (the pointer
-    flag is up), "copy", "pending" (nothing worked yet; record tries again) or "died". Steps, best first:
-    1. a socket post, when the process runs and its address is matched (doorbell = "socket");
-    2. `claude stop` plus `claude --bg --resume <sessionId> "<doorbell>"` for a worker that is idle, parked or
-       stopped, and for --interrupt;
-    3. the pointer flag, for a busy worker with no socket: its hook shows the line at the next tool call.
-    A post that succeeds proves nothing: only the worker's ack does (record turns a post with no ack back to pending).
-    `name` is the session name of a revision's resume (#127): it is passed with --name, and the new session id that the
-    resume makes is recorded as the next entry of the chain."""
+    """Hand a message row to its worker. Returns the word for the event line: "socket", "resume", "pending" (record
+    tries again), "died" or "carried". The entry's `via` in the `mailbox` meta is the whole delivery state:
+    - `pending`: post the doorbell to the socket of the attempt's check-in file (`socket`); with no address or a failed
+      post, resume a worker that is not busy (`resume`), and leave the row pending for a busy one.
+    - `socket`: a post that the worker did not ack in time. It is not posted again: the worker is resumed, once it is not
+      busy.
+    `interrupt` posts nothing and resumes at once, also a busy worker. A post that succeeds proves nothing: only the
+    worker's ack does. `name` is the session name of a revision's resume (#127)."""
     tid, table = task["id"], mailbox_table(task)
-    entry = table.setdefault(str(row["id"]), {"kind": row["kind"], "attempt": row["attempt"], "filed": utc_stamp()})
+    entry = table.setdefault(str(row["id"]), {"kind": row["kind"], "attempt": row["attempt"], "via": "pending", "filed": utc_stamp()})
     attempt, text = entry["attempt"], doorbell_text(run, tid, entry["attempt"], row)
     if attempt != wanted_attempt(task) or task_rows(run.results_for(tid), attempt):
         # the message's own attempt has ended: it is carried, and never rung into a later attempt's session
         entry["carried"] = True
         save_mailbox(run, task, table)
-        lower_flag(run, tid, attempt)
         return "carried"
     s = worker_session(run, tid, attempt, task)
-    if s is not None and s.state == "failed":  # a failed session is never resumed: record ends the attempt
+    if s is None:
+        run.emit("deliver-fallback", tid, attempt, None, f"#{row['id']}: no session row for attempt {attempt}; record tries again")
+        return "pending"
+    if s.state == "failed":  # a failed session is never resumed: record ends the attempt
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: session {s.sid} failed; "
                  "record ends the attempt", f"run.py launch {tid}, or run.py abandon {tid}")
         return "pending"
-
-    def settle(via, word):
-        entry.update(via=via, at=utc_stamp())
-        save_mailbox(run, task, table)
-        return word
-
-    if s is None:
-        run.emit("deliver-fallback", tid, attempt, None, f"#{row['id']}: no session row for attempt {attempt}; record tries again")
-        return settle("pending", "pending")
     if s.live and s.waiting:
         # the worker waits on a permission prompt: a post would not reach it, and a stop or resume would lose the prompt. The
         # row stays pending; record stops a stuck worker once and files BLOCKED.
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: the worker waits on a permission prompt "
                  f"({s.waiting}); no doorbell, no stop and no resume until it is answered", f"claude attach {s.sid}")
         return "pending"
-    alive = bool(s.row.get("pid"))
-    busy = s.live and alive and s.status in ("busy", "waiting") and not s.stuck  # waiting with no waitingFor still works
-    if (run.config["messaging"]["doorbell"] == "socket" and not interrupt and not run.socket_off
-            and not entry.get("socket_failed") and s.live and alive):
+
+    def settle(via, word):
+        entry.update(via=via, at=utc_stamp())
+        if via == "resume":  # a woken worker's inbox prints every open row, so one resume delivers them all
+            for other in table.values():
+                if other.get("attempt") == attempt and other.get("via") in ("pending", "socket") and not other.get("seen"):
+                    other.update(via=via, at=entry["at"])
+        save_mailbox(run, task, table)
+        return word
+
+    alive, busy = bool(s.row.get("pid")), working(s)
+    posted, why = entry.get("via") == "socket", None
+    if not posted and not interrupt and s.live and alive:
         path, token, why = socket_address(run, tid, attempt, s)
         if path:
-            entry["tries"] = entry.get("tries", 0) + 1  # a socket post is a try; a flag touch is not
             effect()
             ok, why = mbx.post_line(path, text, token)
             if ok:
                 return settle("socket", "socket")
-            run.socket_failures += 1
-            run.socket_off = run.socket_failures >= SOCKET_FAILURES_MAX
-            entry["socket_failed"] = True  # only a post that failed turns the socket off for this row; a missing or stale
-            # address skips it for this try, and a fresh check-in makes the next delivery use it
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: the socket post did not work ({why}); "
-                 + ("the pointer flag shows it at the next tool call" if busy else "resuming the session"))
+        why = f"the socket post did not work ({why})"
     if busy and not interrupt:
-        touch_flag(run, tid, attempt, text)
-        entry["hook"] = True
-        return settle("pending", "hook")
+        if why:
+            run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: {why}; the worker is busy, so record tries again")
+        return "pending"
+    if posted:
+        why = f"no ack {run.config['messaging']['pending_minutes']} minutes after the socket post"
+    if why:
+        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: {why}; resuming the session")
     return resume_with(run, task, entry, row, s, text, settle, name)
 
 
-def rowless_flags(run, task, s):
-    """The flags a launch passes, for a resume of a session whose job is gone: the job's saved options went with it. The same
-    --agent, --model, --effort, --permission-mode, --name and --settings, and no --bg or --worktree (the resume runs in
-    the worktree). With a job present a flag would start a copy, so this is only for a row that is not listed."""
+def resume_options(run, task, s, name=None):
+    """The options that a worker's resume passes: those of its launch (session_options), under `name` or its own name."""
     entry = recorded_entry(task, wanted_attempt(task)) or {}
     tier = (stored_choice(task) or {}).get("tier") or choose(run, task, strict=False).tier  # a --tier at launch survives
     try:
@@ -5265,9 +5176,8 @@ def rowless_flags(run, task, s):
     effort = chosen.get("effort") if chosen and chosen.get("model") == model else None
     attempt = entry.get("attempt") or wanted_attempt(task)
     write_hooks_config(run, task["id"], attempt)
-    args = session_args(run, f"task-{task['id']}", s.name or entry.get("name") or f"task-{task['id']}", model, effort,
-                        worker_settings(run, task["id"], attempt))
-    return [a for i, a in enumerate(args) if a != "--bg" and a != "--worktree" and not (i and args[i - 1] == "--worktree")]
+    return session_options(run, name or entry.get("name") or s.name or f"task-{task['id']}", model, effort,
+                           worker_settings(run, task["id"], attempt))
 
 
 GONE_CONVERSATION = re.compile(r"(?i)no (such )?(conversation|session)|(conversation|session)\b[^\n]*not found")
@@ -5276,42 +5186,38 @@ GONE_CONVERSATION = re.compile(r"(?i)no (such )?(conversation|session)|(conversa
 def resume_with(run, task, entry, row, s, text, settle, name=None):
     """Stop the session when its process still runs, then `claude --bg --resume` it in its worktree with the doorbell
     as the prompt. DIED is filed only when the conversation cannot be resumed (its transcript is gone, or the CLI says the
-    session or conversation is not found): any other failure, an account out of credit for one, leaves the row pending."""
+    session or conversation is not found): any other failure, an account out of credit for one, leaves the
+    entry's `via` as it is, and record tries again."""
     tid, attempt = task["id"], entry["attempt"]
     session_id = resume_id(task, s)
     wt = task_worktree(run, tid)
     if not session_id:
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: no full session id on file to resume; "
                  "record tries again")
-        return settle("pending", "pending")
+        return "pending"
     try:
         ignore_scratch(run)  # before the stop: a refusal leaves the process as it is
     except Refused as exc:
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: {exc}; record tries again")
-        return settle("pending", "pending")
+        return "pending"
     if s.row.get("pid"):
         stop_session(run, s.sid, check=False)
-        if not wait_for_exit(run, s):  # not a try: a process that never exits must not spend the cap
+        if not wait_for_exit(run, s):
             run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: the process (pid {s.row.get('pid')}) did not "
                      "exit after claude stop; record tries again", f"run.py stop {tid}")
-            return settle("pending", "pending")
+            return "pending"
     if not find_transcript(run, wt, s.sid, s.row)[0]:  # after the stop: DIED is never filed over a live process
         file_died(run, task, attempt, s, "the conversation cannot be resumed: its transcript is gone")
         return "died"
     if not os.path.isdir(wt):  # a resume outside the worktree would run the worker in the main checkout
         file_died(run, task, attempt, s, "the conversation cannot be resumed: its worktree is gone")
         return "died"
-    entry["tries"] = entry.get("tries", 0) + 1  # a resume is a try
-    # No flag after --resume: on CLI 2.1.319 a flag (--settings, --name ...) starts a copy under a new id, and without
-    # flags the same command wakes the same session with its saved options, hooks included.
     effect()
     if os.path.lexists(attempt_file(run, tid, attempt, "addr")):
-        os.remove(attempt_file(run, tid, attempt, "addr"))  # its socket is the old process's: the wake's SessionStart writes a new one
-    flags = rowless_flags(run, task, s) if getattr(s, "rowless", False) else []
+        os.remove(attempt_file(run, tid, attempt, "addr"))  # its socket is the old process's: the resume's SessionStart writes a new one
+    options = resume_options(run, task, s, name)
     called = time.time()
-    if name:  # a revision: CLI 2.1.325 renames a resumed session and gives it a new id, so name it and record the id
-        flags = [f for i, f in enumerate(flags) if f != "--name" and not (i and flags[i - 1] == "--name")] + ["--name", name]
-    out = run.claude("--bg", "--resume", session_id, *flags, text, check=False, cwd=wt)
+    out = run.claude("--bg", "--resume", session_id, *options, text, check=False, cwd=wt)
     run._sessions = None
     if out.returncode != 0:
         said = first_line(out.stderr.strip() or out.stdout.strip())
@@ -5319,34 +5225,20 @@ def resume_with(run, task, entry, row, s, text, settle, name=None):
             file_died(run, task, attempt, s, f"claude --resume failed: {said}")
             return "died"
         run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: claude --resume failed ({said}); record tries again")
-        return settle("pending", "pending")  # one try is counted; the cap ends it
+        return "pending"
     match = BACKGROUNDED.search(out.stdout)
-    new = match.group(1) if match else (new_row(run, wt, called, {s.sid}) if name else None)
-    if name and new and new != s.sid:
+    new = match.group(1) if match else new_row(run, wt, called, {s.sid})
+    if new and new != s.sid:  # a copy of the conversation, the usual case: the next entry of the chain
         record_resumed(run, task, "task", attempt, s, new)
-        run.resumed.add((tid, attempt))
-        lower_flag(run, tid, attempt)
-        return settle("resume", "resume")
-    if match and match.group(1) != s.sid:  # a copy was started anyway (stdout and stderr both say so): never leave it unrecorded
-        new = match.group(1)
-        row_of_copy = next((r for r in run.agents() if isinstance(r, dict) and r.get("id") == new), None) or {}
-        copy = {"id": new, "kind": "task", "attempt": attempt, "name": s.name or s.wtname, "worktree": s.wtname,
-                "model": session_model(task, s.sid), **plugin_field(),
-                **({"sessionId": row_of_copy["sessionId"]} if row_of_copy.get("sessionId") else {}),
-                "resumed_from": s.sid, **({"revision": revision_of(task)} if revision_of(task) else {})}
-        run.set_meta(task, sessions=recorded_sessions(task) + [copy])
-        stop_session(run, s.sid, check=False)  # keep one live session
-        run._sessions = None
-        run.emit("deliver-copy", tid, attempt, new, f"#{row['id']}: the resume started a copy {new} of {s.sid}; "
-                 "stopped the original")
-        run.resumed.add((tid, attempt))
-        return settle("resume", "copy")
-    if getattr(s, "rowless", False) and not any(isinstance(r, dict) and r.get("id") == s.sid for r in run.agents()):
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: resumed {s.sid}, but claude agents does not list it yet")
-    forget_stopped(run, s.sid)
-    mark_revision(run, task, s.sid)
+        if s.live and not s.row.get("pid"):  # the CLI can start a row with no process again: end it, so one session stays
+            stop_session(run, s.sid, check=False)
+            run._sessions = None
+    else:  # the job was gone, so the conversation goes on under its own id
+        if getattr(s, "rowless", False) and not any(isinstance(r, dict) and r.get("id") == s.sid for r in run.agents()):
+            run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: resumed {s.sid}, but claude agents does not list it yet")
+        forget_stopped(run, s.sid)
+        mark_revision(run, task, s.sid)
     run.resumed.add((tid, attempt))
-    lower_flag(run, tid, attempt)
     return settle("resume", "resume")
 
 
@@ -5412,8 +5304,8 @@ def record_resumed(run, task, kind, attempt, s, new):
 
 
 def carry_thread(run, task, attempt):
-    """An attempt ended (a report, a stop, DIED): mark its open asks and unacked messages carried (meta only), and
-    lower the pointer flag. The next brief pastes them (carried_text). Nothing is deleted."""
+    """An attempt ended (a report, a stop, DIED): mark its open asks and unacked messages carried (meta only).
+    The next brief pastes them (carried_text). Nothing is deleted."""
     tid, table = task["id"], mailbox_table(task)
     th = Thread(run.results_for(tid), task, attempt)
     changed = False
@@ -5423,7 +5315,6 @@ def carry_thread(run, task, attempt):
             entry["carried"], changed = True, True
     if changed:
         save_mailbox(run, task, table)
-    lower_flag(run, tid, attempt)
 
 
 def carried_text(rows, task, attempt):
@@ -5451,12 +5342,10 @@ def carried_text(rows, task, attempt):
             "Apply the answers and the steers to this attempt: they are the Manager's. The asks are the earlier worker's own words.\n\n" + "\n\n".join(parts))
 
 
-DELIVERIES_MAX = 3  # socket posts and resumes of one message that the worker never acked, before record stops trying again
-
-
 def mailbox_events(run, task, attempt, th, deliver_ok=True):
     """The part of `record` for a live attempt's thread: the asks, the due ones, the acks, and the retries of
-    deliveries. A retry may stop or resume a session, so the caller reads the session rows again."""
+    deliveries. A retry may stop or resume a session, so the caller reads the session rows again. True when a retry ended
+    the attempt: its DIED row is filed."""
     tid, table = task["id"], mailbox_table(task)
     messaging, dirty = run.config["messaging"], False
     for ask in th.unanswered():
@@ -5489,39 +5378,36 @@ def mailbox_events(run, task, attempt, th, deliver_ok=True):
                 acks = [a for a in th.acks if mbx.ref_of(a.get("body")) == row["id"]]
                 entry["seen"], dirty = True, True
                 if acks:
-                    via = {"resume": "resume", "socket": "socket"}.get(entry.get("via"), "hook" if entry.get("hook") else "pending")
                     run.emit(f"{word}-seen", tid, attempt, None,
-                             f"#{row['id']} acked by {acks[-1].get('author')} (via {via}): {mbx.ack_action(acks[-1]['body'])}")
-                if not th.unacked():
-                    lower_flag(run, tid, attempt)
+                             f"#{row['id']} acked by {acks[-1].get('author')} (via {entry.get('via')}): "
+                             f"{mbx.ack_action(acks[-1]['body'])}")
             continue
-        waited = minutes_since(entry.get("at"))
-        if entry.get("via") in ("socket", "resume") and waited >= messaging["pending_minutes"]:
-            was, entry["via"], dirty = entry["via"], "pending", True  # never acked: a bypass worker holds a post
-            if was == "socket":
-                entry["socket_failed"] = True
-            run.emit("deliver-fallback", tid, attempt, None, f"#{row['id']}: no ack {messaging['pending_minutes']} minutes "
-                     f"after the {'socket post' if was == 'socket' else 'resume'}; trying again")
-        if entry.get("via") == "pending" and deliver_ok:
-            if entry.get("tries", 0) >= DELIVERIES_MAX:
-                run.emit("steer-pending", tid, attempt, None,
-                         f"#{row['id']} ({row['kind']}) was delivered {entry['tries']} times and never acked",
-                         f"run.py stop {tid} and look at the session; the message stays in the thread")
-                continue
+        late = minutes_since(entry.get("at")) >= messaging["pending_minutes"]
+        if entry.get("via") == "resume" and late:
+            run.emit("steer-pending", tid, attempt, None, f"#{row['id']} ({row['kind']}) has no ack {messaging['pending_minutes']} "
+                     "minutes after the resume; it is not delivered again",
+                     f"run.py stop {tid} and look at the session; the message stays in the thread")
+        elif deliver_ok and (entry.get("via") == "pending" or (entry.get("via") == "socket" and late)):
             if dirty:
                 save_mailbox(run, task, table)
                 dirty = False
             if run.readonly:  # a delivery changes the worker's session: only `record` makes it
                 raise ReadOnlyWrite("a message waits for delivery")
-            deliver(run, task, row)
+            if deliver(run, task, row) == "died":
+                return True
             table = mailbox_table(task)
             entry = table.get(str(row["id"])) or entry
-            if entry.get("via") == "pending" and minutes_since(entry.get("filed")) >= messaging["pending_minutes"]:
+            since = entry.get("filed" if entry.get("via") == "pending" else "at")
+            if entry.get("via") in ("pending", "socket") and not entry.get("carried") and minutes_since(since) >= messaging["pending_minutes"]:
+                state = "is not delivered after" if entry["via"] == "pending" else "was posted and has no ack after"
+                s = worker_session(run, tid, attempt, task)
                 run.emit("steer-pending", tid, attempt, None,
-                         f"#{row['id']} ({row['kind']}) is not delivered after {messaging['pending_minutes']} minutes",
-                         f"run.py steer {tid} --file <same text> --interrupt, to stop and resume the worker")
+                         f"#{row['id']} ({row['kind']}) {state} {messaging['pending_minutes']} minutes",
+                         f"run.py steer {tid} --file <same text> --interrupt, to stop and resume the worker" if s and working(s)
+                         else f"run.py stop {tid} and look at the session; the message stays in the thread")
     if dirty:
         save_mailbox(run, task, table)
+    return False
 
 
 def refuse_ended(task, rows, attempt):
@@ -5562,7 +5448,7 @@ def file_message(run, task, attempt, kind, by, status, body, rows=None):
     row = unlisted_message(rows, task, attempt, kind, by, body) if rows is not None and kind == mbx.ANSWER else None
     row = row or run.add_result(task["id"], kind, attempt, by, status, body)
     table = mailbox_table(task)
-    table[str(row["id"])] = {"kind": kind, "attempt": attempt, "via": "pending", "filed": utc_stamp(), "at": utc_stamp(), "tries": 0}
+    table[str(row["id"])] = {"kind": kind, "attempt": attempt, "via": "pending", "filed": utc_stamp(), "at": utc_stamp()}
     ids = {k: list(v) for k, v in ((task.get("meta") or {}).get("mailbox_ids") or {}).items()}
     ids.setdefault(str(attempt), []).append(row["id"])  # kept after the prune: later briefs read the thread from these
     run.set_meta(task, mailbox=table, mailbox_ids=ids)
@@ -5572,8 +5458,6 @@ def file_message(run, task, attempt, kind, by, status, body, rows=None):
 DELIVERED = {"carried": "its attempt has ended; the next brief carries it",
              "socket": "posted to its socket; the worker's ack proves delivery",
              "resume": "the session was resumed with the doorbell",
-             "copy": "the resume started a copy (the original is stopped)",
-             "hook": "the worker is busy and has no socket: the pointer flag shows it at its next tool call",
              "pending": "not delivered yet; run.py record tries again",
              "died": "the session could not be resumed; filed DIED"}
 
@@ -5786,7 +5670,7 @@ def cmd_inbox(run, args):
         if r["kind"] in (mbx.ANSWER, mbx.STEER):
             acked = r["id"] in mbx.acked_ids(rows, r.get("attempt"))
             state = f" [{'acked' if acked else entry.get('via', 'not listed by run.py')}"
-            state += (f", {entry['tries']} tries" if entry.get("tries") else "") + (", carried" if entry.get("carried") else "") + "]"
+            state += (", carried" if entry.get("carried") else "") + "]"
         elif r["kind"] == mbx.ASK:
             state = "" if not entry.get("carried") else " [carried]"
         run.emit("message", tid, r.get("attempt"), None,
@@ -5804,7 +5688,7 @@ def drop_mailbox(run, task, history=True):
         run.unset_meta(task, *gone)
     folder = inbox_path(run, "")
     names = [n for n in (os.listdir(folder) if os.path.isdir(folder) else [])
-             if re.fullmatch(rf"{tid}-\d+\.(addr|ctx\.json)|task-{tid}-\d+\.flag", n)]
+             if re.fullmatch(rf"{tid}-\d+\.(addr|ctx\.json)", n)]
     if names:
         effect()
     for name in names:
@@ -5962,14 +5846,13 @@ def escalation_hint(run, task, attempt, row):
 
 
 def frozen_checks(run, task, attempt):
-    """([armed commands], [(warn-only command, class)]) of the attempt as its brief froze them (the `report_checks` of its context
-    file), so a check that armed since the launch applies from the next launch only. Today's split when the file has none."""
+    """The report checks of the attempt as its brief froze them (the `report_checks` of its context file), so a check added to
+    [report] since the launch applies from the next launch only. Today's checks when the file has none."""
     try:
         with open(attempt_file(run, task["id"], attempt, "ctx.json"), encoding="utf-8") as fh:
-            frozen = json.load(fh)["report_checks"]
-        return list(frozen["armed"]), [tuple(w) for w in frozen["warn"]]
+            return list(json.load(fh)["report_checks"]["armed"])
     except (OSError, ValueError, KeyError, TypeError):
-        return split_checks(run, verify_kind(run, task, strict=False))
+        return report_checks(run.config, verify_kind(run, task, strict=False))
 
 
 def recheck_pass(run, task, attempt, result):
@@ -5980,8 +5863,7 @@ def recheck_pass(run, task, attempt, result):
     a check that cannot run here returns None. Each PASS row is checked once: its id is kept in the attempt's
     `checked` file of the inbox folder."""
     tid = task["id"]
-    armed, warn = ([], []) if in_round(task) else frozen_checks(run, task, attempt)
-    checks = armed + [c for c, _ in warn]
+    checks = [] if in_round(task) else frozen_checks(run, task, attempt)
     marker = attempt_file(run, tid, attempt, "checked")
     try:
         with open(marker, encoding="utf-8") as fh:
@@ -6007,14 +5889,8 @@ def recheck_pass(run, task, attempt, result):
         run.emit("checks-skipped", tid, attempt, None, f"result #{result['id']}: {reason}, so the report checks did not run")
         return None
     timeout = run.config["report"]["check_timeout_seconds"]
-    problems = check_problems(armed, path, timeout) if armed else []
+    problems = check_problems(checks, path, timeout)
     if not problems:
-        written = [re.sub(r"^[-*]\s+", "", line.strip()) for label, line in follow_ups(body) if label == lsn.WARN_LABEL]
-        for command, key in warn:  # a warn-only check never files ISSUES; a failure the worker did not report is a lesson-warn line
-            code, tail = run_check(command, path, timeout)
-            if code != 0 and not any(line.startswith(f"{lsn.WARN_LABEL}: {key}:") for line in written):
-                run.emit("lesson-warn", tid, attempt, None, f"{key}: warn-only report check failed at {str(head)[:7]}, and the "
-                         f"worker's report does not list it: `{command}`: {first_failing_line(code, tail, timeout)}")
         with contextlib.suppress(OSError):
             os.makedirs(os.path.dirname(marker), exist_ok=True)
             with open(marker, "w", encoding="utf-8") as fh:
@@ -6069,31 +5945,16 @@ def revise_start(rows, attempt):
     return stamp_of(marks[-1].get("at")) if marks else None
 
 
-def salvage(run, tid, session, report, verifier=False, since=None):
-    """A report that a session wrote but did not file: (status, report, where it came from), else None. The sources,
-    in this order: its report file, the assistant messages of its transcript, `claude logs`. The last works only
-    while the session's process is alive, and it shows a terminal screen, not the text."""
+def salvage(tid, report, verifier=False, since=None):
+    """(status, report) from the report file of a session that ended without filing it, else None. With `since`, a file
+    written before that time does not count: it is of an earlier revision."""
     try:
         if since is not None and os.path.getmtime(report) <= since.timestamp():
-            raise OSError("written before the revision")
+            return None
         with open(report, encoding="utf-8") as fh:
-            found = parse_report(fh.read(), tid, verifier)
+            return parse_report(fh.read(), tid, verifier)
     except (OSError, UnicodeDecodeError):
-        found = None
-    if found:
-        return (*found, f"report file {os.path.basename(report)}")
-    if session is None:
         return None
-    path = find_transcript(run, session.worktree(run.root), session.sid, session.row)[0]
-    for text in reversed(transcript_texts(path, since) if path else []):
-        found = parse_report(text, tid, verifier)
-        if found:
-            return (*found, f"transcript of {session.sid}")
-    if since is not None:
-        return None  # claude logs shows a screen with no times: it cannot tell this revision's report from an older one
-    out = run.claude("logs", session.sid, check=False)
-    found = parse_report(out.stdout if out.returncode == 0 else "", tid, verifier)
-    return (*found, f"claude logs {session.sid}") if found else None
 
 
 def verifier_rank(name):
@@ -6168,13 +6029,13 @@ def salvage_verifier(run, task, attempt, session):
     """File the report of a verifier that ended without one. Returns the new row, else None. The row is filed by
     the verifier's name: verifier_rows does not count a row by "manager"."""
     tid = task["id"]
-    found = salvage(run, tid, session, report_path(run, session.wtname, session.label), verifier=True,
-                    since=revise_start(run.results_for(tid), attempt))
+    report = report_path(run, session.wtname, session.label)
+    found = salvage(tid, report, verifier=True, since=revise_start(run.results_for(tid), attempt))
     if found is None:
         return None
     record_row(run, task, session, attempt)
     added = run.add_result(tid, "verify", attempt, session.label, found[0], found[1])
-    run.emit("salvaged", tid, attempt, session.sid, f"{found[0]} from {found[2]} (result #{added['id']})")
+    run.emit("salvaged", tid, attempt, session.sid, f"{found[0]} from {os.path.basename(report)} (result #{added['id']})")
     if session.live:  # its turn is over; it only holds a slot
         stop_session(run, session.sid, check=False)
         run._sessions = None
@@ -6281,7 +6142,9 @@ def record_in_progress(run, snap, task, unmanaged):
             # A failed session (an account out of credit, say) ends the attempt even while the thread holds: it is never
             # resumed, and the DIED step below carries the thread.
             failed = any(s.state == "failed" for s in mine)
-            mailbox_events(run, task, attempt, th, deliver_ok=not prompt and not failed)
+            if mailbox_events(run, task, attempt, th, deliver_ok=not prompt and not failed):
+                transition(run, task, "died")
+                return
             mine = own_sessions(run, tid, "task", attempt)  # a delivery may have stopped or resumed the session
             table = mailbox_table(task)
             # With no session row at all, the attempt still holds while its transcript and its worktree exist: `claude rm`
@@ -6391,7 +6254,7 @@ def record_in_progress(run, snap, task, unmanaged):
             order = [e.get("id") for e in recorded_sessions(task)]
             s = sorted(mine, key=lambda x: order.index(x.sid) if x.sid in order else -1)[-1] if mine else None
             report = report_path(run, f"task-{tid}", str(meta.get("session") or f"task-{tid}-{attempt}"))
-            found = salvage(run, tid, s, report, since=revise_start(rows, attempt))
+            found = salvage(tid, report, since=revise_start(rows, attempt))
             if s is not None:  # filed for this attempt, either way
                 record_row(run, task, s, attempt)
             if found and open_steers:  # the same rule as `mailbox.py report`: no report while a steer has no ack
@@ -6403,7 +6266,7 @@ def record_in_progress(run, snap, task, unmanaged):
                 carry_thread(run, task, attempt)
                 transition(run, task, "worker_reported")
                 run.emit("salvaged", tid, attempt, s.sid if s else None,
-                         f"{found[0]} from {found[2]} (result #{added['id']})")
+                         f"{found[0]} from {os.path.basename(report)} (result #{added['id']})")
                 record_arrived(run, snap, task, attempt, added)
             else:
                 where = (f"session {s.sid} {s.status}/{s.state}" if s
@@ -6546,7 +6409,7 @@ def record_closed(run, snap, task):
             waits = [b for b in task.get("blocks") or [] if b in snap.by_id and snap.by_id[b]["status"] not in FINISHED]
             run.emit("unmerged", tid, None, None,
                      f"branch {branch} at {sha} is ready to merge; blocks {ids_text(waits)}")
-    elif meta.get("merged_at"):
+    elif meta.get("merged_at") and run.sweep:
         cleanup(run, task, sweep=True)
 
 
@@ -6774,6 +6637,7 @@ def cmd_record(run, args):
             host_guard(run, task, record_or_merged, run, snap, task, unmanaged)
             seen[task["id"]] = [r["id"] for r in run.results_for(task["id"])]  # after the rows record filed itself
     write_record_seen(run, seen)
+    run.sweep = sweep_due(run)
     if unmanaged:
         run.emit("unmanaged", None, None, None, ids_text(unmanaged), UNMANAGED_NEXT)
     for task in snap.closed:
@@ -6812,7 +6676,6 @@ def cmd_record(run, args):
     run._sessions = None  # cleanup kept the list it read earlier; count live sessions as they are now
     run.emit("slots", None, None, None, f"{live_count(run)}/{run.config['sessions']['max_parallel']} live")
     ready_events(run, snap)
-    lesson_events(run, snap)
     due_events(run, snap)
 
 
@@ -7029,10 +6892,7 @@ def cmd_prime(run, args):
                    "state_error": error, "tasks": rows, "text": out}
 
 
-LESSON_SEEN = "lessons-warn-seen"  # in the run directory: `<row id>:<line number>` of each lesson-warn follow-up that a record printed
-LESSON_ARMED = "lessons-armed"  # in the run directory: `<class>@<Warn until>` of each check whose `lesson-armed` line was printed
-LAST_RETRO = "last-retro"  # in the run directory: when `run.py lessons --mark` last ran (ISO time, UTC); the first `record` writes it
-LAST_MAINTENANCE = "last-maintenance-verify-skill"  # the same for the verify-skill maintenance: the first `record` with a skill writes it
+LAST_MAINTENANCE = "last-maintenance-verify-skill"  # in the run directory: when the verify-skill interval starts (ISO time, UTC); the first `record` with a skill writes it
 
 
 def read_lines(path):
@@ -7043,109 +6903,19 @@ def read_lines(path):
         return set()
 
 
-def append_lines(path, lines):
-    if lines:
-        effect()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write("".join(f"{line}\n" for line in lines))
-
-
-def snapshot_rows(snap):
-    return sorted((r for rows in snap.results.values() for r in rows), key=lambda r: r["id"])
-
-
-def lesson_hits(snap, table):
-    """The `lesson-warn:` follow-ups of the worker and verifier rows, oldest first: [(row, line number among them, class key, hit
-    dict of lessons.outcome_of)]. A line whose class cannot be read is left out."""
-    found = []
-    for r in snapshot_rows(snap):
-        if r["kind"] not in ("task", "verify") or r.get("author") in ("manager", "ci"):
-            continue
-        number = 0
-        for label, line in lsn.follow_ups(r.get("body") or ""):
-            if label != lsn.WARN_LABEL:
-                continue
-            if key := lsn.hit_class(line, table.keys()):
-                found.append((r, number, key, {"task": r["task_id"], "attempt": r.get("attempt"), "row": r["id"], "at": r.get("at")}))
-            number += 1
-    return found
-
-
-def lesson_events(run, snap):
-    """record: one `lesson-warn` line for each new `lesson-warn:` follow-up (kept in LESSON_SEEN), and one `lesson-armed` line when
-    a check of lessons.md leaves its warn period (kept in LESSON_ARMED). Nothing here blocks."""
-    table = lsn.load_table(run.root)
-    seen_path, armed_path = os.path.join(run.run_dir, LESSON_SEEN), os.path.join(run.run_dir, LESSON_ARMED)
-    seen, counted, fresh = read_lines(seen_path), {}, []
-    for text in table.warnings:  # a malformed row is printed once, so that its warn-only check is not a silent surprise
-        if f"warn:{text}" not in seen:
-            fresh.append(f"warn:{text}")
-            run.emit("warn", None, None, None, text, "fix .claude/agentic-team/lessons.md")
-    if not table.rows and not any("lesson-warn" in (r.get("body") or "") for rows in snap.results.values() for r in rows):
-        append_lines(seen_path, fresh)
-        return
-    tz = ZoneInfo(run.config["sessions"]["timezone"])
-    found = lesson_hits(snap, table)
-    for r, number, key, _ in found:
-        row = table.row_of(key)
-        since = row["since"] if row else None
-        stamp = lsn.parse_time(r.get("at"))
-        if since is None or (stamp is not None and stamp >= lsn.day_start(since, tz)):
-            counted[key] = counted.get(key, 0) + 1
-        mark = f"{r['id']}:{number}"
-        if mark not in seen:
-            fresh.append(mark)
-            run.emit("lesson-warn", r["task_id"], r.get("attempt"), None,
-                     f"{key}: hit {counted.get(key, 0)} since {since.isoformat() if since else 'the start'}")
-    append_lines(seen_path, fresh)
-    today, done, marks = lesson_today(run), read_lines(armed_path), []
-    rows_by_task = {}
-    for r in snapshot_rows(snap):
-        rows_by_task.setdefault(r["task_id"], []).append(r)
-    for row in table.rows:
-        if row["level"] != "check" or row["warn_until"] is None or row["warn_until"] > today:
-            continue
-        mark = f"{row['class']}@{row['warn_until'].isoformat()}"
-        if mark in done:
-            continue
-        mine = [h for r, _, key, h in found if key == row["class"]]
-        outcomes = [lsn.outcome_of(rows_by_task, snap.by_id.get(h["task"]), h) for h in mine]
-        wired = row["kind"] in ("report.checks", "report.checks_by_kind")
-        run.emit("lesson-armed", None, None, None,
-                 f"{row['class']}: {row['enforcer'].strip('`')} blocks from {row['warn_until'].isoformat()} "
-                 f"({len(mine)} warn hits: {outcomes.count('passed review')} passed review, {outcomes.count('failed review')} failed review, "
-                 f"{outcomes.count('open')} open)",
-                 f'run.py add "lesson: wire {row["class"]} into CI" --meta lesson_class={row["class"]} --independent "retro lesson" '
-                 "(when the check is a test or lint that belongs in CI)" if wired else None)
-        marks.append(mark)
-    append_lines(armed_path, marks)
-
-
 def due_events(run, snap):
-    """record: `retro-due` when the last `lessons --mark` is older than `[maintenance] lessons_days`, and `maintenance-due
-    verify-skill` when the project has a verify skill and no task with meta `maintenance=verify-skill` is open or was done within
-    `[maintenance] verify_skill_days`. `0` turns each off. The first drain that finds no clock writes it (the interval starts then),
-    so an upgraded project is not told "never" at every drain."""
+    """record: `maintenance-due verify-skill` when the project has a verify skill and no task with meta `maintenance=verify-skill`
+    is open or was done within `[maintenance] verify_skill_days` (`0` is off). The first drain that finds no clock writes it (the
+    interval starts then), so an upgraded project is not told "never" at every drain."""
     now = datetime.datetime.now(datetime.timezone.utc)
     maintenance = run.config["maintenance"]
-    if maintenance["lessons_days"]:
-        path = os.path.join(run.run_dir, LAST_RETRO)
-        last = lsn.parse_time(next(iter(read_lines(path)), ""))
-        if last is None:
-            os.makedirs(run.run_dir, exist_ok=True)
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(run.now() + "\n")
-        elif now - last >= datetime.timedelta(days=maintenance["lessons_days"]):
-            run.emit("retro-due", None, None, None, f"(last {last.date().isoformat()})",
-                     f"run the retro playbook ({os.path.join(PLUGIN_ROOT, 'playbooks', 'retro.md')})")
     if maintenance["verify_skill_days"] and os.path.isfile(os.path.join(run.root, VERIFY_SKILL)):
         mine = [t for t in snap.by_id.values() if (t.get("meta") or {}).get("maintenance") == "verify-skill"
                 and not (t.get("meta") or {}).get("abandoned")]
         if any(t["status"] not in FINISHED for t in mine):
             return
         path = os.path.join(run.run_dir, LAST_MAINTENANCE)
-        times = [m for t in mine if (m := lsn.parse_time(t.get("done_at")))] + [m for m in [lsn.parse_time(next(iter(read_lines(path)), ""))] if m]
+        times = [m for t in mine if (m := stamp_of(t.get("done_at")))] + [m for m in [stamp_of(next(iter(read_lines(path)), ""))] if m]
         last = max(times, default=None)
         if last is None:
             os.makedirs(run.run_dir, exist_ok=True)
@@ -7625,6 +7395,10 @@ def task_folders(run, tid):
     return [e for e in entries if (wt_kind(e) or (None, None))[1] == tid]
 
 
+def present_folders(run, tid):
+    return [f for f in task_folders(run, tid) if os.path.isdir(os.path.join(run.wt_dir, f))]
+
+
 def merge_refs(run, task):
     """The refs that hold merged work. Local mode: the local branch the task merges into (its `target` meta, else
     merge.base, else the branch the main checkout is on); a detached or unknown target gives none, so nothing
@@ -7704,13 +7478,6 @@ def pid_alive(pid):
     except PermissionError:
         return True
     return True
-
-
-def cwd_users_once(run):
-    """cwd_users(), read at most once per run.py command: one `lsof` for every folder cleanup checks."""
-    if run._users is None:
-        run._users = (cwd_users(),)
-    return run._users[0]
 
 
 def cwd_users():
@@ -7854,7 +7621,7 @@ def container_reason(run, path):
     if found is None:
         return None
     if isinstance(found, str):
-        return f"docker did not answer ({found}); start Docker and run run.py record again"
+        return f"docker did not answer ({found}); start Docker"
     uses = []
     for name, status, where, how in found:
         if not cwd_in(where, path):
@@ -7866,70 +7633,23 @@ def container_reason(run, path):
     return f"used by docker: {files_text(uses, limit=3)}" if uses else None
 
 
-SWEEP_RECHECK_SECONDS = 1800  # a reused `kept` reason is checked with git again after this long, changed or not
+SWEEP_SECONDS = 1800  # `record` comes back to the kept folders of merged tasks at most this often
+LAST_SWEEP = "last-sweep"  # in the run directory: its modification time is when `record` last did
 
 
-def folder_stamp(path):
-    """The modification times of a worktree folder, its HEAD and its index, or None: a new or deleted top-level file,
-    a checkout or a `git add` moves one of them."""
-    try:
-        with open(os.path.join(path, ".git"), encoding="utf-8") as fh:
-            line = fh.read().strip()
-        if not line.startswith("gitdir: "):
-            return None
-        gitdir = os.path.join(path, line[len("gitdir: "):])
-        return [os.stat(p).st_mtime_ns if os.path.exists(p) else 0
-                for p in (path, os.path.join(gitdir, "HEAD"), os.path.join(gitdir, "index"))]
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
-def sweep_cache(run):
-    """{folder path: {"stamp", "at", "why", "ignored"}}: the last `git status` check of each folder `record`'s sweep
-    kept, from .agentic-team/sweep-cache.json. Local run state, never in Taskgraph; a file that cannot be read or does
-    not have this shape reads as empty."""
-    if run._sweep_cache is None:
-        try:
-            with open(os.path.join(run.run_dir, "sweep-cache.json"), encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
-            data = {}
-        run._sweep_cache = {k: v for k, v in data.items() if isinstance(v, dict) and isinstance(v.get("stamp"), list)
-                            and isinstance(v.get("at"), (int, float)) and isinstance(v.get("why"), (str, type(None)))
-                            and isinstance(v.get("ignored"), list)} if isinstance(data, dict) else {}
-    return run._sweep_cache
-
-
-def save_sweep_cache(run):
-    """Best effort: a cache that cannot be written only costs the next `record` its git calls."""
-    cache = {k: v for k, v in sweep_cache(run).items() if os.path.isdir(k)}
-    temp = os.path.join(run.run_dir, f".sweep-cache.json.{os.getpid()}")
-    effect()
-    try:
+def sweep_due(run):
+    """True when this `record` tries the folders of merged tasks again; it notes the time, so that the records of the next
+    SWEEP_SECONDS do not. `run.py merged <id>` tries the folders of one task at once."""
+    path = os.path.join(run.run_dir, LAST_SWEEP)
+    with contextlib.suppress(OSError):
+        if 0 <= time.time() - os.stat(path).st_mtime < SWEEP_SECONDS:
+            return False
+    if not (run.readonly or run.dry_run):
+        effect()
         os.makedirs(run.run_dir, exist_ok=True)
-        with open(temp, "w", encoding="utf-8") as fh:
-            json.dump(cache, fh)
-        os.replace(temp, os.path.join(run.run_dir, "sweep-cache.json"))
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.remove(temp)
-
-
-def swept_status(run, path, sweep):
-    """status_reason(), or in a sweep its last result while the folder's stamp is unchanged and the result is younger
-    than SWEEP_RECHECK_SECONDS. A reused result never removes a folder: cleanup checks again, uncached, before it does."""
-    if not sweep:
-        return status_reason(run, path)
-    cache, stamp = sweep_cache(run), folder_stamp(path)
-    entry = cache.get(path)
-    if (stamp is not None and entry and entry["stamp"] == stamp
-            and 0 <= time.time() - entry["at"] < SWEEP_RECHECK_SECONDS):
-        return entry["why"], entry["ignored"]
-    why, ignored = status_reason(run, path)
-    if stamp is not None:
-        cache[path] = {"stamp": stamp, "at": time.time(), "why": why, "ignored": ignored}
-        run.sweep_dirty = True
-    return why, ignored
+        with open(path, "w", encoding="utf-8"):
+            pass
+    return True
 
 
 def recorded_heads(run, rows):
@@ -7944,139 +7664,179 @@ def recorded_heads(run, rows):
     return found
 
 
-def held_by_branch(run, head):
-    """The local branch that holds commit `head` and that cleanup does not delete (a worktree-verify-* branch may go), or
-    None."""
-    out = run.git("for-each-ref", "--contains", head, "--format=%(refname:short)", "refs/heads/", check=False)
-    found = [b for b in out.stdout.split() if not b.startswith("worktree-verify-")]
-    return found[0] if found else None
+def held_by_branch(run, commit, but=None):
+    """A local branch that holds `commit` and that cleanup does not delete, or None: never a worktree-verify-* branch, nor
+    the branch `but`."""
+    out = run.git("for-each-ref", "--contains", commit, "--format=%(refname:short)", "refs/heads/", check=False)
+    return next((b for b in out.stdout.split() if b != but and not b.startswith("worktree-verify-")), None)
 
 
-def verifier_at_head(run, folder, head, heads):
-    """True for a verifier folder whose HEAD, and its branch tip when the branch exists, is the Head: of a worker or
-    STOPPED row of the task: a verifier commits nothing, so the folder and its branch hold no work of their own."""
-    if (wt_kind(folder) or (None,))[0] != "verify" or head not in heads:
-        return False
-    tip = commit_of(run, f"refs/heads/worktree-{folder}")
-    return tip is None or tip in heads
+def lossless(run, task, folder, commit, heads, merged=True):
+    """True when nothing is lost with `commit` in this folder: it is the Head: of a worker or STOPPED row (`heads`) and the
+    folder is a verifier's, which commits nothing; or the task is merged (`merged`) and so is the commit."""
+    if commit in heads and (wt_kind(folder) or (None,))[0] == "verify":
+        return True
+    return merged and not_merged_reason(run, task, commit) is None
 
 
-def folder_check(run, task, folder, path, registered, live, locks, users, sweep=False, heads=frozenset(), merged=True):
-    """Why a worktree folder is not safe to remove, else None. The checks, in this order: no live session,
-    process or Docker container uses it; `git status` shows no change; every ignored path is disposable; then its
-    HEAD commit. For a merged task (`merged`) the HEAD may be merged, a verifier's HEAD may be a recorded worker
-    Head (`heads`), or a branch that stays may hold it (a rebase or squash merge, or a task completed with nothing to
-    merge, leaves it off the target; the folder goes and the branch keeps the commits). Before the merge only a
-    verifier folder at a recorded worker Head goes. A lock must be Claude Code's own for a session that has ended.
-    Returns (reason, session, head, ignored paths, how): how is "merged", "worker-head" or "held"."""
-    if path not in registered:
-        return "not a registered git worktree; inspect it and remove it yourself if you do not need it", None, None, [], None
-    for s in live:
-        if s.wtname == folder or cwd_in(s.cwd, path):
-            return "still running", s.sid, None, [], None
-    lock = locks.get(path)
+def in_use(run, folder, path):
+    """(why, session id) when a live session, a lock or a process keeps a worktree folder, else (None, None). It reads all
+    three now. Only Claude Code's own lock for a session that has ended does not count; the lock also shows a session of
+    another account, which `claude agents` does not list."""
+    run._sessions = run._worktrees = None
+    if live := live_in(run, folder, path):
+        return "still running", live.sid
+    lock = worktree_locks(run).get(path)
     if lock is not None:
         m = re.match(rf"claude session {re.escape(folder)} \(pid (\d+)\b", lock)
         if not m:
-            return f"locked ({lock or 'no reason'})", None, None, [], None
+            return f"locked ({lock or 'no reason'})", None
         if pid_alive(int(m.group(1))):
-            return f"still running (pid {m.group(1)} holds its lock)", None, None, [], None
-    for pid, command, cwd in users or []:
+            return f"still running (pid {m.group(1)} holds its lock)", None
+    for pid, command, cwd in cwd_users() or []:
         if cwd_in(cwd, path):
-            return f"process {pid} ({command}) uses it", None, None, [], None
-    why = container_reason(run, path)
+            return f"process {pid} ({command}) uses it", None
+    return None, None
+
+
+def live_in(run, folder, path):
+    """A live session of the folder, else None."""
+    return next((s for s in run.sessions() if s.live and not s.ghost and (s.wtname == folder or cwd_in(s.cwd, path))), None)
+
+
+def rm_session(run, task, s, heads, merged=True):
+    """`claude rm` of one session row, which also deletes the worktree of the session that owns it. None when the row is
+    gone, else what the CLI said. It refuses commits that no remote holds; they are discarded only when nothing is lost with
+    them (lossless), or when a branch other than the folder's own holds them."""
+    tid = task["id"]
+    out = run.claude("rm", s.sid, check=False)
+    if out.returncode == 0 or no_such_session(out):
+        run.emit("removed", tid, None, s.sid, f"session {s.sid} worktree {s.wtname}"
+                 + (" (the CLI no longer had the session)" if out.returncode else ""))
+        return None
+    said = f"claude rm said: {first_line((out.stderr + chr(10) + out.stdout).strip())}"
+    m = re.search(r"--discard-unpushed\s+([0-9A-Za-z]+)@(\S+)", f"{out.stderr}\n{out.stdout}")
+    if not m:
+        return said
+    commit = commit_of(run, m.group(1))
+    if commit and lossless(run, task, s.wtname or "", commit, heads, merged):
+        why = "which is merged" if merged else "the Head of a worker result"
+    elif commit and (holder := held_by_branch(run, commit, but=f"worktree-{s.wtname}")):
+        why = f"which branch {holder} holds"
+    else:
+        return f"claude rm would lose commit {m.group(1)[:7]}, which is not merged"
+    again = run.claude("rm", s.sid, "--discard-unpushed", f"{m.group(1)}@{m.group(2)}", check=False)
+    if again.returncode != 0:
+        return f"claude rm said: {first_line(again.stderr or again.stdout)}"
+    run.emit("removed", tid, None, s.sid, f"session {s.sid} worktree {s.wtname} (discarded {m.group(1)}, {why})")
+    return None
+
+
+def remove_folder(run, task, folder, rows, heads, merged=True):
+    """Remove one worktree folder of a task with the session rows that name it (`rows`, in the order of their `claude rm`).
+    Returns (None, None), or (why it stays, session id). First what a removal would lose: a live session, a container's
+    mount, a change, an ignored file that may be data, a HEAD or a branch tip that nothing else holds, and before the merge a
+    lock or a process. After a merge `claude rm` ends the session's own processes. Then `claude rm` of each row. A folder
+    that is still there (no session of this account owns it, or the CLI refused) goes with a plain `git worktree remove`."""
+    tid, path = task["id"], os.path.realpath(os.path.join(run.wt_dir, folder))
+    if path not in registered_worktrees(run, cached=True):
+        return "not a registered git worktree; inspect it and remove it yourself if you do not need it", None
+    if live := live_in(run, folder, path):
+        return "still running", live.sid
+    if why := container_reason(run, path):
+        return why, None
+    why, ignored = status_reason(run, path)
     if why:
-        return why, None, None, [], None
-    why, ignored = swept_status(run, path, sweep)
-    if why:
-        return why, None, None, [], None
+        return why, None
     head = run.git("rev-parse", "HEAD", cwd=path, check=False).stdout.strip()
     if not head:
-        return "cannot read its HEAD commit", None, None, [], None
-    if verifier_at_head(run, folder, head, heads):
-        return None, None, head, ignored, "worker-head"
-    if not merged:
-        return f"HEAD {head[:7]} is not the Head: of a worker result of the task", None, head, [], None
-    why = not_merged_reason(run, task, head)
-    if not why:
-        return None, None, head, ignored, "merged"
-    if held_by_branch(run, head):
-        return None, None, head, ignored, "held"
-    return f"{why}, and no branch holds it", None, None, [], None
-
-
-def remove_folder(run, task, folder, path, locks, head, ignored, rows, gone, note, how="merged"):
-    """Remove one safe folder: unlock (a lock of an ended Claude session, checked by folder_check), a plain
-    `git worktree remove` (never forced), the branch when its tip is merged (a verifier's branch also when its tip is
-    a recorded worker Head, how "worker-head"), then the session rows that name the folder. Says `removed` for the
-    folder, or `kept` with the reason."""
-    holder = held_by_branch(run, head) if how == "held" else None
-    if (wt_kind(folder) or (None,))[0] == "verify":  # run.py's base worktree inside the folder goes first
+        return "cannot read its HEAD commit", None
+    holder = None
+    if not lossless(run, task, folder, head, heads, merged):
+        if not merged:
+            return f"HEAD {head[:7]} is not the Head: of a worker result of the task", None
+        holder = held_by_branch(run, head)
+        if not holder:
+            return f"{not_merged_reason(run, task, head)}, and no branch holds it", None
+    branch = f"worktree-{folder}"  # `claude rm` may delete it with the folder
+    tip = commit_of(run, f"refs/heads/{branch}")
+    if tip and tip != head and not lossless(run, task, folder, tip, heads, merged) and not held_by_branch(run, tip, but=branch):
+        return f"commit {tip[:7]} of branch {branch} is not merged, and no other branch holds it", None
+    if not merged:  # the sessions of a judged attempt are stopped, so a lock or a process here belongs to somebody else
+        why, sid = in_use(run, folder, path)
+        if why:
+            return why, sid
+    if wt_kind(folder)[0] == "verify":  # run.py's base worktree inside the folder goes first
         drop_base(run, os.path.join(path, SCRATCH_DIR, "base"))
-    reason = locks.get(path)
+    mine = [s for s in rows if s.sid and (s.wtname == folder or cwd_in(s.cwd, path))]
+    refused = [s for s in mine if rm_session(run, task, s, heads, merged)]
+    if os.path.isdir(path):
+        why, sid = in_use(run, folder, path)
+        why = why or git_remove(run, path)
+        if why:
+            return why, sid
+        extra = f" (ignored files removed: {files_count(ignored)})" if ignored else ""
+        at = (f"at {head[:7]}, which branch {holder} holds" if holder else f"at {head[:7]}, the Head of a worker result"
+              if head in heads and wt_kind(folder)[0] == "verify" else f"merged at {head[:7]}")
+        run.emit("removed", tid, None, None, f"worktree {folder} ({at}){extra}")
+        drop_branch(run, task, folder, heads, merged)
+    run._sessions = run._worktrees = None
+    for s in refused:  # the folder it was refused for is gone
+        if said := rm_session(run, task, s, heads, merged):
+            run.emit("kept", tid, None, s.sid, f"{folder}: {said}")
+    return None, None
+
+
+def files_count(paths):
+    return f"{len(paths)}: {', '.join(paths[:5])}{', ...' if len(paths) > 5 else ''}"
+
+
+def git_remove(run, path):
+    """`git worktree remove`, never forced, of a folder that in_use() lets go: Claude Code's lock is taken off first, and put
+    back when git refuses. None, or why the folder stays."""
+    reason = worktree_locks(run, cached=True).get(path)
     if reason is not None:
-        undone = run.git("worktree", "unlock", path, check=False)
-        if undone.returncode != 0:
-            note(folder, f"git worktree unlock said: {first_line(undone.stderr or undone.stdout)}")
-            return
-    out = run.git("worktree", "remove", path, check=False)
-    if out.returncode != 0:
-        if reason is not None:  # put Claude Code's lock back: the folder stays as it was
-            run.git("worktree", "lock", *(["--reason", reason] if reason else []), path, check=False)
-        note(folder, f"git worktree remove said: {first_line(out.stderr or out.stdout)}")
-        return
-    tid = task["id"]
-    branch = f"worktree-{folder}"
-    tip = run.git("rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}", check=False).stdout.strip()
-    if tip and not (how == "worker-head" and tip == head) and not_merged_reason(run, task, tip):
-        run.emit("kept", tid, None, None, f"{branch}: branch stays, commit {tip[:7]} is not merged")
-    elif tip:
-        out = run.git("branch", "-D", branch, check=False)
+        out = run.git("worktree", "unlock", path, check=False)
         if out.returncode != 0:
-            run.emit("kept", tid, None, None, f"{branch}: branch stays, git said: {first_line(out.stderr or out.stdout)}")
-    for s in rows:
-        if s.sid and s.sid not in gone and (s.wtname == folder or cwd_in(s.cwd, path)):
-            out = run.claude("rm", s.sid, check=False)
-            if out.returncode == 0 or no_such_session(out):
-                gone.add(s.sid)
-            else:
-                run.emit("kept", tid, None, s.sid, f"{folder}: claude rm said: {first_line(out.stderr or out.stdout)}")
-    extra = ""
-    if ignored:
-        extra = f" (ignored files removed: {len(ignored)}: {', '.join(ignored[:5])}{', ...' if len(ignored) > 5 else ''})"
-    at = {"merged": f"merged at {head[:7]}", "worker-head": f"at {head[:7]}, the Head of a worker result",
-          "held": f"at {head[:7]}, which branch {holder} holds"}[how]
-    run.emit("removed", tid, None, None, f"worktree {folder} ({at}){extra}")
+            return f"git worktree unlock said: {first_line(out.stderr or out.stdout)}"
+    out = run.git("worktree", "remove", path, check=False)
+    if out.returncode == 0:
+        return None
+    if reason is not None:
+        run.git("worktree", "lock", "--reason", reason, path, check=False)
+    return f"git worktree remove said: {first_line(out.stderr or out.stdout)}"
+
+
+def drop_branch(run, task, folder, heads, merged):
+    """Delete the branch of a removed folder when nothing is lost with its tip; else one `kept` line."""
+    branch = f"worktree-{folder}"
+    tip = commit_of(run, f"refs/heads/{branch}")
+    if not tip:
+        return
+    if not lossless(run, task, folder, tip, heads, merged):
+        run.emit("kept", task["id"], None, None, f"{branch}: branch stays, commit {tip[:7]} is not merged")
+        return
+    out = run.git("branch", "-D", branch, check=False)
+    if out.returncode != 0:
+        run.emit("kept", task["id"], None, None, f"{branch}: branch stays, git said: {first_line(out.stderr or out.stdout)}")
 
 
 def drop_verifier_folders(run, task, keep=()):
     """Remove the task's verifier folders once their verdict is recorded (close, the next attempt, a round, its cancel,
-    abandon): each verify-<id>-<m>[-<k>] folder that no live session, process or container uses, with a clean status and
-    only disposable ignored files, whose HEAD and branch tip are the Head: of a worker or STOPPED row of the task. A
-    verifier commits nothing, so no merge check applies; the folder and its worktree-verify-* branch go. Any other
-    folder stays with one `kept` line. `keep` names folders a session will still use. Returns the removed folders."""
+    abandon), each at the Head: of a worker or STOPPED row, with their sessions and branches (remove_folder, before the merge).
+    Any other folder stays with one `kept` line. `keep` names folders a session will still use. Returns the removed folders."""
     tid = task["id"]
-    folders = [f for f in task_folders(run, tid) if (wt_kind(f) or (None,))[0] == "verify" and f not in keep
-               and os.path.isdir(os.path.join(run.wt_dir, f))]
+    folders = [f for f in present_folders(run, tid) if wt_kind(f)[0] == "verify" and f not in keep]
     if not folders or not run.config["merge"]["remove_worktrees"]:
         return []
-    heads = recorded_heads(run, run.results_for(tid))
-    removed = []
-    for folder in sorted(folders):
-        path = os.path.join(run.wt_dir, folder)
-        run._sessions = run._worktrees = run._users = None
-        registered, locks = registered_worktrees(run, cached=True), worktree_locks(run, cached=True)
-        live = [s for s in run.sessions() if s.live and not s.ghost]
-        reason, sid, head, ignored, how = folder_check(run, task, folder, path, registered, live, locks,
-                                                       cwd_users_once(run), heads=heads, merged=False)
-        if reason:
-            run.emit("kept", tid, None, sid, f"{folder}: {reason}")
-            continue
-        remove_folder(run, task, folder, path, locks, head, ignored, run.sessions(), set(),
-                      lambda f, detail, sid=None: run.emit("kept", tid, None, sid, f"{f}: {detail}"), how)
-        if not os.path.isdir(path):
-            removed.append(folder)
     run._sessions = run._worktrees = None
+    heads, removed = recorded_heads(run, run.results_for(tid)), []
+    for folder in folders:
+        why, sid = remove_folder(run, task, folder, own_sessions(run, tid), heads, merged=False)
+        if why:
+            run.emit("kept", tid, None, sid, f"{folder}: {why}")
+        else:
+            removed.append(folder)
     return removed
 
 
@@ -8273,125 +8033,53 @@ def no_such_session(out):
 
 
 def cleanup(run, task, sweep=False):
-    """Remove the sessions and worktrees of a merged task. Never deletes a file, never forces.
+    """Remove the sessions and worktrees of a merged task, each folder with remove_folder. Never forces.
 
-    `claude rm` locks in the first session that used a worktree (even after it stopped). `claude rm` of any later
-    session removes only its row; `claude rm` of the first session removes the folder, when the tree is clean
-    and pushed. So the sessions go newest first and the task's first session goes last.
-    Then every task folder still present goes when it is safe: no live session, process or container uses it,
-    a clean `git status`, only disposable ignored files, and a HEAD that is merged, a verifier's recorded worker Head,
-    or held by a branch that stays (`folder_check`). The first pass runs no
-    `claude rm` for a session whose folder fails the container, `git status` or ignored-file check, because
-    `claude rm` of the folder's owner deletes the folder with its ignored files.
-    `sweep` is `record` coming back to a task that was merged earlier: it prints a folder's `kept` line only when
-    the reason differs from the last one stored in the task's `cleanup_kept` meta."""
+    Claude Code locks a worktree for the first session that used it, even after it stopped: `claude rm` of a later session
+    removes only its row, and `claude rm` of the first one removes the folder. So the sessions go newest first and the
+    task's first session goes last.
+    `sweep` is `record` coming back to a task that merged earlier: it prints a folder's `kept` line only when the reason
+    differs from the last one stored in the task's `cleanup_kept` meta."""
     if run.readonly:
         raise ReadOnlyWrite("the cleanup after a merge")
-    tid = task["id"]
-    if (task.get("meta") or {}).get("abandoned"):
+    tid, meta = task["id"], task.get("meta") or {}
+    if meta.get("abandoned"):
         return
-    folders = task_folders(run, tid)
     if not run.config["merge"]["remove_worktrees"]:
         if not sweep:  # said once, at the merge
-            for folder in folders:
+            for folder in task_folders(run, tid):
                 run.emit("kept", tid, None, None, f"{folder}: merge.remove_worktrees is false")
         return
     drop_mailbox(run, task)  # the mailbox state goes with the worktree and the sessions; the message rows stay
-    rows = own_sessions(run, tid)
-    if not rows and not folders:
-        drop_scratch(run, task, quiet=sweep)
-        drop_proof(run, task)
-        return
-    entries = recorded_sessions(task)
-    order = [e["id"] for e in entries if e.get("id")]
-    first = next((e["id"] for e in entries if e.get("kind") == "task" and e.get("id")), None)
-    recorded = sorted((s for s in rows if s.recorded and s.sid in order),
-                      key=lambda s: (s.sid == first, -order.index(s.sid)))
-    sessions = [s for s in rows if s not in recorded] + recorded
-    in_use = {s.wtname for s in rows if s.live and not s.ghost}
-    meta = task.get("meta") or {}
-    before = meta.get("cleanup_kept") if isinstance(meta.get("cleanup_kept"), dict) else {}
-    after = {}  # folder -> why it was kept this time
+    rows, folders = own_sessions(run, tid), present_folders(run, tid)
+    if rows or folders:
+        before = meta.get("cleanup_kept") if isinstance(meta.get("cleanup_kept"), dict) else {}
+        after = {}  # folder -> why it was kept this time
 
-    def note(folder, detail, sid=None):
-        after[folder] = detail
-        if not (sweep and before.get(folder) == detail):
-            run.emit("kept", tid, None, sid, f"{folder}: {detail}")
+        def note(folder, detail, sid=None):
+            after[folder] = detail
+            if not (sweep and before.get(folder) == detail):
+                run.emit("kept", tid, None, sid, f"{folder}: {detail}", f"run.py merged {tid}, once that is settled")
 
-    held_back = {}  # folder -> its files or a container keep it, so no claude rm may run for it
-    held, gone = {}, set()  # folder -> what a refused claude rm said; session ids already removed
-    for s in sessions:
-        wt = s.worktree(run.root)
-        if (s.live and not s.ghost) or s.wtname in in_use:  # claude rm refuses while a live session uses the worktree
-            continue
-        if os.path.isdir(wt):
-            if s.wtname not in held_back:
-                real = os.path.realpath(wt)
-                held_back[s.wtname] = bool(swept_status(run, real, sweep)[0] or container_reason(run, real))
-            if held_back[s.wtname]:
+        entries = recorded_sessions(task)
+        order = [e["id"] for e in entries if e.get("id")]
+        first = next((e["id"] for e in entries if e.get("kind") == "task" and e.get("id")), None)
+        rows = sorted(rows, key=lambda s: (s.sid == first, -order.index(s.sid) if s.sid in order else -len(order)))
+        heads = recorded_heads(run, run.results_for(tid)) if folders else set()
+        for folder in folders:
+            why, sid = remove_folder(run, task, folder, rows, heads)
+            if why:
+                note(folder, why, sid)
+        paths = [os.path.realpath(os.path.join(run.wt_dir, f)) for f in folders]
+        for s in rows:  # the rows whose folder was gone already
+            if s.wtname in folders or any(cwd_in(s.cwd, p) for p in paths):
                 continue
-        if s.wtname and VERIFY_WT.match(s.wtname):  # the folder goes with `claude rm`; run.py's base worktree in it first
-            drop_base(run, os.path.join(wt, SCRATCH_DIR, "base"))
-        out = run.claude("rm", s.sid, check=False)
-        if out.returncode == 0 or no_such_session(out):
-            gone.add(s.sid)
-            run.emit("removed", tid, None, s.sid, f"session {s.sid} worktree {s.wtname}"
-                     + (" (the CLI no longer had the session)" if out.returncode else ""))
-            continue
-        message = (out.stderr + "\n" + out.stdout).strip()
-        m = re.search(r"--discard-unpushed\s+([0-9A-Za-z]+)@(\S+)", message)
-        if m:
-            commit, wtid = m.groups()
-            if merged_into(run, task, commit):
-                again = run.claude("rm", s.sid, "--discard-unpushed", f"{commit}@{wtid}", check=False)
-                if again.returncode == 0:
-                    gone.add(s.sid)
-                    held.pop(s.wtname, None)
-                    run.emit("removed", tid, None, s.sid,
-                             f"session {s.sid} worktree {s.wtname} (discarded {commit}, which is merged)")
-                else:
-                    held.setdefault(s.wtname, (s.sid, f"claude rm said: {first_line(again.stderr or again.stdout)}"))
-            else:
-                held.setdefault(s.wtname, (s.sid, f"commit {commit} is not merged"))
-        else:
-            held.setdefault(s.wtname, (s.sid, f"claude rm said: {first_line(message)}"))
-    if gone:  # the pass changed the rows and may have removed a folder; look again before the sweep
-        run._sessions = run._worktrees = None
-    present = [f for f in task_folders(run, tid) if os.path.isdir(os.path.join(run.wt_dir, f))]
-    registered, locks = registered_worktrees(run, cached=True), worktree_locks(run, cached=True)
-    live = [s for s in run.sessions() if s.live and not s.ghost]
-    users = cwd_users_once(run) if present else None
-    heads = recorded_heads(run, run.results_for(tid)) if present else set()
-    swept = set()
-    for folder in sorted(present):
-        path = os.path.join(run.wt_dir, folder)
-        swept.add(folder)
-        reason, sid, head, ignored, how = folder_check(run, task, folder, path, registered, live, locks, users, sweep,
-                                                       heads)
-        if not reason:  # the lists above may be from earlier in this command: read them all again before a removal
-            run._sessions = run._worktrees = run._users = None
-            registered, locks = registered_worktrees(run, cached=True), worktree_locks(run, cached=True)
-            live, users = [s for s in run.sessions() if s.live and not s.ghost], cwd_users_once(run)
-            reason, sid, head, ignored, how = folder_check(run, task, folder, path, registered, live, locks, users,
-                                                           heads=heads)
-        if reason:
-            note(folder, reason, sid)
-        else:
-            remove_folder(run, task, folder, path, locks, head, ignored, run.sessions(), gone, note, how)
-            run._sessions = run._worktrees = None
-    for folder, (sid, detail) in held.items():  # a session whose folder the sweep did not see
-        if folder not in swept:
-            note(folder, detail, sid)
-    noted = set()
-    for s in rows:  # a live session whose folder is gone or never existed
-        if s.live and s.wtname not in swept and s.wtname not in noted:
-            noted.add(s.wtname)
-            note(s.wtname, "still running", s.sid)
-    if after != before:
-        run.set_meta(task, cleanup_kept=after)
-    if run.sweep_dirty:
-        save_sweep_cache(run)
-        run.sweep_dirty = False
+            if s.live and not s.ghost:
+                note(s.wtname, "still running", s.sid)
+            elif said := rm_session(run, task, s, heads):
+                note(s.wtname, said, s.sid)
+        if after != before:
+            run.set_meta(task, cleanup_kept=after)
     drop_scratch(run, task, quiet=sweep)
     drop_proof(run, task)
 
@@ -9786,77 +9474,6 @@ def transcript_usage(path, skip=frozenset()):
     return tuple(sum(u[key] for u in usage) for key in USAGE_KEYS)
 
 
-# platform.claude.com/docs/en/about-claude/pricing, fetched 2026-11-20. USD per million tokens, by model family and
-# version: (input, cache write, cache read, output). Cache write is the 5-minute price (1.25x input); transcripts do not
-# say which TTL was used. Cache read is 0.1x input, except Fable 5.1 and later (0.025x) and Opus 5.5 and Sonnet 5.5
-# (0.05x). Haiku 5.5 is the price for prompts up to 100k tokens; it pays $0.50/$0.625/$0.05/$2.50 above that, which a
-# summed usage cannot tell. A version that is not listed has no price: the cost shows the `+` marker.
-MODEL_PRICES = {
-    "fable": {(5, 2): (8.0, 10.0, 0.20, 40.0), (5, 1): (10.0, 12.5, 0.25, 50.0), (5, 0): (10.0, 12.5, 1.0, 50.0)},
-    "opus": {(5, 5): (4.0, 5.0, 0.20, 20.0), **{v: (5.0, 6.25, 0.50, 25.0) for v in ((5, 0), (4, 8), (4, 7), (4, 6), (4, 5))},
-             (4, 1): (15.0, 18.75, 1.50, 75.0), (4, 0): (15.0, 18.75, 1.50, 75.0)},
-    "sonnet": {(5, 5): (2.0, 2.5, 0.10, 10.0), (5, 0): (2.0, 2.5, 0.20, 10.0), (4, 6): (3.0, 3.75, 0.30, 15.0),
-               (4, 5): (3.0, 3.75, 0.30, 15.0), (4, 0): (3.0, 3.75, 0.30, 15.0)},
-    "haiku": {(5, 5): (0.10, 0.125, 0.01, 0.50), (4, 5): (1.0, 1.25, 0.10, 5.0)},
-}
-# A bare alias names the family's current model.
-CURRENT_MODEL = {"fable": (5, 2), "opus": (5, 5), "sonnet": (5, 5), "haiku": (5, 5)}
-MODEL_VERSION = re.compile(r"(?:(\d{1,2})-(\d{1,2})-)?(fable|opus|sonnet|haiku)(?:[-. ]?(\d{1,2})(?:[-.](\d{1,2})(?!\d))?)?")
-
-
-def model_version(model):
-    """(family, (major, minor)) of a model alias or id: `opus[1m]` is the family's current model, `claude-sonnet-5-5` is
-    (sonnet, (5, 5)), `claude-opus-4-20250514` is (opus, (4, 0)), `claude-3-5-haiku-20241022` is (haiku, (3, 5)). None
-    when it names no family."""
-    found = MODEL_VERSION.search(str(model or "").lower())
-    if not found:
-        return None
-    old_major, old_minor, family, major, minor = found.groups()
-    if old_major:
-        return family, (int(old_major), int(old_minor))
-    if major is None:
-        return family, CURRENT_MODEL[family]
-    return family, (int(major), int(minor or 0))
-
-
-def model_price(model):
-    """The (input, cache write, cache read, output) price of a model alias or id, or None for a family or version that
-    MODEL_PRICES does not list."""
-    found = model_version(model)
-    return MODEL_PRICES[found[0]].get(found[1]) if found else None
-
-
-def usage_cost(usage, model):
-    """The estimated USD of a `sessions` entry's `usage` at the list price of its model, or None for an unknown model."""
-    price = model_price(model)
-    if price is None:
-        return None
-    return (usage.get("in", 0) * price[0] + usage.get("cache_write", 0) * price[1]
-            + usage.get("cache_read", 0) * price[2] + usage.get("out", 0) * price[3]) / 1e6
-
-
-def task_cost(task):
-    """(USD, complete) of a task: the `usage` of every `sessions` entry that has one (each message id once, see
-    fill_usage), priced by the entry's model. `complete` is False when an entry with usage has a model that has no price,
-    and it adds nothing. None when no entry has usage."""
-    total, known, complete = 0.0, False, True
-    for e in recorded_sessions(task):
-        usage = e.get("usage")
-        if not isinstance(usage, dict):
-            continue
-        known = True
-        cost = usage_cost(usage, e.get("model"))
-        if cost is None:
-            complete = False
-        else:
-            total += cost
-    return (total, complete) if known else None
-
-
-def cost_text(cost):
-    return None if cost is None else f"${cost[0]:.2f}" + ("" if cost[1] else "+")
-
-
 def entry_transcript(run, task, e, listed=None):
     """(path of the transcript of a `sessions` entry, None), or (None, the reason there is none). `listed` is the rows
     of `claude agents` by id: its row knows the full session id when the entry does not."""
@@ -9912,29 +9529,6 @@ def stamp_of(text):
     except ValueError:
         return None
     return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
-
-
-def transcript_texts(path, since=None):
-    """The text of each assistant message in a transcript, oldest first. A message spans several records. With `since`
-    (an aware datetime), only the messages of records stamped after it: a resumed session's transcript holds the turns
-    of the revisions before."""
-    texts = {}
-    with open(path, errors="replace") as fh:
-        for line in fh:
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(record, dict):
-                continue
-            message = record.get("message")
-            if since is not None and not ((when := stamp_of(record.get("timestamp"))) and when > since):
-                continue
-            if record.get("type") == "assistant" and isinstance(message, dict) and isinstance(message.get("content"), list):
-                for block in message["content"]:
-                    if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
-                        texts.setdefault(message.get("id"), []).append(block["text"])
-    return ["\n".join(parts) for parts in texts.values()]
 
 
 def find_tokens(run, tid, sid, row):
@@ -11549,10 +11143,8 @@ def advisor_question(run, task, rows, point, given):
         return (f"Is the plan of #{tid} safe to cross its one-way door? SCOPE: {meta.get('scope') or 'none recorded'}. "
                 "Judge the plan, the rehearsal and the rollback.\n- proceed: cross it as planned\n"
                 "- change: a different plan, rehearsal or rollback\n- stop: do not cross it")
-    keys = sorted({c["key"] for c in lsn.collect(rows, [task])[0]})
-    return ("Are the retro proposals sound, before the decision cards go to the operator?"
-            + (f" Classes of this task: {', '.join(keys)}." if keys else "")
-            + "\n- proceed: send the cards as written\n- change: reword or drop a proposal\n- stop: send none")
+    return ("Are the retro proposals sound, before the decision cards go to the operator?\n- proceed: send the cards as written\n"
+            "- change: reword or drop a proposal\n- stop: send none")
 
 
 def advisor_heads(rows):
@@ -11617,11 +11209,6 @@ def advisor_brief_text(run, task, point, question_file, leaning):
     specs = list(dict.fromkeys(m.rstrip(".") for m in SPEC_PATH.findall(notes)))
     out.append("- Spec or design doc the task cites: " + (", ".join(f"`{p}`" for p in specs) if specs else "none cited"))
     out.append(f"- Standing orders: `{os.path.join(run.run_dir, 'standing-orders.md')}`")
-    table = lsn.load_table(run.root)
-    keys = sorted({c["key"] for c in lsn.collect(rows, [task])[0]})
-    lines = [f"line {r['line']} ({r['class']})" for r in table.rows if r["class"] in keys]
-    out.append(f"- Lessons table `{os.path.join(run.root, lsn.LESSONS_FILE)}`, rows of this task's classes: "
-               + (", ".join(lines) if lines else "none"))
     out += ["", "## EVIDENCE", ""]
     findings = advisor_findings(rows)
     out += [f"- result #{r['id']} ({r['kind']} {r['status']}, attempt {r.get('attempt')}): {line}" for r, line in findings] or ["- none recorded"]
@@ -13659,10 +13246,6 @@ def cmd_check_report(args):
                             "path, or say on that line that it was deleted or removed")
     if args.check and not args.verifier and status and status.group(1) == "PASS" and not problems:
         problems += check_problems(args.check, os.getcwd(), args.check_timeout)
-    if len(args.warn_check) != len(args.warn_class):
-        problems.append("each --warn-check needs a --warn-class, in the same order")
-    elif args.warn_check and not args.verifier and status and status.group(1) == "PASS" and not problems:
-        problems += warn_problems(args.warn_check, args.warn_class, body, os.getcwd(), args.check_timeout)
     waiting, rows = unacked_steers_of(args.mailbox)
     for row in waiting:
         problems.append(f"{mbx.unacked_text(row, rows)}: run the inbox command in MAILBOX, act on it and ack it, "
@@ -13685,52 +13268,6 @@ def report_checks(config, kind):
     """The [report] commands that check-report runs before it accepts a PASS of a task of verify kind `kind`: checks,
     then checks_by_kind[kind]."""
     return list(config["report"]["checks"]) + list(config["report"]["checks_by_kind"].get(kind, []))
-
-
-def lesson_today(run):
-    """Today in `sessions.timezone`: the day that `Warn until` of lessons.md is compared with. From that date's 00:00 a check blocks."""
-    return datetime.datetime.now(ZoneInfo(run.config["sessions"]["timezone"])).date()
-
-
-def split_checks(run, kind):
-    """([armed commands], [(warn-only command, class key)]) of the [report] checks of verify kind `kind`. A command is warn-only
-    while lessons.md has a check-level row for it (report.checks or report.checks_by_kind.<kind>, the command text identical) whose
-    `Warn until` is after today; a `withdrawn` row, no row, and a date that has come all leave it armed. A command that only a
-    malformed row names (a bad cell count, an unknown Level) is warn-only too, until the row is fixed; `record` prints the warning."""
-    commands = report_checks(run.config, kind)
-    today, warn = lesson_today(run), {}
-    table = lsn.load_table(run.root)
-    for row in lsn.warn_rows(table, today, "report.checks", "report.checks_by_kind"):
-        if row["target"] in commands and row["arg"] in (None, kind):
-            warn.setdefault(row["target"], row["class"])
-    for command in commands:  # a row that cannot be read leaves its check warn-only (the owner chose warn first), not blocking
-        if command not in warn and not any(r["target"] == command for r in table.rows if r["level"] != "withdrawn") \
-                and (broken := table.broken_for(command)):
-            warn[command] = broken["class"]
-    return [c for c in commands if c not in warn], [(c, warn[c]) for c in commands if c in warn]
-
-
-def retro_verify_text(run, kind):
-    """The VERIFY lines that lessons.md adds for verify kind `kind` (`verify-line.<kind>` rows): each command, with the
-    warn-only note while the row's `Warn until` is ahead. "" when there is none."""
-    today, lines = lesson_today(run), []
-    for row in lsn.load_table(run.root).rows:
-        if row["level"] == "check" and row["kind"] == "verify-line" and row["arg"] == kind:
-            note = (f" (warn-only until {row['warn_until']}: a failure is a `lesson-warn:` follow-up, not `ISSUES`)"
-                    if lsn.warn_only(row, today) else "")
-            lines.append(f"- `{row['target']}`: class `{row['class']}`{note}")
-    return ("\n\n### Retro checks\n\nRun each of these as well, at the head commit:\n" + "\n".join(lines)) if lines else ""
-
-
-def retro_skill_text(run):
-    """The verifier brief's list of verify-skill Checks that only warn: a failure is a `lesson-warn:` follow-up, never `blocking:`."""
-    today = lesson_today(run)
-    rows = [r for r in lsn.warn_rows(lsn.load_table(run.root), today, "verify-skill")]
-    if not rows:
-        return ""
-    return ("\n\n### Warn-only Checks\n\nThese Checks of the project verify skill only warn for now. When one fails, add a "
-            "`lesson-warn: <class>: <Check name>: <first failing line>` follow-up; it is never a `blocking:` finding and never "
-            "changes the verdict:\n" + "\n".join(f"- `{r['target']}`: class `{r['class']}`, warn-only until {r['warn_until']}" for r in rows))
 
 
 COMPAT_TEXT = {False: "no external users: apply principles:no-compat-layers everywhere",
@@ -13844,33 +13381,6 @@ def check_problems(commands, cwd, timeout):
                     "change nothing that git does not ignore. Fix the check, or add the files to .gitignore, "
                     "then run check-report again"]
     return []
-
-
-def first_failing_line(code, tail, timeout):
-    """The line of a failed check's output that the `lesson-warn:` follow-up quotes: the first that names an error, else the first."""
-    if code is None:
-        return f"timed out after {timeout} seconds"
-    lines = [" ".join(line.split()) for line in tail.splitlines() if line.strip()]
-    named = [line for line in lines if re.search(r"(?i)\b(error|fail|failed|assert\w*|traceback|exception)\b", line)]
-    return ((named or lines or [f"exited {code}"])[0])[:LESSON_LINE_CUT]
-
-
-LESSON_LINE_CUT = 160
-
-
-def warn_problems(commands, classes, body, cwd, timeout):
-    """The warn-only checks of a worker PASS (`--warn-check`): each runs; a failure never refuses the PASS, but the report must
-    carry its `lesson-warn: <class>: <command>: <first failing line>` follow-up. One problem for each failed check whose line is
-    missing, naming the line to add. A passing check needs nothing."""
-    written = [re.sub(r"^[-*]\s+", "", line.strip()) for label, line in follow_ups(body) if label == lsn.WARN_LABEL]
-    found = []
-    for command, key in zip(commands, classes):
-        code, tail = run_check(command, cwd, timeout)
-        if code == 0 or any(line.startswith(f"{lsn.WARN_LABEL}: {key}:") for line in written):
-            continue
-        found.append(f"warn-only check `{command}` (class {key}) failed. It does not block the PASS, but report it: add the "
-                     f"line `{lsn.WARN_LABEL}: {key}: {command}: {first_failing_line(code, tail, timeout)}` under `Follow-ups:`")
-    return found
 
 
 SELF_REVIEW = {
@@ -14083,7 +13593,6 @@ def cmd_status(run, args):
         raise Refused(f"project '{run.project}' has no tasks (check the name with `tg projects`)")
     summary = {} if args.brief else run.tg("report", "--since", since.date().isoformat()) or {}  # brief: no report
     done, in_flight, waiting, failed, closing, unmerged_rows, attempts = [], [], [], [], [], [], []
-    costs = {}  # "#<id>" -> estimated cost text of each task whose usage is known; the tables show the column when any is
     gitlab = (run.pr_mode and any(unmerged(t) and (t.get("meta") or {}).get("pr") for t in snap.closed)
               and run.host_class()[0].prefix == "!")
     for task in [] if args.brief else snap.done:  # brief: done work is not computed
@@ -14097,7 +13606,6 @@ def cmd_status(run, args):
             if attempt:
                 attempts.append(attempt)
             verifiers = task_rows(snap.rows(task["id"]), attempt, "verify")
-            costs[tid] = cost_text(task_cost(task))
             tokens = " / ".join(str(meta["tokens"]).split("/", 1)) if meta.get("tokens") else None
             done.append((tid, task["title"], run.zone_time(meta.get("started_at")), run.zone_time(task.get("done_at")), tokens,
                          meta.get("verdict"), verifiers[-1]["author"] if verifiers else None))
@@ -14110,7 +13618,6 @@ def cmd_status(run, args):
     for task in snap.in_progress:
         meta = task.get("meta") or {}
         tid = f"#{task['id']}"
-        costs[tid] = cost_text(task_cost(task))
         rows = snap.rows(task["id"])
         listed = [r for r in rows if r["kind"] not in RECORD_KINDS]
         last = result_label(listed[-1]) if listed else None
@@ -14155,11 +13662,6 @@ def cmd_status(run, args):
     limit = args.limit
     flight_headers = ["Task", "Title", "Session", "Model", "Attempt", "Started", "Last result", "Checkpoint"]
     done_headers = ["Task", "Title", "Started", "Done", "Tokens out / in", "Verdict", "Verified by"]
-    if any(costs.values()):  # a project whose usage is unknown keeps its tables as they were
-        done_headers.append("Est. cost")
-        done = [(*row, costs.get(row[0])) for row in done]
-        flight_headers.append("Est. cost")
-        in_flight = [(*row, costs.get(row[0])) for row in in_flight]
     picks = [] if args.brief else workflow_picks(run, since, snap)
     sections = [
         ("done", "Done since last report", done_headers, done),
@@ -14197,9 +13699,7 @@ def cmd_status(run, args):
         items = summary.get(key) or []
         if items:
             out.append(f"Taskgraph {key}: {len(items)}. See `tg report`.")
-    out.append("Token counts cover each session's own transcript only, not its sub-agents; run.py cost counts them too."
-               + (" Est. cost prices each session's tokens at the list price of its model family (MODEL_PRICES in run.py); "
-                  "a `+` means a session with no known price is left out." if any(costs.values()) else ""))
+    out.append("Token counts cover each session's own transcript only, not its sub-agents; run.py cost counts them too.")
     run.text = "\n".join(out) + "\n"
     run.payload = {"project": run.project, "overall": overall, "since": since.isoformat(), "changes": changes,
                    **({"model_changes": changed} if changed else {}),
@@ -15205,7 +14705,7 @@ def build_parser():
     parser.add_argument("--tg", help="path to tg.py (default: $TASKGRAPH_TG, else scripts/tg-path.sh)")
     parser.add_argument("--run-dir", help="default: <root>/.agentic-team")
     parser.add_argument("--json", action="store_true", help="print events as one JSON array")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,lessons,cost,models,session,decide,pr-merge}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,cost,models,session,decide,pr-merge}")
 
     p = sub.add_parser("launch", help="start a worker for a task")
     p.add_argument("id", type=int, help="the task id")
@@ -15246,11 +14746,6 @@ def build_parser():
     p = sub.add_parser("prime", help="a new Manager session's restart read: record this session's id as the Manager, then print "
                                      "the state (tasks in flight as `record` would print them, decisions, asks, queue, last "
                                      "record) and the orders; writes nothing else, no host call. Run it only in the Manager session")
-
-    p = sub.add_parser("lessons", help="the retro read: group the recorded mistakes into classes (two cases make a class) and "
-                                       "report their enforcers; read only, no model")
-    p.add_argument("--since", metavar="WHEN", help="7d, 4w or a date such as 2026-11-01 (default: every row)")
-    p.add_argument("--mark", action="store_true", help="write .agentic-team/last-retro, so that retro-due waits for the next interval")
 
     p = sub.add_parser("cost", help="the tokens per merged task, by group, with the Manager's share; read only, no money")
     p.add_argument("--since", metavar="WHEN", default="30d", help="7d, 4w or a date such as 2026-11-01 (default 30d)")
@@ -15449,11 +14944,6 @@ def build_parser():
                    "a `Ran:` line that starts with PREFIX (repeat it; the brief passes [report] require_ran)")
     p.add_argument("--check", action="append", default=[], metavar="COMMAND", help="a worker PASS report needs this "
                    "command to exit 0 in the worktree (repeat it; the brief passes [report] checks)")
-    p.add_argument("--warn-check", action="append", default=[], metavar="COMMAND", help="a warn-only check (a lessons.md row in its "
-                   "warn period): it runs after the --check commands; a failure does not refuse a PASS, but the report needs the "
-                   "`lesson-warn:` follow-up line that this command prints (repeat it, with one --warn-class each)")
-    p.add_argument("--warn-class", action="append", default=[], metavar="CLASS", help="the class key of the --warn-check before it "
-                   "in the same position")
     p.add_argument("--check-timeout", type=int, default=SCHEMA["report"]["check_timeout_seconds"][1], metavar="SECONDS",
                    help="the time each --check command may take (default: the [report] check_timeout_seconds default; "
                    "the brief passes the project's value)")
@@ -15514,7 +15004,7 @@ COMMANDS = {"launch": cmd_launch, "adopt": cmd_adopt, "verify": cmd_verify, "rec
             "round": cmd_round, "revise": cmd_revise,
             "merged": cmd_merged, "add": cmd_add, "stop": cmd_stop, "abandon": cmd_abandon, "drop": cmd_drop, "cleanup": cmd_cleanup, "status": cmd_status,
             "roles": cmd_roles, "workflows": cmd_workflows, "stage": cmd_stage, "depcheck": cmd_depcheck, "advisor-brief": cmd_advisor_brief, "advise": cmd_advise, "triage": cmd_triage, "wait": cmd_wait, "notify-to": cmd_notify_to, "notify-queue": cmd_notify_queue, "answer": cmd_answer, "steer": cmd_steer, "inbox": cmd_inbox,
-            "lessons": cmd_lessons, "cost": cmd_cost, "models": cmd_models, "session": cmd_session, "decide": cmd_decide, "prime": cmd_prime,
+            "cost": cmd_cost, "models": cmd_models, "session": cmd_session, "decide": cmd_decide, "prime": cmd_prime,
             "pr-merge": cmd_pr_merge}
 
 

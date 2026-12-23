@@ -13,18 +13,15 @@ Usage:
     mailbox.py file-verify --tg T --db D --project N --task ID --attempt N --by NAME --status S --body-file F
                                         [--run-dir DIR]
                                         file a verifier's report, with no context file
-    mailbox.py hook --flag FILE [--match PREFIX]
-                                        a PostToolUse hook: print the flag file's pointer line, if the file exists
-                                        and the line starts with PREFIX (this task and attempt)
 
 A worker or verifier report is filed with its `Summary:` text as the issue comment's summary; a long ask is filed
 with a short summary that is built from its text (report_summary.py).
 
 Every message is a Taskgraph result row (kind ask, answer, steer or ack); the row id is the message id. A doorbell
-(a line posted to a socket, or the hook's pointer) only wakes the receiver: it carries no instructions. The receiver
+(a line posted to a socket, or the prompt of a resume) only wakes the receiver: it carries no instructions. The receiver
 acts on the rows that `inbox` prints, and only on those: rows by `manager` or `operator` whose id run.py listed in the
 task's `mailbox` meta. `--ctx` names the JSON file that run.py wrote for the attempt (python, tg.py, database,
-project, task, attempt, session name, ask cap, SCOPE, folders). `hook` reads no context and no Taskgraph. The worker
+project, task, attempt, session name, ask cap, SCOPE, folders). The worker
 never messages the Manager itself. When it files a report or an ask and no `run.py wait` runs (`wait.pid` in the run
 directory names no live process), this script posts one line to the Manager's inbox socket (`manager.addr`), so an
 idle Manager runs `record`; a failed post is silent. While a `wait` runs, it reports the row and nothing is posted.
@@ -385,21 +382,6 @@ def write_addr(path, socket_path, session_id=None, token=None, at=None):
 
 # ------------------------------------------------------------------------------------------- commands
 
-def cmd_hook(argv):
-    """The PostToolUse hook. It runs after every tool call, so it imports nothing and does one read. The flag file is
-    of one attempt; with --match it also checks that the pointer line is for this task and attempt."""
-    def option(name):
-        return argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else None
-    try:
-        with open(option("--flag"), encoding="utf-8") as fh:
-            text = fh.read().strip()
-    except (OSError, TypeError):
-        return 0
-    if text and text.startswith(option("--match") or ""):
-        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
-    return 0
-
-
 def cmd_checkin(ctx, args):
     """The SessionStart hook: write where this session listens. It never fails the session."""
     try:
@@ -587,13 +569,11 @@ def cmd_file_verify(args):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["hook"]:  # before anything else loads: it runs after every tool call
-        return cmd_hook(argv)
     import argparse
     parser = argparse.ArgumentParser(prog="mailbox.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--ctx", help="the context file that run.py wrote for the attempt")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{checkin,ask,inbox,ack,report,file-verify,hook}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{checkin,ask,inbox,ack,report,file-verify}")
     sub.add_parser("checkin", help="SessionStart hook: write the session's socket address")
     p = sub.add_parser("ask", help="file a question for the Manager")
     p.add_argument("--file", required=True, help="the question: Question, Options, Default, Blocking, Why")
@@ -613,7 +593,6 @@ def main(argv=None):
     p.add_argument("--run-dir", help="the run directory, for the doorbell to the Manager; a brief of an older version has none")
     for name in ("python", "lang"):  # ignored: briefs of the previous version pass them
         p.add_argument(f"--{name}", help=argparse.SUPPRESS)
-    sub.add_parser("hook", help="PostToolUse hook: print the pointer line of --flag")
     args = parser.parse_args(argv)
     try:
         if args.command == "file-verify":

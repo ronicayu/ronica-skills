@@ -6,7 +6,6 @@ here reaches a real session or socket.
 
 import json
 import os
-import resource
 import shutil
 import signal
 import socket
@@ -309,42 +308,6 @@ class MailboxTest(unittest.TestCase):
             self.assertEqual(self.mb("checkin", stdin=stdin, env=env).returncode, 0)
         self.assertFalse(os.path.exists(self.inbox))
 
-    # --- T11: the hook
-
-    def hook(self, flag):
-        return subprocess.run([sys.executable, "-S", MAILBOX, "hook", "--flag", flag], capture_output=True, text=True,
-                              env=self.env)
-
-    def test_t11_hook_prints_additional_context_only_while_the_flag_exists(self):
-        flag = os.path.join(self.inbox, f"task-{self.task}.flag")
-        out = self.hook(flag)
-        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "", ""))
-        os.makedirs(self.inbox)
-        pointer = "agentic-team: task 1 attempt 1 has message #9 (steer). Run: inbox"
-        with open(flag, "w") as fh:
-            fh.write(pointer + "\n")
-        out = self.hook(flag)
-        self.assertEqual(out.returncode, 0)
-        self.assertEqual(json.loads(out.stdout), {"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                                                          "additionalContext": pointer}})
-        os.remove(flag)
-        self.assertEqual(self.hook(flag).stdout, "")
-        self.assertEqual(subprocess.run([sys.executable, "-S", MAILBOX, "hook"], capture_output=True, text=True).returncode, 0)
-
-    def test_t11_hook_runs_in_under_50_ms(self):
-        flag = os.path.join(self.dir, "flag")
-        with open(flag, "w") as fh:
-            fh.write("pointer\n")
-        best = min(self.timed(flag) for _ in range(5))
-        self.assertLess(best, 0.05, f"{best * 1000:.0f} ms")
-
-    def timed(self, flag):
-        """The CPU seconds of one hook call: elapsed time would measure the load of the machine too."""
-        start = resource.getrusage(resource.RUSAGE_CHILDREN)
-        subprocess.run([sys.executable, "-S", MAILBOX, "hook", "--flag", flag], capture_output=True, env=self.env)
-        end = resource.getrusage(resource.RUSAGE_CHILDREN)
-        return end.ru_utime + end.ru_stime - start.ru_utime - start.ru_stime
-
     # --- inbox and ack
 
     def test_inbox_prints_the_open_messages_of_this_attempt_and_ack_closes_them(self):
@@ -484,17 +447,7 @@ class MailboxTest(unittest.TestCase):
         self.assertIsNone(mailbox.ref_of("Answer: x"))
         self.assertEqual(mailbox.field_text("Answer: line one\nline two\nSource: manager\n", "Answer"), "line one\nline two")
 
-    # --- fixes 4, 6, 7, 9, 10 of the model check
-
-    def test_fix04_the_hook_prints_the_pointer_only_for_its_own_task_and_attempt(self):
-        flag = os.path.join(self.dir, "task-1-1.flag")
-        with open(flag, "w") as fh:
-            fh.write("agentic-team: task 1 attempt 1 has message #9 (steer). Run: inbox\n")
-        run = lambda prefix: subprocess.run([sys.executable, "-S", MAILBOX, "hook", "--flag", flag, "--match", prefix],
-                                            capture_output=True, text=True, env=self.env)
-        self.assertIn("message #9", run("agentic-team: task 1 attempt 1 ").stdout)
-        self.assertEqual(run("agentic-team: task 1 attempt 2 ").stdout, "")  # a flag that is not for this attempt
-        self.assertEqual(run("agentic-team: task 2 attempt 1 ").stdout, "")
+    # --- fixes 6, 7, 9, 10 of the model check
 
     def test_fix06_a_newer_answer_that_is_acked_settles_the_older_one(self):
         ask = self.message("ask", "Question: q\nDefault: d\n", by="task-1-1", status="OPEN", listed=False)

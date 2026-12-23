@@ -36,7 +36,7 @@ The model found the six issues that 0.12.0 fixes (#56, #57, #58, #59, #61, #62).
 | `Done` | the end states: merged, or abandoned | - |
 | `Worker*`, `Verifier*` | the rows of `claude agents --json --all` as `Session.__init__` reads them: `finished`, `live`, `stuck`, `unknown`, `turn_over` | 551-596 |
 | `WorkerFiles*`, `VerifierFiles`, `VerifierFilesUnchecked` | the one `result add` command of a session's brief (`result_command`; a worker's goes through `mailbox.py report`), as `is_worker_result`, `latest_worker`, `verifier_rows`, `verdict_of` read the rows; the verifier's `check-report --verifier` (`verifier_problems`) before it, which the brief's step 1 -> 2 can skip (`ALLOW_UNCHECKED_REPORT`); since 8006a3c `record` and `close` run the same check on the filed row | 1720-1725, 688-711, 1761, 1775-1780, 5765-5825 |
-| `VerifierLeavesReport` | a report file or transcript that `salvage` and `parse_report` find for a verifier that filed nothing | 3550-3589 |
+| `VerifierLeavesReport` | a report file that `salvage` and `parse_report` find for a verifier that filed nothing | 3550-3589 |
 | `WorkerDirties` | uncommitted files in the task worktree, as `cmd_launch` and `commit_stopped` see them | 2489-2499, 3706-3716 |
 | `HostDecides`, `TargetMoves`, `CheckFails`, `CheckPasses`, `SomeoneMerges`, `SomeoneCloses`, `SomeoneReopens` | the request states that `pr_status` and `publish` read from the host | 5033-5086, 4818-4879 |
 | `OperatorMerges` | local mode: a merge by hand that `record_closed` finds with `merged_into` (then `mark_merged`) | 3965-3969 |
