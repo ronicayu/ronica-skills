@@ -1,0 +1,19 @@
+flowchart TD
+  OWNER([Owner]):::person
+  AT["agentic-team with Taskgraph<br/>plans, runs, checks and merges<br/>the work on one repository"]:::prog
+  CLAUDE["Claude Code<br/>runs every model session"]:::ext
+  REPO["Project repository<br/>on the owner's Mac"]:::ext
+  HOST["GitHub or GitLab<br/>requests, CI, merges, issues"]:::ext
+  NOTE["Notification skill<br/>optional, for example Telegram"]:::ext
+
+  OWNER -->|"goals, answers, standing orders"| AT
+  AT -->|"reports, open decisions"| OWNER
+  AT -->|"starts, resumes and stops sessions"| CLAUDE
+  AT -->|"one worktree and branch per task"| REPO
+  AT <-->|"branches, requests, CI state"| HOST
+  AT -->|"what needs the owner"| NOTE
+  classDef person fill:#ffe9c7,stroke:#b9770e,color:#4a2f04
+  classDef model fill:#dbe7ff,stroke:#3b66c4,color:#10244f
+  classDef prog fill:#d9f2e0,stroke:#2f8a4e,color:#0f3a1e
+  classDef store fill:#f1e6fa,stroke:#7d4fa3,color:#351a4d
+  classDef ext fill:#eeeeee,stroke:#777777,color:#222222

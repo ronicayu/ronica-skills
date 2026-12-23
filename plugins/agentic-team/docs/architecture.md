@@ -2,9 +2,37 @@
 
 How the parts of agentic-team fit together, what each file is for, and how to extend the plugin. For the first run see the [README](../README.md); for the per-key and per-command tables see the [reference](reference.md).
 
+## Design principles
+
+The owner accepted these on 2026-12-23. Use them to decide whether to add, keep or remove a mechanism.
+
+| # | Principle | What it decides | Today |
+|---|-----------|-----------------|-------|
+| 1 | Fixed rules belong to a program, judgement to a model, and decisions that cannot be undone to the owner. | Split work by whether it needs judgement, not by role. A new model session must name the judgement it makes. | Partly. The Manager and the pr-manager still run fixed steps; [the loop design](design/loop.md) moves them. |
+| 2 | Any session can be lost at any time. State lives only in Taskgraph. | A step must be safe to repeat, and nothing that must last stays in a conversation. | Mostly. The pr-manager still keeps its queue in a file. |
+| 3 | Trust evidence, not reports, and ask for more evidence when the risk is higher. | A `PASS` is a claim. The depth of a check follows the risk of the task, and only a product or test defect sends code back. | Partly. The verdict is tied to the exact commit, but 87 of 123 low-risk tasks measured in honest-router got a full verifier too; stage 2 of the loop design changes that. |
+| 4 | Permissions and programs hold the limits that matter. A prompt only explains them. | A rule that must never break needs a check that refuses, or a credential that the session does not have. | Partly. `run.py` refuses many steps, but all sessions share one user and its credentials, so a session can go around it. |
+| 5 | A mechanism proves its use with data, or it goes. | A change that adds a role, subcommand, setting or event says in its pull request which number justifies it and which number would remove it. | No. Nothing reviews old mechanisms yet, except [simplify.md](design/simplify.md), which did it once. |
+
 ## How it works
 
-![The Manager reads config through config.py and runs run.py, one command per step. run.py renders briefs from Taskgraph and the run directory, launches worker and verifier sessions, and reads their results from Taskgraph. The Manager reports to the operator](../assets/diagrams/overview.svg)
+The three pictures use the two upper levels of the [C4 model](https://c4model.com): the system in its surroundings, and the parts that run or store data. The order of events is in [One task, end to end](#one-task-end-to-end), the [lifecycle](lifecycle.md) and the TLA+ models under `model/`. Colours: orange is a person, blue a model session, green a program, purple a store, grey something outside.
+
+**The system in its surroundings.**
+
+![The owner gives agentic-team goals, answers and standing orders, and gets reports and open decisions. agentic-team starts sessions through Claude Code, gives each task a worktree and branch in the project repository, exchanges branches, requests and CI state with GitHub or GitLab, and can send notifications](../assets/diagrams/context.svg)
+
+**The parts today.**
+
+![Inside one macOS user with one Claude login and one gh or glab login: the Manager runs run.py one command per step and edits the plan in Taskgraph; the optional pr-manager keeps the merge queue in the run directory, talks to the host and merges through run.py; run.py starts workers and verifiers, which write to Taskgraph; the Taskgraph page answers decisions through run.py](../assets/diagrams/containers-now.svg)
+
+The frame is the only boundary: every part in it runs as the same user. "For issues and reading CI" says what a session needs the host login for: issues only when Taskgraph keeps the plan on GitHub, and CI runs when it looks at one. The login itself allows more: any session could push or merge with it. The advisor and the dependency check are subagents inside the Manager's session, so they have no box.
+
+**The parts after the three stages of [the loop design](design/loop.md) (planned, not built).**
+
+![In the same single-user frame, a long-lived run.py loop replaces the pr-manager and the Manager's fixed steps: it starts workers, reviewers, verifiers and a red-run analyst, keeps the merge queue in Taskgraph and is the only part that merges. The Manager plans and gets a digest of what needs judgement](../assets/diagrams/containers-planned.svg)
+
+The program files the reviewer's findings, so the reviewer needs no login. "No merge command" and "no host access" are permission rules of the sessions, not a boundary: the frame stays. A real one needs a merge credential that only the program can read, and that is a separate decision. The login for issues must then be another one that cannot merge.
 
 | Part | Role |
 |------|------|

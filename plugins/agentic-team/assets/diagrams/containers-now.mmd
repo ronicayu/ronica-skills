@@ -1,0 +1,32 @@
+flowchart TD
+  OWNER([Owner]):::person
+  subgraph MAC ["One macOS user: one Claude login, one gh or glab login"]
+    MGR["Manager<br/>Claude session, long-lived<br/>host login: for issues and reading CI"]:::model
+    PRM["pr-manager, optional<br/>Claude session, long-lived<br/>host login: for requests and merges"]:::model
+    PAGE["Taskgraph page<br/>local web server"]:::prog
+    RUN["run.py<br/>Python, one process per command<br/>host login: for requests and merges"]:::prog
+    WORK["Workers and verifiers<br/>Claude sessions, one per attempt<br/>host login: for issues and reading CI"]:::model
+    FILES[("Run directory .agentic-team/<br/>orders, briefs, merge queue")]:::store
+    TG[("Taskgraph<br/>plan, tasks, results, decisions<br/>SQLite, or GitHub issues with a local cache")]:::store
+  end
+  HOST["GitHub or GitLab"]:::ext
+
+  OWNER <-->|"requests, reports"| MGR
+  OWNER -->|"answers decisions"| PAGE
+  PAGE -->|"run.py decide"| RUN
+  MGR -->|"one command per step"| RUN
+  MGR -->|"edits the plan"| TG
+  MGR <-->|"messages about requests"| PRM
+  PRM -->|"pr-merge"| RUN
+  PRM -->|"queue state"| FILES
+  PRM -->|"catch-up, CI, batches"| HOST
+  RUN -->|"starts with a brief"| WORK
+  RUN <-->|"state, results"| TG
+  RUN <-->|"orders, briefs"| FILES
+  WORK -->|"results, verdicts, asks"| TG
+  RUN <-->|"push, request, checks, merge"| HOST
+  classDef person fill:#ffe9c7,stroke:#b9770e,color:#4a2f04
+  classDef model fill:#dbe7ff,stroke:#3b66c4,color:#10244f
+  classDef prog fill:#d9f2e0,stroke:#2f8a4e,color:#0f3a1e
+  classDef store fill:#f1e6fa,stroke:#7d4fa3,color:#351a4d
+  classDef ext fill:#eeeeee,stroke:#777777,color:#222222
