@@ -156,10 +156,10 @@ The stage 3 figure assumes that the mechanical 25% of the Manager's turns is als
 
 ## 10. Open questions
 
-| # | Question | Default |
+| # | Question | Default or answer |
 | --- | --- | --- |
-| Q1 | May the program merge with no model in between? | Yes, under the same `MERGE:` permission that the pr-manager has today, given again by the owner for the program |
-| Q2 | May it launch tasks itself? | Decide at step 3a |
-| Q3 | Does `claude --bg` work from launchd with the owner's login? | Test before stage 1b; if not, the program runs in a terminal session |
-| Q4 | Is agentic-team better than one session with subagents? | Not known: section 4 compares the review steps only. Before stage 3, run 10 similar tasks each way and compare tokens, time and first-pass rate |
+| Q1 | May the program merge with no model in between? | **Answered 2026-12-23: no.** The program orders the queue and catches requests up; a model confirms each merge. Not designed yet: the proposal is a short session per merge, started by the program, in place of the long-lived pr-manager. Sections 3, 5 and 8 still describe a program that merges alone, and the turns saved in stage 1 will be fewer |
+| Q2 | May it launch tasks itself? | **Answered 2026-12-23:** decide at step 3a |
+| Q3 | What keeps the program running? | **Answered 2026-12-23:** the Manager session starts it, as it starts the pr-manager today. No launchd. The program ends with the Manager's session, which also fits an account handover |
+| Q4 | Is agentic-team better than one session with subagents? | Not known: section 4 compares the review steps only. Proposed: run 10 similar tasks each way and compare tokens, time and first-pass rate, before stage 3 and again with each major model ([principle 6](../architecture.md#design-principles)). When the simple way is as good, cut the flow further. The owner has not said when the first run happens |
 | Q5 | `[merge_rules]` (0.53.0) sends every change to an existing test to a verifier, and about 53% of the merges make one. May the review satisfy that rule for `medium` and `low`? | Yes, when its findings file names each edited test and says whether the edit weakens it. Changes to test configuration and new skip markers still go to a verifier |
