@@ -15,10 +15,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rule_boundaries  # noqa: E402
+import rule_script  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
 import delivery_rules  # noqa: E402
-import events  # noqa: E402
 import host as codehost  # noqa: E402
 import lifecycle  # noqa: E402
 import request_rules  # noqa: E402
@@ -27,83 +27,14 @@ import verify_rules as rules  # noqa: E402
 HEAD, OTHER, FULL = "a" * 40, "b" * 40, "c" * 40
 
 
-def methods(protocol):
-    """{name: function} of the methods that `protocol` declares."""
-    return {name: value for cls in reversed(protocol.__mro__) for name, value in vars(cls).items()
-            if callable(value) and not name.startswith("_")}
+OPS = rule_script.methods(rules.VerifyOps)
 
 
-OPS = methods(rules.VerifyOps)
-ACTS = {name for name, value in OPS.items() if inspect.signature(value).return_annotation is None}
-SCRIPTS_MADE = []  # the scripts of the case that runs now
+def Script(task, protocol=rules.VerifyOps, **answers):
+    return rule_script.Script(task, protocol, **answers)
 
 
-class Script:
-    """The `ops` of a rule test for `task`. `log` holds every call in order, as (name, arguments...) with the keyword
-    arguments in a last dict. An ask gives its prepared answer (an exception is raised, a function is called with the
-    arguments); an act changes the meta of `task` as run.py does, and needs no answer. An ask with no answer fails, and so
-    does an answer that the rule never asked for (Case.tearDown), unless it is in `spare`: the answers that a helper gives
-    to every case."""
-
-    def __init__(self, task, spare=(), **answers):
-        self.spare = set(spare)
-        assert not set(answers) - set(OPS), f"not a method of VerifyOps: {set(answers) - set(OPS)}"
-        self.task, self.answers, self.log, self.asked = task, answers, [], set()
-        SCRIPTS_MADE.append(self)
-
-    def __getattr__(self, name):
-        if name not in OPS:
-            raise AttributeError(name)
-
-        def call(*args, **kw):
-            inspect.signature(OPS[name]).bind(self, *args, **kw)
-            self.log.append(copy.deepcopy((name, *args, *([kw] if kw else []))))
-            if name not in self.answers:
-                if name not in ACTS:
-                    raise AssertionError(f"the rule asked {name}{args}, which this case does not expect")
-                self.mirror(name, *args, **kw)
-                return None
-            self.asked.add(name)
-            answer = self.answers[name]
-            if isinstance(answer, BaseException):
-                raise answer
-            answer = answer(*args, **kw) if callable(answer) else answer
-            if name in ACTS:
-                self.mirror(name, *args, **kw)
-            return answer
-        return call
-
-    def mirror(self, name, *args, **kw):
-        """What run.py writes into the task dict for the act `name`."""
-        meta = self.task.setdefault("meta", {})
-        if name == "say":
-            assert args[0] in events.EVENTS, f"event {args[0]!r} is not in scripts/events.py"
-        elif name == "write":
-            meta.update(copy.deepcopy((args[0] if args else kw.get("meta")) or {}))
-            for key in kw.get("unset") or ():
-                meta.pop(key, None)
-        elif name == "transition":
-            for key in kw.get("unset") or ():
-                meta.pop(key, None)
-            meta.update({k: v for k, v in kw.items() if k != "unset"}, phase=args[0])
-        elif name == "mark_launching":
-            meta["launching"] = copy.deepcopy(args[0])
-
-
-class Case(unittest.TestCase):
-    def setUp(self):
-        SCRIPTS_MADE.clear()
-
-    def tearDown(self):
-        for ops in SCRIPTS_MADE:
-            self.assertEqual(set(ops.answers) - ops.asked - ops.spare, set(), "answers that the rule never asked for")
-
-    def refused(self, call):
-        """(message, code) of the refusal that `call()` raises."""
-        with self.assertRaises(lifecycle.Refused) as caught:
-            call()
-        return str(caught.exception), caught.exception.code
-
+class Case(rule_script.Case):
     def stubbed(self, **functions):
         """Replace rules of the module for this case, to test a rule that calls them by itself."""
         for name, function in functions.items():
@@ -373,12 +304,12 @@ class CiResultTest(Case):
 
 
 class VerifyCiTest(Case):
-    def verify(self, a=None, t=None, rows=None, row=None, **given):
+    def verify(self, a=None, t=None, rows=None, row=None, drop="", **given):
         t = t or task()
         row = row or worker()
         base = {"refuse_unless_running": 2, "worker_for": (rows or [row], row), "branch_at": ("br", HEAD),
                 "publish": self.published(t), "runs": [], "dispatch": (True, "")}
-        ops = Script(t, spare=set(base), **{**base, **given})
+        ops = Script(t, **rule_script.without({**base, **given}, drop))
         rules.verify_ci(t, context(), ops, a or args(), "t")
         return ops.log
 
@@ -402,13 +333,13 @@ class VerifyCiTest(Case):
             "ci-waiting", f"no run for {FULL[:7]} yet; dispatch failed: 403", "fix it, then run.py verify 1 --again"))
 
     def test_a_publish_that_stops_ends_the_command(self):
-        self.assertEqual(self.verify(publish=False)[-1][0], "publish")
+        self.assertEqual(self.verify(publish=False, drop="dispatch runs")[-1][0], "publish")
 
     def test_a_run_that_exists_is_judged(self):
         ci = vrow(9, "test-verified", "ci", body="Run: 5/1\n")
         for rows_after, calls in (([ci], ["verify_kind", "say", "escalation_hint"]), (None, [])):
             self.stubbed(ci_evaluate=lambda *a: rows_after)
-            log = self.verify(runs=[ci_run()], **({"verify_kind": "code"} if rows_after else {}))
+            log = self.verify(runs=[ci_run()], **({"verify_kind": "code"} if rows_after else {}), drop="dispatch")
             self.assertEqual([c[0] for c in log][6:], calls)
 
     def test_again_dispatches_over_an_existing_run(self):
@@ -416,16 +347,16 @@ class VerifyCiTest(Case):
 
     def test_refusals(self):
         for name, value in (("ref", "x"), ("model", "m"), ("effort", "low"), ("dry_run", True), ("ci_ref", True)):
-            self.assertEqual(self.refused(lambda: self.verify(args(**{name: value})))[0],
+            self.assertEqual(self.refused(lambda: self.verify(args(**{name: value}), drop="branch_at dispatch publish refuse_unless_running runs worker_for"))[0],
                              "verify_mode=ci runs on the branch head and starts no session; drop --ref/--model/--effort/--dry-run/--ci-ref")
-        self.assertEqual(self.refused(lambda: self.verify(row=worker("sum")))[0],
+        self.assertEqual(self.refused(lambda: self.verify(row=worker("sum"), drop="branch_at dispatch publish runs"))[0],
                          "ci verification needs a commit on the branch; result #4 has no Head:")
         rows = [worker(), vrow(9, "verify-failed", "ci")]
-        self.assertEqual(self.refused(lambda: self.verify(rows=rows))[0],
+        self.assertEqual(self.refused(lambda: self.verify(rows=rows, drop="branch_at dispatch publish runs"))[0],
                          "#1 attempt 2 already has verify result #9 (Verdict: verify-failed) from CI; run run.py close 1, or pass "
                          "--again to run it again")
         rows = [worker(), vrow(9, None, "ci")]
-        self.assertIn("(Verdict: none) from CI", self.refused(lambda: self.verify(rows=rows))[0])
+        self.assertIn("(Verdict: none) from CI", self.refused(lambda: self.verify(rows=rows, drop="branch_at dispatch publish runs"))[0])
         self.assertEqual(self.verify(args(again=True), rows=rows)[-1][1], "ci-dispatched")
         self.assertEqual(self.verify(rows=[worker(), vrow(9, author="verify-1-2")])[-1][1], "ci-dispatched")
 
@@ -448,41 +379,42 @@ class ReusableTest(Case):
         self.assertFalse(rules.folder_reusable(behind, "f", HEAD))
         for s, works, want in ((session(live=True, wtname="f"), False, False), (session(live=True), True, False),
                                (session(live=True), False, True), (session(wtname="f"), False, True)):
-            ops = Script(task(), spare=("works_in",), dirty_reason="", head_in=HEAD, commit_of=HEAD, sessions=[s], works_in=works)
+            asked = {} if s.wtname == "f" else {"works_in": works}
+            ops = Script(task(), dirty_reason="", head_in=HEAD, commit_of=HEAD, sessions=[s], **asked)
             self.assertEqual(rules.folder_reusable(ops, "f", HEAD), want)
 
 
 class SeatTest(Case):
-    def seat(self, t=None, ref=HEAD, ctx=None, replaced="", row=None, **given):
+    def seat(self, t=None, ref=HEAD, ctx=None, replaced="", row=None, drop="", **given):
         t = t or task()
         base = {"has_task_worktree": True, "changed_files": [], "head_in": HEAD, "commit_of": HEAD, "busy_rows": [],
                 "minutes_since": 0}
-        ops = Script(t, spare=set(base), **{**base, **given})
+        ops = Script(t, **rule_script.without({**base, **given}, drop))
         out = rules.verifier_seat_choice(t, ctx or context(), ops, 2, row or worker(at="T"), ref, ["rows"], replaced)
         return out, ops.log
 
     def test_the_task_worktree_serves(self):
-        out, log = self.seat()
+        out, log = self.seat(drop="minutes_since")
         self.assertEqual((out, log), (("task", None), [("has_task_worktree",), ("changed_files", "task-1"), ("head_in", "task-1"),
                                                        ("commit_of", HEAD), ("busy_rows", "task", 2, ["rows"])]))
 
     def test_own_when_the_config_says_so_or_no_commit(self):
-        self.assertEqual(self.seat(ctx=context(seat="own")), (("own", None), []))
-        self.assertEqual(self.seat(ref="sum"), (("own", None), []))
+        self.assertEqual(self.seat(ctx=context(seat="own"), drop="busy_rows changed_files commit_of has_task_worktree head_in minutes_since"), (("own", None), []))
+        self.assertEqual(self.seat(ref="sum", drop="busy_rows changed_files commit_of has_task_worktree head_in minutes_since"), (("own", None), []))
 
     def test_a_replacing_verifier_keeps_the_seat_of_the_replaced_one(self):
         own, seated = task(sessions=[entry()]), task(sessions=[entry(worktree="task-1")])
-        self.assertEqual(self.seat(own, replaced="why"), (("own", None), []))
-        self.assertEqual(self.seat(seated, ctx=context(seat="own"), replaced="why")[0], ("task", None))
-        self.assertEqual(self.seat(seated, ref="sum", replaced="why"), (("own", None), []))
-        self.assertEqual(self.seat(own)[0], ("task", None))
-        self.assertEqual(self.seat(task(sessions=[entry(worktree=None)]), replaced="why")[0], ("task", None))
+        self.assertEqual(self.seat(own, replaced="why", drop="busy_rows changed_files commit_of has_task_worktree head_in minutes_since"), (("own", None), []))
+        self.assertEqual(self.seat(seated, ctx=context(seat="own"), replaced="why", drop="minutes_since")[0], ("task", None))
+        self.assertEqual(self.seat(seated, ref="sum", replaced="why", drop="busy_rows changed_files commit_of has_task_worktree head_in minutes_since"), (("own", None), []))
+        self.assertEqual(self.seat(own, drop="minutes_since")[0], ("task", None))
+        self.assertEqual(self.seat(task(sessions=[entry(worktree=None)]), replaced="why", drop="minutes_since")[0], ("task", None))
 
     def test_a_task_worktree_that_cannot_serve(self):
         rel, own = ".claude/worktrees/task-1", "the verifier gets a folder of its own"
-        self.assertEqual(self.seat(has_task_worktree=False)[0], ("own", f"{rel} is gone; {own.replace('gets a', 'gets a')}"))
-        self.assertEqual(self.seat(changed_files=[" M a", "?? b"])[0], ("own", f"{rel} has uncommitted changes (a, b); {own}"))
-        self.assertEqual(self.seat(head_in=OTHER)[0], ("own", f"{rel} is at {OTHER[:7]}, not the worker's Head {HEAD[:7]}; {own}"))
+        self.assertEqual(self.seat(has_task_worktree=False, drop="busy_rows changed_files commit_of head_in minutes_since")[0], ("own", f"{rel} is gone; {own.replace('gets a', 'gets a')}"))
+        self.assertEqual(self.seat(changed_files=[" M a", "?? b"], drop="busy_rows commit_of head_in minutes_since")[0], ("own", f"{rel} has uncommitted changes (a, b); {own}"))
+        self.assertEqual(self.seat(head_in=OTHER, drop="busy_rows minutes_since")[0], ("own", f"{rel} is at {OTHER[:7]}, not the worker's Head {HEAD[:7]}; {own}"))
 
     def test_a_busy_worker_is_waited_for_then_left(self):
         busy = [session("w")]
@@ -507,26 +439,27 @@ class ResumeChoiceTest(Case):
         rules.entry_session(task(), ops, entry())
         self.assertEqual(ops.log[1][2], (1, "verify", 2, "verify-1-2", "verify-1-2", 0))
 
-    def reason(self, e=None, rows=(), **given):
+    def reason(self, e=None, rows=(), drop="", **given):
         base = {"sessions": [], "stopped_ids": set(), "has_folder": True, "has_transcript_of": True, "minutes_since": 0}
-        ops = Script(task(), spare=set(base), **{**base, **given})
+        ops = Script(task(), **rule_script.without({**base, **given}, drop))
         return rules.resume_reason(task(), context(), ops, e or entry(), list(rows))
 
     def test_a_kept_verifier_can_be_resumed(self):
-        self.assertIsNone(self.reason())
-        self.assertIsNone(self.reason(sessions=[session(live=True, state="working")]))
+        self.assertIsNone(self.reason(drop="minutes_since"))
+        self.assertIsNone(self.reason(sessions=[session(live=True, state="working")], drop="minutes_since"))
         self.assertIsNone(self.reason(rows=[vrow(at="T")], minutes_since=59))
 
     def test_why_it_cannot(self):
-        self.assertEqual(self.reason(entry(sessionId=None)), "session v1 has no full session id on file")
+        self.assertEqual(self.reason(entry(sessionId=None), drop="has_folder has_transcript_of minutes_since sessions stopped_ids"), "session v1 has no full session id on file")
         busy = session(live=True, turn_over=False, status="busy")
-        self.assertEqual(self.reason(sessions=[busy]), "session v1 (s) is still running")
+        self.assertEqual(self.reason(sessions=[busy], drop="has_folder has_transcript_of minutes_since stopped_ids"), "session v1 (s) is still running")
         for state in ("failed", "stopped"):
-            self.assertEqual(self.reason(sessions=[session(state=state)]), f"session v1 (s) is {state}")
-        self.assertEqual(self.reason(stopped_ids={"v1"}), "session v1 was stopped")
-        self.assertEqual(self.reason(entry(worktree=None)), "its folder None is gone")
-        self.assertEqual(self.reason(has_folder=False), "its folder verify-1-2 is gone")
-        self.assertEqual(self.reason(has_transcript_of=False), "session v1 has no transcript")
+            self.assertEqual(self.reason(sessions=[session(state=state)], drop="has_folder has_transcript_of minutes_since stopped_ids"),
+                             f"session v1 (s) is {state}")
+        self.assertEqual(self.reason(stopped_ids={"v1"}, drop="has_folder has_transcript_of minutes_since"), "session v1 was stopped")
+        self.assertEqual(self.reason(entry(worktree=None), drop="has_folder has_transcript_of minutes_since"), "its folder None is gone")
+        self.assertEqual(self.reason(has_folder=False, drop="has_transcript_of minutes_since"), "its folder verify-1-2 is gone")
+        self.assertEqual(self.reason(has_transcript_of=False, drop="minutes_since"), "session v1 has no transcript")
         rows = [vrow(3, at="T"), vrow(7, at="T"), vrow(9, author="other", at="T")]
         self.assertEqual(self.reason(rows=rows, minutes_since=60), "its row #7 is older than 60 minutes")
 
@@ -633,9 +566,9 @@ class NewVerifierTest(Case):
         self.assertEqual(self.place(folders=folders, reusable=folders)[1], "verify-1-2-3")
         self.assertEqual(self.place(seat="task", folders=folders, again=True, reusable=folders)[1], "task-1")
 
-    def model(self, meta=None, verifier=None, **a):
+    def model(self, meta=None, verifier=None, drop="", **a):
         t = task(**(meta or {}))
-        ops = Script(t, spare=("tier_choice",), tier_choice="std", verifier_model=verifier)
+        ops = Script(t, **rule_script.without({"tier_choice": "std", "verifier_model": verifier}, drop))
         return rules.new_verifier_model(t, ops, args(**a)), ops.log
 
     def test_the_model_of_a_new_verifier(self):
@@ -647,7 +580,7 @@ class NewVerifierTest(Case):
         self.assertEqual(self.model({"model": "sonnet"})[0], ("opus", None))
         self.assertEqual(self.model()[1], [("tier_choice",), ("verifier_model", "std")])
         stored = {"sessions": [entry(kind="task", tier="deep", verify_kind="code")]}
-        self.assertEqual(self.model(stored)[1], [("verifier_model", "deep")])
+        self.assertEqual(self.model(stored, drop="tier_choice")[1], [("verifier_model", "deep")])
 
     def test_the_dry_run_text(self):
         for ctx, want in ((context(), ("put", "T")), (context(json=True), said("dry-run", "T", session="n"))):
@@ -657,11 +590,11 @@ class NewVerifierTest(Case):
 
 
 class StartTest(Case):
-    def start(self, t=None, folder="verify-1-2", k=1, ref=HEAD, vbase=("B" * 40, "how"), **given):
+    def start(self, t=None, folder="verify-1-2", k=1, ref=HEAD, vbase=("B" * 40, "how"), drop="", **given):
         t = t or task()
         base = {"base_folder": "/base", "prepare_base": None, "write_brief": "p", "plugin_field": {"plugin": "v"},
                 "clock": 5.0, "start_session": "said"}
-        ops = Script(t, spare=set(base), **{**base, **given})
+        ops = Script(t, **rule_script.without({**base, **given}, drop))
         out = rules.start_verifier(t, context(), ops, 2, "verify-1-2", folder, k, "opus", "high", ref, vbase, ("text", "w", "role"))
         return out, ops.log
 
@@ -676,11 +609,11 @@ class StartTest(Case):
                                ("clock",), ("start_session", "verify-1-2", "verify-1-2", "opus", "high", "text")])
 
     def test_a_folder_that_serves_already_gets_no_worktree_and_a_revision_is_marked(self):
-        out, log = self.start(task(revision=1), folder="task-1", k=2, vbase=(None, "why"))
+        out, log = self.start(task(revision=1), folder="task-1", k=2, vbase=(None, "why"), drop="base_folder prepare_base")
         self.assertEqual((out[0], log[0]), (None, ("clear_report", "task-1", "verify-1-2")))
         self.assertEqual(log[1], ("write_brief", "task-1-2-verify-2.md", "text"))
         self.assertEqual(log[3], ("mark_launching", {**self.MARK, "worktree": "task-1", "revision": 1}))
-        self.assertEqual(self.start(ref="sum", vbase=None)[1][0][0], "clear_report")
+        self.assertEqual(self.start(ref="sum", vbase=None, drop="base_folder prepare_base")[1][0][0], "clear_report")
 
     def test_a_base_that_cannot_be_checked_out_renders_the_brief_again(self):
         out, log = self.start(prepare_base="boom", render_verify="again")
@@ -696,14 +629,14 @@ class StartTest(Case):
         for vbase, created, folder in ((("B" * 40, "h"), True, "verify-1-2"), (None, False, "task-1")):
             with self.assertRaises(RuntimeError):
                 self.start(folder=folder, vbase=vbase, start_session=boom, started_or_cleaned=boom)
-            log = SCRIPTS_MADE[-1].log
+            log = rule_script.SCRIPTS_MADE[-1].log
             drop = [("drop_base", "/base")] if vbase else []
             after = log[log.index(next(c for c in log if c[0] == "start_session")) + 1:]
             self.assertEqual(repr(after), repr(drop + [("started_or_cleaned", "verify-1-2", HEAD, boom, created)]))
-        SCRIPTS_MADE.clear()
+        rule_script.SCRIPTS_MADE.clear()
 
-    def record(self, t, ref=HEAD, found=({"id": "n"}, "note"), **given):
-        ops = Script(t, drift_warning="drift", session_entry=copy.deepcopy(found), spare=("drift_warning",), **given)
+    def record(self, t, ref=HEAD, found=({"id": "n"}, "note"), drop="", **given):
+        ops = Script(t, **rule_script.without({"drift_warning": "drift", "session_entry": copy.deepcopy(found), **given}, drop))
         return rules.record_verifier(t, ops, "verifying", 2, "name", "f", "opus", ref, "said", 5.0), ops.log
 
     def test_the_session_is_recorded(self):
@@ -714,7 +647,7 @@ class StartTest(Case):
                                ("write", {"phase": "verifying", "sessions": [old, {"id": "n"}]}, {"unset": ("launching",)})])
 
     def test_no_entry_writes_the_phase_only_and_a_revision_is_stamped(self):
-        out, log = self.record(task(), ref="sum", found=(None, ""))
+        out, log = self.record(task(), ref="sum", found=(None, ""), drop="drift_warning")
         self.assertEqual((out, log[-1]), (("", ""), ("write", {"phase": "verifying"}, {"unset": ("launching",)})))
         self.assertEqual(self.record(task(revision=2))[1][-1][1]["sessions"], [{"id": "n", "revision": 2}])
 
@@ -737,11 +670,11 @@ class VerifyTest(Case):
             ("verify_base", ("B", "h")), ("show_dry_run", None), ("start_verifier", (None, "said", 1.0)),
             ("record_verifier", ("", "")), ("verify_resume", "resumed"), ("verify_ci", "ci"), ("refuse_ci_ref", None))})
 
-    def verify(self, a=None, t=None, **given):
+    def verify(self, a=None, t=None, drop="", **given):
         t = t or task()
-        base = {"refuse_unless_running": 2, "next_phase": "verifying", "verify_role": "role", "verify_kind": "code",
+        base = {"refuse_unless_running": 2, "verify_role": "role", "verify_kind": "code",
                 "worker_for": (["r"], worker()), "full_sha_of": FULL, "render_verify": "text", "command_line": "cmd"}
-        ops = Script(t, spare=set(base), **{**base, **given})
+        ops = Script(t, **rule_script.without({**base, **given}, drop))
         out = rules.verify(t, context(), ops, a or args())
         return out, ops.log
 
@@ -749,7 +682,7 @@ class VerifyTest(Case):
              ("role_size_warning", "role", 2), ("verify_kind",), ("worker_for", 2, None)]
 
     def test_a_new_verifier_starts_and_is_said(self):
-        out, log = self.verify()
+        out, log = self.verify(drop="command_line")
         self.assertEqual(log, self.FIRST + [
             ("ignore_reports",), ("ignore_scratch",), ("full_sha_of", HEAD), ("check_cap", False),
             ("render_verify", 2, "name", FULL, worker(), "role", "name", ("B", "h")),
@@ -762,18 +695,18 @@ class VerifyTest(Case):
         self.outs = {"revision_verifier": (None, "replaced"), "verifier_place": ("name", "task-1", 1), "verify_skill": (None, ""),
                      "start_verifier": ("/base", "s", 1.0), "record_verifier": ("note", "drift"),
                      "verifier_seat_choice": ("own", "why own")}
-        log = self.verify()[1]
+        log = self.verify(drop="command_line")[1]
         self.assertEqual(log[-2], said("seat-fallback", "why own"))
         self.assertEqual(log[-1][2], f"opus session name ref {FULL} kind code skill none seat task-1; replaced; base worktree /base; "
                                      "note; drift")
 
     def test_a_ref_that_is_no_commit_stays_and_has_no_base(self):
         self.outs = {"judged_ref": "sum"}
-        log = self.verify()[1]
+        log = self.verify(drop="command_line full_sha_of")[1]
         self.assertNotIn("verify_base", self.calls)
         self.assertIn(("render_verify", 2, "name", "sum", worker(), "role", "name", None), log)
         self.outs = {}
-        self.assertIn(f"ref {HEAD} ", self.verify(full_sha_of=None)[1][-1][2])
+        self.assertIn(f"ref {HEAD} ", self.verify(full_sha_of=None, drop="command_line")[1][-1][2])
 
     def test_a_dry_run_writes_nothing(self):
         out, log = self.verify(args(dry_run=True))
@@ -783,16 +716,17 @@ class VerifyTest(Case):
         self.assertEqual(self.calls[-1], "show_dry_run")
 
     def test_a_ci_ref(self):
-        self.verify(args(ci_ref=True))
+        self.verify(args(ci_ref=True), drop="command_line")
         self.assertEqual([c for c in self.calls if "ci" in c], ["refuse_ci_ref", "push_ci_ref"])
 
     def test_a_revision_resumes_the_kept_verifier(self):
         self.outs = {"revision_verifier": ("kept", "")}
-        self.assertEqual(self.verify()[0], "resumed")
+        self.assertEqual(self.verify(drop="command_line render_verify")[0], "resumed")
         self.assertEqual(self.calls[-1], "verify_resume")
 
     def test_a_ci_task_goes_to_ci(self):
-        out, log = self.verify(t=task(verify_mode="ci:t"))
+        out, log = self.verify(t=task(verify_mode="ci:t"),
+                               drop="command_line full_sha_of refuse_unless_running render_verify verify_role worker_for")
         self.assertEqual((out, log, self.calls), ("ci", [("restore_sessions",), ("verify_kind",)], ["verify_ci"]))
 
 
@@ -824,9 +758,9 @@ class ResumeTest(Case):
                          f".claude/worktrees/task-1 is at {OTHER[:7]}, not the worker's Head {HEAD[:7]}; the verifier judges the "
                          "Head the worker reported")
 
-    def options(self, e, verifier=None, a=None, ctx=None, t=None, **given):
+    def options(self, e, verifier=None, a=None, ctx=None, t=None, drop="", **given):
         t = t or task(revision=1)
-        ops = Script(t, spare=("tier_choice",), tier_choice="std", verifier_model=verifier, resume_options=["o"], **given)
+        ops = Script(t, **rule_script.without({"tier_choice": "std", "verifier_model": verifier, "resume_options": ["o"], **given}, drop))
         self.assertEqual(rules.revision_options(t, ctx or context(), ops, a or args(), e, "n"), ["o"])
         return ops.log
 
@@ -845,21 +779,21 @@ class ResumeTest(Case):
             self.assertEqual(self.options(entry(), **more)[0], note)
         self.assertNotEqual(self.options(entry())[0][0], "error_line")
         stored = task(revision=1, sessions=[entry(kind="task", tier="deep", verify_kind="code")])
-        self.assertIn(("verifier_model", "deep"), self.options(entry(), t=stored))
+        self.assertIn(("verifier_model", "deep"), self.options(entry(), t=stored, drop="tier_choice"))
 
-    def resume(self, s=None, out=None, **given):
+    def resume(self, s=None, out=None, drop="", **given):
         t = task(revision=1)
         s = s or session(row={"pid": 3})
         self.stubbed(entry_session=lambda *a: s)
         base = {"wait_for_exit": True, "plugin_field": {}, "clock": 9.0, "new_row": "n2", "record_resumed": {"id": "a"},
                 "resume": out or delivery_rules.Resumed(True, "", "", "n1")}
-        ops = Script(t, spare=set(base), **{**base, **given})
+        ops = Script(t, **rule_script.without({**base, **given}, drop))
         found = rules.resume_verifier(t, ops, "verifying", 2, "n", "f", entry(model="opus"), ["o"], "/b")
         return found, ops.log
 
     def test_the_verifier_is_stopped_marked_resumed_and_recorded(self):
         s = session(row={"pid": 3})
-        out, log = self.resume(s)
+        out, log = self.resume(s, drop="new_row")
         self.assertEqual(out, ("v1", {"id": "a"}))
         pointer = "agentic-team: task 1 attempt 2 revision 1: read /b and follow it."
         self.assertEqual(log, [
@@ -870,11 +804,12 @@ class ResumeTest(Case):
             ("write", {"phase": "verifying"}, {"unset": ("launching",)})])
 
     def test_no_printed_id_looks_up_the_new_row_and_the_same_id_adds_nothing(self):
-        out, log = self.resume(session(), delivery_rules.Resumed(True, "", "", None))
+        out, log = self.resume(session(), delivery_rules.Resumed(True, "", "", None), drop="wait_for_exit")
         self.assertIn(("new_row", "f", 9.0, {"v1"}), log)
         self.assertEqual(log[0][0], "plugin_field")
-        for new, found in (("v1", "v1"), (None, None)):
-            out, log = self.resume(session(), delivery_rules.Resumed(True, "", "", new), new_row=found)
+        for new, found, unasked in (("v1", "v1", "new_row record_resumed wait_for_exit"), (None, None, "record_resumed wait_for_exit")):
+            out, log = self.resume(session(), delivery_rules.Resumed(True, "", "", new), drop=unasked,
+                                   **({} if "new_row" in unasked else {"new_row": found}))
             self.assertEqual(out, ("v1", None))
             self.assertNotIn("record_resumed", [c[0] for c in log])
 
@@ -886,13 +821,13 @@ class ResumeTest(Case):
         self.assertEqual(ops.log[1][1]["model"], "haiku")
 
     def test_a_resume_that_fails(self):
-        self.assertEqual(self.refused(lambda: self.resume(wait_for_exit=False)),
+        self.assertEqual(self.refused(lambda: self.resume(wait_for_exit=False, drop="clock new_row plugin_field record_resumed resume")),
                          ("the verifier v1 (s) did not exit after claude stop; run run.py verify 1 again", 1))
         for out in (delivery_rules.Resumed(False, "", "\nbad\n", None), delivery_rules.Resumed(False, "bad", "", None)):
-            self.assertEqual(self.refused(lambda: self.resume(out=out)),
+            self.assertEqual(self.refused(lambda: self.resume(out=out, drop="new_row record_resumed")),
                              ("claude --resume of the verifier failed: bad; in a minute, run.py verify 1 --again starts a new "
                               "verifier", 1))
-            self.assertEqual(SCRIPTS_MADE[-1].log[-1], ("note_failed_start",))
+            self.assertEqual(rule_script.SCRIPTS_MADE[-1].log[-1], ("note_failed_start",))
 
 
 class VerifyResumeTest(Case):
@@ -908,7 +843,7 @@ class VerifyResumeTest(Case):
 
     def resume(self, rows=(), a=None, e=None, ci=False):
         t = task(revision=1)
-        ops = Script(t, spare=("write_brief",), next_phase="verifying", render_revision="text", write_brief="/b")
+        ops = Script(t, render_revision="text", **({} if (a and a.dry_run) else {"write_brief": "/b"}))
         rules.verify_resume(t, context(), ops, a or args(), 2, list(rows), worker(), HEAD, e or entry(), "role", ci)
         return ops.log
 
@@ -973,37 +908,38 @@ class ReviseTest(Case):
                          "Steer: 2 blocking findings and the premise P0, to test first of verify #7; fix each, and ack this steer "
                          "once with one line per finding\nKind: finding\nRevision: 2 (verify #7)\nP0: premise: p\nF1: a\nF2: b\n")
 
-    def revisable(self, t=None, phase="verdict_failed", a=None, **given):
+    def revisable(self, t=None, phase="verdict_failed", a=None, drop="", **given):
         t = t or task(phase=phase)
         base = {"orders": types.SimpleNamespace(stop=False, stop_line=""), "refuse_unless_running": 2, "rows": [worker()],
                 "revision_possible": (True, ""), "verify_role": None, "premise_gate": {}, "busy_rows": [], "retry_next": "R"}
-        ops = Script(t, spare=set(base), **{**base, **given})
+        ops = Script(t, **rule_script.without({**base, **given}, drop))
         return rules.revisable(t, ops, a or args()), ops.log
 
     def test_a_task_that_takes_a_revision(self):
-        out, log = self.revisable()
+        out, log = self.revisable(drop="retry_next")
         self.assertEqual(out, (2, [worker()], {}))
         self.assertEqual([c[0] for c in log], ["restore_sessions", "orders", "refuse_unless_running", "rows", "revision_possible",
                                                "verify_role", "refuse_unready", "premise_gate", "busy_rows", "check_cap"])
         self.assertEqual(log[-1], ("check_cap", False))
-        self.assertEqual(self.revisable(a=args(dry_run=True))[1][-1], ("check_cap", True))
-        self.assertEqual(self.revisable(a=types.SimpleNamespace())[1][-1], ("check_cap", False))
+        self.assertEqual(self.revisable(a=args(dry_run=True), drop="retry_next")[1][-1], ("check_cap", True))
+        self.assertEqual(self.revisable(a=types.SimpleNamespace(), drop="retry_next")[1][-1], ("check_cap", False))
 
     def test_refusals(self):
-        self.assertEqual(self.refused(lambda: self.revisable(orders=types.SimpleNamespace(stop=True, stop_line="STOP"))),
+        self.assertEqual(self.refused(lambda: self.revisable(orders=types.SimpleNamespace(stop=True, stop_line="STOP"),
+                                                             drop="busy_rows premise_gate refuse_unless_running retry_next revision_possible rows verify_role")),
                          ("standing orders say 'STOP'; revise nothing", 3))
-        self.assertEqual(self.refused(lambda: self.revisable(phase="reported"))[0],
+        self.assertEqual(self.refused(lambda: self.revisable(phase="reported", drop="busy_rows premise_gate retry_next revision_possible verify_role"))[0],
                          "#1 is in phase reported, not verdict_failed; a revision follows a verifier's verify-failed verdict that "
                          "run.py close 1 recorded")
-        self.assertIn("#1 is in phase running, not verdict_failed", self.refused(lambda: self.revisable(task(), rows=[]))[0])
-        self.assertEqual(self.refused(lambda: self.revisable(revision_possible=(False, "why")))[0],
+        self.assertIn("#1 is in phase running, not verdict_failed", self.refused(lambda: self.revisable(task(), rows=[], drop="busy_rows premise_gate retry_next revision_possible verify_role"))[0])
+        self.assertEqual(self.refused(lambda: self.revisable(revision_possible=(False, "why"), drop="busy_rows premise_gate verify_role"))[0],
                          "#1 attempt 2 cannot have a revision: why; the old path: R")
-        self.assertEqual(self.refused(lambda: self.revisable(busy_rows=[session()]))[0],
+        self.assertEqual(self.refused(lambda: self.revisable(busy_rows=[session()], drop="retry_next"))[0],
                          "the verifier session v1 (s) is still working in the attempt; run run.py record, and revise once its turn "
                          "is over")
 
     def revise(self, premise=None, word="socket", worker_name="w-1", meta=None, sessions=None):
-        t = task(revision=1, session=(meta or {}).get("session"),
+        t = task(revision=1, phase="verdict_failed", session=(meta or {}).get("session"),
                  sessions=[entry(worker_name, kind="task", sid="s"), entry("v-1", sid="v")] if sessions is None else sessions)
         premise_meta = {"premise": premise} if premise else {}
         self.stubbed(revisable=lambda *a: (2, [worker()], premise_meta), stash_leftovers=lambda *a: None)
@@ -1152,7 +1088,7 @@ class WholeLogTest(Case):
                      verify_skill=lambda *a: ("head", "p"), verify_base=lambda *a: ("B", "h"),
                      start_verifier=lambda *a: (None, "said", 1.0), record_verifier=lambda *a: ("", ""))
         row = worker()
-        base = dict(refuse_unless_running=2, next_phase="verifying", verify_role="role", verify_kind="code",
+        base = dict(refuse_unless_running=2, verify_role="role", verify_kind="code",
                     worker_for=(["r"], row), full_sha_of=FULL, render_verify="text", command_line="cmd")
         first = VerifyTest.FIRST[:-1] + [("worker_for", 2, 6)]
         ops = Script(task(), **{k: v for k, v in base.items() if k != "command_line"})
@@ -1203,7 +1139,7 @@ class WholeLogTest(Case):
         self.stubbed(place_revision=stubbed("place"), push_ci_ref=stubbed("push"), revision_options=stubbed("options", ["o"]),
                      resume_verifier=stubbed("resume", ("v1", {"id": "a"})))
         t = task(revision=3)
-        ops = Script(t, next_phase="verifying", render_revision="text", write_brief="/b")
+        ops = Script(t, render_revision="text", write_brief="/b")
         row, judged = worker(), vrow(7, author="n-name")
         rules.verify_resume(t, context(), ops, args(), 2, [judged, VerifyResumeTest.MARK], row, HEAD, entry("n-name", "f-folder"),
                             "role", True)
@@ -1317,7 +1253,7 @@ class OrderTest(Case):
     def test_the_last_judgement_goes_into_the_brief(self):
         self.stubbed(place_revision=lambda *a: None, revision_options=lambda *a: [], show_dry_run=lambda *a: None)
         t = task(revision=1)
-        ops = Script(t, next_phase="verifying", render_revision="text")
+        ops = Script(t, render_revision="text")
         rules.verify_resume(t, context(), ops, args(dry_run=True), 2, [vrow(3), vrow(7)], worker(), HEAD, entry(), "role")
         self.assertEqual(ops.log[1][8]["id"], 7)
         self.assertEqual(self.names(ops), ["next_phase", "render_revision", "error_line"])
@@ -1325,7 +1261,7 @@ class OrderTest(Case):
     def test_a_resumed_entry_with_no_name_uses_its_folder(self):
         self.stubbed(place_revision=lambda *a: None, revision_options=lambda *a: [], show_dry_run=lambda *a: None)
         t = task(revision=1)
-        ops = Script(t, next_phase="verifying", render_revision="text")
+        ops = Script(t, render_revision="text")
         rules.verify_resume(t, context(), ops, args(dry_run=True), 2, [], worker(), HEAD, entry(name=None, worktree="f"), "r")
         self.assertEqual(ops.log[1][3:5], ("f", "f"))
 
@@ -1349,7 +1285,7 @@ class OrderTest(Case):
                  "new_verifier_model": ("opus", None), "verify_skill": ("head", "p"), "verify_base": None,
                  "start_verifier": (None, "s", 1.0), "record_verifier": ("", "")}
         self.stubbed(**{name: logged(name, out) for name, out in names.items()})
-        ops = Script(task(), refuse_unless_running=2, next_phase="v", verify_role="r", verify_kind="code",
+        ops = Script(task(), refuse_unless_running=2, verify_role="r", verify_kind="code",
                      worker_for=([], worker()), full_sha_of=FULL, render_verify="text", **given)
         ops.log = log
         rules.verify(ops.task, context(), ops, args())
@@ -1408,7 +1344,7 @@ class OrderTest(Case):
         for worker_row in (None, {**worker(), "body": None}, worker("")):
             rows = [worker_row] if worker_row else []
             self.stubbed(revisable=lambda *a, rows=rows: (2, rows, {}))
-            t = task(revision=4, sessions=[{"id": "s", "kind": "task", "attempt": 2}])
+            t = task(revision=4, phase="verdict_failed", sessions=[{"id": "s", "kind": "task", "attempt": 2}])
             ops = Script(t, revise_findings=(vrow(7), ["a"]), add_row={"id": 20}, file_message={"id": 21}, deliver="socket")
             rules.revise(t, context(), ops, args())
             self.assertIn("Head: None\n", ops.log[2][5])
@@ -1427,7 +1363,7 @@ class OrderTest(Case):
 
     def test_a_revision_of_a_task_without_meta_names_the_worker_report(self):
         self.stubbed(revisable=lambda *a: (2, [], {}), stash_leftovers=lambda *a: None)
-        ops = Script({"id": 1}, revise_findings=(vrow(7), ["a"]), add_row={"id": 20}, file_message={"id": 21}, deliver="socket")
+        ops = Script({"id": 1, "meta": {"phase": "verdict_failed"}}, revise_findings=(vrow(7), ["a"]), add_row={"id": 20}, file_message={"id": 21}, deliver="socket")
         rules.revise(ops.task, context(), ops, args())
         self.assertEqual(ops.log[1], ("archive_report", "None", 0))
 

@@ -82,3 +82,92 @@ def printing_methods(methods):
     """The names of the shell methods that call a function or a rule that prints."""
     return {m.name for m in methods
             if _named(m) & printing_functions() or _rules_called("run", m) & printing_rules()}
+
+
+def _from_table(node):
+    """A call that answers with a phase of lifecycle.TRANSITIONS."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    return (isinstance(func, ast.Name) and func.id == "next_phase"
+            or isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "ops"
+            and func.attr in ("next_phase", "phase_after"))
+
+
+def _assigned(function):
+    """The local names of `function` that hold an answer of the table."""
+    names = set()
+    for node in ast.walk(function):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+            pairs = (zip(target.elts, value.elts) if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple)
+                     else [(target, value)])
+            names |= {t.id for t, v in pairs if isinstance(t, ast.Name) and _from_table(v)}
+    return names
+
+
+def _phase_values(function):
+    """The expressions that `function` writes as a phase."""
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call):
+            yield from (k.value for k in node.keywords if k.arg == "phase")
+            if (isinstance(node.func, ast.Name) and node.func.id == "meta_arg" and node.args
+                    and isinstance(node.args[0], ast.Constant) and node.args[0].value == "phase"):
+                yield node.args[1]
+        elif isinstance(node, ast.Dict):
+            yield from (v for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant) and k.value == "phase")
+        elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant)
+                                                  and t.slice.value == "phase" for t in node.targets):
+            yield node.value
+
+
+def phase_writes_off_the_table(trees):
+    """`module.function:line` of each phase write in `trees` ({module: ast}) whose value does not come from the table. A
+    value comes from it when it is a call of next_phase, a local name assigned from one, a parameter that every call of
+    the function, in any of the modules, gives such a value, or the `phase` field of a class that is always built with
+    such a value."""
+    every = [(module, node) for module, parsed in trees.items() for node in ast.walk(parsed)
+             if isinstance(node, ast.FunctionDef)]
+
+    def allowed(function, value, seen):
+        if _from_table(value):
+            return True
+        if isinstance(value, ast.Attribute) and value.attr == "phase":
+            return field_allowed(seen)
+        if not isinstance(value, ast.Name):
+            return False
+        if value.id in _assigned(function):
+            return True
+        params = [a.arg for a in function.args.args]
+        if value.id not in params or (function.name, value.id) in seen:
+            return False
+        seen = seen | {(function.name, value.id)}
+        index, passed = params.index(value.id), []
+        for _, caller in every:
+            for call in calls(caller):
+                if getattr(call.func, "id", getattr(call.func, "attr", None)) != function.name:
+                    continue
+                given = [k.value for k in call.keywords if k.arg == value.id]
+                given += call.args[index:index + 1]
+                passed.append(bool(given) and allowed(caller, given[0], seen))
+        return bool(passed) and all(passed)
+
+    def field_allowed(seen):
+        fields = {}  # class name -> the position of its `phase` field
+        for parsed in trees.values():
+            for node in ast.walk(parsed):
+                if isinstance(node, ast.ClassDef):
+                    names = [n.target.id for n in node.body if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)]
+                    if "phase" in names:
+                        fields[node.name] = names.index("phase")
+        built = []
+        for _, caller in every:
+            for call in calls(caller):
+                if getattr(call.func, "id", None) in fields:
+                    given = [k.value for k in call.keywords if k.arg == "phase"]
+                    given += call.args[fields[call.func.id]:fields[call.func.id] + 1]
+                    built.append(bool(given) and allowed(caller, given[0], seen))
+        return bool(built) and all(built)
+
+    return sorted({f"{module}.{function.name}:{value.lineno}" for module, function in every
+                   for value in _phase_values(function) if not allowed(function, value, frozenset())})

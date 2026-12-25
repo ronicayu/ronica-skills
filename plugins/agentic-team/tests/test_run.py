@@ -17663,40 +17663,6 @@ class TransitionTest(unittest.TestCase):
             runner.transition(fake, task, "launch")
         self.assertEqual(len(edits), 1)
 
-    def test_every_phase_write_takes_its_value_from_the_table(self):
-        import ast
-        with open(os.path.join(os.path.dirname(RUN), "run.py")) as fh:
-            tree = ast.parse(fh.read())
-
-        def from_table(node):
-            return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "next_phase"
-
-        bad = []
-        for fn in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
-            names = set()  # the local names that hold a next_phase result
-            for node in ast.walk(fn):
-                if isinstance(node, ast.Assign) and len(node.targets) == 1:
-                    target, value = node.targets[0], node.value
-                    pairs = (zip(target.elts, value.elts) if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple)
-                             else [(target, value)])
-                    names |= {t.id for t, v in pairs if isinstance(t, ast.Name) and from_table(v)}
-            for node in ast.walk(fn):
-                values = []
-                if isinstance(node, ast.Call):
-                    values += [k.value for k in node.keywords if k.arg == "phase"]
-                    if isinstance(node.func, ast.Name) and node.func.id == "meta_arg" and \
-                            isinstance(node.args[0], ast.Constant) and node.args[0].value == "phase":
-                        values.append(node.args[1])
-                elif isinstance(node, ast.Dict):
-                    values += [v for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant) and k.value == "phase"]
-                elif isinstance(node, ast.Assign):
-                    if any(isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and t.slice.value == "phase"
-                           for t in node.targets):
-                        values.append(node.value)
-                bad += [f"{fn.name}:{v.lineno}" for v in values
-                        if not (from_table(v) or isinstance(v, ast.Name) and v.id in names)]
-        self.assertEqual(bad, [])
-
     def test_the_table_has_the_edges_of_the_model(self):
         """model/phase-edges.json holds the steps between phases of Lifecycle.tla (phase-view.mjs, written by
         phase-edges.mjs from TLC's graph; NOTES.md, "The phase edges"). TRANSITIONS has the same edges, apart from

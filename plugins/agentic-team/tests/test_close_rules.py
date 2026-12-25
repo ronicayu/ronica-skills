@@ -3,7 +3,6 @@ host and Taskgraph: no test here starts a process.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
 import ast
-import copy
 import inspect
 import os
 import sys
@@ -14,10 +13,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rule_boundaries  # noqa: E402
+import rule_script  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
 import close_rules as rules  # noqa: E402
-import events  # noqa: E402
 import host as codehost  # noqa: E402
 import lifecycle  # noqa: E402
 
@@ -26,97 +25,11 @@ BASE, NEW = "c" * 40, "d" * 40
 PATCH = "p" * 40
 
 
-def methods(protocol):
-    """{name: function} of the methods that `protocol` declares."""
-    return {name: value for cls in reversed(protocol.__mro__) for name, value in vars(cls).items()
-            if callable(value) and not name.startswith("_")}
+def Script(task, protocol=rules.CloseOps, **answers):
+    return rule_script.Script(task, protocol, **answers)
 
 
-SCRIPTS_MADE = []  # the scripts of the case that runs now
-
-
-class Script:
-    """The `ops` of a rule test for `task`, with the methods of `protocol`. `log` holds every call in order, as (name,
-    arguments...) with the keyword arguments in a last dict. An ask gives its prepared answer (an exception is raised, a
-    function is called with the arguments); an act changes the meta of the task as run.py does, and needs no answer. An
-    ask with no answer fails, and so does an answer that the rule never asked for (Case.tearDown)."""
-
-    def __init__(self, task, protocol=rules.CloseOps, **answers):
-        self.methods = methods(protocol)
-        assert not set(answers) - set(self.methods), f"not a method of {protocol.__name__}: {set(answers) - set(self.methods)}"
-        self.task, self.answers, self.log, self.asked = task, answers, [], set()
-        SCRIPTS_MADE.append(self)
-
-    def __getattr__(self, name):
-        if name not in self.__dict__.get("methods", {}):
-            raise AttributeError(name)
-        declared = self.methods[name]
-        act = inspect.signature(declared).return_annotation is None
-
-        def call(*args, **kw):
-            inspect.signature(declared).bind(self, *args, **kw)
-            self.log.append(copy.deepcopy((name, *args, *([kw] if kw else []))))
-            if name not in self.answers:
-                if not act:
-                    raise AssertionError(f"the rule asked {name}{args}, which this case does not expect")
-                self.mirror(name, *args, **kw)
-                return None
-            self.asked.add(name)
-            answer = self.answers[name]
-            if isinstance(answer, BaseException):
-                raise answer
-            answer = answer(*args, **kw) if callable(answer) else answer
-            if act:
-                self.mirror(name, *args, **kw)
-            return answer
-        return call
-
-    def mirror(self, name, *args, **kw):
-        """What run.py writes into a task dict for the act `name`."""
-        if name == "say":
-            assert args[0] in events.EVENTS, f"event {args[0]!r} is not in scripts/events.py"
-        elif name == "write":
-            self.written(*args, **kw)
-        elif name == "mark_merge":
-            self.marked(*args)
-        elif name == "unmark_merge":
-            args[0]["meta"].pop("merge_requested", None)
-        elif name in ("mark_merged", "finish_merged"):
-            self.merged(*args)
-
-    def written(self, meta=None, unset=None):
-        held = self.task.setdefault("meta", {})
-        held.update(meta or {})
-        for key in unset or ():
-            held.pop(key, None)
-
-    def marked(self, *args):
-        task, head, by, batch = (*args, None)[:4] if isinstance(args[0], dict) else (self.task, *args, None)
-        task.setdefault("meta", {})["merge_requested"] = {"head": head, "by": by, **({"batch": batch} if batch else {})}
-
-    def merged(self, by=None):
-        meta = self.task.setdefault("meta", {})
-        meta.pop("merge_requested", None)
-        if by:
-            meta.setdefault("merged_at", "now")
-            meta.setdefault("merged_by", by)
-        meta["phase"] = "merged"
-        self.task["status"] = "done"
-
-
-class Case(unittest.TestCase):
-    def setUp(self):
-        SCRIPTS_MADE.clear()
-
-    def tearDown(self):
-        for ops in SCRIPTS_MADE:
-            self.assertEqual(set(ops.answers) - ops.asked, set(), "answers that the rule never asked for")
-
-    def refused(self, call):
-        """(message, code) of the refusal that `call()` raises."""
-        with self.assertRaises(lifecycle.Refused) as caught:
-            call()
-        return str(caught.exception), caught.exception.code
+Case = rule_script.Case
 
 
 def answers(*values):
@@ -449,11 +362,11 @@ class RecordVerdictTest(Case):
 
     def record(self, judged, passing, t=None):
         ops = Script(t or task(round_from=OTHER, round="rebase"))
-        rules.record_verdict(ops.task, ops, options(judged.level), judged, [], 2, passing, "the phase")
+        rules.record_verdict(ops.task, ops, options(judged.level), judged, [], 2, passing, "awaiting_merge")
         return ops.log
 
     def written(self, level, unset):
-        return ("write", {"verdict": level, "verdict_ref": HEAD, "phase": "the phase"}, {"unset": unset})
+        return ("write", {"verdict": level, "verdict_ref": HEAD, "phase": "awaiting_merge"}, {"unset": unset})
 
     def test_a_pass_counts_for_the_model_check_and_ends_the_round(self):
         judged = rules.Judged("test-verified", False, None, HEAD, "b", None)
@@ -523,7 +436,7 @@ class NotClosedTest(Case):
 
 class CheckAndRecordTest(Case):
     def check(self, judged, passing, ctx=None, busy=False, **answered):
-        ops = Script(task(round_from=OTHER), verifier_busy=busy, next_phase=lambda event: f"after {event}", **answered)
+        ops = Script(task(round_from=OTHER), verifier_busy=busy, **answered)
         rules.check_and_record(ops.task, ctx or context(), ops, options(judged.level), judged, [], 2, passing)
         return ops.log
 
@@ -534,7 +447,7 @@ class CheckAndRecordTest(Case):
         log = self.check(self.judged(), True, test_edits=[])
         self.assertEqual(log, [("test_edits", HEAD), ("verifier_busy", 2, []), ("stash_leftovers", 2), ("next_phase", "close_waits"),
                                ("count_model_check",),
-                               ("write", {"verdict": "test-verified", "verdict_ref": HEAD, "phase": "after close_waits"},
+                               ("write", {"verdict": "test-verified", "verdict_ref": HEAD, "phase": "awaiting_merge"},
                                 {"unset": lifecycle.ROUND_FIELDS})])
 
     def test_an_override_is_looked_at_and_the_managers_own_verdict_is_not(self):
@@ -796,13 +709,13 @@ class CloseTest(Case):
     def test_a_failing_verdict_is_recorded_and_the_task_stays(self):
         row = worker_row()
         log = self.close(task(), options("verify-blocked"), running_attempt=2, worker=([row], row), verify_kind="code",
-                         branch_at=("worktree-task-1", HEAD), verifier_busy=True, next_phase="stopped",
+                         branch_at=("worktree-task-1", HEAD), verifier_busy=True,
                          worker_session=None, unclosed_next="step")
         self.assertEqual(log, [
             ("restore_sessions",), ("running_attempt",), ("worker", 2), ("verify_kind",), ("branch_at", 2, row, HEAD),
             ("verifier_busy", 2, [row]), ("next_phase", "close_failed"),
             ("add_result", 2, "BLOCKED", f"Verdict: verify-blocked\nRan: not stated\nHead: {HEAD}"),
-            ("write", {"verdict": "verify-blocked", "verdict_ref": HEAD, "phase": "stopped"}, {"unset": ()}),
+            ("write", {"verdict": "verify-blocked", "verdict_ref": HEAD, "phase": "verdict_failed"}, {"unset": ()}),
             ("worker_session", 2), ("say", "tokens", "no session recorded; none recorded"),
             ("unclosed_next", "verify-blocked", 2, "code"), ("say", "verdict", "verify-blocked; not closed", "step", {"attempt": 2}),
             ("post_verdict", 2, "verify-blocked", HEAD, "code"), ("drop_verifier_folders", {"keep": None})])
@@ -810,7 +723,7 @@ class CloseTest(Case):
     def test_a_passing_verdict_closes_and_reports_what_is_ready(self):
         row = worker_row(head="sha256 1")
         log = self.close(task(), running_attempt=2, worker=([row, verify_row()], row), verify_kind="code", unlabelled_failure=None,
-                         verifier_busy=True, next_phase="merged", worker_session=None)
+                         verifier_busy=True, worker_session=None)
         self.assertEqual(names(log), ["restore_sessions", "running_attempt", "worker", "verify_kind", "unlabelled_failure",
                                       "verifier_busy", "next_phase", "count_model_check", "write", "worker_session", "say",
                                       "stop_live", "drop_verifier_folders", "drop_ci_refs", "say", "finish_merged", "cleanup",
@@ -819,7 +732,7 @@ class CloseTest(Case):
     def test_the_kind_of_the_task_says_which_verdicts_pass(self):
         row = worker_row()
         log = self.close(task(), options("test-verified"), running_attempt=2, worker=([row], row), verify_kind="schema",
-                         verifier_reasons=[], branch_at=("b", HEAD), verifier_busy=True, next_phase="stopped",
+                         verifier_reasons=[], branch_at=("b", HEAD), verifier_busy=True,
                          worker_session=None, unclosed_next="step")
         self.assertIn(("say", "verdict", "test-verified; not closed", "step", {"attempt": 2}), log)
         self.assertNotIn("report_ready", names(log))
@@ -1387,8 +1300,8 @@ class CheckMembersTest(Case):
         for other, shown in ((["a", "b"], "a, b"), (list("abcdefg"), "a, b, c, d, e and 2 more")):
             with self.subTest(shown):
                 said = self.refused(lambda: self.batch(other))[0]
-                self.assertEqual([c[0] for c in SCRIPTS_MADE[-1].log][-2:], ["changed_between", "request_label"])
-                self.assertEqual(names(SCRIPTS_MADE[-1].log).count("request_label"), 7)
+                self.assertEqual([c[0] for c in rule_script.SCRIPTS_MADE[-1].log][-2:], ["changed_between", "request_label"])
+                self.assertEqual(names(rule_script.SCRIPTS_MADE[-1].log).count("request_label"), 7)
                 self.assertEqual(said, f"PR #20 is not what its members give when they are merged in this order: {shown}; "
                                  "build the batch again from the pinned heads, in the order of --member, with nothing added")
 
@@ -1527,7 +1440,7 @@ class BoundaryTest(unittest.TestCase):
         def parameters(function):
             return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
         for name, protocol in SHELLS.items():
-            declared = methods(protocol)
+            declared = rule_script.methods(protocol)
             shell = {n: v for cls in reversed(getattr(run, name).__mro__) for n, v in vars(cls).items()
                      if callable(v) and not n.startswith("_")}
             self.assertEqual(set(shell), set(declared), name)
@@ -1538,7 +1451,7 @@ class BoundaryTest(unittest.TestCase):
     def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
         for protocol in SHELLS.values():
             ops = Script(task(), protocol)
-            self.assertTrue(all(callable(getattr(ops, name)) for name in methods(protocol)))
+            self.assertTrue(all(callable(getattr(ops, name)) for name in rule_script.methods(protocol)))
             with self.assertRaises(AttributeError):
                 ops.fetch
             with self.assertRaises(AssertionError):

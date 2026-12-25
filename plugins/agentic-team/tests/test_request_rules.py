@@ -4,7 +4,6 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)""
 
 import ast
 import contextlib
-import copy
 import inspect
 import os
 import sys
@@ -15,9 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rule_boundaries  # noqa: E402
+import rule_script  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
-import events  # noqa: E402
 import host as codehost  # noqa: E402
 import lifecycle  # noqa: E402
 import request_rules as rules  # noqa: E402
@@ -27,94 +26,14 @@ BASE, NEW = "c" * 40, "d" * 40
 THIRD = "e" * 40
 
 
-def methods(protocol):
-    """{name: function} of the methods that `protocol` declares."""
-    return {name: value for cls in reversed(protocol.__mro__) for name, value in vars(cls).items()
-            if callable(value) and not name.startswith("_")}
+OPS = rule_script.methods(rules.RequestOps)
 
 
-OPS = methods(rules.RequestOps)
-ACTS = {name for name, value in OPS.items() if inspect.signature(value).return_annotation is None}
-SCRIPTS_MADE = []  # the scripts of the case that runs now
+def Script(task, protocol=rules.RequestOps, **answers):
+    return rule_script.Script(task, protocol, **answers)
 
 
-class Script:
-    """The `ops` of a rule test for `task`. `log` holds every call in order, as (name, arguments...) with the keyword
-    arguments in a last dict. An ask gives its prepared answer (an exception is raised, a function is called with the
-    arguments); an act changes the meta of `task` as run.py does, and needs no answer. An ask with no answer fails, and so
-    does an answer that the rule never asked for (Case.tearDown)."""
-
-    def __init__(self, task, **answers):
-        assert not set(answers) - set(OPS), f"not a method of RequestOps: {set(answers) - set(OPS)}"
-        self.task, self.answers, self.log, self.asked = task, answers, [], set()
-        SCRIPTS_MADE.append(self)
-
-    def __getattr__(self, name):
-        if name not in OPS:
-            raise AttributeError(name)
-
-        def call(*args, **kw):
-            inspect.signature(OPS[name]).bind(self, *args, **kw)
-            self.log.append(copy.deepcopy((name, *args, *([kw] if kw else []))))
-            if name not in self.answers:
-                if name not in ACTS:
-                    raise AssertionError(f"the rule asked {name}{args}, which this case does not expect")
-                self.mirror(name, *args, **kw)
-                return None
-            self.asked.add(name)
-            answer = self.answers[name]
-            if isinstance(answer, BaseException):
-                raise answer
-            answer = answer(*args, **kw) if callable(answer) else answer
-            if name == "say":
-                raise AssertionError("say takes no answer")
-            if name in ACTS:
-                self.mirror(name, *args, **kw)
-            return answer
-        return call
-
-    def mirror(self, name, *args, **kw):
-        """What run.py writes into the task dict for the act `name`."""
-        meta = self.task.setdefault("meta", {})
-        if name == "say":
-            assert args[0] in events.EVENTS, f"event {args[0]!r} is not in scripts/events.py"
-        elif name == "write":
-            self.written(meta, *args, **kw)
-        elif name == "mark_merge":
-            meta["merge_requested"] = {"head": args[0], "by": args[1]}
-        elif name == "mark_merged":
-            self.merged(meta, *args, **kw)
-
-    def written(self, meta, values=None, unset=None):
-        meta.update(values or {})
-        for key in unset or ():
-            meta.pop(key, None)
-
-    def merged(self, meta, by, pushed=None, landed=None):
-        meta.pop("merge_requested", None)
-        extra = {} if pushed is None else {"pushed": pushed}
-        if not meta.get("merged_at"):
-            meta.update(merged_at="now", merged_by=by, **extra)
-        else:
-            meta.update(extra)
-        if not meta.get("abandoned"):
-            meta["phase"] = "merged"
-        self.task["status"] = "done"
-
-
-class Case(unittest.TestCase):
-    def setUp(self):
-        SCRIPTS_MADE.clear()
-
-    def tearDown(self):
-        for ops in SCRIPTS_MADE:
-            self.assertEqual(set(ops.answers) - ops.asked, set(), "answers that the rule never asked for")
-
-    def refused(self, call):
-        """(message, code) of the refusal that `call()` raises."""
-        with self.assertRaises(lifecycle.Refused) as caught:
-            call()
-        return str(caught.exception), caught.exception.code
+Case = rule_script.Case
 
 
 def orders(level="any", stop=False, enabled=False, pr_manager=False):
@@ -1100,7 +1019,7 @@ class BoundaryTest(unittest.TestCase):
                 self.assertEqual(parameters(shell[name]), parameters(OPS[name]))
 
     def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
-        ops = Script(task(), **{name: None for name in OPS})
+        ops = Script(task(), **{name: None for name in OPS if name not in ("say", "next_phase", "phase_after")})
         self.assertTrue(all(callable(getattr(ops, name)) for name in OPS))
         with self.assertRaises(AttributeError):
             ops.fetch

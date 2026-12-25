@@ -3,7 +3,6 @@
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
 import ast
-import copy
 import datetime
 import inspect
 import os
@@ -15,9 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rule_boundaries  # noqa: E402
+import rule_script  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
-import events  # noqa: E402
 import lifecycle  # noqa: E402
 import mailrows  # noqa: E402
 import record_rules as rules  # noqa: E402
@@ -47,101 +46,14 @@ def session(kind="task", state="working", status="busy", sid="s1", label="", rev
         worktree=lambda root: f"{root}/.claude/worktrees/task-1", describe=lambda: f"{sid} ({name}, {status}/{state})")
 
 
-def methods(protocol):
-    """{name: function} of the methods that `protocol` declares."""
-    return {name: value for cls in reversed(protocol.__mro__) for name, value in vars(cls).items()
-            if callable(value) and not name.startswith("_")}
+OPS = rule_script.methods(rules.RecordOps)
 
 
-OPS = methods(rules.RecordOps)
-ACTS = {name for name, value in OPS.items() if inspect.signature(value).return_annotation is None}
-SCRIPTS_MADE = []  # the scripts of the case that runs now
+def Script(task, protocol=rules.RecordOps, **answers):
+    return rule_script.Script(task, protocol, **answers)
 
 
-class Script:
-    """The `ops` of a rule test for `task`. `log` holds every call in order, as (name, arguments...) with the keyword
-    arguments in a last dict. An ask gives its prepared answer (an exception is raised, a function is called with the
-    arguments); an act changes the meta of `task` as run.py does, and needs no answer. An ask with no answer fails, and so
-    does an answer that the rule never asked for (Case.tearDown)."""
-
-    def __init__(self, task, **answers):
-        assert not set(answers) - set(OPS), f"not a method of RecordOps: {set(answers) - set(OPS)}"
-        self.task, self.answers, self.log, self.asked = task, answers, [], set()
-        SCRIPTS_MADE.append(self)
-
-    def __getattr__(self, name):
-        if name not in OPS:
-            raise AttributeError(name)
-
-        def call(*args, **kw):
-            inspect.signature(OPS[name]).bind(self, *args, **kw)
-            self.log.append(copy.deepcopy((name, *args, *([kw] if kw else []))))
-            if name not in self.answers:
-                if name not in ACTS:
-                    raise AssertionError(f"the rule asked {name}{args}, which this case does not expect")
-                self.mirror(name, *args, **kw)
-                return None
-            self.asked.add(name)
-            answer = self.answers[name]
-            if isinstance(answer, BaseException):
-                raise answer
-            answer = answer(*args, **kw) if callable(answer) else answer
-            if name == "say":
-                raise AssertionError("say takes no answer")
-            if name in ACTS:
-                self.mirror(name, *args, **kw)
-            return answer
-        return call
-
-    def mirror(self, name, *args, **kw):
-        """What run.py writes into the task dict for the act `name`."""
-        meta = self.task.setdefault("meta", {})
-        if name == "say":
-            assert args[0] in events.EVENTS, f"event {args[0]!r} is not in scripts/events.py"
-        elif name == "advance":
-            phase = lifecycle.next_phase(self.task, args[0])
-            unset = kw.pop("unset", ())
-            meta.update(kw, phase=phase)
-            for key in unset:
-                meta.pop(key, None)
-        elif name == "keep_hold":
-            meta["merge_hold"] = args[0]
-        elif name == "record_row":
-            s = args[0]
-            if not s.recorded:
-                meta["sessions"] = meta.get("sessions", []) + [{"id": s.sid, "kind": s.kind, "attempt": args[1]}]
-        elif name == "mark_merged":
-            self.merged(meta, *args, **kw)
-        elif name == "finish_merged":
-            meta.pop("gates", None)
-            if not meta.get("abandoned"):
-                meta["phase"] = "merged"
-            self.task["status"] = "done"
-        elif name == "branch_gate":
-            meta["gates"] = {"merge": {"label": f"merge of {args[0]}"}}
-        elif name == "request_gate":
-            meta["gates"] = {"merge": {"label": f"PR #{args[0]}", "ref": args[1]}}
-        elif name == "clear_gate":
-            meta.pop("gates", None)
-
-    def merged(self, meta, by, unset=(), landed=None, **extra):
-        for key in (*unset, "merge_requested", "gates"):
-            meta.pop(key, None)
-        if not meta.get("merged_at"):
-            meta.update(merged_at="now", merged_by=by)
-        meta.update(extra)
-        if not meta.get("abandoned"):
-            meta["phase"] = "merged"
-        self.task["status"] = "done"
-
-
-class Case(unittest.TestCase):
-    def setUp(self):
-        SCRIPTS_MADE.clear()
-
-    def tearDown(self):
-        for ops in SCRIPTS_MADE:
-            self.assertEqual(set(ops.answers) - ops.asked, set(), "answers that the rule never asked for")
+Case = rule_script.Case
 
 
 def context(pr_mode=False, cap=2, verify="always", keep=30, readonly=False, dry_run=False, sweep=False, kinds=("rebase",)):
@@ -799,7 +711,7 @@ class ThreadTest(Case):
         ask, ghost = row(3, kind="ask"), session(sid="g")
         waiting, asked = self.waits(thread(blocking=[ask]), [], rowless_session=ghost, has_worktree=True, has_transcript=True)
         self.assertEqual((waiting.holds, asked), (True, ["sessions", "rowless_session", "has_worktree", "has_transcript"]))
-        self.assertIn(("rowless_session", 2), SCRIPTS_MADE[-1].log)
+        self.assertIn(("rowless_session", 2), rule_script.SCRIPTS_MADE[-1].log)
         self.assertFalse(self.waits(thread(blocking=[ask]), [], rowless_session=ghost, has_worktree=True, has_transcript=False)[0].holds)
         waiting, asked = self.waits(thread(blocking=[ask]), [], rowless_session=ghost, has_worktree=False)
         self.assertEqual((waiting.holds, asked), (False, ["sessions", "rowless_session", "has_worktree"]))
@@ -1545,7 +1457,7 @@ class BoundaryTest(unittest.TestCase):
                 self.assertEqual(parameters(shell[name]), parameters(OPS[name]))
 
     def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
-        ops = Script(task(), **{name: None for name in OPS})
+        ops = Script(task(), **{name: None for name in OPS if name not in ("say", "next_phase", "phase_after")})
         self.assertTrue(all(callable(getattr(ops, name)) for name in OPS))
         with self.assertRaises(AttributeError):
             ops.fetch
@@ -1553,7 +1465,7 @@ class BoundaryTest(unittest.TestCase):
             Script(task(), fetch=None)
         with self.assertRaises(TypeError):
             ops.read_request()
-        SCRIPTS_MADE.clear()
+        rule_script.SCRIPTS_MADE.clear()
 
     def test_only_listed_shell_methods_print_or_decide(self):
         shell = next(node for node in rule_boundaries.tree("run").body

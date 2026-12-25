@@ -14,84 +14,22 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rule_boundaries  # noqa: E402
+import rule_script  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
 import delivery_rules as rules  # noqa: E402
-import events  # noqa: E402
 import lifecycle  # noqa: E402
 import mailrows  # noqa: E402
 
 
-def methods(protocol):
-    """{name: function} of the methods that `protocol` declares."""
-    return {name: value for cls in reversed(protocol.__mro__) for name, value in vars(cls).items()
-            if callable(value) and not name.startswith("_")}
+OPS = rule_script.methods(rules.DeliveryOps)
 
 
-OPS = methods(rules.DeliveryOps)
-ACTS = {name for name, value in OPS.items() if inspect.signature(value).return_annotation is None}
-SCRIPTS_MADE = []  # the scripts of the case that runs now
+def Script(task, protocol=rules.DeliveryOps, **answers):
+    return rule_script.Script(task, protocol, **answers)
 
 
-class Script:
-    """The `ops` of a rule test for `task`. `log` holds every call in order, as (name, arguments...) with the keyword
-    arguments in a last dict. An ask gives its prepared answer (an exception is raised, a function is called with the
-    arguments); an act changes the meta of `task` as run.py does, and needs no answer. An ask with no answer fails, and so
-    does an answer that the rule never asked for (Case.tearDown)."""
-
-    def __init__(self, task, spare=(), **answers):
-        self.spare = set(spare)  # answers of a helper that a case may leave unasked
-        assert not set(answers) - set(OPS), f"not a method of DeliveryOps: {set(answers) - set(OPS)}"
-        self.task, self.answers, self.log, self.asked = task, answers, [], set()
-        SCRIPTS_MADE.append(self)
-
-    def __getattr__(self, name):
-        if name not in OPS:
-            raise AttributeError(name)
-
-        def call(*args, **kw):
-            inspect.signature(OPS[name]).bind(self, *args, **kw)
-            self.log.append(copy.deepcopy((name, *args, *([kw] if kw else []))))
-            if name not in self.answers:
-                if name not in ACTS:
-                    raise AssertionError(f"the rule asked {name}{args}, which this case does not expect")
-                self.mirror(name, *args, **kw)
-                return None
-            self.asked.add(name)
-            answer = self.answers[name]
-            if isinstance(answer, BaseException):
-                raise answer
-            answer = answer(*args, **kw) if callable(answer) else answer
-            if name in ACTS:
-                self.mirror(name, *args, **kw)
-            return answer
-        return call
-
-    def mirror(self, name, *args, **kw):
-        """What run.py writes into the task dict for the act `name`."""
-        meta = self.task.setdefault("meta", {})
-        if name == "say":
-            assert args[0] in events.EVENTS, f"event {args[0]!r} is not in scripts/events.py"
-        elif name == "write":
-            values = args[0] if args else kw.get("meta")
-            meta.update(copy.deepcopy(values or {}))
-            for key in kw.get("unset") or ():
-                meta.pop(key, None)
-
-
-class Case(unittest.TestCase):
-    def setUp(self):
-        SCRIPTS_MADE.clear()
-
-    def tearDown(self):
-        for ops in SCRIPTS_MADE:
-            self.assertEqual(set(ops.answers) - ops.asked - ops.spare, set(), "answers that the rule never asked for")
-
-    def refused(self, call):
-        """(message, code) of the refusal that `call()` raises."""
-        with self.assertRaises(lifecycle.Refused) as caught:
-            call()
-        return str(caught.exception), caught.exception.code
+Case = rule_script.Case
 
 
 def answers(*values):
@@ -326,10 +264,10 @@ class SessionTest(Case):
 
 
 class DeliverTest(Case):
-    def deliver(self, t=None, row=None, interrupt=False, name=None, **given):
+    def deliver(self, t=None, row=None, interrupt=False, name=None, drop="", **given):
         """(word, the calls after the two reads of every delivery)."""
         t = t or task()
-        ops = Script(t, spare=("rows",), **{"now": "T1", "inbox_command": "inbox", "rows": [], **given})
+        ops = Script(t, **rule_script.without({"now": "T1", "inbox_command": "inbox", "rows": [], **given}, drop))
         word = rules.deliver(t, context(), ops, row or message(), interrupt=interrupt, name=name)
         self.assertEqual(ops.log[:2], [NEW, ("inbox_command", (row or message())["attempt"])])
         return word, ops.log[2:]
@@ -342,7 +280,7 @@ class DeliverTest(Case):
         return {"5": entry_of(**{"filed": "T1", **more})}
 
     def test_a_message_of_an_ended_attempt_is_carried(self):
-        word, log = self.deliver(row=message(attempt=1), rows=[])
+        word, log = self.deliver(row=message(attempt=1), rows=[], drop="rows")
         self.assertEqual((word, log), ("carried", [saved({"5": {**entry_of(filed="T1", carried=True), "attempt": 1}})]))
 
     def test_an_attempt_with_a_report_carries_its_message(self):
@@ -534,8 +472,6 @@ class DeliverTest(Case):
         self.assertEqual(table["6"], entry_of())
 
 
-
-
 class AskEventsTest(Case):
     def events(self, rows, t, **given):
         ops = Script(t, **{"minutes_since": 0, **given})
@@ -598,20 +534,20 @@ class AckSeenTest(Case):
 
 
 class MailboxEventsTest(Case):
-    def events(self, rows, t, deliver_ok=True, **given):
-        ops = Script(t, spare=("minutes_since",), **{"minutes_since": 0, **given})
+    def events(self, rows, t, deliver_ok=True, drop="", **given):
+        ops = Script(t, **rule_script.without({"minutes_since": 0, **given}, drop))
         out = rules.mailbox_events(t, context(), ops, 2, rules.Thread(rows, t, 2), deliver_ok=deliver_ok)
         return out, ops.log
 
     def test_a_carried_or_unlisted_message_is_left_and_a_new_ask_is_written(self):
         t = task(mailbox=listed(5, carried=True))
-        out, log = self.events([message()], t)
+        out, log = self.events([message()], t, drop="minutes_since")
         self.assertEqual((out, log), (False, []))
 
     def test_an_acked_message_is_written_as_seen(self):
         t = task(mailbox=listed(5, via="socket"))
         rows = [message(), message(9, "ack", body="Re: #5\nAction: ok\n", by="w")]
-        out, log = self.events(rows, t)
+        out, log = self.events(rows, t, drop="minutes_since")
         self.assertEqual((out, log), (False, [said("steer-seen", "#5 acked by w (via socket): ok"),
                                               saved(listed(5, via="socket", seen=True))]))
 
@@ -636,13 +572,13 @@ class MailboxEventsTest(Case):
         stop = RuntimeError("delivery is not allowed here")
         with self.assertRaises(RuntimeError):
             self.events([ask(), message()], t, check_can_deliver=stop)
-        self.assertEqual([c[0] for c in SCRIPTS_MADE[-1].log], ["say", "minutes_since", "minutes_since", "write",
+        self.assertEqual([c[0] for c in rule_script.SCRIPTS_MADE[-1].log], ["say", "minutes_since", "minutes_since", "write",
                                                                 "check_can_deliver"])
-        SCRIPTS_MADE.clear()
+        rule_script.SCRIPTS_MADE.clear()
 
-    def retry(self, via="pending", minutes=10, word="pending", **given):
+    def retry(self, via="pending", minutes=10, word="pending", drop="", **given):
         t = task(mailbox=listed(5, via=via, filed="T0", at="T0"))
-        ops = Script(t, spare=("minutes_since",), minutes_since=minutes, **given)
+        ops = Script(t, **rule_script.without({"minutes_since": minutes, **given}, drop))
         original = rules.deliver
         rules.deliver = lambda *args, **kw: word
         self.addCleanup(setattr, rules, "deliver", original)
@@ -650,7 +586,7 @@ class MailboxEventsTest(Case):
         return out, ops.log
 
     def test_a_retry_that_ends_the_attempt_says_nothing_more(self):
-        self.assertEqual(self.retry(word="died"), (True, []))
+        self.assertEqual(self.retry(word="died", drop="minutes_since"), (True, []))
 
     def test_a_message_that_stays_undelivered_too_long_is_said(self):
         stop = "run.py stop 1 and look at the session; the message stays in the thread"
@@ -663,7 +599,7 @@ class MailboxEventsTest(Case):
         self.assertEqual(self.retry(sessions_of=[session()])[1][-1][3], stop)
 
     def test_a_delivered_or_young_message_is_not_said(self):
-        self.assertEqual(self.retry(via="resume"), (False, []))
+        self.assertEqual(self.retry(via="resume", drop="minutes_since"), (False, []))
         self.assertEqual(self.retry(minutes=9), (False, [("minutes_since", "T0")]))
 
     def test_a_retry_in_the_loop(self):

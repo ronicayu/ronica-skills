@@ -18,9 +18,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rule_boundaries  # noqa: E402
+import rule_script  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
-import events  # noqa: E402
 import host as codehost  # noqa: E402
 import launch_marks as marks  # noqa: E402
 import launch_rules as rules  # noqa: E402
@@ -30,96 +30,18 @@ HEAD, OTHER = "a" * 40, "b" * 40
 BASE, NEW = "c" * 40, "d" * 40
 
 
-def methods(protocol):
-    """{name: function} of the methods that `protocol` declares."""
-    return {name: value for cls in reversed(protocol.__mro__) for name, value in vars(cls).items()
-            if callable(value) and not name.startswith("_")}
+OPS = rule_script.methods(rules.LaunchOps)
 
 
-OPS = methods(rules.LaunchOps)
-ACTS = {name for name, value in OPS.items() if inspect.signature(value).return_annotation is None}
-SCRIPTS_MADE = []  # the scripts of the case that runs now
+class FullSay(rule_script.Script):
+    say_in_full = True
 
 
-class Script:
-    """The `ops` of a rule test for `task`. `log` holds every call in order, as (name, arguments...) with the keyword
-    arguments in a last dict; a `say` is (say, event, detail, next, attempt, session). An ask gives its prepared answer
-    (an exception is raised, a function is called with the arguments); an act changes the meta of `task` as run.py does,
-    and needs no answer; `read_task` gives the task. An ask with no answer fails, and so does an answer that the rule
-    never asked for (Case.tearDown)."""
-
-    def __init__(self, task, **answers):
-        assert not set(answers) - set(OPS), f"not a method of LaunchOps: {set(answers) - set(OPS)}"
-        self.task, self.answers, self.log, self.asked = task, answers, [], set()
-        SCRIPTS_MADE.append(self)
-
-    def __getattr__(self, name):
-        if name not in OPS:
-            raise AttributeError(name)
-
-        def call(*args, **kw):
-            bound = inspect.signature(OPS[name]).bind(self, *args, **kw)
-            if name == "say":
-                bound.apply_defaults()
-                self.log.append((name, *list(bound.arguments.values())[1:]))
-                assert args[0] in events.EVENTS, f"event {args[0]!r} is not in scripts/events.py"
-                return None
-            self.log.append(copy.deepcopy((name, *args, *([kw] if kw else []))))
-            if name == "together":
-                return self.together_block()
-            if name not in self.answers:
-                if name == "read_task":
-                    return self.task
-                if name not in ACTS:
-                    raise AssertionError(f"the rule asked {name}{args}, which this case does not expect")
-                self.mirror(name, *args, **kw)
-                return None
-            self.asked.add(name)
-            answer = self.answers[name]
-            if isinstance(answer, BaseException):
-                raise answer
-            answer = answer(*args, **kw) if callable(answer) else answer
-            if isinstance(answer, BaseException):
-                raise answer
-            if name in ACTS:
-                self.mirror(name, *args, **kw)
-            return answer
-        return call
-
-    @contextlib.contextmanager
-    def together_block(self):
-        yield
-        self.log.append(("end-together",))
-
-    def mirror(self, name, *args, **kw):
-        """What run.py writes into the task dict for the act `name`."""
-        if name == "write":
-            meta = self.task.setdefault("meta", {})
-            meta.update(args[0])
-            for key in kw.get("unset", args[1] if len(args) > 1 else ()):
-                meta.pop(key, None)
-        elif name == "clear_mark":
-            self.task["meta"].pop("launching", None)
-        elif name == "record_row":
-            session, attempt = args
-            self.task.setdefault("meta", {}).setdefault("sessions", []).append({"id": session.sid, "attempt": attempt})
+def Script(task, protocol=rules.LaunchOps, **answers):
+    return FullSay(task, protocol, **answers)
 
 
-class Case(unittest.TestCase):
-    maxDiff = None
-
-    def setUp(self):
-        SCRIPTS_MADE.clear()
-
-    def tearDown(self):
-        for ops in SCRIPTS_MADE:
-            self.assertEqual(set(ops.answers) - ops.asked, set(), "answers that the rule never asked for")
-
-    def refused(self, call):
-        """(message, code) of the refusal that `call()` raises."""
-        with self.assertRaises(lifecycle.Refused) as caught:
-            call()
-        return str(caught.exception), caught.exception.code
+Case = rule_script.Case
 
 
 def answers(*values):
@@ -297,7 +219,7 @@ class LikelySessionsTest(Case):
 
 class AttemptEditTest(Case):
     def edit(self, t, keep=("k",), unset=("u",)):
-        ops = Script(t, phase_after="running", now=AT)
+        ops = Script(t, now=AT)
         marks.attempt_edit(t, ops, 2, "task-1-2", "m", {"id": "s1"}, "launch", list(keep), list(unset))
         return ops.log
 
@@ -402,7 +324,7 @@ class SettleLaunchTest(Case):
 
     def found(self, t, sessions, **given):
         here = {"in_worktree": True, "now": AT} if sessions else {}
-        return self.settle(t, sessions=sessions, phase_after="running", **here, **given)
+        return self.settle(t, sessions=sessions, **here, **given)
 
     def test_a_session_that_runs_is_adopted(self):
         s = started()
@@ -420,7 +342,7 @@ class SettleLaunchTest(Case):
                  "run.py record", attempt=1, session="task-1-1")])
 
     def test_a_task_that_is_already_started_is_not_started_again(self):
-        _, log = self.found(task(status="in_progress", launching=mark("round")), [started()])
+        _, log = self.found(task(status="in_progress", phase="awaiting_merge", launching=mark("round")), [started()])
         self.assertNotIn(("start_task",), log)
         self.assertEqual(log[-1][1], "round-started")
 
@@ -431,7 +353,7 @@ class SettleLaunchTest(Case):
         self.assertIsNone(result["sid"])
         self.assertEqual(log, [
             ("forget_sessions",), ("sessions",), ("results",), ("forget_sessions",), TOGETHER, ("phase_after", "verify"),
-            ("write", {"phase": "running", "sessions": [{"id": "s0"}, entry]}, {"unset": ("launching",)}), END,
+            ("write", {"phase": "verifying", "sessions": [{"id": "s0"}, entry]}, {"unset": ("launching",)}), END,
             ("forget_sessions",),
             said("verifying", "recorded the verify that an earlier run did not: its session has ended and filed its rows",
                  "run.py record", attempt=1, session="task-1-1")])
@@ -640,7 +562,7 @@ class OpenLaunchTest(Case):
 
 class GateLaunchTest(Case):
     def gate(self, t, a=None, **given):
-        ops = Script(t, **{"choose": CHOICE, "blockers": [], "phase_after": "running", **given})
+        ops = Script(t, **{"choose": CHOICE, "blockers": [], **given})
         return rules.gate_launch(t, t["meta"], a or args(), context(), ops), ops.log
 
     def test_a_first_launch(self):
@@ -1092,7 +1014,7 @@ class StartAttemptTest(Case):
     def go(self, t, mode, current, cause="rebase"):
         marked = {"results": []} if mode in ("continue", "reattach") else {}
         ops = Script(t, now=AT, **marked, spawn_worker=("b", ""), drift_warning="", session_entry=({"id": "s"}, ""),
-                     phase_after="running")
+                     )
         found = rules.start_attempt(t, ATTEMPT, mode, BASE, "T", "m", None, current, ENTRY, cause, ["k"], ops)
         return found, [c[0] for c in ops.log], ops.log
 
@@ -1125,7 +1047,7 @@ class LaunchTest(Case):
 
     def test_a_first_launch_in_local_mode(self):
         t = task()
-        ops = Script(t, orders=orders(), settled=None, choose=choice(), blockers=[], phase_after="running", premise={},
+        ops = Script(t, orders=orders(), settled=None, choose=choice(), blockers=[], premise={},
                      sessions=[], results=[], target_commit=BASE, commit_of=BASE, asks_cap=3, brief="T",
                      tier_model={"model": "m", "effort": "low"}, plugin_field={}, now=AT, spawn_worker=("path", "hello"),
                      drift_warning="", session_entry=({"id": "s"}, ""))
@@ -1153,7 +1075,7 @@ class LaunchTest(Case):
 
     def test_a_retry_in_its_worktree_carries_the_old_attempt(self):
         t = task("in_progress", attempt=1, base=OTHER)
-        ops = Script(t, orders=orders(), settled=None, choose=choice(), blockers=[], phase_after="running", premise={},
+        ops = Script(t, orders=orders(), settled=None, choose=choice(), blockers=[], premise={},
                      worktree_there=True, worktree_is_folder=True, worktree_head=HEAD, sessions=[], results=[row(1, "ISSUES")],
                      worktree_registered=True, worktree_branch="worktree-task-1", commit_of=HEAD, asks_cap=3, brief="T",
                      tier_model={"model": "m", "effort": None}, plugin_field={}, worktree_changes=[], now=AT,
@@ -1168,7 +1090,7 @@ class LaunchTest(Case):
                                            "brief path; tier implementation (default); note", attempt=2, session="task-1-2"))
 
     def test_a_dry_run_stops_at_the_brief(self):
-        ops = Script(task(), orders=orders(), settled=None, choose=choice(), blockers=[], phase_after="running", premise={},
+        ops = Script(task(), orders=orders(), settled=None, choose=choice(), blockers=[], premise={},
                      sessions=[], results=[], target_commit=BASE, commit_of=BASE, asks_cap=3, brief="T",
                      tier_model={"model": "m", "effort": None})
         rules.launch(args(dry_run=True), context(), ops)
@@ -1178,20 +1100,20 @@ class LaunchTest(Case):
         ops = Script(task(), orders=orders(), settled={"event": "launch", "attempt": 1, "entry": {"name": "task-1-1"}})
         rules.launch(args(kind=None), context(), ops)
         self.assertEqual(ops.log[-1], ("settled",))
-        ops = Script(task(), orders=orders(), settled=None, choose=choice(), blockers=[], phase_after="running", premise={},
+        ops = Script(task(), orders=orders(), settled=None, choose=choice(), blockers=[], premise={},
                      sessions=[Sess()], plugin_field={}, now=AT)
         rules.launch(args(), context(), ops)
         self.assertEqual(ops.log[-1][1], "repaired")
 
     def test_a_retry_with_no_rows_looks_for_an_open_ask(self):
         ops = Script(task("in_progress", attempt=1), orders=orders(), settled=None, choose=choice(), blockers=[],
-                     phase_after="running", premise={}, worktree_there=False, sessions=[], results=[],
+                     premise={}, worktree_there=False, sessions=[], results=[],
                      open_ask=({"id": 5}, None))
         self.assertIn("open ask #5", self.refused(lambda: rules.launch(args(), context(), ops))[0])
 
     def test_the_cap_and_the_named_attempt(self):
         for attempt, ok in ((None, False), (9, True)):
-            given = dict(orders=orders(), settled=None, choose=choice(), blockers=[], phase_after="running", premise={},
+            given = dict(orders=orders(), settled=None, choose=choice(), blockers=[], premise={},
                          worktree_there=False, sessions=[], results=[row(1, "DIED", attempt=3)])
             if ok:
                 given.update(commit_of=lambda ref: BASE, asks_cap=3, brief="T", tier_model={"model": "m", "effort": None})
@@ -1392,7 +1314,7 @@ class RoundRecordTest(Case):
         t = waiting()
         view = {**t, "meta": {**t["meta"], "attempt": 2}}
         ops = Script(t, plugin_field={}, now=AT, results=[], spawn_worker=("b", "said"), drift_warning="d",
-                     session_entry=({"id": "s"}, "n"), phase_after="running")
+                     session_entry=({"id": "s"}, "n"))
         found = rules.round_record(t, view, ops, ATTEMPT, kind, {"round": kind, "round_from": HEAD}, "m", "low", "T", HEAD)
         return found, ops.log, view
 
@@ -1441,7 +1363,7 @@ class StartRoundTest(Case):
         return {"orders": orders(), "commit_of": HEAD, "round_needed": (True, NEW, "w"), "sessions": [], "worktree_there": True,
                 "worktree_registered": True, "worktree_branch": "worktree-task-1", "current_head": HEAD, "worktree_changes": [],
                 "load_role": role("rebase", "judgement"), "choose": choice(), "verify_kind": "code", "asks_cap": 3, "brief": "T",
-                "tier_model": {"model": "m", "effort": "low"}, "phase_after": "running", **more}
+                "tier_model": {"model": "m", "effort": "low"}, **more}
 
     def test_a_round_is_started(self):
         t = waiting(pr=7, pushed=HEAD, caught_up_from=OTHER)
@@ -1627,7 +1549,7 @@ class OrderTest(Case):
         self.assertEqual(rules.round_choice(ops.task, args(), "rebase", 1, ops).tier, "mechanical")
 
     def test_a_mailbox_entry_with_no_attempt_is_an_earlier_one(self):
-        ops = Script(task(mailbox={"1": {}}), phase_after="running", now=AT)
+        ops = Script(task(mailbox={"1": {}}), now=AT)
         marks.attempt_edit(ops.task, ops, 1, "s", "m", {}, "launch", [], [])
         self.assertEqual(ops.log[-1][2], ["mailbox"])
 
@@ -1676,7 +1598,7 @@ class BoundaryTest(unittest.TestCase):
                 self.assertEqual(parameters(shell[name]), parameters(OPS[name]))
 
     def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
-        ops = Script(task(), **{name: None for name in OPS})
+        ops = Script(task(), **{name: None for name in OPS if name not in ("say", "next_phase", "phase_after")})
         self.assertTrue(all(callable(getattr(ops, name)) for name in OPS))
         with self.assertRaises(AttributeError):
             ops.fetch
