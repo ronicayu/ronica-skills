@@ -121,25 +121,22 @@ def _restore(ops: BranchOps, head, rel):
     return f"could not restore {head[:7]}; run git -C {rel} reset --hard {head[:7]}"
 
 
-def restack(task, ops: BranchOps, branch, head, then=None, stop=False):
-    """The head to publish: `head`, or, when the task's stacked base merged into the target under other SHAs
-    (stale_base), the head after rebasing the task's own commits (base..head) onto the target in the idle task
-    worktree. verdict_ref moves with it. Refuses, with the stale commits named, when the worktree cannot be rebased,
-    the rebase conflicts, changes the diff, or fails [merge] after_rebase; the branch is then as it was. `then` is the
-    command to rerun after a fix by hand (default run.py close). With `stop`, a kept worker session is stopped first."""
-    found = ops.stale_base(head)
-    if not found:
-        return head
-    base, target, stale = found
-    tid, attempt = task["id"], wanted_attempt(task) or 1
+def stale_text(task, branch, base, target, phase, lines, count, then=None):
+    """(the stale commits named, the start of a refusal, the fix) for a branch that carries `count` commits of its
+    stacked base; `lines` names the first of them. `phase` is the stored phase of the task."""
+    tid = task["id"]
     rel = f".claude/worktrees/task-{tid}"
-    named = "; ".join(ops.commit_line(c) for c in stale[:5])
-    named += f"; and {len(stale) - 5} more" if len(stale) > 5 else ""
-    fix = (f"run.py round {tid} rebase" if ops.stored_phase() == "awaiting_merge" and task["meta"].get("pr")
+    named = "; ".join(lines) + (f"; and {count - len(lines)} more" if count > len(lines) else "")
+    fix = (f"run.py round {tid} rebase" if phase == "awaiting_merge" and task["meta"].get("pr")
            else f"git -C {rel} rebase --onto {target} {base[:7]} {branch}, then {then or f'run.py close {tid}'}")
     refuse = f"{branch} carries commits of its stacked base {base[:7]} that {target} holds under other SHAs ({named}); "
-    if stop:
-        ops.stop_workers(attempt, "the stacked base merged; the own commits are rebased")
+    return named, refuse, fix
+
+
+def rebase_own_commits(task, ops: BranchOps, branch, head, base, target, refuse, fix):
+    """(new head, number of own commits) after base..head moved onto `target` in the idle task worktree, with the same
+    change and a check that passes. Refuses when it cannot be so; the branch is then as it was."""
+    rel = f".claude/worktrees/task-{task['id']}"
     why = ops.rebase_blocker(branch)
     if not why and ops.worktree_head() != head:
         why = f"the worktree is not at {head[:7]}"
@@ -158,6 +155,25 @@ def restack(task, ops: BranchOps, branch, head, then=None, stop=False):
         raise Refused(f"{refuse}after_rebase {'failed' if state == CHECK_FAIL else 'could not run'} after rebasing the own "
                       f"commits onto {target}: {bad}; {_restore(ops, head, rel)}; fix: {fix}")
     ops.remember_check(new, state, bad)
+    return new, own
+
+
+def restack(task, ops: BranchOps, branch, head, then=None, stop=False):
+    """The head to publish: `head`, or, when the task's stacked base merged into the target under other SHAs
+    (stale_base), the head after rebasing the task's own commits (base..head) onto the target in the idle task
+    worktree. verdict_ref moves with it. Refuses, with the stale commits named, when the worktree cannot be rebased,
+    the rebase conflicts, changes the diff, or fails [merge] after_rebase; the branch is then as it was. `then` is the
+    command to rerun after a fix by hand (default run.py close). With `stop`, a kept worker session is stopped first."""
+    found = ops.stale_base(head)
+    if not found:
+        return head
+    base, target, stale = found
+    attempt = wanted_attempt(task) or 1
+    lines = [ops.commit_line(c) for c in stale[:5]]
+    named, refuse, fix = stale_text(task, branch, base, target, ops.stored_phase(), lines, len(stale), then)
+    if stop:
+        ops.stop_workers(attempt, "the stacked base merged; the own commits are rebased")
+    new, own = rebase_own_commits(task, ops, branch, head, base, target, refuse, fix)
     if ops.resolve(str(task["meta"].get("verdict_ref") or "")) == head:
         ops.set_meta(verdict_ref=new)
     ops.say("rebased", f"{own} own commit{'s' * (own != '1')} onto {target} at {new[:7]}; the stacked base "
@@ -407,26 +423,23 @@ def rebase_checked(task, ctx: RequestContext, ops: BranchOps, branch, head, push
     return False
 
 
-def publish(task, ctx: RequestContext, ops: RequestOps, branch, head, catch_up=False, stop=False):
-    """Push `head`, the tip of local `branch`, to <remote>/<pr_branch> and make sure a request exists.
-    With catch_up (from close) it then reads the request: rebase when behind, merge when clean. With `stop` (verify_ci,
-    which does not stop the sessions as close does) a kept worker is stopped when a stale base needs the rebase.
-    Returns False when the push was refused."""
-    tid, meta = task["id"], task.setdefault("meta", {})
-    attempt = wanted_attempt(task) or 1
-    remote = ctx.remote
-    ops.check_request_branch()
-    head = ops.full_sha(head)
-    head = restack(task, ops, branch, head, then=f"run.py verify {tid}" if stop else None, stop=stop)
-    pr_branch, pushed, pushed_now = ops.request_branch(), meta.get("pushed"), False
-    if not pushed and not meta.get("pr"):
-        merged, how = ops.target_holds(head)
-        if merged:
-            then = (f"run.py merged {tid} --by operator records it" if ops.awaiting() else
-                    f"run.py close {tid} --verdict <verdict> --ran <what you ran>, then run.py merged {tid} --by operator "
-                    f"records it")
-            raise Refused(f"{ops.target()} already holds the change of {head[:7]} ({how}): merged by hand, landed "
-                          f"another way, or the diff is empty; {then}")
+def target_already_holds(task, ops: RequestOps, head):
+    """Refuse the first publish of a head whose change the target holds already."""
+    merged, how = ops.target_holds(head)
+    if not merged:
+        return
+    tid = task["id"]
+    then = (f"run.py merged {tid} --by operator records it" if ops.awaiting() else
+            f"run.py close {tid} --verdict <verdict> --ran <what you ran>, then run.py merged {tid} --by operator "
+            f"records it")
+    raise Refused(f"{ops.target()} already holds the change of {head[:7]} ({how}): merged by hand, landed "
+                  f"another way, or the diff is empty; {then}")
+
+
+def push_head(task, ctx: RequestContext, ops: BranchOps, branch, pr_branch, head, pushed):
+    """Get `head` onto <remote>/<pr_branch> and record it; `pushed` is the head recorded before, if any. None when
+    nothing may be published (the line or the refusal says why), else True when a new head went over an older one."""
+    tid, attempt, remote = task["id"], wanted_attempt(task) or 1, ctx.remote
     if not pushed:
         ok, why = ops.push(branch, pr_branch, "", head)
         if not ok:
@@ -439,51 +452,81 @@ def publish(task, ctx: RequestContext, ops: RequestOps, branch, head, catch_up=F
                               f"host, then run.py close {tid}; or fetch it and run.py adopt {tid} --branch <b> --head <sha>")
             ops.say("pushed", f"{head[:7]} is already on {remote}/{pr_branch}", "run.py record", attempt=attempt)
         ops.set_meta(pushed=head, pr_branch=pr_branch)
-    elif pushed != head:
-        if not rebase_checked(task, ctx, ops, branch, head, pushed):
-            return False
-        ok, why = ops.push(branch, pr_branch, pushed, head)
-        if not ok:
-            seen = ops.remote_head(pr_branch)
-            if not seen.read:
-                raise Refused(f"ls-remote of {remote} failed: {seen.error}; the push was refused: {why}", 1)
-            if not seen.at:
-                raise Refused(f"remote branch {remote}/{pr_branch} is gone (the host may delete it after a merge or a close); "
-                              f"unset the pr, pr_branch and pushed meta of #{tid} to publish again")
-            result = push_over_foreign(task, ctx, ops, branch, head, pushed, why)
-            if not result:
-                return False
-            pushed_now = result == "pushed"  # "already": the host may show the head, but this close still reads the request
+        return False
+    if pushed == head:
+        return False
+    if not rebase_checked(task, ctx, ops, branch, head, pushed):
+        return None
+    ok, why = ops.push(branch, pr_branch, pushed, head)
+    if ok:
+        pin_head(task, ops, head)
+        ops.say("pushed", f"{head[:7]} to {remote}/{pr_branch}", "run.py record", attempt=attempt)
+        return True
+    seen = ops.remote_head(pr_branch)
+    if not seen.read:
+        raise Refused(f"ls-remote of {remote} failed: {seen.error}; the push was refused: {why}", 1)
+    if not seen.at:
+        raise Refused(f"remote branch {remote}/{pr_branch} is gone (the host may delete it after a merge or a close); "
+                      f"unset the pr, pr_branch and pushed meta of #{tid} to publish again")
+    result = push_over_foreign(task, ctx, ops, branch, head, pushed, why)
+    if not result:
+        return None
+    return result == "pushed"  # "already": the host may show the head, but this close still reads the request
+
+
+def ensure_request(task, ctx: RequestContext, ops: BranchOps, pr_branch, target, head):
+    """The number of a new request for `pr_branch`: the open one the host has, else one opened now. It gets its gate."""
+    found = ops.find_request(pr_branch)
+    request = found if found and found.state == "OPEN" else ops.open_request(
+        pr_branch, target, f"{task['title']} (task #{task['id']})", head)
+    number = request.number
+    ops.set_meta(pr=number, pr_branch=pr_branch)
+    ops.say("published", f"{ctx.label(number)} {request.url}; head {head[:7]} on {ctx.remote}/{pr_branch}, base {target}",
+            attempt=wanted_attempt(task) or 1)
+    ops.gate(number, request.url)
+    return number
+
+
+def read_and_catch_up(task, ctx: RequestContext, ops: RequestOps, branch, head, number):
+    """Read the request and take the step its state asks for: the host's rebase that ended late, the catch-up with the
+    target, else what on_request says."""
+    meta = task["meta"]
+    p = ops.read_request(int(number))
+    if ops.landed_in_batch(p):
+        on_request(task, p, ctx, ops)
+        return
+    if p.state != "MERGED":
+        ops.gate(number, p.url)
+    if p.state == "OPEN" and p.head != meta["pushed"] and meta.get("host_rebase") == meta["pushed"]:
+        take_host_head(task, ctx, ops, branch, p.head, p)  # a host rebase that finished after the last close
+    elif p.state == "OPEN" and p.merge_state == "BEHIND" and p.head == meta["pushed"]:
+        if ctx.catch_up == "host":
+            host_catch_up(task, ctx, ops, branch, head, p)
         else:
-            pin_head(task, ops, head)
-            ops.say("pushed", f"{head[:7]} to {remote}/{pr_branch}", "run.py record", attempt=attempt)
-            pushed_now = True
-    target, number = ops.target(), meta.get("pr")
-    if not number:
-        found = ops.find_request(pr_branch)
-        request = found if found and found.state == "OPEN" else ops.open_request(
-            pr_branch, target, f"{task['title']} (task #{tid})", head)
-        number = request.number
-        ops.set_meta(pr=number, pr_branch=pr_branch)
-        ops.say("published", f"{ctx.label(number)} {request.url}; head {head[:7]} on {remote}/{pr_branch}, base {target}",
-                attempt=attempt)
-        ops.gate(number, request.url)
+            rebase_branch(task, ctx, ops, branch, head, p)
+    else:
+        on_request(task, p, ctx, ops)
+
+
+def publish(task, ctx: RequestContext, ops: RequestOps, branch, head, catch_up=False, stop=False):
+    """Push `head`, the tip of local `branch`, to <remote>/<pr_branch> and make sure a request exists.
+    With catch_up (from close) it then reads the request: rebase when behind, merge when clean. With `stop` (verify_ci,
+    which does not stop the sessions as close does) a kept worker is stopped when a stale base needs the rebase.
+    Returns False when the push was refused."""
+    tid, meta = task["id"], task.setdefault("meta", {})
+    ops.check_request_branch()
+    head = ops.full_sha(head)
+    head = restack(task, ops, branch, head, then=f"run.py verify {tid}" if stop else None, stop=stop)
+    pr_branch, pushed = ops.request_branch(), meta.get("pushed")
+    if not pushed and not meta.get("pr"):
+        target_already_holds(task, ops, head)
+    pushed_now = push_head(task, ctx, ops, branch, pr_branch, head, pushed)
+    if pushed_now is None:
+        return False
+    target = ops.target()
+    number = meta.get("pr") or ensure_request(task, ctx, ops, pr_branch, target, head)
     if catch_up and not pushed_now:  # right after a push the host may still show the old head
-        p = ops.read_request(int(number))
-        if ops.landed_in_batch(p):
-            on_request(task, p, ctx, ops)
-            return True
-        if p.state != "MERGED":
-            ops.gate(number, p.url)
-        if p.state == "OPEN" and p.head != meta["pushed"] and meta.get("host_rebase") == meta["pushed"]:
-            take_host_head(task, ctx, ops, branch, p.head, p)  # a host rebase that finished after the last close
-        elif p.state == "OPEN" and p.merge_state == "BEHIND" and p.head == meta["pushed"]:
-            if ctx.catch_up == "host":
-                host_catch_up(task, ctx, ops, branch, head, p)
-            else:
-                rebase_branch(task, ctx, ops, branch, head, p)
-        else:
-            on_request(task, p, ctx, ops)
+        read_and_catch_up(task, ctx, ops, branch, head, number)
     else:
         ops.gate(number)
     return True
