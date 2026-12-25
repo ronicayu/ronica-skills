@@ -1,6 +1,6 @@
 # What version 2.7.0 removed, narrowed and took over
 
-Version 2.5.1 checked a text rule by rule, and many of the rules pushed in one direction: shorter sentences, one fact each, everything sourced and defined. The operator read the results as clipped, as telling everything, and as not flowing. Version 2.7.0 starts from the core meaning and the reader, and two reviewers who did not write the text check the result. Most of the rules below stood in the way of that. The others were dropped or shortened to keep the skill within its old length, or because another rule covers them.
+Version 2.5.1 checked a text rule by rule, and many of the rules pushed in one direction: shorter sentences, one fact each, everything sourced and defined. The operator read the results as clipped, as telling everything, and as not flowing. Version 2.7.0 starts from the core meaning and the reader, and two reviewers who did not write the text check the result. Most of the rules below stood in the way of that. The others were dropped or shortened to keep the skill within its old length, because another rule covers them, or because Claude already knows the method they explain.
 
 The tables compare 2.5.1 with 2.7.0 file by file. A rule that is only worded more briefly, or that moved to another file with the same meaning, is not listed. "Room" means that the rule was sound and went to keep the length.
 
@@ -51,6 +51,8 @@ The tables compare 2.5.1 with 2.7.0 file by file. A rule that is only worded mor
 | This file wins over the checklist for technical text, and does not apply to other prose | technical docs | The rules that differed now hold only for steps and warnings, so there is little left to rank. |
 | Everything the reader must accept before the answer belongs in the introduction | pyramid | It lengthened introductions. They now stay within a few sentences. |
 | Keep the items of a group in the promised order; pick up in the next section the thread that a close hands over | pyramid | Room. |
+| Why a pyramid: readers invent an order for an unsorted list, get the answer first and the reasoning only if they want it; sorting the ideas shows the writer whether the argument holds | pyramid | It argued for the method and told Claude nothing to do. The one reason that sets a limit, that a reader holds only a few ideas at once, now stands with the group size. |
+| What each part of the introduction is, what MECE stands for, how induction and deduction work with an example of each, when each order fits, and what a broken grouping rule says about the argument | pyramid | Claude knows the method, so its terms carry the rules. Pass 1 still spells out MECE. |
 | Headings, with the title and the opening, give the answer and the ask; the first sentence of a section carries the rest | `SKILL.md` | The opening alone now gives the answer and the ask. |
 | Dig until you have the question | drafting | Room. A text without one is still called a topic, not a document. |
 | A section that reads as a forced march is probably a deductive chain | pyramid | Room. The advice to prefer induction remains. |
@@ -78,6 +80,7 @@ The tables compare 2.5.1 with 2.7.0 file by file. A rule that is only worded mor
 | Test each inline detail: does it answer a question or open one? | A rule of its own: explain the detail on the spot, leave it out, or put it where the reader will look | It is the operator's most frequent complaint, so it applies before the passes and not as one check in pass 2. |
 | "See section 5" alone leaves an open question | The example shows the result followed by the pointer | Room. |
 | Ask what makes the governing thought false: a missing support, an unstated assumption or an overreach | Ask what could still make it false | Room. |
+| The ideas in a group are ordered by time, structure or degree | Those three for an inductive group, and premises before the conclusion for a deductive one | The deductive order was missing, although the skill allows deductive groups. |
 | Message headings for every section | Only where a text has headings; a short explanation usually has none | Headings broke a few connected sentences into parts. |
 | The outline gate for everything except a very casual message | Emails and documents. A PR description, commit message, issue or README paragraph has no outline to approve | Such a text carries one message, and the core meaning states it. |
 | PR descriptions and commit messages are exempt from *Current final state* | A PR description is no longer exempt, and its opening says what is true now. A commit message still is, but it names what it replaces only when the reason depends on it | The operator does not want to read first how it used to be. |

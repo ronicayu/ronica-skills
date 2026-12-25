@@ -1,93 +1,42 @@
 # The Pyramid Principle
 
-Barbara Minto's method for structuring thought, condensed for editing use. Read this when a text has more than one part and its opening, order or grouping is in doubt. A few connected paragraphs with one message do not need it.
+How this skill applies Barbara Minto's method. Read this when a text has more than one part and its opening, order or grouping is in doubt. A few connected paragraphs with one message do not need it. The terms are instructions to you, so keep them out of the text you write.
 
-Contents: [Why a pyramid](#why-a-pyramid) · [The three rules](#the-three-rules) · [The opening](#the-opening) · [Grouping: inductive and deductive](#grouping-inductive-and-deductive) · [Ordering within a group](#ordering-within-a-group) · [MECE](#mece-no-overlap-no-gap) · [Summarize the message, not the category](#summarize-the-message-not-the-category) · [Showing the structure](#showing-the-structure) · [Worked example: an executive decision](#worked-example-an-executive-decision)
+## Structure
 
-## Why a pyramid
+State one **governing thought** and support it with a **key line**. Any group, the key line included, has at most five ideas, because a reader holds only a few at once. Two real ideas are better than a padded third, and nine belong in two or three groups, each with its own summary.
 
-A reader can hold only a few ideas at once. Given an unsorted list, they invent an order, usually the wrong one.
-
-So a document presents a single governing thought at the top, supported by a small group of ideas beneath it, each supported in turn. The reader gets the answer first and then, only if they want it, the reasoning.
-
-## The three rules
-
-Every level of the pyramid obeys three rules:
-
-1. **Each idea summarizes the ideas grouped below it.** A parent is the conclusion drawn from its children, not a label for them. If a group breaks this rule, the argument does not support its claim.
-2. **Ideas in a group are the same kind of thing.** Three reasons, or four steps, but not two reasons, a step and an observation. If a group breaks this rule, the writer has not finished thinking.
-3. **Ideas in a group are logically ordered,** by time, by structure or by degree.
-
-**Vertically, each level answers a question.** Every statement provokes a question in the reader's mind, and the level below answers it. "We should consolidate the three regional platforms" provokes *why?*, and the section below answers *why* and nothing else. Material that answers a question nobody asked is clutter, however accurate.
-
-**Horizontally, a group holds together.** It is either inductive or deductive, and has at most five ideas. Two real ideas are better than a padded third. If you have nine, they belong in two or three groups with their own summaries, and finding those summaries is the analytical work.
+- **Vertical logic.** Each statement raises a question, and the level below answers that question and nothing else. A parent is the conclusion its children support, not a label for them.
+- **Horizontal logic.** Each group is either inductive or deductive. Ideas in an inductive group are the same kind of thing, named by one plural noun. Prefer induction on the key line, and keep a deductive chain to about four steps, because the reader has to take every step before the point.
+- **Order.** A deductive group puts its premises before the conclusion. An inductive group has one order: chronological, structural, or by degree with the most significant first. If you cannot name the order, the group has none.
 
 ## The opening
 
-**A reader who decides gets the answer in the first paragraph:** the ask or the decision, its date, and the consequence of not acting. The situation comes later, and only as far as it answers one of their questions. The worked example below shows this.
+**A reader who decides gets the answer in the first paragraph:** the ask or the decision, its date, and the consequence of not acting. The situation comes later, and only as far as it answers one of their questions.
 
-**Other documents can lead the reader to the answer** with a short introduction, which tells a story the reader already agrees with:
+**Other documents can lead the reader to the answer** with a short SCQA introduction, whose answer is the governing thought and whose question is usually implied. It reminds the reader of what they accept already, so nothing arguable belongs in it except the answer. Keep it to a few sentences, without history the reader does not need. Choose the order by the reader: S-C-Q-A is calm and suits a long report whose reader needs the setting, C-S-Q-A conveys urgency, Q-S-C-A suits a reader who is already asking the question, and A-S-C suits one who is short on time or will resist the conclusion.
 
-- **Situation**: an uncontested statement about the reader's world.
-- **Complication**: what changed or went wrong.
-- **Question**: the question the complication raises, usually implied.
-- **Answer**: the governing thought, the top of the pyramid.
+**A design document is the common exception to answer-first,** because a technical reader must be able to reach the conclusion independently. State the governing thought early, in a summary, and let the body earn it, often as problem, options, comparison, recommendation.
 
-The order depends on the reader. Situation first (S-C-Q-A) is calm, and suits a long report whose reader needs the setting. Complication first (C-S-Q-A) conveys urgency. Question first (Q-S-C-A) suits a reader who is already asking it. Answer first (A-S-C) suits a reader short on time, or one who will resist the conclusion. The introduction reminds the reader of what they accept already, so nothing arguable belongs in it except the answer. Keep it to a few sentences, and leave out history the reader does not need.
+**An architecture presented for review** follows the same exception at system scale, so that the reviewer can test each choice against what it must achieve. Give the context as orientation, then the problem and ranked goals, the trade-offs and options, the design top-down with each decision in the section it shapes and the alternative it rejected, and last the risks, open questions and review asks. Lookup material goes in appendices. If the organisation has an architecture template, it sets the section names and order.
 
-**Answer-first has one common exception.** A technical reader evaluating a design must be able to reach the conclusion independently, so a design document often runs problem, options, comparison, recommendation. The governing thought is still stated early, in a summary, and the body earns it.
+## MECE
 
-**An architecture presented for review follows the same rule at system scale.** Order it so the reviewer can test each choice against what it must achieve: context as orientation, then the problem and ranked goals, then trade-offs and options, then the design top-down with each decision in the section it shapes and the alternative it rejected, then risks, open questions and the review asks. Lookup material goes in appendices. If the organisation has an architecture template, it sets the section names and order.
+Pass 1 of `SKILL.md` states the rule. To test a group against it:
 
-## Grouping: inductive and deductive
-
-**Inductive**: a set of ideas of the same kind, from which the summary is inferred. The group can be named with a plural noun, such as *reasons*, *symptoms* or *prerequisites*, and the summary states what the group implies.
-
-> Warsaw's forces were crushed. Lodz's forces were crushed. Krakow's forces were crushed.
-> So Poland's military position has collapsed.
-
-**Deductive**: a chain of a statement about a situation, a statement about something related to it, and the implication of the two together.
-
-> Batch settlement runs before the ledger closes. The ledger now closes an hour earlier.
-> So batch settlement must move an hour earlier.
-
-Deduction is easier to write and harder to read, because it takes the reader through every step before the point. Keep chains to about four steps, and prefer induction at the top of a document.
-
-## Ordering within a group
-
-Pick one of three, and be consistent inside the group:
-
-- **Time order**, for a process or a sequence.
-- **Structural order**, for the parts of a whole, by system, region or function. The division must be MECE.
-- **Degree order**, ranked by size, severity or importance, most significant first.
-
-If you cannot name which order a group uses, it has none.
-
-## MECE: no overlap, no gap
-
-MECE stands for Mutually Exclusive, Collectively Exhaustive. Pass 1 of `SKILL.md` states the rule; these are the ways to apply it.
-
-- **Name the whole first.** "All customers", "every failure after the claim", "the questions this executive will ask". Without a stated whole, nothing can be exhaustive.
-- **Split on one criterion.** "Retail, corporate and overseas customers" mixes type with place, so an overseas retail customer fits twice. Pick one criterion, and use the other at the level below. To test, place a real case: if it fits two items, the criterion is mixed or a boundary is undefined.
+- **Name the whole first,** such as "every failure after the claim". Without a stated whole, nothing can be exhaustive.
+- **Split on one criterion.** "Retail, corporate and overseas customers" mixes type with place, so use one here and the other at the level below. Then place a real case: if it fits two items, the criterion is mixed or a boundary is undefined.
 - **Treat "Other" as a signal.** A small, named remainder is honest. A large one means the split is wrong.
 
-MECE applies in full to a structural split. In time order it means no step missing, repeated or nested in another. A deductive chain is tested only for a missing premise. An inductive group of reasons need not list every reason, but the reasons must not overlap and must be enough to carry the claim. If a group covers only part of the whole, say which part: "the two largest causes, 80% of incidents". A list of examples must read as examples ("such as"), and a stated count is a promise: "the three causes" says that there are no others. Do not drop items to reach a group size.
+A structural split must be fully MECE. In a chronological group, no step is missing, repeated or nested in another. A deductive chain is tested only for a missing premise. Inductive reasons need not be all the reasons, but they must not overlap and must be enough to carry the claim.
 
-## Summarize the message, not the category
+If a group covers only part of the whole, say which part: "the two largest causes, 80% of incidents". Examples must read as examples ("such as"). A stated count is a promise: "the three causes" says that there are no others. Do not drop items to reach a group size.
 
-The most common structural failure is a heading or lead sentence that names a container instead of stating its content.
+## Message headings
 
-| Blank | Says something |
-|---|---|
-| The company has three problems | Margin, attrition, and lead time are all worsening quarter on quarter |
-| Considerations | Two constraints rule out an in-place upgrade |
-| Next steps | Nothing can start until the data owner is named |
+A heading or a lead sentence states its message. "The company has three problems" is an **intellectually blank assertion**; write "Margin, attrition and lead time are all worsening quarter on quarter". A category label is just as empty: "Considerations" becomes "Two constraints rule out an in-place upgrade". The test is whether someone who read only the headings could reconstruct the argument.
 
-The test is whether someone who read only the headings could reconstruct the argument.
-
-## Showing the structure
-
-In a document with headings, the headings mirror the pyramid levels, and parallel levels get parallel grammatical form. Number items for sequence and dependency, and use plain bullets for unordered sets. Announce a count ("three reasons") only when the reader will want to keep track of it. Close a long section on what it changes for the next one; a close that only restates the section is tell 8.
+Headings mirror the levels of the pyramid, and parallel levels get parallel grammatical form. Number items for sequence and dependency, and use plain bullets for unordered sets. Announce a count ("three reasons") only when the reader will want to keep track of it. Close a long section on what it changes for the next one; a close that only restates the section is tell 8.
 
 ## Worked example: an executive decision
 
@@ -105,4 +54,4 @@ In a document with headings, the headings mirror the pyramid levels, and paralle
 >
 > **Approval by [date] leaves enough time to finish.** The work takes [duration]. The owner will confirm the plan by [date] and report progress every month until it is live.
 
-Each section answers one question the executive will ask: why now, why not another way, and what happens after a yes. The budget, the dates and the duration were not in the original, so they stand as placeholders and the writer asks for them. The ask, the link between the manual process and the API, the owner's plan and report, and the judgement on each option were added for this example; in real use they come from the author.
+Each section answers one question the executive will ask: why now, why not another way, and what happens after a yes. The original gave no budget, dates or duration, so they stand as placeholders and the writer asks for them. The ask, the monthly report, the judgement on each option and whatever else it lacks were added for this example; in real use they come from the author.

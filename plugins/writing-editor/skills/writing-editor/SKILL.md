@@ -66,7 +66,7 @@ Set a length from the reader's job. A text far over it, or one that needs a read
 
 ### 1. Structure
 
-The opening gives the answer: the recommendation, the finding or the main claim. Each section then answers the question its parent raises and nothing else. Items in a group are the same kind of thing, do not overlap, and leave no gap in what they claim to cover (MECE: mutually exclusive, collectively exhaustive). They follow an order you chose, by time, structure or degree, which is almost never the order of discovery.
+The opening gives the answer: the recommendation, the finding or the main claim. Each section then answers the question its parent raises and nothing else. Items in a group are the same kind of thing, do not overlap, and leave no gap in what they claim to cover (MECE: mutually exclusive, collectively exhaustive). They follow an order you chose, which is almost never the order of discovery: by time, structure or degree or, in a deductive chain, with the premises before the conclusion.
 
 Where a text has headings, each states a message in about eight words, so that the headings alone carry the argument.
 

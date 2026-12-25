@@ -63,7 +63,7 @@ Build the pyramid, write it into the target file as a skeleton, then interview t
 1. **Governing thought.** One declarative sentence, not a title or a topic. "Wave 1 can cut over in October" is a governing thought. "Wave 1 cutover readiness" is a filing label. The governing thought becomes the H1 or the opening line.
 2. **Introduction.** For a reader who decides, it is the ask, its date and the consequence of not acting. For others, pick the order that *The opening* in `pyramid-principle.md` gives for this reader.
 3. **Supports.** As many as the argument has, at most five, each a claim that answers a question the governing thought raises. For a reader who decides, list the questions they will ask first, and give each one support.
-4. **Group type and ordering.** Name them for each group: inductive or deductive, and time, structure or degree. If you cannot name the ordering, there is none.
+4. **Group type and ordering.** Name them for each group: inductive, by time, structure or degree, or deductive, with the premises before the conclusion. If you cannot name the ordering, there is none.
 5. **Recurse** one level at a time, only where the target length supports it.
 6. **A source per support**, from stage 2. A support with none carries `GAP:` now.
 
