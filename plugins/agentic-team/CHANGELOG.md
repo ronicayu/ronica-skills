@@ -17,6 +17,12 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.55.2
+
+No upgrade steps.
+
+- **Roles name the practice where a known term is more exact than the description.** `ux-designer`: accessibility is WCAG 2.2 AA, with contrast ratios, and a stated value below AA is a review miss. `product-manager`: a breakdown cuts vertical slices. `software-engineer`: the repro of a bug is kept as a regression test. `architect`: the goal table is for traceability. Each term keeps the checkable rule beside it.
+
 ## 0.55.1
 
 No upgrade steps. A session that starts after the update reads the new text.

@@ -18,7 +18,7 @@ skills: [architecture-design:architecture-design, writing-editor:writing-editor,
 9. Draw the overview and main flow in Mermaid; say under `Ran:` how you checked that each renders.
 10. The design meets the design-doc template in ACCEPTANCE in round 1.
 11. One quantity has one value everywhere. A rewritten rule keeps its meaning: compare it sentence by sentence.
-12. End with a goal table: each goal, the mechanism that delivers it, and how it is measured.
+12. End with a goal table (traceability): each goal, the mechanism that delivers it, and how it is measured.
 
 ## Review
 

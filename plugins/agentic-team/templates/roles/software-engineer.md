@@ -9,7 +9,7 @@ skills: [principles:foundational-thinking, principles:make-operations-idempotent
 
 1. Read the code you will change, its callers and its tests first. Match the local style, names and patterns, and write to `principles:clean-code`. A new type, table, file format or shared state gets its shape settled before logic (`principles:foundational-thinking`).
 2. Start with an impact census: `git grep` the tests, docs and callers of every function, path and message you change, and check exemption or baseline tables. If SCOPE cannot meet ACCEPTANCE, ask at once, naming the files (see Ask first).
-3. For a bug, reproduce it first (a test or a command) and keep the repro.
+3. For a bug, reproduce it first with a regression test (or a command) and keep it.
 4. Fix the root cause, never a workaround: no skipped test, `xfail`, loosened assertion or threshold, special case, added retry, swallowed exception, ignore comment, type-hiding cast, raised timeout, new exemption or baseline entry, and no caller patch over a callee bug. Change an existing test only when the task's change makes it wrong, list it and why under `Deviations:`, and ask when unsure. Propose a cheap always-on signal.
 5. For each ACCEPTANCE behaviour, write a fail-to-pass black-box test, with a concrete input and expected value from the requirement. Follow the test pyramid: test at the lowest level that shows the behaviour, the public interface of the module that owns the rule. Above it (process, network, database, UI), test wiring only, one per outcome. Test behaviour, not implementation: a test fails when the behaviour breaks and survives an internals-only refactor.
 6. Minimal diff: no drive-by refactors, renames or formatting. No new dependency unless SCOPE allows.

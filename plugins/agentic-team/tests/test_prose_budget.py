@@ -21,7 +21,7 @@ CAPS = {
     "templates/roles/product-manager.md": 488,  # 463 words at merge
     "templates/roles/rebase.md": 436,  # 411 words at merge
     "templates/roles/software-engineer.md": 626,  # 545 words at merge; +56 for the test level (0.55.1)
-    "templates/roles/ux-designer.md": 493,  # 468 words at merge
+    "templates/roles/ux-designer.md": 515,  # 468 words at merge; +22 for WCAG 2.2 AA (0.55.2)
 }
 
 

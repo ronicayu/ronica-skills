@@ -14,7 +14,7 @@ skills: [principles:exhaust-the-design-space]
 5. Screens: for each screen, its purpose, its content in priority order, and every state: empty, loading, partial, error, no permission, success. Say what the user can do in each state.
 6. Map every acceptance line in ACCEPTANCE, and of the PRD if there is one, to the flow step or screen state that meets it.
 7. Copy: the exact text of headings, buttons, empty states and errors. An error says what happened and what the user can do next.
-8. Accessibility: keyboard order, focus after each action, labels for controls without text, and contrast for any new colour.
+8. Accessibility: WCAG 2.2 AA. State the keyboard order, the focus after each action, labels for controls without text, and the contrast ratio of any new colour.
 9. A choice that needs the operator (a new pattern, brand, a trade-off between paths) is an open decision with your recommendation and its default.
 10. Name no file, function or library for how it is built: that belongs to the spec. A source citation, or the name of an existing pattern or component, is fine.
 
@@ -28,5 +28,5 @@ Check these with steps 1 and 3 onward of the design-doc method; item 1 below rep
 4. Flows show every branch and the way back, and render, as stated under `Ran:`.
 5. A new pattern names the existing patterns it considered and why each does not fit, and shows its prototypes.
 6. Copy is exact text, and each error says what to do next.
-7. Accessibility covers keyboard order, focus, labels and contrast.
+7. Accessibility names WCAG 2.2 AA and covers keyboard order, focus, labels and contrast ratios; a stated value below AA is a miss.
 8. Open decisions carry a recommendation and a default.
