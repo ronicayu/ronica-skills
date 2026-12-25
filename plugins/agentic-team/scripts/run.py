@@ -13716,6 +13716,7 @@ def cmd_status(run, args):
 # ------------------------------------------------------------------ session view and provider registration
 
 PROVIDER_VERSION = 1
+PROVIDER_OPTIONAL = ("taskgraph_config", "claude_config_dir")
 VIEW_QUIET_MINUTES = 30  # a live session that is not busy and wrote nothing for this long is `quiet` (lifecycle.md)
 VIEW_TAIL_MAX, VIEW_CHARS_MAX = 200, 5000
 SESSION_REQUEST_BYTES = 64 * 1024
@@ -13738,6 +13739,9 @@ def provider_record(run):
     config = taskgraph_file(run.root)  # the Taskgraph app reads the projects that this file lists
     if config and taskgraph_lists(config, run.project):  # a file that does not list this project would only send the app to the wrong store
         record["taskgraph_config"] = os.path.abspath(config)
+    claude = os.environ.get("CLAUDE_CONFIG_DIR")
+    if claude:  # the app starts these commands outside this session: they must read this account's plugins and sessions
+        record["claude_config_dir"] = os.path.abspath(os.path.expanduser(claude))
     return record
 
 
@@ -13753,7 +13757,7 @@ def register_provider(run):
             have = json.load(fh)
     except (OSError, ValueError):
         have = None
-    if isinstance(have, dict) and all(have.get(k) == v for k, v in want.items()) and ("taskgraph_config" in have) == ("taskgraph_config" in want):
+    if isinstance(have, dict) and all(have.get(k) == v for k, v in want.items()) and all((k in have) == (k in want) for k in PROVIDER_OPTIONAL):
         return
     data = {**want, "written_by": f"agentic-team {manager_version()}", "written_at": utc_stamp()}
     temp = f"{path}.{os.getpid()}.tmp"

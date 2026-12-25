@@ -37,6 +37,12 @@ class Registration:
     written_by: str = ""
     taskgraph_config: str | None = None
     file: str = ""
+    claude_config_dir: str | None = None
+
+    def environ(self, env: dict) -> dict:
+        """The environment of the project for this registration's commands: they read Claude Code's plugins and sessions from the
+        config directory of the Manager that wrote the registration, which need not be the one that the app runs under."""
+        return {**env, "CLAUDE_CONFIG_DIR": self.claude_config_dir} if self.claude_config_dir else env
 
 
 def providers_dir(env=None) -> Path:
@@ -148,10 +154,15 @@ def load_registrations(folder: Path | None = None, warned: set | None = None) ->
         if sessions is None or not command_exists(sessions):
             continue
         cwd = str(data["cwd"]) if isinstance(data.get("cwd"), str) and os.path.isdir(data["cwd"]) else os.getcwd()
-        config = data.get("taskgraph_config")
+        config, claude = data.get("taskgraph_config"), data.get("claude_config_dir")
+        if claude is not None and not (isinstance(claude, str) and os.path.isabs(claude)):
+            if (str(path), "claude_config_dir") not in warned:
+                warned.add((str(path), "claude_config_dir"))
+                warn(f"registration {path.name}: claude_config_dir is not an absolute path; it is ignored")
+            claude = None
         found.setdefault(data["project"], Registration(
             data["project"], cwd, sessions, decide if decide and command_exists(decide) else None, str(data.get("written_by") or ""),
-            config if isinstance(config, str) and config else None, str(path),
+            config if isinstance(config, str) and config else None, str(path), claude,
         ))
     return found
 
@@ -248,7 +259,7 @@ class ProviderRunner:
     def run(self, reg, key, env, body) -> dict:
         """One provider run. The caller holds the lock of the project."""
         try:
-            done = run_json(reg.sessions, stdin=body, cwd=reg.cwd, env=env, timeout=PROVIDER_TIMEOUT)
+            done = run_json(reg.sessions, stdin=body, cwd=reg.cwd, env=reg.environ(env), timeout=PROVIDER_TIMEOUT)
         except ProviderError as e:
             raise ProviderError(f"provider failed: {e}")
         if done.returncode != 0:
@@ -276,7 +287,7 @@ class ProviderRunner:
 def run_handler(reg: Registration, argv_tail, env: dict):
     """Run the decision handler. Returns (exit code, the JSON object on stdout or None, the first line of stderr)."""
     argv = [*reg.decide, *argv_tail]  # type: ignore[misc]
-    done = run_json(argv, stdin="", cwd=reg.cwd, env=env, timeout=HANDLER_TIMEOUT)
+    done = run_json(argv, stdin="", cwd=reg.cwd, env=reg.environ(env), timeout=HANDLER_TIMEOUT)
     try:
         parsed = json.loads(done.stdout)
     except ValueError:

@@ -2,6 +2,12 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.1.1
+
+Upgrading from 1.1.0: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. Update agentic-team to 0.55.3: an older one does not write the key.
+
+- **A Manager under another Claude config directory shows in Live.** A registration can name `claude_config_dir`. The app starts the session provider and the decision handler of that project with `CLAUDE_CONFIG_DIR` set to it. Before, they ran without the variable and used the plugins and sessions of `~/.claude`, so Live said `provider: failed`, or showed no sessions, for a Manager that runs under another account.
+
 ## 1.1.0
 
 Upgrading from 1.0.4: update the plugin first (`claude plugin update taskgraph@ronica-skills`, 1.30.0 or later), then run `install/install.sh` again and `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. With an older Taskgraph the app says that it is too old.
