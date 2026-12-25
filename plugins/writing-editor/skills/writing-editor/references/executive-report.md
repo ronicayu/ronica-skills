@@ -16,23 +16,22 @@ From the sources, answer:
 
 ## Then build the page from it
 
-The report is a [Pyramid](principles.md#pyramid): what, so what, then what. It fits on one page, about 500 words, unless the user asks otherwise. Drop points that wouldn't change this reader's answer; keep the strongest rival.
+The report is a [Pyramid](principles.md#pyramid): what, so what, then what. It fits on one page, at most 500 words with tables, unless the user asks otherwise. Drop points that wouldn't change this reader's answer; keep the strongest rival.
 
-**The opening gives the complete answer with every condition and fallback,** its main reasons in a sentence or two, and any unknown that could change it. If you need a decision, money or support, ask for it here: how much, how long, and what happens without it, if known.
+**The opening gives one message: the answer,** with its main reasons in a sentence or two, and only the condition or unknown that could turn it around. If you need a decision, money or support, ask for that alone: how much, how long, and what happens without it, if known.
 
-**Each section makes one point of the argument,** in the opening's order, and never changes the recommendation or adds a condition. The heading states the point as a full sentence, then come the evidence and what it means for the reader. Answer a rival beside the reason that defeats it. Use at most five sections, [MECE](principles.md#mece). Write reasons as paragraphs, not lists.
+**Each section makes one point of the argument,** in the opening's order. Smaller cases belong here, and agree with the opening. The heading states the point as a full sentence, then come the evidence and what it means for the reader. Answer a rival beside the reason that defeats it. Use at most five sections, [MECE](principles.md#mece). Write reasons as paragraphs, not lists.
 
-**An unknown is a fact about the case, not a task for anyone.** State it beside the point it affects. Word your own steps as "I recommend" or "I can".
+**An unknown is a fact about the case, not a task for anyone.** State it beside the point it affects.
 
 **Deadlines and time limits come from the sources, set for that step.** Say what other dates are for. Where the sources set none, name the event, not a time, that ends a commitment or triggers your fallback.
 
-**What comes next,** if the opening hasn't said it, is for this reader in their own role.
+**Further steps are your recommendation, not part of the request.** Write "I recommend" or "I can", and give this reader only steps in their own role.
 
 ## Check
 
 - Do the opening and headings alone give the argument?
 - Which question would they still ask?
-- Is every request sourced or yours?
 
 ## Example: before
 
