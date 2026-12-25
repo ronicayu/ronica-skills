@@ -153,7 +153,8 @@ import workflows as wfl  # noqa: E402
 import workflow_stats as wst  # noqa: E402
 import merge_rules as mrules  # noqa: E402
 import request_rules as rrules  # noqa: E402
-from lifecycle import (ABANDON_HINT, ABANDON_MODES, abandon_placeholder, conflict_next, merged_by_of, redo_text, round_count,  # noqa: E402, F401
+from lifecycle import (ABANDON_HINT, ABANDON_MODES, CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, Refused, abandon_placeholder,  # noqa: E402, F401
+                       conflict_next, merged_by_of, redo_text, round_count,
                        round_next, wanted_attempt)
 from request_rules import MERGE_REFUSED  # noqa: E402, F401
 import cost_stats as cst  # noqa: E402
@@ -293,7 +294,6 @@ CATCH_UP_WAIT = 3  # seconds between two of those reads
 AFTER_REBASE_TIMEOUT = 600  # seconds that [merge] after_rebase runs at most
 AFTER_REBASE_TAIL = 5  # lines of its output that an event keeps
 AFTER_REBASE_CACHE = 100  # results that .agentic-team/after-rebase-cache.json keeps
-CHECK_PASS, CHECK_FAIL, CHECK_SKIPPED = "pass", "fail", "could not check"
 
 
 def written_ids(cmd):
@@ -320,13 +320,6 @@ def poll_pause(seconds, ids=()):
     if ACTIVE_BOARD is not None:
         ACTIVE_BOARD.expire(ids)
     time.sleep(seconds * max(scale, 0.0))
-
-
-class Refused(codehost.HostError):
-    """A refusal or tool failure: `code` is the exit code, `message` goes to stderr."""
-
-    def __init__(self, message, code=2):
-        super().__init__(message, code)
 
 
 GIT_READS = frozenset({"rev-parse", "merge-base", "status", "ls-remote", "rev-list", "cat-file", "diff", "cherry", "log", "for-each-ref",

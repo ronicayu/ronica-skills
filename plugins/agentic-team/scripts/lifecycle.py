@@ -1,8 +1,20 @@
-"""What a task's stored state means, and the texts of the next steps that follow from it. Nothing here reaches outside
-its arguments."""
+"""What a task's stored state means, the texts of the next steps that follow from it, and how a command refuses. Nothing
+here reaches outside its arguments."""
+
+from host import HostError
 
 ABANDON_HINT = "<{}>"  # the placeholder of an abandon hint, filled with the reason codes below
 ABANDON_MODES = ("died", "tool-error", "stuck", "failed", "scope-wrong", "superseded", "operator")  # why a task is dropped; --why adds the words
+
+
+CHECK_PASS, CHECK_FAIL, CHECK_SKIPPED = "pass", "fail", "could not check"  # the outcomes of [merge] after_rebase
+
+
+class Refused(HostError):
+    """A refusal or tool failure: `code` is the exit code, `message` goes to stderr."""
+
+    def __init__(self, message, code=2):
+        super().__init__(message, code)
 
 
 def wanted_attempt(task):
