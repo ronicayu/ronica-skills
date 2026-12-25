@@ -3,7 +3,6 @@ scripted answers in place of git, the code host, the sessions and Taskgraph: no 
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
 import ast
-import contextlib
 import copy
 import dataclasses
 import datetime
@@ -12,7 +11,6 @@ import os
 import sys
 import types
 import unittest
-from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
@@ -234,13 +232,21 @@ class AttemptEditTest(Case):
     def test_the_mailbox_state_of_earlier_attempts_goes(self):
         table = {"1": {"attempt": 1}, "2": {"attempt": 2}, "3": "junk", "4": {}}
         log = self.edit(task(mailbox=table))
-        self.assertEqual(log[-1], ("edit_args", self.args_of(extra=meta(mailbox={"2": {"attempt": 2}})), ["u"]))
+        self.assertEqual(log, [
+            ("phase_after", "launch"), ("now",),
+            ("edit_args", ['session="task-1-2"', 'model="m"', "attempt=2", 'started_at="2026-01-02T03:04:05Z"', 'sessions=[{"id": "s1"}]', 'phase="running"', "k", 'mailbox={"2": {"attempt": 2}}'], ["u"])])
 
     def test_a_mailbox_with_nothing_left_is_removed(self):
-        self.assertEqual(self.edit(task(mailbox={"1": {"attempt": 1}}))[-1], ("edit_args", self.args_of(), ["u", "mailbox"]))
+        log = self.edit(task(mailbox={"1": {"attempt": 1}}))
+        self.assertEqual(log, [
+            ("phase_after", "launch"), ("now",),
+            ("edit_args", ['session="task-1-2"', 'model="m"', "attempt=2", 'started_at="2026-01-02T03:04:05Z"', 'sessions=[{"id": "s1"}]', 'phase="running"', "k"], ["u", "mailbox"])])
 
     def test_a_mailbox_that_is_current_stays_as_it_is(self):
-        self.assertEqual(self.edit(task(mailbox={"2": {"attempt": 2}}))[-1], ("edit_args", self.args_of(), ["u"]))
+        log = self.edit(task(mailbox={"2": {"attempt": 2}}))
+        self.assertEqual(log, [
+            ("phase_after", "launch"), ("now",),
+            ("edit_args", ['session="task-1-2"', 'model="m"', "attempt=2", 'started_at="2026-01-02T03:04:05Z"', 'sessions=[{"id": "s1"}]', 'phase="running"', "k"], ["u"])])
 
 
 class SettleLaunchTest(Case):
@@ -285,8 +291,10 @@ class SettleLaunchTest(Case):
         for entry, kind in ((ENTRY, "<kind>"), ({**ENTRY, "round": "rebase"}, "rebase")):
             with self.subTest(kind):
                 _, log = self.unstarted(task(launching=mark("round", entry)), SINCE + 61)
-                self.assertEqual(log[-1], said("launch-reset", "an earlier round left no session",
-                                               f"unless this command starts it again: run.py round 1 {kind}", attempt=1))
+                self.assertEqual(log, [
+                    ("forget_sessions",), ("sessions",), ("results",), ("clock",), ("clear_mark",),
+                    said("launch-reset", "an earlier round left no session",
+                         f"unless this command starts it again: run.py round 1 {kind}", attempt=1)])
 
     def test_a_first_launch_with_no_session_takes_its_worktree_along(self):
         t = task(launching=mark(base=BASE))
@@ -295,32 +303,50 @@ class SettleLaunchTest(Case):
                 given = {"readonly": False, "worktree_there": there, **({} if there else {"commit_of": BASE}),
                          "remove_unused_worktree": None}
                 _, log = self.unstarted(copy.deepcopy(t), SINCE + 61, **given)
-                self.assertEqual(log[4:-2], [("readonly",), ("worktree_there",),
-                                             *([] if there else [("commit_of", "refs/heads/worktree-task-1")]),
-                                             ("remove_unused_worktree", BASE)])
+                self.assertEqual(log, [
+                    ("forget_sessions",), ("sessions",), ("results",), ("clock",), ("readonly",), ("worktree_there",),
+                    *([] if there else [("commit_of", "refs/heads/worktree-task-1")]),
+                    ("remove_unused_worktree", BASE), ("clear_mark",),
+                    said("launch-reset", "an earlier launch left no session",
+                         "unless this command starts it again: run.py launch 1", attempt=1)])
 
     def test_a_worktree_that_must_stay_is_named(self):
         _, log = self.unstarted(task(launching=mark(base=BASE)), SINCE + 61, readonly=False, worktree_there=True,
                                 remove_unused_worktree="a session row uses it")
-        self.assertEqual(log[-1][2], "an earlier launch left no session; kept .claude/worktrees/task-1: a session row uses it")
+        self.assertEqual(log, [
+            ("forget_sessions",), ("sessions",), ("results",), ("clock",), ("readonly",), ("worktree_there",),
+            ("remove_unused_worktree", BASE), ("clear_mark",),
+            said("launch-reset", "an earlier launch left no session; kept .claude/worktrees/task-1: a session row uses it", "unless this command starts it again: run.py launch 1", attempt=1)])
 
     def test_a_worktree_that_is_not_there_or_a_read_only_run_removes_nothing(self):
         _, log = self.unstarted(task(launching=mark(base=BASE)), SINCE + 61, readonly=False, worktree_there=False,
                                 commit_of=None)
-        self.assertNotIn("remove_unused_worktree", [c[0] for c in log])
+        self.assertEqual(log, [
+            ("forget_sessions",), ("sessions",), ("results",), ("clock",), ("readonly",), ("worktree_there",),
+            ("commit_of", "refs/heads/worktree-task-1"), ("clear_mark",),
+            said("launch-reset", "an earlier launch left no session", "unless this command starts it again: run.py launch 1", attempt=1)])
         _, log = self.unstarted(task(launching=mark(base=BASE)), SINCE + 61, readonly=True)
-        self.assertEqual(log[4:6], [("readonly",), ("clear_mark",)])
+        self.assertEqual(log, [
+            ("forget_sessions",), ("sessions",), ("results",), ("clock",), ("readonly",), ("clear_mark",),
+            said("launch-reset", "an earlier launch left no session", "unless this command starts it again: run.py launch 1", attempt=1)])
 
     def test_only_a_first_launch_with_a_base_looks_for_the_worktree(self):
         for event, more, attempt in (("round", {"base": BASE}, None), ("launch", {}, None), ("launch", {"base": BASE}, 1)):
             with self.subTest((event, attempt)):
                 t = task(launching=mark(event, **more), **({"attempt": attempt} if attempt else {}))
                 _, log = self.unstarted(t, SINCE + 61)
-                self.assertNotIn("readonly", [c[0] for c in log])
+                word = "round" if event == "round" else "launch"
+                again = "round 1 <kind>" if event == "round" else "launch 1"
+                self.assertEqual(log, [
+                    ("forget_sessions",), ("sessions",), ("results",), ("clock",), ("clear_mark",),
+                    said("launch-reset", f"an earlier {word} left no session",
+                         f"unless this command starts it again: run.py {again}", attempt=1)])
 
     def test_a_row_that_was_seen_before_the_start_does_not_say_it_started(self):
         _, log = self.settle(task(launching=mark(seen=[1])), sessions=[], results=[row(1)], clock=SINCE + 61)
-        self.assertEqual(log[-1][1], "launch-reset")
+        self.assertEqual(log, [
+            ("forget_sessions",), ("sessions",), ("results",), ("clock",), ("clear_mark",),
+            said("launch-reset", "an earlier launch left no session", "unless this command starts it again: run.py launch 1", attempt=1)])
 
     def found(self, t, sessions, **given):
         here = {"in_worktree": True, "now": AT} if sessions else {}
@@ -343,8 +369,12 @@ class SettleLaunchTest(Case):
 
     def test_a_task_that_is_already_started_is_not_started_again(self):
         _, log = self.found(task(status="in_progress", phase="awaiting_merge", launching=mark("round")), [started()])
-        self.assertNotIn(("start_task",), log)
-        self.assertEqual(log[-1][1], "round-started")
+        self.assertEqual(log, [
+            ("forget_sessions",), ("sessions",), ("in_worktree", "/r/.claude/worktrees/task-1", "task-1"),
+            ("forget_sessions",), TOGETHER, ("phase_after", "round"), ("now",),
+            ("edit_args", ['session="task-1-1"', 'model="m"', "attempt=1", 'started_at="2026-01-02T03:04:05Z"', 'sessions=[{"kind": "task", "attempt": 1, "name": "task-1-1", "worktree": "task-1", "model": "m", "id": "s1"}]', 'phase="running"'], ["launching"]),
+            END, ("forget_sessions",),
+            said("round-started", "adopted session s1 that an earlier round started and did not record; it was not stopped", "run.py record", attempt=1, session="task-1-1")])
 
     def test_a_session_that_ended_and_filed_its_rows_is_recorded_without_an_id(self):
         entry = {**ENTRY, "kind": "verify"}
@@ -520,8 +550,9 @@ class StartWorkerTest(Case):
         ops = Script(t, spawn_worker=boom, started_or_cleaned=lindex)
         with self.assertRaises(KeyError):
             rules.start_worker(t, ops, 1, "s", "T", "m", None, BASE, 3, False)
-        self.assertEqual(ops.log[-1], ("started_or_cleaned", BASE, mock.ANY, False))
-        self.assertIsInstance(ops.log[-1][2], ValueError)
+        self.assertEqual(ops.log, [
+            ("spawn_worker", {"id": 1, "type": "task", "status": "open", "derived_status": "ready", "meta": {}}, 1, "s", "T", "m", None, 3),
+            ("started_or_cleaned", BASE, rule_script.Like(args=("boom",)), False)])
 
     def test_what_follows_the_brief_in_the_event(self):
         self.assertEqual(rules.started_text("", "", ""), "")
@@ -548,12 +579,12 @@ class OpenLaunchTest(Case):
     def test_a_dry_run_ignores_nothing(self):
         ops = Script(task(), orders=orders(), settled=None)
         rules.open_launch(args(dry_run=True), ops)
-        self.assertNotIn(("ignore_session_folders",), ops.log)
+        self.assertEqual(ops.log, [ORDERS, ("sync_orders",), ("read_task", {"fresh": True}), ("settled",)])
 
     def test_a_bad_keyword_is_refused_before_the_task_is_read(self):
         ops = Script(task(), orders=orders())
         self.refused(lambda: rules.open_launch(args(keyword="a b"), ops))
-        self.assertNotIn(("read_task", {"fresh": True}), ops.log)
+        self.assertEqual(ops.log, [ORDERS, ("ignore_session_folders",), ("sync_orders",)])
 
     def test_a_launch_that_was_just_recorded_is_done(self):
         settled = {"event": "launch", "attempt": 1, "entry": {"name": "task-1-1"}}
@@ -574,7 +605,9 @@ class GateLaunchTest(Case):
     def test_the_tier_flag_reaches_the_choice_and_the_attempt_is_read(self):
         found, log = self.gate(task(attempt=2), args(tier="judgement"))
         self.assertEqual(found.current, 2)
-        self.assertIn(("choose", "judgement"), log)
+        self.assertEqual(log, [
+            ("refuse_closed",), ("restore_lost_sessions",), ("check_verify_mode",), ("choose", "judgement"), ("blockers",),
+            ("phase_after", "launch")])
 
     def test_blockers_refuse(self):
         t = task()
@@ -592,13 +625,16 @@ class GateLaunchTest(Case):
     def test_a_base_is_resolved_last(self):
         found, log = self.gate(task(), args(base="main"), commit_of=BASE, ref_exists=True)
         self.assertEqual((found.given, found.given_target), (BASE, "main"))
-        self.assertEqual(log[-3:], [("phase_after", "launch"), ("commit_of", "main"), ("ref_exists", "refs/heads/main")])
+        self.assertEqual(log, [
+            ("refuse_closed",), ("restore_lost_sessions",), ("check_verify_mode",), ("choose", None), ("blockers",),
+            ("phase_after", "launch"), ("commit_of", "main"), ("ref_exists", "refs/heads/main")])
 
 
 class ResolveBaseTest(Case):
     def resolve(self, ref, exists):
         ops = Script(task(), commit_of=BASE, ref_exists=lambda full: full == exists)
-        return rules.resolve_base(ref, context(), ops), [c[1] for c in ops.log[1:]]
+        found = rules.resolve_base(ref, context(), ops)
+        return found, ops.log
 
     def test_an_unknown_ref_is_refused(self):
         ops = Script(task(), commit_of=None)
@@ -606,11 +642,14 @@ class ResolveBaseTest(Case):
                          "--base x is not a commit or branch in this repository; fetch it first")
 
     def test_a_branch_names_its_target(self):
-        tried = ["refs/heads/origin/x", "refs/remotes/origin/x", "refs/remotes/origin/origin/x"]
-        self.assertEqual(self.resolve("origin/x", "refs/heads/origin/x"), ((BASE, "origin/x"), tried[:1]))
-        self.assertEqual(self.resolve("origin/x", "refs/remotes/origin/x"), ((BASE, "x"), tried[:2]))
-        self.assertEqual(self.resolve("x", "refs/remotes/origin/x")[0], (BASE, "x"))
-        self.assertEqual(self.resolve("origin/x", None), ((BASE, None), tried))
+        def tried(ref, count):
+            refs = [f"refs/heads/{ref}", f"refs/remotes/{ref}", f"refs/remotes/origin/{ref}"]
+            return [("commit_of", ref), *(("ref_exists", full) for full in refs[:count])]
+
+        self.assertEqual(self.resolve("origin/x", "refs/heads/origin/x"), ((BASE, "origin/x"), tried("origin/x", 1)))
+        self.assertEqual(self.resolve("origin/x", "refs/remotes/origin/x"), ((BASE, "x"), tried("origin/x", 2)))
+        self.assertEqual(self.resolve("x", "refs/remotes/origin/x"), ((BASE, "x"), tried("x", 3)))
+        self.assertEqual(self.resolve("origin/x", None), ((BASE, None), tried("origin/x", 3)))
 
 
 class CheckWorkerBaseTest(Case):
@@ -627,7 +666,10 @@ class CheckWorkerBaseTest(Case):
         found, log = self.check(task(), rules.Gate(choice(), 1, "running", BASE, None), worktree_there=True,
                                 worktree_is_folder=True, worktree_head=HEAD)
         self.assertEqual(found[:2], (True, HEAD))
-        self.assertIn(("check_dependencies_merged", HEAD), log)
+        self.assertEqual(log, [
+            ("worktree_there",), ("worktree_is_folder",), ("worktree_head",), ("check_dependencies_merged", HEAD),
+            ("check_ready",),
+            ("premise", rule_script.Like(id=1, dry_run=False, keyword=None, base=None, tier=None, attempt=None, model=None, effort=None, cause=None, kind="rebase"))])
 
     def test_a_path_that_is_no_folder_has_no_head(self):
         ops = Script(task(), worktree_there=True, worktree_is_folder=False)
@@ -663,18 +705,26 @@ class RecordUnrecordedStartTest(Case):
 
     def test_a_session_already_listed_is_not_added_and_the_names_fall_back(self):
         found, log = self.record(task(sessions=[{"id": "s1"}]), [Sess(name="", attempt=None)], now=AT)
-        self.assertEqual(log[4], ("edit_meta", {"session": "task-1", "attempt": 1, "started_at": AT, "sessions": [{"id": "s1"}],
-                                                "phase": "running"}))
-        self.assertEqual(log[-1][4], 1)
+        self.assertEqual(log, [
+            ("sessions",), TOGETHER, ("start_task",), ("now",),
+            ("edit_meta", {"session": "task-1", "attempt": 1, "started_at": AT, "sessions": [{"id": "s1"}], "phase": "running"}),
+            END,
+            said("repaired", "live session s1 found for an open task; recorded the start", "run.py record", attempt=1, session="s1")])
 
     def test_a_new_entry_takes_the_folder_name_when_the_session_has_none(self):
         _, log = self.record(task(), [Sess(name="", attempt=3)], plugin_field={}, now=AT)
-        written = log[5][1]
-        self.assertEqual((written["sessions"][0]["name"], written["attempt"], log[-1][4]), ("task-1", 3, 3))
+        self.assertEqual(log, [
+            ("sessions",), ("plugin_field",), TOGETHER, ("start_task",), ("now",),
+            ("edit_meta", {"session": "task-1", "attempt": 3, "started_at": AT, "sessions": [{"id": "s1", "kind": "task", "attempt": 1, "name": "task-1", "worktree": "task-1"}], "phase": "running"}),
+            END,
+            said("repaired", "live session s1 found for an open task; recorded the start", "run.py record", attempt=3, session="s1")])
 
     def test_a_dry_run_only_says_so(self):
         found, log = self.record(task(), [Sess()], dry=True)
-        self.assertEqual((found, [c[0] for c in log]), (True, ["sessions", "say"]))
+        self.assertEqual(log, [
+            ("sessions",),
+            said("repaired", "live session s1 found for an open task; recorded the start", "run.py record", attempt=1, session="s1")])
+        self.assertTrue(found)
 
 
 class StopIdleSessionsTest(Case):
@@ -700,7 +750,9 @@ class StopIdleSessionsTest(Case):
     def test_every_session_must_be_done(self):
         ops = Script(task(), results=[], sessions=[Sess(), Sess("s2")], done_working=answers(True, False))
         self.refused(lambda: rules.stop_idle_sessions(ops.task, args(), 1, ops))
-        self.assertNotIn(("stop_session", "s1"), ops.log)
+        self.assertEqual(ops.log, [
+            ("sessions",), ("results",), ("done_working", 1, [], rule_script.Like(sid="s1")),
+            ("done_working", 1, [], rule_script.Like(sid="s2"))])
 
     def test_done_sessions_are_stopped_and_recorded(self):
         waiting, idle = Sess(waiting="a prompt"), Sess("s2")
@@ -720,8 +772,11 @@ class StopIdleSessionsTest(Case):
 
     def test_a_dry_run_stops_nothing(self):
         _, log = self.stop([Sess()], dry=True, done_working=True)
-        self.assertEqual(log[3:], [said("stopped-idle", "session s1 (task-1-1) was idle with its work filed; stopped it (dry "
-                                        "run: not stopped)", attempt=1, session="s1"), ("forget_sessions",)])
+        self.assertEqual(log, [
+            ("sessions",), ("results",),
+            ("done_working", 1, [{"id": 1, "kind": "task", "attempt": 1, "status": "PASS", "author": "task-1-1", "body": ""}], rule_script.Like(sid="s1")),
+            said("stopped-idle", "session s1 (task-1-1) was idle with its work filed; stopped it (dry run: not stopped)", attempt=1, session="s1"),
+            ("forget_sessions",)])
 
 
 class RefuseOpenAskTest(Case):
@@ -890,7 +945,9 @@ class ContinueWorktreeTest(Case):
     def test_a_long_list_of_files_is_cut(self):
         _, notes, log = self.go(worktree_changes=[f"?? f{i}" for i in range(6)], commit_all=NEW, brief="T2")
         self.assertIn("(f0, f1, f2, f3, f4, and 1 more)", notes[0])
-        self.assertEqual(log[1], ("commit_all", "WIP task 1 attempt 1: uncommitted"))
+        self.assertEqual(log, [
+            ("worktree_changes",), ("commit_all", "WIP task 1 attempt 1: uncommitted"),
+            ("brief", 2, "task-1-2", NEW, True, 3, None, "implementation")])
 
     def test_in_pr_mode_a_restack_that_moves_the_branch_renders_again(self):
         found, notes, log = self.go(context(pr_mode=True), worktree_changes=[], restack=NEW, brief="T2")
@@ -908,7 +965,9 @@ class ReattachForLaunchTest(Case):
     def go(self, ctx, **given):
         notes = []
         ops = Script(task(), worktree_locked=False, reattach_worktree=(True, ""), **given)
-        return rules.reattach_for_launch(ops.task, ctx, ATTEMPT, BASE, "T", notes, ops), notes, ops.log[3:]
+        found = rules.reattach_for_launch(ops.task, ctx, ATTEMPT, BASE, "T", notes, ops)
+        self.assertEqual(ops.log[:3], [("worktree_locked",), ("prune_worktrees",), ("reattach_worktree",)])
+        return found, notes, ops.log[3:]
 
     def test_local_mode_reattaches(self):
         self.assertEqual(self.go(context()), ((BASE, "T"), ["reattached worktree-task-1 at ccccccc"], []))
@@ -923,7 +982,9 @@ class ReattachForLaunchTest(Case):
     def test_a_refused_restack_removes_the_worktree(self):
         ops = Script(task(), worktree_locked=False, reattach_worktree=(True, ""), restack=lifecycle.Refused("no"))
         self.refused(lambda: rules.reattach_for_launch(ops.task, context(pr_mode=True), ATTEMPT, BASE, "T", [], ops))
-        self.assertEqual(ops.log[-1], ("remove_worktree_by_force",))
+        self.assertEqual(ops.log, [
+            ("worktree_locked",), ("prune_worktrees",), ("reattach_worktree",), ("restack", "worktree-task-1", BASE, AGAIN),
+            ("remove_worktree_by_force",)])
 
 
 class CreateForLaunchTest(Case):
@@ -932,15 +993,18 @@ class CreateForLaunchTest(Case):
     def test_the_mark_goes_out_before_the_worktree(self):
         ops = Script(task(), now=AT, results=[])
         rules.create_for_launch(ops, self.PLANNED, ["k"], BASE)
-        written = ops.log[2][1]["launching"]
-        self.assertEqual((written["keep"], written["unset"], written["base"], written["event"]),
-                         (["k"], list(rules.LAUNCH_UNSET), BASE, "launch"))
-        self.assertEqual([c[0] for c in ops.log], ["now", "results", "write", "flush", "create_worktree"])
+        self.assertEqual(ops.log, [
+            ("now",), ("results",),
+            ("write", {"launching": {"attempt": 2, "at": AT, "event": "launch", "entry": {"kind": "task", "attempt": 2, "name": "task-1-1", "worktree": "task-1", "model": "m"}, "keep": ["k"], "unset": ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", "merge_requested", "round", "round_from", "round_verdict", "round_onto"], "seen": [], "base": BASE}}),
+            ("flush",), ("create_worktree", BASE)])
 
     def test_a_refused_worktree_takes_the_mark_off(self):
         ops = Script(task(), now=AT, results=[], create_worktree=lifecycle.Refused("there"))
         self.refused(lambda: rules.create_for_launch(ops, self.PLANNED, [], BASE))
-        self.assertEqual([c[0] for c in ops.log][4:], ["create_worktree", "clear_mark", "flush"])
+        self.assertEqual(ops.log, [
+            ("now",), ("results",),
+            ("write", {"launching": {"attempt": 2, "at": AT, "event": "launch", "entry": {"kind": "task", "attempt": 2, "name": "task-1-1", "worktree": "task-1", "model": "m"}, "keep": [], "unset": ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", "merge_requested", "round", "round_from", "round_verdict", "round_onto"], "seen": [], "base": BASE}}),
+            ("flush",), ("create_worktree", BASE), ("clear_mark",), ("flush",)])
 
 
 class PrepareWorktreeTest(Case):
@@ -949,7 +1013,10 @@ class PrepareWorktreeTest(Case):
             ops = Script(task(), now=AT, results=[])
             self.assertEqual(rules.prepare_worktree(ops.task, context(), ATTEMPT, mode, BASE, "T", 0, [], ENTRY, [], [], ops),
                              (BASE, "T"))
-            self.assertEqual(ops.log[-1], ("create_worktree", BASE))
+            self.assertEqual(ops.log, [
+                ("now",), ("results",),
+                ("write", {"launching": {"attempt": 1, "at": AT, "event": "launch", "entry": ENTRY, "keep": [], "unset": ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", "merge_requested", "round", "round_from", "round_verdict", "round_onto"], "seen": [], "base": BASE}}),
+                ("flush",), ("create_worktree", BASE)])
 
     def test_the_other_modes_keep_their_branch(self):
         ops = Script(task(), worktree_changes=[])
@@ -957,7 +1024,7 @@ class PrepareWorktreeTest(Case):
         self.assertEqual(ops.log, [("worktree_changes",)])
         ops = Script(task(), worktree_locked=False, reattach_worktree=(True, ""))
         rules.prepare_worktree(ops.task, context(), ATTEMPT, "reattach", BASE, "T", 1, [], ENTRY, [], [], ops)
-        self.assertEqual(ops.log[0], ("worktree_locked",))
+        self.assertEqual(ops.log, [("worktree_locked",), ("prune_worktrees",), ("reattach_worktree",)])
 
 
 class LaunchKeepTest(Case):
@@ -1016,30 +1083,40 @@ class StartAttemptTest(Case):
         ops = Script(t, now=AT, **marked, spawn_worker=("b", ""), drift_warning="", session_entry=({"id": "s"}, ""),
                      )
         found = rules.start_attempt(t, ATTEMPT, mode, BASE, "T", "m", None, current, ENTRY, cause, ["k"], ops)
-        return found, [c[0] for c in ops.log], ops.log
+        return found, ops.log
 
     def test_a_created_worktree_has_no_second_mark(self):
         for mode in ("first", "base", "head"):
-            found, names, log = self.go(task(), mode, 0)
+            found, log = self.go(task(), mode, 0)
             self.assertEqual(found, ("b", "", "", ""))
-            self.assertEqual(names, ["spawn_worker", "drift_warning", "session_entry", "together", "start_task", "phase_after",
-                                     "now", "edit_args", "end-together"])
-            self.assertEqual(log[-2][1][-1], "k")
-            self.assertEqual(log[-2][2], KEEP_UNSET)
+            self.assertEqual(log, [
+                ("spawn_worker", {"id": 1, "type": "task", "status": "open", "derived_status": "ready", "meta": {}}, 2, "task-1-2", "T", "m", None, 3),
+                ("drift_warning", BASE), ("session_entry", 2, "task-1-2", "", "m"), TOGETHER, ("start_task",),
+                ("phase_after", "launch"), ("now",),
+                ("edit_args", ['session="task-1-2"', 'model="m"', "attempt=2", 'started_at="2026-01-02T03:04:05Z"', 'sessions=[{"id": "s", "role": null, "tier": "implementation", "verify_kind": "code", "cause": "rebase"}]', 'phase="running"', "k"], KEEP_UNSET),
+                END])
 
     def test_a_kept_one_ends_the_earlier_attempt_and_marks_the_start(self):
         for mode in ("continue", "reattach"):
-            found, names, log = self.go(task("in_progress"), mode, 1, cause=None)
-            self.assertEqual(names, ["carry_thread", "stop_kept", "drop_verifier_folders", "now", "results", "write", "flush",
-                                     "spawn_worker", "drift_warning", "session_entry", "together", "phase_after", "now",
-                                     "edit_args", "end-together"])
-            self.assertEqual(log[:2], [("carry_thread", 1), ("stop_kept", 1, "attempt 2 starts")])
-            self.assertNotIn("cause", log[-2][1][4])
+            found, log = self.go(task("in_progress"), mode, 1, cause=None)
+            self.assertEqual(log, [
+                ("carry_thread", 1), ("stop_kept", 1, "attempt 2 starts"), ("drop_verifier_folders",), ("now",), ("results",),
+                ("write", {"launching": {"attempt": 1, "at": AT, "event": "launch", "entry": ENTRY, "keep": ["k"], "unset": ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", "merge_requested", "round", "round_from", "round_verdict", "round_onto"], "seen": []}}),
+                ("flush",),
+                ("spawn_worker", {"id": 1, "type": "task", "status": "in_progress", "derived_status": "ready", "meta": {"launching": {"attempt": 1, "at": AT, "event": "launch", "entry": ENTRY, "keep": ["k"], "unset": ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", "merge_requested", "round", "round_from", "round_verdict", "round_onto"], "seen": []}}}, 2, "task-1-2", "T", "m", None, 3),
+                ("drift_warning", BASE), ("session_entry", 2, "task-1-2", "", "m"), TOGETHER, ("phase_after", "launch"),
+                ("now",),
+                ("edit_args", ['session="task-1-2"', 'model="m"', "attempt=2", 'started_at="2026-01-02T03:04:05Z"', 'sessions=[{"id": "s", "role": null, "tier": "implementation", "verify_kind": "code"}]', 'phase="running"', "k"], KEEP_UNSET),
+                END])
 
     def test_the_cause_and_the_choice_join_the_entry(self):
-        _, _, log = self.go(task(), "first", 0)
-        entry = {"id": "s", **choice().stored, "cause": "rebase"}
-        self.assertEqual(log[-2][1][4], lifecycle.meta_arg("sessions", [entry]))
+        _, log = self.go(task(), "first", 0)
+        self.assertEqual(log, [
+            ("spawn_worker", {"id": 1, "type": "task", "status": "open", "derived_status": "ready", "meta": {}}, 2, "task-1-2", "T", "m", None, 3),
+            ("drift_warning", BASE), ("session_entry", 2, "task-1-2", "", "m"), TOGETHER, ("start_task",),
+            ("phase_after", "launch"), ("now",),
+            ("edit_args", ['session="task-1-2"', 'model="m"', "attempt=2", 'started_at="2026-01-02T03:04:05Z"', 'sessions=[{"id": "s", "role": null, "tier": "implementation", "verify_kind": "code", "cause": "rebase"}]', 'phase="running"', "k"], KEEP_UNSET),
+            END])
 
 
 class LaunchTest(Case):
@@ -1070,7 +1147,7 @@ class LaunchTest(Case):
             ("session_entry", 1, "task-1-1", "hello", "m"), TOGETHER, ("start_task",), ("phase_after", "launch"), ("now",),
             ("edit_args", [*meta(session="task-1-1", model="m", attempt=1, started_at=AT, sessions=[entry], phase="running"),
                            *keep], KEEP_UNSET), END,
-            said("launched", f"m/low session task-1-1 worktree .claude/worktrees/task-1 base ccccccc brief path; tier "
+            said("launched", "m/low session task-1-1 worktree .claude/worktrees/task-1 base ccccccc brief path; tier "
                  "implementation (default); claude said: hello", attempt=1, session="task-1-1")])
 
     def test_a_retry_in_its_worktree_carries_the_old_attempt(self):
@@ -1081,29 +1158,57 @@ class LaunchTest(Case):
                      tier_model={"model": "m", "effort": None}, plugin_field={}, worktree_changes=[], now=AT,
                      spawn_worker=("path", ""), drift_warning="", session_entry=({"id": "s"}, "note"))
         rules.launch(args(), context(), ops)
-        names = [c[0] for c in ops.log]
-        self.assertEqual(names[names.index("plugin_field") + 1:],
-                         ["worktree_changes", "carry_thread", "stop_kept", "drop_verifier_folders", "now", "results", "write",
-                          "flush", "spawn_worker", "drift_warning", "session_entry", "together", "phase_after", "now", "edit_args",
-                          "end-together", "say"])
-        self.assertEqual(ops.log[-1], said("launched", "m session task-1-2 worktree .claude/worktrees/task-1 continues at aaaaaaa "
-                                           "brief path; tier implementation (default); note", attempt=2, session="task-1-2"))
+        self.assertEqual(ops.log, [
+            ORDERS, ("ignore_session_folders",), ("sync_orders",), ("read_task", {"fresh": True}), ("settled",),
+            ("refuse_closed",), ("restore_lost_sessions",), ("check_verify_mode",), ("choose", None), ("blockers",),
+            ("phase_after", "launch"), ("worktree_there",), ("worktree_is_folder",), ("worktree_head",),
+            ("check_dependencies_merged", HEAD), ("check_ready",),
+            ("premise", rule_script.Like(id=1, dry_run=False, keyword=None, base=None, tier=None, attempt=None, model=None, effort=None, cause=None, kind="rebase")),
+            ("sessions",), ("sessions",), ("results",), ("worktree_registered",), ("worktree_branch",), ("commit_of", HEAD),
+            ("warn_long_role", None, 2), ("asks_cap", "implementation"),
+            ("brief", 2, "task-1-2", HEAD, True, 3, None, "implementation"), ("check_cap", False),
+            ("tier_model", "implementation"), ("plugin_field",), ("worktree_changes",), ("carry_thread", 1),
+            ("stop_kept", 1, "attempt 2 starts"), ("drop_verifier_folders",), ("now",), ("results",),
+            ("write", {"launching": {"attempt": 2, "at": AT, "event": "launch", "entry": {"kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": "m", "role": None, "tier": "implementation", "verify_kind": "code", "cause": "retry-issues"}, "keep": [], "unset": ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", "merge_requested", "round", "round_from", "round_verdict", "round_onto"], "seen": []}}),
+            ("flush",),
+            ("spawn_worker", {"id": 1, "type": "task", "status": "in_progress", "derived_status": "ready", "meta": {"attempt": 1, "base": OTHER, "launching": {"attempt": 2, "at": AT, "event": "launch", "entry": {"kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": "m", "role": None, "tier": "implementation", "verify_kind": "code", "cause": "retry-issues"}, "keep": [], "unset": ["verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", "merge_requested", "round", "round_from", "round_verdict", "round_onto"], "seen": []}}}, 2, "task-1-2", "T", "m", None, 3),
+            ("drift_warning", HEAD), ("session_entry", 2, "task-1-2", "", "m"), TOGETHER, ("phase_after", "launch"), ("now",),
+            ("edit_args", ['session="task-1-2"', 'model="m"', "attempt=2", 'started_at="2026-01-02T03:04:05Z"', 'sessions=[{"id": "s", "role": null, "tier": "implementation", "verify_kind": "code", "cause": "retry-issues"}]', 'phase="running"'], KEEP_UNSET),
+            END,
+            said("launched", f"m session task-1-2 worktree .claude/worktrees/task-1 continues at {HEAD[:7]} brief path; tier implementation (default); note", attempt=2, session="task-1-2")])
 
     def test_a_dry_run_stops_at_the_brief(self):
         ops = Script(task(), orders=orders(), settled=None, choose=choice(), blockers=[], premise={},
                      sessions=[], results=[], target_commit=BASE, commit_of=BASE, asks_cap=3, brief="T",
                      tier_model={"model": "m", "effort": None})
         rules.launch(args(dry_run=True), context(), ops)
-        self.assertEqual(ops.log[-2:], [("show_dry_command", 1, "task-1-1", "m", None), ("show_brief", "T")])
+        self.assertEqual(ops.log, [
+            ORDERS, ("sync_orders",), ("read_task", {"fresh": True}), ("settled",), ("refuse_closed",),
+            ("restore_lost_sessions",), ("check_verify_mode",), ("choose", None), ("blockers",), ("phase_after", "launch"),
+            ("check_dependencies_merged", None), ("check_ready",),
+            ("premise", rule_script.Like(id=1, dry_run=True, keyword=None, base=None, tier=None, attempt=None, model=None, effort=None, cause=None, kind="rebase")),
+            ("sessions",), ("sessions",), ("results",), ("target_commit",), ("commit_of", BASE), ("warn_long_role", None, 1),
+            ("asks_cap", "implementation"), ("brief", 1, "task-1-1", BASE, False, 3, None, "implementation"),
+            ("check_cap", True), ("tier_model", "implementation"), ("show_dry_command", 1, "task-1-1", "m", None),
+            ("show_brief", "T")])
 
     def test_it_ends_after_a_rerun_or_a_start_that_was_not_recorded(self):
         ops = Script(task(), orders=orders(), settled={"event": "launch", "attempt": 1, "entry": {"name": "task-1-1"}})
         rules.launch(args(kind=None), context(), ops)
-        self.assertEqual(ops.log[-1], ("settled",))
+        self.assertEqual(ops.log, [
+            ORDERS, ("ignore_session_folders",), ("sync_orders",), ("read_task", {"fresh": True}), ("settled",)])
         ops = Script(task(), orders=orders(), settled=None, choose=choice(), blockers=[], premise={},
                      sessions=[Sess()], plugin_field={}, now=AT)
         rules.launch(args(), context(), ops)
-        self.assertEqual(ops.log[-1][1], "repaired")
+        self.assertEqual(ops.log, [
+            ORDERS, ("ignore_session_folders",), ("sync_orders",), ("read_task", {"fresh": True}), ("settled",),
+            ("refuse_closed",), ("restore_lost_sessions",), ("check_verify_mode",), ("choose", None), ("blockers",),
+            ("phase_after", "launch"), ("check_dependencies_merged", None), ("check_ready",),
+            ("premise", rule_script.Like(id=1, dry_run=False, keyword=None, base=None, tier=None, attempt=None, model=None, effort=None, cause=None, kind="rebase")),
+            ("sessions",), ("plugin_field",), TOGETHER, ("start_task",), ("now",),
+            ("edit_meta", {"session": "task-1-1", "attempt": 1, "started_at": AT, "sessions": [{"id": "s1", "kind": "task", "attempt": 1, "name": "task-1-1", "worktree": "task-1"}], "phase": "running"}),
+            END,
+            said("repaired", "live session s1 found for an open task; recorded the start", "run.py record", attempt=1, session="s1")])
 
     def test_a_retry_with_no_rows_looks_for_an_open_ask(self):
         ops = Script(task("in_progress", attempt=1), orders=orders(), settled=None, choose=choice(), blockers=[],
@@ -1121,7 +1226,15 @@ class LaunchTest(Case):
             a = args(attempt=attempt, dry_run=True)
             if ok:
                 rules.launch(a, context(), ops)
-                self.assertEqual(ops.log[-2][1], 9)
+                self.assertEqual(ops.log, [
+                    ORDERS, ("sync_orders",), ("read_task", {"fresh": True}), ("settled",), ("refuse_closed",),
+                    ("restore_lost_sessions",), ("check_verify_mode",), ("choose", None), ("blockers",),
+                    ("phase_after", "launch"), ("worktree_there",), ("check_dependencies_merged", None), ("check_ready",),
+                    ("premise", rule_script.Like(id=1, dry_run=True, keyword=None, base=None, tier=None, attempt=9, model=None, effort=None, cause=None, kind="rebase")),
+                    ("sessions",), ("sessions",), ("results",), ("commit_of", "refs/heads/worktree-task-1"),
+                    ("commit_of", BASE), ("warn_long_role", None, 9), ("asks_cap", "implementation"),
+                    ("brief", 9, "task-1-9", BASE, True, 3, None, "implementation"), ("check_cap", True),
+                    ("tier_model", "implementation"), ("show_dry_command", 9, "task-1-9", "m", None), ("show_brief", "T")])
             else:
                 self.assertIn("attempt 3 has failed", self.refused(lambda: rules.launch(a, context(), ops))[0])
 
@@ -1249,19 +1362,21 @@ class RoundWorktreeTest(Case):
 
     def look(self, meta_=None, **given):
         ops = Script(waiting(**(meta_ or {})), **given)
-        return rules.round_worktree(ops.task, HEAD, ops), [c[0] for c in ops.log]
+        return rules.round_worktree(ops.task, HEAD, ops), ops.log
 
     def refusal(self, meta_=None, **given):
         ops = Script(waiting(**(meta_ or {})), **given)
         return self.refused(lambda: rules.round_worktree(ops.task, HEAD, ops))[0]
 
     def test_a_clean_worktree_at_the_verified_head(self):
-        self.assertEqual(self.look(**self.CLEAN), ((HEAD, False), list(self.CLEAN)))
+        self.assertEqual(self.look(**self.CLEAN), ((HEAD, False), [
+            ("sessions",), ("worktree_there",), ("worktree_registered",), ("worktree_branch",), ("current_head",),
+            ("worktree_changes",)]))
 
     def test_no_folder_takes_the_branch(self):
         ops = Script(waiting(), sessions=[], worktree_there=False, commit_of=HEAD)
         self.assertEqual(rules.round_worktree(ops.task, HEAD, ops), (HEAD, True))
-        self.assertEqual(ops.log[-1], ("commit_of", "refs/heads/worktree-task-1"))
+        self.assertEqual(ops.log, [("sessions",), ("worktree_there",), ("commit_of", "refs/heads/worktree-task-1")])
 
     def test_the_head_that_the_host_rebased_counts(self):
         found, _ = self.look({"caught_up_from": OTHER}, **{**self.CLEAN, "current_head": OTHER}, commit_of=OTHER)
@@ -1335,7 +1450,13 @@ class RoundRecordTest(Case):
 
     def test_a_kind_that_is_no_cause_records_none(self):
         _, log, _ = self.record("other")
-        self.assertNotIn("cause", log[3][1]["launching"]["entry"])
+        self.assertEqual(log, [
+            ("plugin_field",), ("now",), ("results",),
+            ("write", {"launching": {"attempt": 2, "at": AT, "event": "round", "entry": {"kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": "m", "role": None, "tier": "implementation", "verify_kind": "code", "round": "other"}, "keep": ['round="other"', f"round_from=\"{HEAD}\""], "unset": ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision", "merge_requested"], "seen": []}}),
+            ("flush",),
+            ("spawn_worker", {"id": 1, "type": "task", "status": "in_progress", "derived_status": "ready", "meta": {"phase": "awaiting_merge", "verdict_ref": HEAD, "verdict": "test-verified", "attempt": 2}}, 2, "task-1-2", "T", "m", "low", 3),
+            ("drift_warning", HEAD), ("session_entry", 2, "task-1-2", "said", "m"), ("phase_after", "round"), ("now",),
+            ("edit_args", ['session="task-1-2"', 'model="m"', "attempt=2", 'started_at="2026-01-02T03:04:05Z"', 'sessions=[{"id": "s", "role": null, "tier": "implementation", "verify_kind": "code", "round": "other"}]', 'phase="running"', 'round="other"', f"round_from=\"{HEAD}\""], ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision", "merge_requested", "launching"])])
 
 
 class ClearTheWayTest(Case):
@@ -1346,14 +1467,16 @@ class ClearTheWayTest(Case):
     def test_the_earlier_attempt_ends(self):
         self.assertEqual(self.clear(), ([], [("carry_thread", 1), ("stop_kept", 1, "round attempt 2 starts"),
                                              ("drop_verifier_folders",), ("open_question",)]))
-        self.assertEqual([c[0] for c in self.clear(current=0)[1]], ["drop_verifier_folders", "open_question"])
+        self.assertEqual(self.clear(current=0), ([], [("drop_verifier_folders",), ("open_question",)]))
 
     def test_the_branch_is_brought_to_the_verified_head_and_the_question_withdrawn(self):
         notes, log = self.clear(OTHER, True, question=9, worktree_locked=False, reattach_worktree=(True, ""))
         self.assertEqual(notes, ["reattached worktree-task-1", "moved worktree-task-1 from bbbbbbb to the host's head aaaaaaa "
                                  "(the same change)"])
-        self.assertEqual(log[:4], [("worktree_locked",), ("prune_worktrees",), ("reattach_worktree",), ("reset_worktree", HEAD)])
-        self.assertEqual(log[-1], ("withdraw_question", 9, "a rebase round changes the diff"))
+        self.assertEqual(log, [
+            ("worktree_locked",), ("prune_worktrees",), ("reattach_worktree",), ("reset_worktree", HEAD), ("carry_thread", 1),
+            ("stop_kept", 1, "round attempt 2 starts"), ("drop_verifier_folders",), ("open_question",),
+            ("withdraw_question", 9, "a rebase round changes the diff")])
 
 
 class StartRoundTest(Case):
@@ -1375,37 +1498,66 @@ class StartRoundTest(Case):
         rules.start_round(args(), context(pr_mode=True), ops)
         fields = {"round": "rebase", "round_from": HEAD, "round_verdict": "test-verified", "round_onto": NEW, "rounds": 1}
         view = {**before, "meta": {**before["meta"], **fields, "attempt": 2}}
-        names = [c[0] for c in ops.log]
-        self.assertEqual(names, [
-            "orders", "read_task", "restore_lost_sessions", "commit_of", "commit_of", "read_request", "request_label",
-            "landed_in_batch", "round_needed", "sessions", "commit_of", "worktree_there", "worktree_registered",
-            "worktree_branch", "current_head", "worktree_changes", "ignore_session_folders", "check_verify_mode", "load_role", "choose",
-            "verify_kind", "warn_long_role", "asks_cap", "brief", "check_cap", "tier_model", "phase_after", "reset_worktree",
-            "carry_thread", "stop_kept", "drop_verifier_folders", "open_question", "plugin_field", "now", "results", "write", "flush",
-            "spawn_worker", "drift_warning", "session_entry", "phase_after", "now", "edit_args", "label_of", "say"])
-        self.assertEqual(ops.log[names.index("commit_of")], ("commit_of", HEAD))
-        self.assertEqual(ops.log[names.index("brief")], ("brief", 2, "task-1-2", HEAD, True, 3, mock.ANY, {"view": view}))
-        self.assertEqual(ops.log[names.index("warn_long_role")], ("warn_long_role", role("rebase", "judgement"), 2))
-        self.assertEqual(ops.log[names.index("phase_after")], ("phase_after", "round"))
-        self.assertEqual(ops.log[names.index("spawn_worker")][1], view)
-        self.assertEqual(ops.log[-1], said(
-            "round-started", "rebase round 1 of 2 of PR #7: m/lowsession task-1-2 worktree .claude/worktrees/task-1 at aaaaaaa, "
-            "onto ddddddd; brief path; tier judgement (role rebase); moved worktree-task-1 from bbbbbbb to the host's head aaaaaaa "
-            "(the same change); claude said: hi; noted; drifted", attempt=2, session="task-1-2"))
+        chosen = role("rebase", "judgement")
+        entry = {"kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": "m", "role": "rebase",
+                 "tier": "judgement", "verify_kind": "code", "round": "rebase", "cause": "rebase"}
+        keep = meta(**fields)
+        unset = ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision", "merge_requested"]
+        mark_ = {"attempt": 2, "at": AT, "event": "round", "entry": entry, "keep": keep, "unset": unset, "seen": []}
+        recorded = {"id": "s", "role": "rebase", "tier": "judgement", "verify_kind": "code", "round": "rebase", "cause": "rebase"}
+        self.assertEqual(ops.log, [
+            ORDERS, ("read_task",), ("restore_lost_sessions",), ("commit_of", HEAD), ("commit_of", HEAD), ("read_request", 7),
+            ("request_label", 7), ("landed_in_batch", request()), ("round_needed", "rebase", HEAD, request()), ("sessions",),
+            ("commit_of", OTHER), ("worktree_there",), ("worktree_registered",), ("worktree_branch",), ("current_head",),
+            ("worktree_changes",), ("ignore_session_folders",), ("check_verify_mode",),
+            ("load_role", "rebase", "round kind rebase"), ("choose", None, {"strict": False}), ("verify_kind",),
+            ("warn_long_role", chosen, 2), ("asks_cap", "judgement"),
+            ("brief", 2, "task-1-2", HEAD, True, 3, chosen, {"view": view}), ("check_cap", False), ("tier_model", "judgement"),
+            ("phase_after", "round"), ("reset_worktree", HEAD), ("carry_thread", 1), ("stop_kept", 1, "round attempt 2 starts"),
+            ("drop_verifier_folders",), ("open_question",), ("plugin_field",), ("now",), ("results",),
+            ("write", {"launching": mark_}), ("flush",), ("spawn_worker", view, 2, "task-1-2", "T", "m", "low", 3),
+            ("drift_warning", HEAD), ("session_entry", 2, "task-1-2", "hi", "m"), ("phase_after", "round"), ("now",),
+            ("edit_args", [*meta(session="task-1-2", model="m", attempt=2, started_at=AT, sessions=[recorded], phase="running"),
+                           *keep], [*unset, "launching"]),
+            ("label_of", 7),
+            said("round-started", "rebase round 1 of 2 of PR #7: m/lowsession task-1-2 worktree .claude/worktrees/task-1 at aaaaaaa, "
+                 "onto ddddddd; brief path; tier judgement (role rebase); moved worktree-task-1 from bbbbbbb to the host's head "
+                 "aaaaaaa (the same change); claude said: hi; noted; drifted", attempt=2, session="task-1-2")])
 
     def test_a_dry_run_writes_nothing(self):
         ops = Script(waiting(), **self.given(tier_model={"model": "m", "effort": None}))
         rules.start_round(args(dry_run=True, keyword="x"), context(), ops)
-        self.assertNotIn(("ignore_session_folders",), ops.log)
-        self.assertEqual(ops.log[-2:], [("show_dry_command", 2, "task-1-2-x", "m", None), ("show_brief", "T")])
+        self.assertEqual(ops.log, [
+            ORDERS, ("read_task",), ("restore_lost_sessions",), ("commit_of", HEAD), ("round_needed", "rebase", HEAD, None),
+            ("sessions",), ("worktree_there",), ("worktree_registered",), ("worktree_branch",), ("current_head",),
+            ("worktree_changes",), ("check_verify_mode",), ("load_role", "rebase", "round kind rebase"),
+            ("choose", None, {"strict": False}), ("verify_kind",),
+            ("warn_long_role", rule_script.Like(name="rebase", tier="judgement"), 2), ("asks_cap", "judgement"),
+            ("brief", 2, "task-1-2-x", HEAD, True, 3, rule_script.Like(name="rebase", tier="judgement"), {"view": {"id": 1, "type": "task", "status": "in_progress", "derived_status": "ready", "meta": {"phase": "awaiting_merge", "verdict_ref": HEAD, "verdict": "test-verified", "attempt": 2, "round": "rebase", "round_from": HEAD, "round_verdict": "test-verified", "round_onto": NEW, "rounds": 1}}}),
+            ("check_cap", True), ("tier_model", "judgement"), ("phase_after", "round"),
+            ("show_dry_command", 2, "task-1-2-x", "m", None), ("show_brief", "T")])
 
     def test_local_mode_names_no_request(self):
         ops = Script(waiting(), **self.given(open_question=None, plugin_field={}, now=AT, results=[],
                                              spawn_worker=("path", ""), drift_warning="", session_entry=({"id": "s"}, ""),
                                              tier_model={"model": "m", "effort": None}))
         rules.start_round(args(attempt=5), context(), ops)
-        self.assertEqual(ops.log[-1][2], "rebase round 1 of 2: msession task-1-5 worktree .claude/worktrees/task-1 at aaaaaaa, "
-                                         "onto ddddddd; brief path; tier judgement (role rebase)")
+        self.assertEqual(ops.log, [
+            ORDERS, ("read_task",), ("restore_lost_sessions",), ("commit_of", HEAD), ("round_needed", "rebase", HEAD, None),
+            ("sessions",), ("worktree_there",), ("worktree_registered",), ("worktree_branch",), ("current_head",),
+            ("worktree_changes",), ("ignore_session_folders",), ("check_verify_mode",),
+            ("load_role", "rebase", "round kind rebase"), ("choose", None, {"strict": False}), ("verify_kind",),
+            ("warn_long_role", rule_script.Like(name="rebase", tier="judgement"), 5), ("asks_cap", "judgement"),
+            ("brief", 5, "task-1-5", HEAD, True, 3, rule_script.Like(name="rebase", tier="judgement"), {"view": {"id": 1, "type": "task", "status": "in_progress", "derived_status": "ready", "meta": {"phase": "awaiting_merge", "verdict_ref": HEAD, "verdict": "test-verified", "attempt": 5, "round": "rebase", "round_from": HEAD, "round_verdict": "test-verified", "round_onto": NEW, "rounds": 1}}}),
+            ("check_cap", False), ("tier_model", "judgement"), ("phase_after", "round"), ("carry_thread", 1),
+            ("stop_kept", 1, "round attempt 5 starts"), ("drop_verifier_folders",), ("open_question",), ("plugin_field",),
+            ("now",), ("results",),
+            ("write", {"launching": {"attempt": 5, "at": AT, "event": "round", "entry": {"kind": "task", "attempt": 5, "name": "task-1-5", "worktree": "task-1", "model": "m", "role": "rebase", "tier": "judgement", "verify_kind": "code", "round": "rebase", "cause": "rebase"}, "keep": ['round="rebase"', f"round_from=\"{HEAD}\"", 'round_verdict="test-verified"', f"round_onto=\"{NEW}\"", "rounds=1"], "unset": ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision", "merge_requested"], "seen": []}}),
+            ("flush",),
+            ("spawn_worker", {"id": 1, "type": "task", "status": "in_progress", "derived_status": "ready", "meta": {"phase": "awaiting_merge", "verdict_ref": HEAD, "verdict": "test-verified", "attempt": 5, "round": "rebase", "round_from": HEAD, "round_verdict": "test-verified", "round_onto": NEW, "rounds": 1}}, 5, "task-1-5", "T", "m", None, 3),
+            ("drift_warning", HEAD), ("session_entry", 5, "task-1-5", "", "m"), ("phase_after", "round"), ("now",),
+            ("edit_args", ['session="task-1-5"', 'model="m"', "attempt=5", 'started_at="2026-01-02T03:04:05Z"', 'sessions=[{"id": "s", "role": "rebase", "tier": "judgement", "verify_kind": "code", "round": "rebase", "cause": "rebase"}]', 'phase="running"', 'round="rebase"', f"round_from=\"{HEAD}\"", 'round_verdict="test-verified"', f"round_onto=\"{NEW}\"", "rounds=1"], ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision", "merge_requested", "launching"]),
+            said("round-started", f"rebase round 1 of 2: msession task-1-5 worktree .claude/worktrees/task-1 at {HEAD[:7]}, onto {NEW[:7]}; brief path; tier judgement (role rebase)", attempt=5, session="task-1-5")])
 
     def test_the_first_refusals(self):
         ops = Script(waiting(), orders=orders("STOP"))
@@ -1500,23 +1652,30 @@ class OrderTest(Case):
     def test_a_refused_restack_removes_the_worktree_once(self):
         ops = Script(task(), worktree_locked=False, reattach_worktree=(True, ""), restack=lifecycle.Refused("no"))
         self.refused(lambda: rules.reattach_for_launch(ops.task, context(pr_mode=True), ATTEMPT, BASE, "T", [], ops))
-        self.assertEqual([c[0] for c in ops.log], ["worktree_locked", "prune_worktrees", "reattach_worktree", "restack",
-                                                   "remove_worktree_by_force"])
+        self.assertEqual(ops.log, [
+            ("worktree_locked",), ("prune_worktrees",), ("reattach_worktree",), ("restack", "worktree-task-1", BASE, AGAIN),
+            ("remove_worktree_by_force",)])
 
     def test_an_unknown_session_asks_for_the_plugin_once_and_a_failed_start_cleans_once(self):
         ops = Script(task(), spawn_worker=("b", ""), drift_warning="", session_entry=(None, ""), plugin_field={})
         rules.start_worker(ops.task, ops, 1, "s", "T", "m", None, BASE, 3, True)
-        self.assertEqual([c[0] for c in ops.log], ["spawn_worker", "drift_warning", "session_entry", "plugin_field"])
+        self.assertEqual(ops.log, [
+            ("spawn_worker", {"id": 1, "type": "task", "status": "open", "derived_status": "ready", "meta": {}}, 1, "s", "T", "m", None, 3),
+            ("drift_warning", BASE), ("session_entry", 1, "s", "", "m"), ("plugin_field",)])
         ops = Script(task(), spawn_worker=ValueError("x"), started_or_cleaned=KeyError("y"))
         with self.assertRaises(KeyError):
             rules.start_worker(ops.task, ops, 1, "s", "T", "m", None, BASE, 3, True)
-        self.assertEqual([c[0] for c in ops.log], ["spawn_worker", "started_or_cleaned"])
+        self.assertEqual(ops.log, [
+            ("spawn_worker", {"id": 1, "type": "task", "status": "open", "derived_status": "ready", "meta": {}}, 1, "s", "T", "m", None, 3),
+            ("started_or_cleaned", BASE, rule_script.Like(args=("x",)), True)])
 
     def test_a_dirty_worktree_is_committed_before_the_restack(self):
         ops = Script(task(), worktree_changes=["?? a"], commit_all=NEW, brief="T2", restack=OTHER)
         rules.continue_worktree(ops.task, context(pr_mode=True), 1, [], ATTEMPT, BASE, "T", [], ops)
-        self.assertEqual([c[0] for c in ops.log], ["worktree_changes", "commit_all", "brief", "restack", "brief"])
-        self.assertEqual(ops.log[3][2], NEW)
+        self.assertEqual(ops.log, [
+            ("worktree_changes",), ("commit_all", "WIP task 1 attempt 1: uncommitted"),
+            ("brief", 2, "task-1-2", NEW, True, 3, None, "implementation"), ("restack", "worktree-task-1", NEW, AGAIN),
+            ("brief", 2, "task-1-2", OTHER, True, 3, None, "implementation")])
 
     def test_a_round_reads_the_sessions_first_and_the_caught_up_head_before_the_folder(self):
         meta_ = {"caught_up_from": OTHER}
@@ -1525,18 +1684,19 @@ class OrderTest(Case):
         self.assertEqual(log, [("sessions",)])
         ops = Script(waiting(**meta_), commit_of=OTHER, **RoundWorktreeTest.CLEAN)
         rules.round_worktree(ops.task, HEAD, ops)
-        self.assertEqual([c[0] for c in ops.log], ["sessions", "commit_of", "worktree_there", "worktree_registered",
-                                                   "worktree_branch", "current_head", "worktree_changes"])
-        self.assertEqual(ops.log[1], ("commit_of", OTHER))
+        self.assertEqual(ops.log, [
+            ("sessions",), ("commit_of", OTHER), ("worktree_there",), ("worktree_registered",), ("worktree_branch",),
+            ("current_head",), ("worktree_changes",)])
 
     def test_a_round_on_the_wrong_branch_asks_why_once_and_a_missing_folder_reads_the_branch_once(self):
         _, log = self.log_of_refusal(lambda ops: rules.round_worktree(ops.task, HEAD, ops), t=waiting(), sessions=[],
                                      worktree_there=True, worktree_registered=True, worktree_branch="x",
                                      off_branch_refusal="off")
-        self.assertEqual(log[-2:], [("worktree_branch",), ("off_branch_refusal", "x")])
+        self.assertEqual(log, [
+            ("sessions",), ("worktree_there",), ("worktree_registered",), ("worktree_branch",), ("off_branch_refusal", "x")])
         ops = Script(waiting(), sessions=[], worktree_there=False, commit_of=HEAD)
         rules.round_worktree(ops.task, HEAD, ops)
-        self.assertEqual([c[0] for c in ops.log], ["sessions", "worktree_there", "commit_of"])
+        self.assertEqual(ops.log, [("sessions",), ("worktree_there",), ("commit_of", "refs/heads/worktree-task-1")])
 
     def test_the_way_is_cleared_in_order(self):
         ops = Script(waiting(), open_question=9)
@@ -1551,7 +1711,9 @@ class OrderTest(Case):
     def test_a_mailbox_entry_with_no_attempt_is_an_earlier_one(self):
         ops = Script(task(mailbox={"1": {}}), now=AT)
         marks.attempt_edit(ops.task, ops, 1, "s", "m", {}, "launch", [], [])
-        self.assertEqual(ops.log[-1][2], ["mailbox"])
+        self.assertEqual(ops.log, [
+            ("phase_after", "launch"), ("now",),
+            ("edit_args", ['session="s"', 'model="m"', "attempt=1", 'started_at="2026-01-02T03:04:05Z"', "sessions=[{}]", 'phase="running"'], ["mailbox"])])
 
 
 # ------------------------------------------------------------------ boundaries

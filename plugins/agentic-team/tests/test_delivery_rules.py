@@ -230,8 +230,14 @@ class SessionTest(Case):
     def test_the_wait_for_an_exit_gives_up(self):
         ops = Script(task(), agent_row={"pid": 3})
         self.assertFalse(rules.wait_for_exit(ops, session()))
-        self.assertEqual([c[0] for c in ops.log].count("agent_row"), 20)
-        self.assertEqual([c[0] for c in ops.log].count("wait"), 19)
+        self.assertEqual(ops.log, [
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1")])
 
     def test_a_resumed_session_is_the_next_entry_of_the_chain(self):
         t = task(sessions=[entry("s1", model="opus", name="first")], revision=2)
@@ -293,34 +299,44 @@ class DeliverTest(Case):
 
     def test_a_failed_session_is_never_resumed(self):
         word, log = self.one(session(state="failed"))
-        self.assertEqual((word, log[2:]), ("pending", [fell_back("#5: session s1 failed; record ends the attempt",
-                                                                  "run.py launch 1, or run.py abandon 1")]))
+        self.assertEqual(log, [
+            ("rows",), ("sessions_of", "task", 2),
+            said("deliver-fallback", "#5: session s1 failed; record ends the attempt", "run.py launch 1, or run.py abandon 1", session="s1")])
+        self.assertEqual(word, "pending")
 
     def test_a_worker_on_a_permission_prompt_is_left_alone(self):
         word, log = self.one(session(waiting="permission"), interrupt=True)
-        self.assertEqual((word, log[2:]), ("pending", [fell_back(
-            "#5: the worker waits on a permission prompt (permission); no doorbell, no stop and no resume until it is answered",
-            "claude attach s1")]))
+        self.assertEqual(log, [
+            ("rows",), ("sessions_of", "task", 2),
+            said("deliver-fallback", "#5: the worker waits on a permission prompt (permission); no doorbell, no stop and no resume until it is answered", "claude attach s1", session="s1")])
+        self.assertEqual(word, "pending")
 
     def test_a_dead_session_that_says_it_waits_is_resumed_not_left(self):
         word, log = self.one(session(live=False, waiting="permission", pid=None), ignore_scratch=lambda: (_ for _ in ()).throw(
             lifecycle.Refused("no")), worktree="/wt")
         self.assertEqual(word, "pending")
-        self.assertEqual(log[2:], [("worktree",), ("ignore_scratch",), fell_back("#5: no; record tries again")])
+        self.assertEqual(log, [
+            ("rows",), ("sessions_of", "task", 2), ("worktree",), ("ignore_scratch",),
+            said("deliver-fallback", "#5: no; record tries again", session="s1")])
 
     def test_a_post_that_works_settles_the_message_as_socket(self):
         word, log = self.one(session(), read_address=ADDR, post=(True, ""))
-        self.assertEqual((word, log[2:]), ("socket", [("read_address", 2), ("post", "/sock", DOOR, "tok"), NEW,
-                                                      saved(self.new_entry(via="socket", at="T1"))]))
+        self.assertEqual(log, [
+            ("rows",), ("sessions_of", "task", 2), ("read_address", 2), ("post", "/sock", DOOR, "tok"), NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "socket", "filed": "T1", "at": "T1"}}})])
+        self.assertEqual(word, "socket")
 
     def test_a_busy_worker_with_a_failed_post_stays_pending(self):
         word, log = self.one(session(status="busy"), read_address=ADDR, post=(False, "refused"))
-        self.assertEqual((word, log[2:]), ("pending", [("read_address", 2), ("post", "/sock", DOOR, "tok"), fell_back(
-            "#5: the socket post did not work (refused); the worker is busy, so record tries again")]))
+        self.assertEqual(log, [
+            ("rows",), ("sessions_of", "task", 2), ("read_address", 2), ("post", "/sock", DOOR, "tok"),
+            said("deliver-fallback", "#5: the socket post did not work (refused); the worker is busy, so record tries again", session="s1")])
+        self.assertEqual(word, "pending")
 
     def test_a_busy_worker_with_a_posted_message_waits_in_silence(self):
         word, log = self.one(session(status="busy"), t=task(mailbox=listed(5, via="socket")))
-        self.assertEqual((word, log[2:]), ("pending", []))
+        self.assertEqual(log, [("rows",), ("sessions_of", "task", 2)])
+        self.assertEqual(word, "pending")
 
     def resume(self, s=None, t=None, expect=("resume",), **given):
         """A delivery that resumes: the calls from resume_with on, after the fallback line."""
@@ -344,34 +360,70 @@ class DeliverTest(Case):
         s = session()
         log = self.resume(s, read_address=None, agent_row=answers(None, {"sessionId": "x"}), stop_session=None,
                           has_transcript=True)
-        self.assertEqual(log[1], fell_back("#5: the socket post did not work (no check-in file); resuming the session"))
-        self.assertEqual(log[2:5], [("worktree",), ("ignore_scratch",), ("stop_session", "s1")])
+        self.assertEqual(log, [
+            ("read_address", 2),
+            said("deliver-fallback", "#5: the socket post did not work (no check-in file); resuming the session", session="s1"),
+            ("worktree",), ("ignore_scratch",), ("stop_session", "s1"), ("agent_row", "s1"),
+            ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",), ("clear_address", 2), ("tier_choice",),
+            ("tier_model", "std"), ("worker_options", "task-1-2", "sonnet", "high", 2), ("clock",),
+            ("resume", "full", ["--x"], DOOR, "/wt"), ("forget_sessions",), ("forget_sessions",), ("agent_row", "s2"),
+            ("plugin_field",),
+            ("write", {"sessions": [{"id": "s2", "kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": None, "sessionId": "x", "resumed_from": "s1", "revision": 0}]}),
+            ("forget_sessions",), ("note_resumed", 2), NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "resume", "filed": "T1", "at": "T1"}}})])
 
     def test_a_copy_of_the_conversation_is_recorded_and_the_message_settles(self):
         s = session(live=False, pid=None)
         log = self.resume(s)
-        self.assertEqual(log[:len(self.READY)], self.ready(s))
-        self.assertEqual([c[0] for c in log[len(self.READY):]], ["forget_sessions", "agent_row", "plugin_field", "write",
-                                                               "forget_sessions", "note_resumed", "now", "write"])
-        self.assertEqual(log[-3:], [("note_resumed", 2), NEW, saved(self.new_entry(via="resume", at="T1"))])
+        self.assertEqual(log, [
+            ("worktree",), ("ignore_scratch",), ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",),
+            ("clear_address", 2), ("tier_choice",), ("tier_model", "std"), ("worker_options", "task-1-2", "sonnet", "high", 2),
+            ("clock",), ("resume", "full", ["--x"], DOOR, "/wt"), ("forget_sessions",), ("forget_sessions",),
+            ("agent_row", "s2"), ("plugin_field",),
+            ("write", {"sessions": [{"id": "s2", "kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": None, "resumed_from": "s1", "revision": 0}]}),
+            ("forget_sessions",), ("note_resumed", 2), NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "resume", "filed": "T1", "at": "T1"}}})])
 
     def test_a_posted_message_with_no_ack_is_resumed_and_the_reason_said(self):
         s = session(live=False, pid=None)
         log = self.resume(s, t=task(mailbox=listed(5, via="socket", filed="T0")))
-        self.assertEqual(log[0], fell_back("#5: no ack 10 minutes after the socket post; resuming the session"))
+        self.assertEqual(log, [
+            said("deliver-fallback", "#5: no ack 10 minutes after the socket post; resuming the session", session="s1"),
+            ("worktree",), ("ignore_scratch",), ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",),
+            ("clear_address", 2), ("tier_choice",), ("tier_model", "std"), ("worker_options", "task-1-2", "sonnet", "high", 2),
+            ("clock",), ("resume", "full", ["--x"], DOOR, "/wt"), ("forget_sessions",), ("forget_sessions",),
+            ("agent_row", "s2"), ("plugin_field",),
+            ("write", {"sessions": [{"id": "s2", "kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": None, "resumed_from": "s1", "revision": 0}]}),
+            ("forget_sessions",), ("note_resumed", 2), NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "resume", "filed": "T0", "at": "T1"}}})])
 
     def test_an_interrupt_resumes_a_busy_worker_without_a_post(self):
         s = session(status="busy", pid=7)
         log = self.resume(s, interrupt=True, agent_row=None)
-        self.assertEqual(log[:5], [("worktree",), ("ignore_scratch",), ("stop_session", "s1"), ("agent_row", "s1"),
-                                   ("has_transcript", s)])
+        self.assertEqual(log, [
+            ("worktree",), ("ignore_scratch",), ("stop_session", "s1"), ("agent_row", "s1"),
+            ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",), ("clear_address", 2), ("tier_choice",),
+            ("tier_model", "std"), ("worker_options", "task-1-2", "sonnet", "high", 2), ("clock",),
+            ("resume", "full", ["--x"], DOOR, "/wt"), ("forget_sessions",), ("forget_sessions",), ("agent_row", "s2"),
+            ("plugin_field",),
+            ("write", {"sessions": [{"id": "s2", "kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": None, "resumed_from": "s1", "revision": 0}]}),
+            ("forget_sessions",), ("note_resumed", 2), NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "resume", "filed": "T1", "at": "T1"}}})])
 
     def test_a_process_that_does_not_exit_stays_pending(self):
         s = session(status="busy")
         log = self.resume(s, interrupt=True, expect=("pending",), agent_row={"pid": 7}, has_transcript=..., has_worktree=...,
                           tier_choice=..., tier_model=..., worker_options=..., clock=..., resume=..., plugin_field=...)
-        self.assertEqual(log[-1], fell_back("#5: the process (pid 7) did not exit after claude stop; record tries again",
-                                            "run.py stop 1"))
+        self.assertEqual(log, [
+            ("worktree",), ("ignore_scratch",), ("stop_session", "s1"), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"),
+            said("deliver-fallback", "#5: the process (pid 7) did not exit after claude stop; record tries again", "run.py stop 1", session="s1")])
 
     def nothing_more(self):
         return dict(has_worktree=..., tier_choice=..., tier_model=..., worker_options=..., clock=..., resume=..., agent_row=...,
@@ -390,37 +442,69 @@ class DeliverTest(Case):
                 "tier_choice": ..., "tier_model": ..., "worker_options": ..., "clock": ..., "resume": ..., "agent_row": ...,
                 "plugin_field": ...}, **missing})
             why = f"the conversation cannot be resumed: {why}"
-            self.assertEqual(log[-4:], [("add_row", "task", 2, "manager", "DIED", f"session s1 idle/working, no result; {why}"),
-                                        ("rows",), ("retry_next", 2, "died"),
-                                        said("died", f"filed DIED ({why})", "RETRY", session="s1")])
+            self.assertEqual(log, [
+                ("worktree",), ("ignore_scratch",), ("has_transcript", rule_script.Like(sid="s1")),
+                *([("has_worktree",)] if "has_worktree" in missing and missing["has_worktree"] is False else []),
+                ("add_row", "task", 2, "manager", "DIED", f"session s1 idle/working, no result; {why}"), ("rows",),
+                ("retry_next", 2, "died"), said("died", f"filed DIED ({why})", "RETRY", session="s1")])
 
     def test_a_resume_that_says_the_conversation_is_gone_files_died(self):
         for out in (rules.Resumed(False, "", "\nError: No conversation found\nmore", None),
                     rules.Resumed(False, "Session s not found", "", None)):
             said_first = [line for line in (out.stderr or out.stdout).splitlines() if line][0]
             log = self.resume(expect=("died",), resume=out, add_row={}, retry_next="RETRY", agent_row=..., plugin_field=...)
-            self.assertEqual(log[-1], said("died", f"filed DIED (claude --resume failed: {said_first})", "RETRY", session="s1"))
+            self.assertEqual(log, [
+                ("worktree",), ("ignore_scratch",), ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",),
+                ("clear_address", 2), ("tier_choice",), ("tier_model", "std"),
+                ("worker_options", "task-1-2", "sonnet", "high", 2), ("clock",), ("resume", "full", ["--x"], DOOR, "/wt"),
+                ("forget_sessions",),
+                ("add_row", "task", 2, "manager", "DIED", f"session s1 idle/working, no result; claude --resume failed: {said_first}"),
+                ("rows",), ("retry_next", 2, "died"),
+                said("died", f"filed DIED (claude --resume failed: {said_first})", "RETRY", session="s1")])
 
     def test_another_failure_of_resume_stays_pending(self):
         for out in (rules.Resumed(False, "", "out of credit", None), rules.Resumed(False, "out of credit", "", None)):
             log = self.resume(expect=("pending",), resume=out, agent_row=..., plugin_field=...)
-            self.assertEqual(log[-1], fell_back("#5: claude --resume failed (out of credit); record tries again"))
+            self.assertEqual(log, [
+                ("worktree",), ("ignore_scratch",), ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",),
+                ("clear_address", 2), ("tier_choice",), ("tier_model", "std"),
+                ("worker_options", "task-1-2", "sonnet", "high", 2), ("clock",), ("resume", "full", ["--x"], DOOR, "/wt"),
+                ("forget_sessions",),
+                said("deliver-fallback", "#5: claude --resume failed (out of credit); record tries again", session="s1")])
 
     def test_with_no_printed_id_the_new_row_is_looked_up(self):
         log = self.resume(resume=rules.Resumed(True, "", "", None), new_row="s2")
-        self.assertIn(("new_row", "/wt", 50.0, {"s1"}), log)
-        self.assertIn(("agent_row", "s2"), log)
+        self.assertEqual(log, [
+            ("worktree",), ("ignore_scratch",), ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",),
+            ("clear_address", 2), ("tier_choice",), ("tier_model", "std"), ("worker_options", "task-1-2", "sonnet", "high", 2),
+            ("clock",), ("resume", "full", ["--x"], DOOR, "/wt"), ("forget_sessions",), ("new_row", "/wt", 50.0, {'s1'}),
+            ("forget_sessions",), ("agent_row", "s2"), ("plugin_field",),
+            ("write", {"sessions": [{"id": "s2", "kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": None, "resumed_from": "s1", "revision": 0}]}),
+            ("forget_sessions",), ("note_resumed", 2), NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "resume", "filed": "T1", "at": "T1"}}})])
 
     def test_a_copy_that_started_with_no_process_is_stopped(self):
         s = session(pid=None)
         log = self.resume(s, read_address=..., agent_row=None)
-        self.assertEqual([c[0] for c in log][-6:], ["forget_sessions", "stop_session", "forget_sessions", "note_resumed", "now",
-                                                    "write"])
+        self.assertEqual(log, [
+            ("worktree",), ("ignore_scratch",), ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",),
+            ("clear_address", 2), ("tier_choice",), ("tier_model", "std"), ("worker_options", "task-1-2", "sonnet", "high", 2),
+            ("clock",), ("resume", "full", ["--x"], DOOR, "/wt"), ("forget_sessions",), ("forget_sessions",),
+            ("agent_row", "s2"), ("plugin_field",),
+            ("write", {"sessions": [{"id": "s2", "kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": None, "resumed_from": "s1", "revision": 0}]}),
+            ("forget_sessions",), ("stop_session", "s1"), ("forget_sessions",), ("note_resumed", 2), NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "resume", "filed": "T1", "at": "T1"}}})])
 
     def test_the_same_id_means_the_conversation_went_on(self):
         for new in (rules.Resumed(True, "", "", "s1"), rules.Resumed(True, "", "", None)):
             log = self.resume(resume=new, plugin_field=..., agent_row=..., **({"new_row": None} if new.sid is None else {}))
-            self.assertEqual([c[0] for c in log[-4:]], ["forget_stopped", "note_resumed", "now", "write"])
+            self.assertEqual(log, [
+                ("worktree",), ("ignore_scratch",), ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",),
+                ("clear_address", 2), ("tier_choice",), ("tier_model", "std"),
+                ("worker_options", "task-1-2", "sonnet", "high", 2), ("clock",), ("resume", "full", ["--x"], DOOR, "/wt"),
+                ("forget_sessions",), *([("new_row", "/wt", 50.0, {"s1"})] if new.sid is None else []), ("forget_stopped", "s1"),
+                ("note_resumed", 2), NEW,
+                ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "resume", "filed": "T1", "at": "T1"}}})])
 
     def test_a_rowless_session_that_agents_does_not_list_yet_is_said(self):
         t = task(sessions=[entry("s1")])
@@ -440,7 +524,7 @@ class DeliverTest(Case):
             t = task(sessions=[entry("s1", attempt=2, **more)])
             ops = Script(t, tier_model=chosen, worker_options=["o"], **({} if more.get("tier") else {"tier_choice": "std"}))
             self.assertEqual(rules.resume_options(t, ops, session()), ["o"])
-            self.assertEqual(ops.log[-1], ("worker_options", "task-1-2", *want, 2))
+            self.assertEqual(ops.log, [("tier_choice",), ("tier_model", "std"), ("worker_options", "task-1-2", *want, 2)])
 
     def test_the_resume_takes_the_stored_tier_and_the_given_name(self):
         t = task(sessions=[entry("s1", tier="deep", verify_kind="code")])
@@ -455,7 +539,7 @@ class DeliverTest(Case):
             s.name = name
             ops = Script(task(), tier_choice="std", tier_model=None, worker_options=[])
             rules.resume_options(task(), ops, s)
-            self.assertEqual(ops.log[-1], ("worker_options", want, "sonnet", None, 2))
+            self.assertEqual(ops.log, [("tier_choice",), ("tier_model", "std"), ("worker_options", want, "sonnet", None, 2)])
 
     def test_one_resume_delivers_every_waiting_message_of_the_attempt(self):
         table = {**listed(5, via="pending"), "6": entry_of("socket"), "7": entry_of("pending", seen=True),
@@ -492,7 +576,9 @@ class AskEventsTest(Case):
 
     def test_an_ask_that_does_not_block_says_so(self):
         dirty, log = self.events([ask(body="Question: Which?\nBlocking: no\n")], task())
-        self.assertEqual(log[0][2], "#3 by task-1-2: Which? (does not block; the worker goes on with its Default)")
+        self.assertEqual(log, [
+            said("asked", "#3 by task-1-2: Which? (does not block; the worker goes on with its Default)", 'run.py answer 1 --ask 3 --file <answer.md>; or, when only the operator can answer, run.py add "<question>" --type decision --meta decider=operator --meta ask=3 CARD --blocks 1, then run.py answer 1 --ask 3 --decision <id>'),
+            ("minutes_since", "T0")])
 
     def test_a_seen_blocking_ask_is_asked_again_and_due_after_the_minutes(self):
         t = task(mailbox={"3": {"seen": True}})
@@ -530,7 +616,7 @@ class AckSeenTest(Case):
         self.assertEqual(self.seen({}, [message(9, "ack", body="Re: #6\n")]), (True, {"seen": True}, []))
         out, _, log = self.seen({"via": "resume"}, [message(9, "ack", body="Re: #5\nAction: a\n", by="w")],
                                 row=message(5, "answer"))
-        self.assertEqual(log[0][1], "answer-seen")
+        self.assertEqual(log, [said("answer-seen", "#5 acked by w (via resume): a")])
 
 
 class MailboxEventsTest(Case):
@@ -572,8 +658,11 @@ class MailboxEventsTest(Case):
         stop = RuntimeError("delivery is not allowed here")
         with self.assertRaises(RuntimeError):
             self.events([ask(), message()], t, check_can_deliver=stop)
-        self.assertEqual([c[0] for c in rule_script.SCRIPTS_MADE[-1].log], ["say", "minutes_since", "minutes_since", "write",
-                                                                "check_can_deliver"])
+        self.assertEqual(rule_script.SCRIPTS_MADE[-1].log, [
+            said("asked", "#3 by task-1-2: Which?", 'run.py answer 1 --ask 3 --file <answer.md>; or, when only the operator can answer, run.py add "<question>" --type decision --meta decider=operator --meta ask=3 CARD --blocks 1, then run.py answer 1 --ask 3 --decision <id>'),
+            ("minutes_since", "T0"), ("minutes_since", None),
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T0"}, "3": {"kind": "ask", "attempt": 2, "seen": True}}}),
+            ("check_can_deliver",)])
         rule_script.SCRIPTS_MADE.clear()
 
     def retry(self, via="pending", minutes=10, word="pending", drop="", **given):
@@ -594,8 +683,9 @@ class MailboxEventsTest(Case):
             ("minutes_since", "T0"), ("sessions_of", "task", 2),
             said("steer-pending", "#5 (steer) is not delivered after 10 minutes", stop)]))
         log = self.retry(via="socket", sessions_of=[session(status="busy")])[1]
-        self.assertEqual(log[-1], said("steer-pending", "#5 (steer) was posted and has no ack after 10 minutes",
-                                       "run.py steer 1 --file <same text> --interrupt, to stop and resume the worker"))
+        self.assertEqual(log, [
+            ("minutes_since", "T0"), ("sessions_of", "task", 2),
+            said("steer-pending", "#5 (steer) was posted and has no ack after 10 minutes", "run.py steer 1 --file <same text> --interrupt, to stop and resume the worker")])
         self.assertEqual(self.retry(sessions_of=[session()])[1][-1][3], stop)
 
     def test_a_delivered_or_young_message_is_not_said(self):
@@ -607,8 +697,10 @@ class MailboxEventsTest(Case):
         ops = Script(t, minutes_since=0, now="T1", inbox_command="inbox", rows=[{"kind": "task", "attempt": 2, "status": "PASS"}])
         out = rules.mailbox_events(t, context(), ops, 2, rules.Thread([message()], t, 2))
         log = ops.log
-        self.assertEqual((out, [c[0] for c in log]), (False, ["minutes_since", "check_can_deliver", "now", "inbox_command",
-                                                              "rows", "write"]))
+        self.assertEqual(log, [
+            ("minutes_since", None), ("check_can_deliver",), NEW, ("inbox_command", 2), ("rows",),
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T0", "carried": True}}})])
+        self.assertFalse(out)
 
 
 class FileTest(Case):
@@ -635,9 +727,9 @@ class FileTest(Case):
         t = task(mailbox_ids={"1": [2], "2": [3]})
         ops = Script(t, now=answers("T1", "T2"), add_row={"id": 9})
         rules.file_message(t, ops, 2, "steer", "operator", "SENT", "Steer: go\n", rows=[message(8, body="Steer: go\n")])
-        self.assertEqual(ops.log[0], ("add_row", "steer", 2, "operator", "SENT", "Steer: go\n"))
-        self.assertEqual(ops.log[-1], ("write", {"mailbox": {"9": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T1",
-                                                                  "at": "T2"}}, "mailbox_ids": {"1": [2], "2": [3, 9]}}))
+        self.assertEqual(ops.log, [
+            ("add_row", "steer", 2, "operator", "SENT", "Steer: go\n"), NEW, NEW,
+            ("write", {"mailbox": {"9": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T2"}}, "mailbox_ids": {"1": [2], "2": [3, 9]}})])
 
 
 def args(**more):
@@ -744,22 +836,32 @@ class CommandTest(Case):
 
     def test_an_answer_from_a_file(self):
         log = self.answer(args(), read_text="Yes")
-        self.assertEqual(log[:4], [("restore_sessions",), ("refuse_unless_running",), ("rows",), ("read_text", "f.md")])
-        self.assertEqual(self.filed(log), ("answer", 2, "manager", "ANSWERED", "Re: #3\nAnswer: Yes\nSource: manager\n"))
-        self.assertEqual(log[-1], said("answered", "#4 answers ask #3 (manager); posted to its socket; the worker's ack proves "
-                                       "delivery", "run.py record shows answer-seen when the worker acks"))
+        self.assertEqual(log, [
+            ("restore_sessions",), ("refuse_unless_running",), ("rows",), ("read_text", "f.md"),
+            ("add_row", "answer", 2, "manager", "ANSWERED", "Re: #3\nAnswer: Yes\nSource: manager\n"), NEW, NEW,
+            ("write", {"mailbox": {"4": {"kind": "answer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}}, "mailbox_ids": {"2": [4]}}),
+            said("answered", "#4 answers ask #3 (manager); posted to its socket; the worker's ack proves delivery", "run.py record shows answer-seen when the worker acks")])
 
     def test_the_default_of_the_worker_and_a_decision(self):
-        self.assertEqual(self.filed(self.answer(args(default=True)))[-1], "Re: #3\nAnswer: A\nSource: default\n")
+        filed = self.filed(self.answer(args(default=True)))
+        self.assertEqual(filed, ("answer", 2, "manager", "ANSWERED", "Re: #3\nAnswer: A\nSource: default\n"))
         node = {"id": 9, "type": "decision", "status": "done", "meta": {"ask": 3}, "notes": "N"}
         log = self.answer(args(decision=9), show=node, decision_rows=[])
-        self.assertEqual(self.filed(log)[-1], "Re: #3\nAnswer: N\nSource: decision #9\n")
+        self.assertEqual(log, [
+            ("restore_sessions",), ("refuse_unless_running",), ("rows",), ("show", 9), ("decision_rows", 9),
+            ("decision_rows", 9), ("add_row", "answer", 2, "manager", "ANSWERED", "Re: #3\nAnswer: N\nSource: decision #9\n"),
+            NEW, NEW,
+            ("write", {"mailbox": {"4": {"kind": "answer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}}, "mailbox_ids": {"2": [4]}}),
+            said("answered", "#4 answers ask #3 (decision #9); posted to its socket; the worker's ack proves delivery", "run.py record shows answer-seen when the worker acks")])
 
     def test_a_died_session_has_no_next_step(self):
         self.word = "died"
         log = self.answer(args(default=True))
-        self.assertEqual(log[-1], ("say", "answered", "#4 answers ask #3 (default); the session could not be resumed; filed DIED",
-                                   None, {"attempt": 2}))
+        self.assertEqual(log, [
+            ("restore_sessions",), ("refuse_unless_running",), ("rows",),
+            ("add_row", "answer", 2, "manager", "ANSWERED", "Re: #3\nAnswer: A\nSource: default\n"), NEW, NEW,
+            ("write", {"mailbox": {"4": {"kind": "answer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}}, "mailbox_ids": {"2": [4]}}),
+            ("say", "answered", "#4 answers ask #3 (default); the session could not be resumed; filed DIED", None, {"attempt": 2})])
 
     def steer(self, a=None, s=..., verifiers=(), rows=None, **given):
         t = task()
@@ -771,14 +873,21 @@ class CommandTest(Case):
 
     def test_a_steer_is_filed_and_delivered(self):
         log = self.steer(args(interrupt=True, by="operator"), read_text="go", add_row={"id": 5}, now="T1")
-        self.assertEqual(log[:6], [("restore_sessions",), ("refuse_unless_running",), ("rows",), ("sessions_of", "task", 2),
-                                   ("sessions_of", "verify"), ("read_text", "f.md")])
-        self.assertEqual(self.filed(log), ("steer", 2, "operator", "SENT", "Steer: go\nKind: info\n"))
+        self.assertEqual(log, [
+            ("restore_sessions",), ("refuse_unless_running",), ("rows",), ("sessions_of", "task", 2),
+            ("sessions_of", "verify"), ("read_text", "f.md"),
+            ("add_row", "steer", 2, "operator", "SENT", "Steer: go\nKind: info\n"), NEW, NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}}, "mailbox_ids": {"2": [5]}}),
+            said("steered", "#5 info by operator; posted to its socket; the worker's ack proves delivery", "run.py record shows steer-seen when the worker acks")])
         self.assertEqual(self.delivered, [({"id": 5}, True)])
-        self.assertEqual(log[-1], said("steered", "#5 info by operator; posted to its socket; the worker's ack proves delivery",
-                                       "run.py record shows steer-seen when the worker acks"))
         self.word = "died"
-        self.assertEqual(self.steer(read_text="go", add_row={"id": 5}, now="T1")[-1][3:], (None, {"attempt": 2}))
+        log = self.steer(read_text="go", add_row={"id": 5}, now="T1")
+        self.assertEqual(log, [
+            ("restore_sessions",), ("refuse_unless_running",), ("rows",), ("sessions_of", "task", 2),
+            ("sessions_of", "verify"), ("read_text", "f.md"),
+            ("add_row", "steer", 2, "manager", "SENT", "Steer: go\nKind: info\n"), NEW, NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}}, "mailbox_ids": {"2": [5]}}),
+            ("say", "steered", "#5 info by manager; the session could not be resumed; filed DIED", None, {"attempt": 2})])
 
     GONE = "#1 has no live worker in attempt 2; write it in the task notes for the next brief (tg edit 1 --notes ...)"
 
@@ -789,15 +898,26 @@ class CommandTest(Case):
         self.assertEqual(self.refused(lambda: self.steer(s=None, verifiers=[session("v", live=False)]))[0], self.GONE)
 
     def test_a_verifier_beside_a_live_worker_does_not_stop_the_steer(self):
-        self.assertEqual(self.steer(verifiers=[session("v")], read_text="go", add_row={"id": 5}, now="T1")[-1][1], "steered")
+        log = self.steer(verifiers=[session("v")], read_text="go", add_row={"id": 5}, now="T1")
+        self.assertEqual(log, [
+            ("restore_sessions",), ("refuse_unless_running",), ("rows",), ("sessions_of", "task", 2),
+            ("sessions_of", "verify"), ("read_text", "f.md"),
+            ("add_row", "steer", 2, "manager", "SENT", "Steer: go\nKind: info\n"), NEW, NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}}, "mailbox_ids": {"2": [5]}}),
+            said("steered", "#5 info by manager; posted to its socket; the worker's ack proves delivery", "run.py record shows steer-seen when the worker acks")])
 
     def test_no_worker_to_steer(self):
         report = {"id": 2, "kind": "task", "attempt": 2, "status": "PASS"}
         self.assertEqual(self.refused(lambda: self.steer(rows=[report]))[0], self.GONE)
         self.assertEqual(self.refused(lambda: self.steer(s=None))[0], self.GONE)
         self.assertEqual(self.refused(lambda: self.steer(s=session(live=False)))[0], self.GONE)
-        self.assertEqual(self.steer(s=session(live=False), rows=[ask()], read_text="go", add_row={"id": 5}, now="T1")[-1][1],
-                         "steered")
+        log = self.steer(s=session(live=False), rows=[ask()], read_text="go", add_row={"id": 5}, now="T1")
+        self.assertEqual(log, [
+            ("restore_sessions",), ("refuse_unless_running",), ("rows",), ("sessions_of", "task", 2),
+            ("sessions_of", "verify"), ("read_text", "f.md"),
+            ("add_row", "steer", 2, "manager", "SENT", "Steer: go\nKind: info\n"), NEW, NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}}, "mailbox_ids": {"2": [5]}}),
+            said("steered", "#5 info by manager; posted to its socket; the worker's ack proves delivery", "run.py record shows steer-seen when the worker acks")])
 
     def test_a_finding_steer_comes_only_from_revise(self):
         self.assertEqual(self.refused(lambda: rules.refuse_finding_steer(1, "finding"))[0],
@@ -840,10 +960,16 @@ class WholeLogTest(Case):
         t = task(revision=1, sessions=[entry("s1")])
         log = self.resume(s, t, rules.Resumed(True, "", "", "s1"), self.SETTLED, agent_row=None,
                           worker_options=["--x"], tier_model=None)
-        at = log.index(("forget_sessions",))
-        self.assertEqual(log[at + 1:], [
-            ("agent_row", "s1"), fell_back("#5: resumed s1, but claude agents does not list it yet"), ("forget_stopped", "s1"),
-            ("write", {"sessions": [entry("s1", revision=1)]}), ("forget_sessions",), ("note_resumed", 2), NEW, saved(self.SETTLED)])
+        self.assertEqual(log, [
+            NEW, ("inbox_command", 2), ("rows",), ("sessions_of", "task", 2), ("worktree",), ("ignore_scratch",),
+            ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",), ("clear_address", 2), ("tier_choice",),
+            ("tier_model", "std"), ("worker_options", "task-1-2", "sonnet", None, 2), ("clock",),
+            ("resume", "full", ["--x"], DOOR, "/wt"), ("forget_sessions",), ("agent_row", "s1"),
+            said("deliver-fallback", "#5: resumed s1, but claude agents does not list it yet", session="s1"),
+            ("forget_stopped", "s1"),
+            ("write", {"sessions": [{"id": "s1", "kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "sessionId": "full-s1", "revision": 1}]}),
+            ("forget_sessions",), ("note_resumed", 2), NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "resume", "filed": "T1", "at": "T1"}}})])
 
     def test_a_resume_that_fails_for_another_reason(self):
         s, t = session(live=False, pid=None), task()
@@ -855,25 +981,35 @@ class WholeLogTest(Case):
         ops = Script(t, sessions_of=[s], worktree="/wt", has_transcript=False, now="T1", inbox_command="inbox", rows=[],
                      add_row={}, retry_next="R")
         self.assertEqual(rules.deliver(t, context(), ops, message()), "died")
-        why = "the conversation cannot be resumed: its transcript is gone"
-        self.assertEqual(ops.log[4:], [
-            ("worktree",), ("ignore_scratch",), ("has_transcript", s),
-            ("add_row", "task", 2, "manager", "DIED", f"session s1 idle/working, no result; {why}"), ("rows",),
-            ("retry_next", 2, "died"), said("died", f"filed DIED ({why})", "R", session="s1")])
+        self.assertEqual(ops.log, [
+            NEW, ("inbox_command", 2), ("rows",), ("sessions_of", "task", 2), ("worktree",), ("ignore_scratch",),
+            ("has_transcript", rule_script.Like(sid="s1")),
+            ("add_row", "task", 2, "manager", "DIED", "session s1 idle/working, no result; the conversation cannot be resumed: its transcript is gone"),
+            ("rows",), ("retry_next", 2, "died"),
+            said("died", "filed DIED (the conversation cannot be resumed: its transcript is gone)", "R", session="s1")])
 
     def test_a_process_that_stays(self):
         s, t = session(status="busy"), task()
         ops = Script(t, sessions_of=[s], worktree="/wt", agent_row={"pid": 7}, now="T1", inbox_command="inbox", rows=[])
         rules.deliver(t, context(), ops, message(), interrupt=True)
-        calls = [c for c in ops.log[4:] if c[0] not in ("agent_row", "wait")]
-        self.assertEqual(calls, [("worktree",), ("ignore_scratch",), ("stop_session", "s1"), fell_back(
-            "#5: the process (pid 7) did not exit after claude stop; record tries again", "run.py stop 1")])
+        self.assertEqual(ops.log, [
+            NEW, ("inbox_command", 2), ("rows",), ("sessions_of", "task", 2), ("worktree",), ("ignore_scratch",),
+            ("stop_session", "s1"), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5),
+            ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1"),
+            said("deliver-fallback", "#5: the process (pid 7) did not exit after claude stop; record tries again", "run.py stop 1", session="s1")])
 
     def test_a_failed_session_that_waits_is_said_to_be_failed(self):
         s, t = session(state="failed", waiting="permission"), task()
         ops = Script(t, sessions_of=[s], now="T1", inbox_command="inbox", rows=[])
         rules.deliver(t, context(), ops, message())
-        self.assertIn("session s1 failed", ops.log[-1][2])
+        self.assertEqual(ops.log, [
+            NEW, ("inbox_command", 2), ("rows",), ("sessions_of", "task", 2),
+            said("deliver-fallback", "#5: session s1 failed; record ends the attempt", "run.py launch 1, or run.py abandon 1", session="s1")])
 
     def command(self, function, a, t, **given):
         original = rules.deliver
@@ -920,8 +1056,11 @@ class WholeLogTest(Case):
         rules.retry_delivery = lambda *x: sent.append(x[4]["id"]) or False
         self.addCleanup(setattr, rules, "retry_delivery", original)
         log = self.loop([ask(), message()], t, minutes_since=0)
-        table = {**listed(5, via="pending", filed="T0"), "3": {"kind": "ask", "attempt": 2, "seen": True}}
-        self.assertEqual(log[-3:], [("minutes_since", None), ("write", {"mailbox": table}), ("check_can_deliver",)])
+        self.assertEqual(log, [
+            said("asked", "#3 by task-1-2: Which?", 'run.py answer 1 --ask 3 --file <answer.md>; or, when only the operator can answer, run.py add "<question>" --type decision --meta decider=operator --meta ask=3 CARD --blocks 1, then run.py answer 1 --ask 3 --decision <id>'),
+            ("minutes_since", "T0"), ("minutes_since", None),
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T0"}, "3": {"kind": "ask", "attempt": 2, "seen": True}}}),
+            ("check_can_deliver",)])
         self.assertEqual(sent, [5])
 
     def test_a_late_socket_post_is_delivered_again(self):
@@ -966,7 +1105,14 @@ class WholeLogTest(Case):
         out = rules.Resumed(False, "", "No conversation found with session ID: full", None)
         self.assertTrue(rules.GONE_CONVERSATION.search(out.stderr))
         log = self.resume(s, t, out, {}, add_row={}, retry_next="R")
-        self.assertNotIn("deliver-fallback", [c[1] for c in log if c[0] == "say"])
+        self.assertEqual(log, [
+            NEW, ("inbox_command", 2), ("rows",), ("sessions_of", "task", 2), ("worktree",), ("ignore_scratch",),
+            ("has_transcript", rule_script.Like(sid="s1")), ("has_worktree",), ("clear_address", 2), ("tier_choice",),
+            ("tier_model", "std"), ("worker_options", "task-1-2", "sonnet", None, 2), ("clock",),
+            ("resume", "full", ["--x"], DOOR, "/wt"), ("forget_sessions",),
+            ("add_row", "task", 2, "manager", "DIED", "session s1 idle/working, no result; claude --resume failed: No conversation found with session ID: full"),
+            ("rows",), ("retry_next", 2, "died"),
+            said("died", "filed DIED (claude --resume failed: No conversation found with session ID: full)", "R", session="s1")])
 
     def test_a_resume_writes_every_message_it_delivers(self):
         table = {"5": entry_of(), "6": entry_of()}
@@ -978,7 +1124,9 @@ class WholeLogTest(Case):
     def test_a_task_without_meta_takes_a_first_message(self):
         ops = Script({"id": 1}, add_row={"id": 5}, now="T1")
         rules.file_message(ops.task, ops, 1, "steer", "manager", "SENT", "Steer: go\n")
-        self.assertEqual(ops.log[-1][1]["mailbox_ids"], {"1": [5]})
+        self.assertEqual(ops.log, [
+            ("add_row", "steer", 1, "manager", "SENT", "Steer: go\n"), NEW, NEW,
+            ("write", {"mailbox": {"5": {"kind": "steer", "attempt": 1, "via": "pending", "filed": "T1", "at": "T1"}}, "mailbox_ids": {"1": [5]}})])
 
 
 class EdgeTest(Case):
