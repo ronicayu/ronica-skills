@@ -2097,6 +2097,52 @@ function matchOf(n, q) {
   return null;
 }
 const searchQuery = () => $('search').value.trim().toLowerCase();
+
+// The Taskgraph app sends finished items "slim": no notes and few meta keys, until ./details.json fills them in.
+let detailsLoading = null, detailsWanted = false, detailsFailed = false;
+function loadDetails(data) {
+  if (!data.nodes.some(n => n.slim)) return Promise.resolve();
+  detailsWanted = true;
+  if (detailsLoading?.data === data) return detailsLoading.done;
+  const project = query.get('project');
+  detailsFailed = false;
+  const done = fetch('details.json' + (project ? '?project=' + encodeURIComponent(project) : ''), { cache: 'no-store' })
+    .then(r => { if (!r.ok) throw new Error('details.json ' + r.status); return r.json(); })
+    .then(({ details }) => {
+      data.nodes.forEach(n => {
+        if (!n.slim || !details[n.id]) return;
+        Object.assign(n, details[n.id]);
+        delete n.slim;
+      });
+      if (data.nodes.some(n => n.slim)) throw new Error('details.json is missing items');
+    });
+  detailsLoading = { data, done };
+  done.catch(() => {
+    if (detailsLoading?.done !== done) return;
+    detailsLoading = null;
+    detailsFailed = true;
+  });
+  return done;
+}
+const ensureDetails = () => loadDetails(DATA);
+
+// Notes of finished items join the search once they arrive; the highlighted hit stays the same item.
+function searchDetails() {
+  if (!DATA.nodes.some(n => n.slim)) return;
+  const refresh = () => {
+    const q = searchQuery();
+    if (!q) return;
+    const id = searched.q === q && searched.at >= 0 ? Number($('results').querySelector('.active')?.dataset.id) : 0;
+    if (autoOpen()) {
+      rebuild(true);
+      if (pinned) openPanel(byId.get(pinned));
+    }
+    if (id) searched.at = activeResultIndex(q, id);
+    applySearch();
+    if (document.activeElement === $('search')) setMenu('searchWrap', activeSearchHits(q).length > 0);
+  };
+  ensureDetails().then(refresh, applySearch);
+}
 const searchMatches = q => q ? DATA.nodes.filter(passes).map(n => ({ n, m: matchOf(n, q) })).filter(h => h.m).sort((a, b) => a.m.rank - b.m.rank || a.n.id - b.n.id) : [];
 const searchHits = q => searchMatches(q).map(h => h.n);
 const hiddenMatches = q => q ? DATA.nodes.filter(n => !passes(n) && matchOf(n, q)) : [];
@@ -2126,6 +2172,7 @@ function applySearch() {
     const hidden = hiddenMatches(q);
     count.replaceChildren('No matches', ...(hidden.length ? hiddenNote(hidden) : []));
   }
+  if (q && detailsFailed) count.append(' · could not load details of finished items ', el('button', { className: 'link', textContent: 'Retry', onclick: searchDetails }));
   renderResults();
   mirrorNames();
 }
@@ -2516,7 +2563,19 @@ function why(n) {
 
 // Long notes fold to eight lines; the choice survives the panel redrawing on refresh.
 let notesOpen = null;
+function detailsPending(n) {
+  const box = el('div', { id: 'detailsState', className: 'none', ariaLive: 'polite' });
+  const load = () => {
+    box.replaceChildren('Loading details…');
+    ensureDetails().then(
+      () => { if (box.isConnected && pinned === n.id) openPanel(byId.get(n.id)); },
+      () => box.replaceChildren('Could not load details. ', el('button', { className: 'link', textContent: 'Retry', onclick: load })));
+  };
+  load();
+  return box;
+}
 function notesBlock(n) {
+  if (n.slim) return [detailsPending(n)];
   if (!n.notes) return [el('div', { className: 'none', textContent: 'None' })];
   const box = el('div', { className: 'notes' + (notesOpen === n.id ? '' : ' clamp') }, ...markdown(n.notes));
   const more = el('button', { className: 'link', id: 'notesMore', hidden: true, textContent: notesOpen === n.id ? 'Show less' : 'Show more' });
@@ -3499,6 +3558,7 @@ $('legendStatus').append(...Object.keys(LABELS).map(s => el('div', { id: 'legend
 $('legendMarks').prepend(el('div', null, el('i', { style: 'border:2px solid var(--goal)' }), 'Goal'), el('div', null, el('i', { style: 'border:2px solid var(--swatch);outline:2px solid var(--red);outline-offset:1px;margin:0 2px' }), 'Late / conflict'), el('div', null, el('i', { style: 'border:2px solid var(--swatch);outline:2px solid var(--amber);outline-offset:1px;margin:0 2px' }), 'At risk'));
 syncControls();
 $('search').oninput = () => {
+  searchDetails();
   clearTimeout(searchTimer);
   searchTimer = setTimeout(runSearch, 150);
 };
@@ -3513,6 +3573,7 @@ $('search').onkeydown = e => {
   }
 };
 $('search').onfocus = () => {
+  searchDetails();
   if (!searchQuery()) applySearch();
   if (activeSearchHits(searchQuery()).length) setMenu('searchWrap', true);
 };
@@ -3855,7 +3916,11 @@ function printSheet() {
 }
 window.addEventListener('beforeprint', printSheet);
 window.addEventListener('afterprint', () => $('print').replaceChildren());
-$('printPage').onclick = () => window.print();
+// printSheet cannot wait, so the button waits for the open panel's details first.
+$('printPage').onclick = () => {
+  if (pinned && byId.get(pinned)?.slim) ensureDetails().then(() => openPanel(byId.get(pinned)), () => {}).then(() => window.print());
+  else window.print();
+};
 const setLegend = (open, save = true) => {
   $('legend').classList.toggle('closed', !open);
   $('legendToggle').textContent = open ? 'Legend ▾' : 'Legend ▸';
@@ -3923,6 +3988,8 @@ if (DATA.live) {
     } catch (e) {
       setStatus(false);
     }
+    // Details that were in use are fetched before the new data shows, so notes and search hits do not blink out.
+    if (next && detailsWanted) await loadDetails(next).catch(() => {});
     busy = false;
     if (next) {
       lastVersion = next.version;

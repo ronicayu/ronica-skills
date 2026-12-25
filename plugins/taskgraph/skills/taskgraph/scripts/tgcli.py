@@ -30,6 +30,8 @@ NODE_FIELDS = (
     "id", "title", "status", "derived_status", "project", "notes", "meta", "depends_on", "blocks", "created_at", "done_at",
     "type", "parent", "children", "rollup", "late_days", "chase_due", "start", "due", "span", "conflicts", "outlook", "threats", "priority",
 )
+# A slim node keeps only the meta keys that graph_template.html reads outside the detail panel (drawing, grouping, filters, load, search).
+SLIM_NODE_META = ("owner", "decider", "party", "contact", "lane", "team", "tags", "estimate", "chase", "likelihood", "impact", "severity", "gates")
 TYPES = ("task", "milestone", "decision", "external", "objective", "risk", "issue")
 PARENT_TYPES = ("task", "objective")
 DATE_KEYS = ("date", "decide_by", "needed_by", "chase", "due", "start", "promised", "review", "raised")
@@ -2193,6 +2195,8 @@ def graph_payload(conn, args):
         node["parent"] = t["parent"] if t["parent"] in ids else None
         node["children"] = [i for i in t["children"] if i in ids]
         node["threats"] = [i for i in t["threats"] if i in ids]
+        if getattr(args, "finished", "full") == "slim" and t["status"] in CLOSED:
+            node.update(slim=True, notes="", meta={k: v for k, v in t["meta"].items() if k in SLIM_NODE_META})
         nodes.append(node)
     edges = [{"source": d, "target": n["id"]} for n in nodes for d in n["depends_on"]]
     return {"nodes": nodes, "edges": edges, "projects": sorted({t["project"] for t in tasks}), "generated_at": now(), "today": today().isoformat(), "live": False}
@@ -2456,6 +2460,10 @@ def cmd_version(store, conn, args):
 
 def cmd_graph_data(store, conn, args):
     fields = contract_fields(store, conn)
+    if args.finished == "details":
+        details = {str(t["id"]): {"notes": t["notes"], "meta": t["meta"]} for t in scoped(load(conn), args) if t["status"] in CLOSED}
+        emit(args, {"details": details, **fields}, f"details of {len(details)} finished tasks, token {fields['token']}")
+        return
     payload = dict(graph_payload(conn, args), live=True, **fields)
     emit(args, payload, f"{len(payload['nodes'])} nodes, {len(payload['edges'])} edges, token {payload['token']}")
 
@@ -3253,6 +3261,7 @@ def build_parser():
     p.add_argument("--all-projects", action="store_true")
     p.add_argument("--no-open", action="store_true")
     p.add_argument("--live", action="store_true", help="a page that polls ./version and ./data.json (served by the Taskgraph app or tg serve)")
+    p.add_argument("--finished", choices=("full", "slim"), default="full", help="slim: done and dropped tasks without notes and most meta; the server must answer ./details.json")
 
     p = command("serve")
     p.add_argument("--port", type=int, default=7777)
@@ -3264,6 +3273,7 @@ def build_parser():
 
     p = command("graph-data")
     p.add_argument("--all-projects", action="store_true")
+    p.add_argument("--finished", choices=("full", "slim", "details"), default="full", help="done and dropped tasks in full, slim, or only their notes and meta")
 
     p = command("decisions")
     p.add_argument("--since", help="leave out a done decision whose done time and newest row are both before DATE (YYYY-MM-DD, today, or an offset like 30d)")
