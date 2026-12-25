@@ -6564,6 +6564,15 @@ def wait_for_exit(run, s):
     return drules.wait_for_exit(DeliveryShell(run, {"id": s.task_id}), s)
 
 
+def decision_answer_text(run, node):
+    ctx = drules.DeliveryContext(pending_minutes=0, ask_due_minutes=0, **decision_readers())  # reads the rows only
+    return drules.decision_answer_text(ctx, DeliveryShell(run, node), node)
+
+
+def deliver(run, task, row, interrupt=False, name=None):
+    return drules.deliver(task, delivery_context(run), DeliveryShell(run, task), row, interrupt=interrupt, name=name)
+
+
 def stash_leftovers(run, task, attempt):
     vrules.stash_leftovers(task, VerifyShell(run, task), attempt)
 
