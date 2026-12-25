@@ -14,7 +14,7 @@ verify_kind: design-doc
 6. Name no file, function, table or library for how it is built: that belongs to the spec. A source citation, or the name of an existing product pattern, is fine.
 7. Out of scope: what a reader could expect and will not get, each with one line on why.
 8. A choice that needs the operator (scope, money, policy, a preference) is an open decision with your recommendation and its default.
-9. When the task is a breakdown, each slice delivers one user-visible behaviour, lists the acceptance lines it covers, and names the slices it waits for. Every acceptance line belongs to one slice.
+9. When the task is a breakdown, cut vertical slices: each delivers one user-visible behaviour, lists the acceptance lines it covers, and names the slices it waits for. Every acceptance line belongs to one slice.
 10. Read the existing product (pages, docs, earlier PRDs) first, so the document does not ask for what already exists or contradicts it.
 
 ## Review
