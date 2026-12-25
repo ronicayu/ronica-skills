@@ -5742,7 +5742,7 @@ class RunTest(Base):
         self.running_task()
         self.agents(self.row("task-1"))
         path = os.path.join(self.root, ".agentic-team", "wait.pid")
-        proc = self.manager_wait("mgr-1", "--timeout", "1.5")
+        proc = self.manager_wait("mgr-1", "--timeout", "6")  # long enough for the two checks below on a loaded machine
         with open(path) as fh:
             self.assertEqual(int(fh.read()), proc.pid)
         self.assertTrue(mbx.wait_running(os.path.dirname(path)))
