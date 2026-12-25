@@ -29,6 +29,13 @@ class MergeOps(Protocol):
     def read_request(self, number: int) -> PR: ...
 
 
+@dataclass(frozen=True)
+class RemoteHead:
+    read: bool  # the remote could be asked
+    at: str  # the commit of the branch, "" when it has none
+    error: str  # why the remote could not be asked
+
+
 class BranchOps(Protocol):
     """The task's branch and worktree, and what Taskgraph holds about them."""
     def stored_phase(self) -> str | None: ...
@@ -53,6 +60,9 @@ class BranchOps(Protocol):
     def fetch_new_head(self, new: str) -> str: ...
     def check_commit(self, sha: str) -> tuple[str, str]: ...
     def decision(self, text: str, listed: bool = True) -> str: ...
+    def remote_head(self, branch: str) -> RemoteHead: ...
+    def foreign_rebase(self, new: str) -> bool: ...
+    def push(self, branch: str, to: str, expect: str, head: str) -> tuple[bool, str]: ...
     def say(self, event: str, detail: str, next: str | None = None, attempt: int | None = None) -> None: ...
 
 
@@ -61,7 +71,6 @@ class RequestOps(MergeOps, BranchOps, Protocol):
     def landed_in_batch(self, p: PR) -> PR | None: ...
     def landed(self, p: PR) -> tuple[str, str] | None: ...
     def hold(self, pushed: str, target: str) -> dict | None: ...
-    def foreign_rebase(self, new: str) -> bool: ...
     def task_branch(self) -> str: ...
     def blockers(self, number: int) -> str: ...
     def mark_merge(self, head: str, by: str) -> None: ...
@@ -212,6 +221,64 @@ def accept_foreign(task, ctx: RequestContext, ops: BranchOps, branch, new):
     ops.say("rebased", f"{label} was rebased by someone else onto {target} at {new[:7]}; same change as {old[:7]}, accepted",
             "run.py record later; the host's CI tests the new head", attempt=attempt)
     return "taken"
+
+
+def push_refused(task, ctx: RequestContext, ops: BranchOps, pushed, why):
+    """A push to the request branch failed. `why` is the line the host returned for it. The remote branch still at
+    `pushed`, or a remote that cannot be read, means the push did not reach the remote (push-failed: a pre-push
+    hook, credentials, a protected branch). A remote branch that moved means someone else pushed (push-refused)."""
+    tid = task["id"]
+    attempt, remote = wanted_attempt(task), ctx.remote
+    branch = ops.request_branch()
+    said = f"; git said: {why}" if why else ""
+    seen = ops.remote_head(branch)
+    at = seen.at if seen.read else ""
+    if not seen.read or at == pushed:
+        where = (f"{remote}/{branch} is still at {pushed[:7]}" if seen.read
+                 else f"ls-remote of {remote} failed too: {seen.error}")
+        ops.say("push-failed", f"the push to {remote}/{branch} did not reach the remote; {where}{said}",
+                f"fix the cause (a pre-push hook, credentials, or a protected branch), then run.py close {tid}", attempt=attempt)
+    elif not at:
+        ops.say("push-refused", f"{remote}/{branch} is gone; the host may delete it after a merge or a close{said}",
+                f"unset the pr, pr_branch and pushed meta of #{tid} to publish again", attempt=attempt)
+    else:
+        ops.say("push-refused", f"{remote}/{branch} is not at {pushed[:7]}; someone else pushed; it is at {at[:7]} now{said}",
+                f"the operator decides: reset the remote branch to {pushed[:7]}, or merge by hand and run.py merged {tid} --by operator",
+                attempt=attempt)
+
+
+def already_pushed(task, ctx: RequestContext, ops: BranchOps, head):
+    """The remote branch already holds `head` (an earlier push got there, or a push was reported as failed after it
+    landed): record it as pushed. Returns "already"."""
+    remote, pr_branch = ctx.remote, ops.request_branch()
+    pin_head(task, ops, head)
+    ops.say("pushed", f"{head[:7]} is already on {remote}/{pr_branch}", "run.py record", attempt=wanted_attempt(task) or 1)
+    return "already"
+
+
+def push_over_foreign(task, ctx: RequestContext, ops: BranchOps, branch, head, pushed, why):
+    """The push of `head` over `pushed` failed and the remote branch exists. When it moved to a rebase of the same
+    change by someone else: if `head` carries that change too, take their head (accept_foreign); else push `head`
+    again with the lease at theirs. Returns "already" (the remote branch holds `head`), "taken", "pushed", or ""
+    when run.py stopped (push_refused or a failed after_rebase said why)."""
+    remote = ctx.remote
+    pr_branch = ops.request_branch()
+    seen = ops.remote_head(pr_branch)
+    at = seen.at if seen.read else ""
+    if at == head:
+        return already_pushed(task, ctx, ops, head)
+    if at and at != pushed and ops.foreign_rebase(at):
+        if ops.same_change(pushed, head)[0]:
+            return accept_foreign(task, ctx, ops, branch, at)
+        ok, why = ops.push(branch, pr_branch, at, head)
+        if ok:
+            pin_head(task, ops, head)
+            ops.say("pushed", f"{head[:7]} to {remote}/{pr_branch}, over the rebase of someone else at {at[:7]}", "run.py record",
+                    attempt=wanted_attempt(task) or 1)
+            return "pushed"
+        pushed = at
+    push_refused(task, ctx, ops, pushed, why)
+    return ""
 
 
 def on_request(task, p: PR, ctx: RequestContext, ops: RequestOps):

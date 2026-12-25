@@ -8421,7 +8421,7 @@ def publish(run, task, branch, head, catch_up=False, stop=False):
             if not seen.stdout.split():
                 raise Refused(f"remote branch {remote}/{pr_branch} is gone (the host may delete it after a merge or a close); "
                               f"unset the pr, pr_branch and pushed meta of #{tid} to publish again")
-            result = push_over_foreign(run, task, branch, head, pushed, why)
+            result = rrules.push_over_foreign(task, request_context(run), RequestShell(run, task), branch, head, pushed, why)
             if not result:
                 return False
             pushed_now = result == "pushed"  # "already": the host may show the head, but this close still reads the request
@@ -8482,31 +8482,6 @@ def rebase_checked(run, task, branch, head, pushed):
                  f"nothing is pushed, pushed stays {pushed[:7]}",
                  conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Fix {branch} so that after_rebase passes", task)))
     return False
-
-
-def push_refused(run, task, pushed, why):
-    """A push to the request branch failed. `why` is the line host.push returned. The remote branch still at
-    `pushed`, or a remote that cannot be read, means the push did not reach the remote (push-failed: a pre-push
-    hook, credentials, a protected branch). A remote branch that moved means someone else pushed (push-refused)."""
-    tid, meta = task["id"], task["meta"]
-    attempt, remote = wanted_attempt(task), run.config["merge"]["remote"]
-    branch = request_branch(run, task)
-    said = f"; git said: {why}" if why else ""
-    seen = run.git("ls-remote", remote, f"refs/heads/{branch}", check=False)
-    at = seen.stdout.split()[0] if seen.returncode == 0 and seen.stdout.split() else ""
-    if seen.returncode != 0 or at == pushed:
-        where = (f"{remote}/{branch} is still at {pushed[:7]}" if seen.returncode == 0
-                 else f"ls-remote of {remote} failed too: {first_line(seen.stderr)}")
-        run.emit("push-failed", tid, attempt, None, f"the push to {remote}/{branch} did not reach the remote; {where}{said}",
-                 f"fix the cause (a pre-push hook, credentials, or a protected branch), then run.py close {tid}")
-    elif not at:
-        run.emit("push-refused", tid, attempt, None,
-                 f"{remote}/{branch} is gone; the host may delete it after a merge or a close{said}",
-                 f"unset the pr, pr_branch and pushed meta of #{tid} to publish again")
-    else:
-        run.emit("push-refused", tid, attempt, None,
-                 f"{remote}/{branch} is not at {pushed[:7]}; someone else pushed; it is at {at[:7]} now{said}",
-                 f"the operator decides: reset the remote branch to {pushed[:7]}, or merge by hand and run.py merged {tid} --by operator")
 
 
 def host_catch_up(run, task, branch, head, p):
@@ -8668,41 +8643,6 @@ def foreign_rebase_of(run, task, new):
         return False
 
 
-def already_pushed(run, task, head):
-    """The remote branch already holds `head` (an earlier push got there, or a push was reported as failed after it
-    landed): record it as pushed. Returns "already"."""
-    remote, pr_branch = run.config["merge"]["remote"], request_branch(run, task)
-    rrules.pin_head(task, RequestShell(run, task), head)
-    run.emit("pushed", task["id"], wanted_attempt(task) or 1, None, f"{head[:7]} is already on {remote}/{pr_branch}",
-             "run.py record")
-    return "already"
-
-
-def push_over_foreign(run, task, branch, head, pushed, why):
-    """The push of `head` over `pushed` failed and the remote branch exists. When it moved to a rebase of the same
-    change by someone else: if `head` carries that change too, take their head (accept_foreign); else push `head`
-    again with the lease at theirs. Returns "already" (the remote branch holds `head`), "taken", "pushed", or ""
-    when run.py stopped (push_refused or a failed after_rebase said why)."""
-    meta, remote = task["meta"], run.config["merge"]["remote"]
-    pr_branch = request_branch(run, task)
-    seen = run.git("ls-remote", remote, f"refs/heads/{pr_branch}", check=False)
-    at = seen.stdout.split()[0] if seen.returncode == 0 and seen.stdout.split() else ""
-    if at == head:
-        return already_pushed(run, task, head)
-    if at and at != pushed and foreign_rebase_of(run, task, at):
-        if same_change(run, task, pushed, head)[0]:
-            return rrules.accept_foreign(task, request_context(run), RequestShell(run, task), branch, at)
-        ok, why = run.host().push(f"refs/heads/{branch}", pr_branch, at, push_cwd(run, task["id"], head))
-        if ok:
-            rrules.pin_head(task, RequestShell(run, task), head)
-            run.emit("pushed", task["id"], wanted_attempt(task) or 1, None,
-                     f"{head[:7]} to {remote}/{pr_branch}, over the rebase of someone else at {at[:7]}", "run.py record")
-            return "pushed"
-        pushed = at
-    push_refused(run, task, pushed, why)
-    return ""
-
-
 def rebase_branch(run, task, branch, head, p):
     """The request is behind its target: rebase the task branch in its idle worktree and push it again."""
     tid, meta = task["id"], task["meta"]
@@ -8743,7 +8683,7 @@ def rebase_branch(run, task, branch, head, p):
     run.emit("rebased", tid, attempt, None, f"onto {remote}/{target} at {new[:7]}; same change as {head[:7]}")
     ok, why = host.push(f"refs/heads/{branch}", meta["pr_branch"], meta["pushed"], push_cwd(run, tid, new))
     if not ok:
-        push_over_foreign(run, task, branch, new, meta["pushed"], why)
+        rrules.push_over_foreign(task, request_context(run), RequestShell(run, task), branch, new, meta["pushed"], why)
         return
     rrules.pin_head(task, RequestShell(run, task), new)
     run.emit("pushed", tid, attempt, None, f"{new[:7]} to {remote}/{meta['pr_branch']}")
@@ -8874,6 +8814,15 @@ class RequestShell:
 
     def check_commit(self, sha):
         return check_head(self.run, self.task, sha)
+
+    def remote_head(self, branch):
+        seen = self.run.git("ls-remote", self.run.config["merge"]["remote"], f"refs/heads/{branch}", check=False)
+        found = seen.stdout.split()
+        return rrules.RemoteHead(seen.returncode == 0, found[0] if found else "", first_line(seen.stderr))
+
+    def push(self, branch, to, expect, head):
+        """(pushed, why not): `head`, the tip of local `branch`, goes to the remote branch `to` with a lease at `expect`."""
+        return self.run.host().push(f"refs/heads/{branch}", to, expect, push_cwd(self.run, self.task["id"], head))
 
 
 def request_context(run):
@@ -9196,9 +9145,9 @@ def cancel_round(run, args):
                      f"{request_branch(run, task)} (the round had pushed {pushed[:7]})")
         elif run.git("ls-remote", run.config["merge"]["remote"], f"refs/heads/{request_branch(run, task)}",
                      check=False).stdout.split()[:1] == [start]:
-            already_pushed(run, task, start)
+            rrules.already_pushed(task, request_context(run), RequestShell(run, task), start)
         else:
-            push_refused(run, task, pushed, why)
+            rrules.push_refused(task, request_context(run), RequestShell(run, task), pushed, why)
         fields["pushed"] = start  # a lease that failed leaves the request at another head: record says pr-changed
     run.add_result(tid, "verify", attempt, "manager", "PASS",
                    f"Verdict: {verdict}\nCarried: {start} ({kind} round cancelled; its head is kept in {kept})\nHead: {start}\n",

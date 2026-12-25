@@ -20,7 +20,7 @@ HEAD, OTHER = "a" * 40, "b" * 40
 BASE, NEW = "c" * 40, "d" * 40
 ACTS = ("say", "mark_merge", "unset", "mark_merged", "cleanup", "set_meta", "stop_workers", "remember_check",
         "write_meta")
-CHANGES = ("rebase_own", "restore_head")  # acts with a result: recorded like an act, answered like an ask
+CHANGES = ("rebase_own", "restore_head", "push")  # acts with a result: recorded like an act, answered like an ask
 
 
 def methods(protocol):
@@ -402,6 +402,86 @@ class AcceptForeignTest(Case):
             "stays aaaaaaa, so run.py does not merge it", ROUND, {"attempt": 1})]))
 
 
+def remote(at, read=True, error=""):
+    return rules.RemoteHead(read, at, error)
+
+
+HOOK = "fix the cause (a pre-push hook, credentials, or a protected branch), then run.py close 1"
+UNSET = "unset the pr, pr_branch and pushed meta of #1 to publish again"
+OPERATOR = "the operator decides: reset the remote branch to aaaaaaa, or merge by hand and run.py merged 1 --by operator"
+ATTEMPT = {"attempt": 1}
+
+
+class PushRefusedTest(Case):
+    def said(self, seen, why="hook said no", t=None):
+        acts = self.check(rules.push_refused, t or task(), context(), HEAD, why, request_branch="task-1", remote_head=seen)[1]
+        self.assertEqual(len(acts), 1, acts)
+        return acts[0]
+
+    def test_a_push_that_did_not_reach_the_remote_names_where_it_is(self):
+        head = "the push to origin/task-1 did not reach the remote; "
+        self.assertEqual(self.said(remote(HEAD)), ("say", "push-failed", f"{head}origin/task-1 is still at aaaaaaa; git said: hook said no",
+                                                   HOOK, ATTEMPT))
+        self.assertEqual(self.said(remote(OTHER, read=False, error="no route"), why=""),
+                         ("say", "push-failed", f"{head}ls-remote of origin failed too: no route", HOOK, ATTEMPT))
+
+    def test_a_remote_branch_that_is_gone_or_moved_is_refused(self):
+        self.assertEqual(self.said(remote("")), ("say", "push-refused", "origin/task-1 is gone; the host may delete it after a merge "
+                                                 "or a close; git said: hook said no", UNSET, ATTEMPT))
+        self.assertEqual(self.said(remote(OTHER), why=""), ("say", "push-refused", "origin/task-1 is not at aaaaaaa; someone else "
+                                                            "pushed; it is at bbbbbbb now", OPERATOR, ATTEMPT))
+
+    def test_a_task_with_no_attempt_has_none_in_the_line(self):
+        t = {"id": 1, "status": "in_progress", "meta": {}}
+        self.assertEqual(self.said(remote(""), t=t)[-1], {"attempt": None})
+
+
+class AlreadyPushedTest(Case):
+    def test_the_head_that_the_remote_holds_is_recorded(self):
+        result, acts = self.check(rules.already_pushed, task(), context(), NEW, request_branch="task-1")
+        self.assertEqual((result, acts), ("already", [
+            ("write_meta", (), {"pushed": NEW}), ("say", "pushed", "ddddddd is already on origin/task-1", "run.py record", ATTEMPT)]))
+
+
+class PushOverForeignTest(Case):
+    def over(self, seen, **answers):
+        return self.check(rules.push_over_foreign, task(), context(), BRANCH, NEW, HEAD, "rejected",
+                          request_branch="task-1", remote_head=seen, **answers)
+
+    def test_a_remote_that_holds_the_head_needs_no_push(self):
+        result, acts = self.over(remote(NEW))
+        self.assertEqual((result, [act[0] for act in acts]), ("already", ["write_meta", "say"]))
+
+    def test_a_foreign_rebase_of_the_same_change_is_taken(self):
+        result, acts = self.over(remote(OTHER), foreign_rebase=True, same_change=(True, ""), target="main",
+                                 check_commit=("could not check", "slow"))
+        self.assertEqual(result, "")
+        self.assertIn("head is bbbbbbb: rebased by someone else", acts[0][2])
+
+    def test_a_new_change_is_pushed_over_a_foreign_rebase_of_the_old_one(self):
+        result, acts = self.over(remote(OTHER), foreign_rebase=True, same_change=(False, "different diff"), push=(True, ""))
+        self.assertEqual((result, acts), ("pushed", [
+            ("push", BRANCH, "task-1", OTHER, NEW), ("write_meta", (), {"pushed": NEW}),
+            ("say", "pushed", "ddddddd to origin/task-1, over the rebase of someone else at bbbbbbb", "run.py record", ATTEMPT)]))
+
+    def test_a_second_refusal_is_told_against_their_head(self):
+        seen = iter([remote(OTHER), remote(OTHER)])
+        result, acts = self.over(lambda branch: next(seen), foreign_rebase=True, same_change=(False, "different diff"),
+                                 push=(False, "stale info"))
+        self.assertEqual((result, [act[0] for act in acts]), ("", ["push", "say"]))
+        self.assertIn("is still at bbbbbbb; git said: stale info", acts[1][2])
+
+    def test_a_move_that_is_no_foreign_rebase_is_refused(self):
+        result, acts = self.over(remote(OTHER), foreign_rebase=False)
+        self.assertEqual((result, acts[0][1]), ("", "push-refused"))
+        self.assertIn("git said: rejected", acts[0][2])
+
+    def test_a_remote_at_the_pushed_head_or_without_the_branch_is_not_asked_about_a_rebase(self):
+        for seen in (remote(HEAD), remote(""), remote(OTHER, read=False)):
+            result, acts = self.over(seen)
+            self.assertEqual((result, len(acts)), ("", 1), seen)
+
+
 class MergeRequestTest(unittest.TestCase):
     def merge(self, **answers):
         ops = Script(**answers)
@@ -431,7 +511,7 @@ class MergeRequestTest(unittest.TestCase):
 
 RULE_MODULES = ("request_rules.py", "lifecycle.py")
 OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
-RUN_PY_LINES = 14946  # goes down as rules leave run.py, never up
+RUN_PY_LINES = 14895  # goes down as rules leave run.py, never up
 
 
 class BoundaryTest(unittest.TestCase):
