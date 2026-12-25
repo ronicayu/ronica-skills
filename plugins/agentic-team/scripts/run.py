@@ -158,6 +158,9 @@ from lifecycle import (ABANDON_MODES, CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, CLO
                        current_rows, derive_phase, is_sha, is_worker_result, known_kind, merged_by_of,
                        recorded_sessions, redo_text, Refused, revision_of, round_count, round_next, stored_choice,
                        stored_phase, task_branch, task_phase, task_rows, wanted_attempt)
+from lifecycle import (APPROVE, BRANCH_LINE, FINISHED, FULL_SHA, HEAD_ANY, OWNER, ROUND_FIELDS, STATUS_LINE, VERDICT_LINE,  # noqa: E402
+                       STATUS_VERDICT, VERDICTS, WORKTREE_LINE, cancel_next, held_hold, hits_text, hold_of, in_round, latest_worker, round_redo,
+                       tail_or_none, tokens_text, unlabelled_next, unmerged, verdict_of, verifier_rows)
 import cost_stats as cst  # noqa: E402
 import model_watch as mwatch  # noqa: E402
 import orders as ords  # noqa: E402
@@ -174,23 +177,16 @@ from zoneinfo import ZoneInfo  # noqa: E402
 
 MAX_ATTEMPTS = 3
 DEFAULT_TIMEBOX_HOURS = 2
-VERDICTS = ("artifact-verified", "test-verified", "check-only", "verify-blocked", "verify-failed")
 CANCELLED = "cancelled"  # the reason `stage cancel` abandons with; a command line does not take it, so no hint offers it
 TASK_WT = re.compile(r"^task-(\d+)$")
 VERIFY_WT = re.compile(r"^verify-(\d+)-(\d+)(?:-(\d+))?$")
 TASK_NAME = re.compile(r"^task-(\d+)-(\d+)(?:-[A-Za-z0-9][A-Za-z0-9-]*)?$")  # a worker session: task-<id>-<attempt>[-<keyword>]
 BACKGROUNDED = re.compile(r"backgrounded\s*\u00b7\s*([0-9A-Za-z-]+)")
-FULL_SHA = re.compile(r"[0-9a-f]{40}")
 FIELD_LINE = re.compile(r"^(exit tests?|acceptance):\s*(.*)$", re.I)  # only these labels are fields
 CHECK_ITEM = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+(.*)$")
 CHECKPOINT_LINE = re.compile(r"(?m)^Checkpoint:\s*(.*)$")
 HEAD_LINE = re.compile(r"(?m)^Head:\s*([0-9a-f]{7,40})\s*$")
-HEAD_ANY = re.compile(r"(?m)^Head:\s*(.*?)\s*$")
-BRANCH_LINE = re.compile(r"(?m)^Branch:\s*(.*?)\s*$")
-WORKTREE_LINE = re.compile(r"(?m)^Worktree:\s*(.*?)\s*$")
 SESSION_LINE = re.compile(r"(?m)^Session:\s*(.*?)\s*$")
-VERDICT_LINE = re.compile(r"(?m)^Verdict:\s*(\S+)\s*$")
-STATUS_LINE = re.compile(r"(?m)^Status:\s*(PASS|ISSUES|BLOCKED)\s*$")
 STOP_REASON = re.compile(r"(?m)^Reason:\s*(pause|recover|close|escalated)\s*$")  # the Reason: line of a STOPPED row
 TRUST_HINT = ("Run claude once in the repository and accept the trust prompt; "
               "a trusted parent folder does not count.")
@@ -451,11 +447,6 @@ def meta_arg(key, value):
 
 
 first_line = codehost.first_line
-
-
-def tail_or_none(match):
-    value = match.group(1).strip() if match else ""
-    return None if value in ("", "None") else value
 
 
 def task_worktree(run, tid):
@@ -1071,7 +1062,6 @@ def restore_sessions(run, task):
 # ------------------------------------------------- shared result predicates
 
 RECORD_KINDS = ("check", "triage")  # rows that record a Manager's step; they are no work of the task, so status's "last" skips them
-OWNER = "owner"  # the author of the verify row that holds what the owner sent back
 
 
 def revision_rows(rows, attempt, revision):
@@ -1122,31 +1112,6 @@ def idle_kept(s, rows, attempt):
     return s.live and not s.turn_over and bool(s.row.get("pid")) and turn_ended(s, rows, attempt)
 
 
-def latest_worker(rows, attempt=None):
-    found = [r for r in (rows if attempt is None else current_rows(rows, attempt)) if is_worker_result(r)]
-    return found[-1] if found else None
-
-
-def verifier_rows(rows, attempt, history=False):
-    return [r for r in task_rows(rows, attempt, "verify", history) if r.get("author") != "manager"]
-
-
-STATUS_VERDICT = {"ISSUES": "verify-failed", "BLOCKED": "verify-blocked"}  # the only verdict each such Status allows
-
-
-def verdict_of(row):
-    """The Verdict line of a result. A report whose Status is ISSUES or BLOCKED reads as verify-failed or verify-blocked
-    whatever its Verdict line says: a verifier that reports blocking issues has not verified the work (#120)."""
-    body = row.get("body") or ""
-    match = VERDICT_LINE.search(body)
-    if not match:
-        return None
-    status = STATUS_LINE.search(body)
-    if status and status.group(1) in STATUS_VERDICT and match.group(1) in VERDICTS:
-        return STATUS_VERDICT[status.group(1)]
-    return match.group(1)
-
-
 def unlabelled_failure(row):
     """The first problem that keeps a verifier row's verify-failed verdict from opening a fix round, or None. The
     findings rule (verifier_problems) holds for the row: an ISSUES report with no `blocking:` line is not a failure.
@@ -1157,27 +1122,6 @@ def unlabelled_failure(row):
     status = STATUS_LINE.search(body)
     found = verifier_problems(body, status.group(1) if status else row.get("status"))
     return found[0] if found else None
-
-
-def unlabelled_next(tid, problem):
-    return f"run.py verify {tid} --again (the verifier's report has no blocking: line: {problem})"
-
-
-def in_round(task):
-    """True for a task in a round (#119): round_from is set, and the task is not abandoned."""
-    meta = task.get("meta") or {}
-    return bool(meta.get("round_from")) and not meta.get("abandoned")
-
-
-def cancel_next(task, before=""):
-    """The next step after a round that failed: cancel it, and the task waits again at its verified head."""
-    return (f"{before}run.py round {task['id']} --cancel (the task waits again at "
-            f"{str(task['meta']['round_from'])[:7]})")
-
-
-def round_redo(task):
-    """A round's way to try again, as launch is a task's: cancel the round, then start a new one."""
-    return cancel_next(task) + f", then run.py round {task['id']} {task['meta'].get('round')} for a new round"
 
 
 def retry_next(tid, attempt, mode=None, lead="", before="", task=None):
@@ -1233,7 +1177,6 @@ def arrived(task, rows):
 
 OPEN = (None,) + FLIGHT + ("verdict_failed",)  # an attempt that no passing close settled; None is a task with no phase
 ROUND = FLIGHT + ("verdict_failed",)  # the phases of a round (#119): an attempt on a closed task that no passing close settled
-ROUND_FIELDS = ("round", "round_from", "round_verdict", "round_onto")  # a round's meta; `rounds` counts them and stays
 
 # The phase changes only through TRANSITIONS: (phase, event) -> phase. None is a task with no phase yet (not launched,
 # or from before 0.19.0); a stored value that is not a phase reads as None, as in task_phase. A command sends the event
@@ -1320,12 +1263,6 @@ def transition(run, task, event, unset=(), **meta):
 
 def unclosed(task):
     return task["status"] == "in_progress" and bool((task.get("meta") or {}).get("verdict")) and task_phase(task) not in CLOSED
-
-
-def unmerged(task):
-    meta = task.get("meta") or {}
-    return (task_phase(task) == "awaiting_merge" and is_sha(meta.get("verdict_ref")) and not meta.get("merged_at")
-            and not meta.get("abandoned"))
 
 
 def unclosed_next(task_id, verdict, attempt, kind="code", task=None, run=None):
@@ -9028,11 +8965,6 @@ def find_tokens(run, tid, sid, row):
 USAGE_TRIES = 3  # records that wait for the transcripts of a resume chain before an entry's usage is written as partial
 
 
-def tokens_text(usage, missing=()):
-    text = f"out {usage[0]} in {usage[1]} cache-read {usage[2]} cache-write {usage[3]}"
-    return text + (f" (partial: no transcript for {', '.join(missing)})" if missing else "")
-
-
 def emit_tokens(run, task, attempt, sid):
     """The `tokens` event of close: the usage of the attempt's worker sessions together, each message id once (a revision
     resumes the session before it), and, when it had verifiers, theirs after it. The `tokens` meta keeps the worker's out and in."""
@@ -9863,21 +9795,6 @@ def merge_rule_hits(run, before, after):
     """(the rules hit, the id of the diff) of the change from `before` to `after`."""
     hits = mrules.hits(run.orders().rules, *read_diff(run, before, after))
     return hits, change_id(run, before, after, context=3)  # with context, approved lines that move elsewhere are another diff
-
-
-def hits_text(hits, shown=3):
-    return "; ".join(hits[:shown]) + (f"; and {len(hits) - shown} more" if len(hits) > shown else "")
-
-
-def hold_of(task):
-    hold = (task.get("meta") or {}).get("merge_hold")
-    return hold if isinstance(hold, dict) else {}
-
-
-def held_hold(task):
-    """The task's hold while it blocks a merge, else None."""
-    hold = hold_of(task)
-    return hold if hold.get("state") in ("pending", "back") else None
 
 
 def hold_answer(run, hold):
@@ -11330,7 +11247,6 @@ def hours_from_now(hours):
 
 
 STAGE_STATUSES = ("open", "in_progress", "done", "dropped", "ready", "blocked")
-FINISHED = ("done", "dropped")  # the stored statuses of a task that no longer waits for work
 
 
 def stage_parts_of(run, stage):
@@ -13453,7 +13369,6 @@ DECISION_KIND = "decision"  # the kind of the result rows that record an answer
 DECIDED, DEFAULTED, OVERRIDE, REPLANNED = "DECIDED", "DEFAULTED", "OVERRIDE", "REPLANNED"
 WINNING = (DECIDED, DEFAULTED)  # the statuses that can win; the lowest row id of these does
 CUSTOM = "custom"  # the choice word of an answer in the owner's own words
-APPROVE = "approve"  # the one implicit option of an approval decision
 VIAS = ("page", "manager", "cli")
 TEXT_MAX = 4000  # characters of a custom answer, a note or a plan
 DECISION_LOCK_SECONDS = 30

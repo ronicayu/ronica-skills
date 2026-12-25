@@ -24,6 +24,18 @@ SETTLED = ("verdict_failed", "awaiting_merge", "merged", "abandoned")
 PHASES = FLIGHT + SETTLED
 CLOSED = ("awaiting_merge", "merged")  # a passing close happened; the task waits for its merge, or has it
 
+VERDICTS = ("artifact-verified", "test-verified", "check-only", "verify-blocked", "verify-failed")
+STATUS_VERDICT = {"ISSUES": "verify-failed", "BLOCKED": "verify-blocked"}  # the only verdict each such Status allows
+FINISHED = ("done", "dropped")  # the stored statuses of a task that no longer waits for work
+APPROVE = "approve"  # the one implicit option of an approval decision
+OWNER = "owner"  # the author of the verify row that holds what the owner sent back
+ROUND_FIELDS = ("round", "round_from", "round_verdict", "round_onto")  # a round's meta; `rounds` counts them and stays
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
+HEAD_ANY = re.compile(r"(?m)^Head:\s*(.*?)\s*$")
+BRANCH_LINE = re.compile(r"(?m)^Branch:\s*(.*?)\s*$")
+WORKTREE_LINE = re.compile(r"(?m)^Worktree:\s*(.*?)\s*$")
+VERDICT_LINE = re.compile(r"(?m)^Verdict:\s*(\S+)\s*$")
+STATUS_LINE = re.compile(r"(?m)^Status:\s*(PASS|ISSUES|BLOCKED)\s*$")
 
 class Refused(HostError):
     """A refusal or tool failure: `code` is the exit code, `message` goes to stderr."""
@@ -204,3 +216,77 @@ def task_phase(task, rows=None):
 def awaiting(task):
     """In progress, closed, waiting for the merge: no session runs for it, and only a merge or abandon moves it on."""
     return task["status"] == "in_progress" and task_phase(task) in CLOSED
+
+
+def tail_or_none(match):
+    value = match.group(1).strip() if match else ""
+    return None if value in ("", "None") else value
+
+
+def latest_worker(rows, attempt=None):
+    found = [r for r in (rows if attempt is None else current_rows(rows, attempt)) if is_worker_result(r)]
+    return found[-1] if found else None
+
+
+def verifier_rows(rows, attempt, history=False):
+    return [r for r in task_rows(rows, attempt, "verify", history) if r.get("author") != "manager"]
+
+
+def verdict_of(row):
+    """The Verdict line of a result. A report whose Status is ISSUES or BLOCKED reads as verify-failed or verify-blocked
+    whatever its Verdict line says: a verifier that reports blocking issues has not verified the work (#120)."""
+    body = row.get("body") or ""
+    match = VERDICT_LINE.search(body)
+    if not match:
+        return None
+    status = STATUS_LINE.search(body)
+    if status and status.group(1) in STATUS_VERDICT and match.group(1) in VERDICTS:
+        return STATUS_VERDICT[status.group(1)]
+    return match.group(1)
+
+
+def unlabelled_next(tid, problem):
+    return f"run.py verify {tid} --again (the verifier's report has no blocking: line: {problem})"
+
+
+def unmerged(task):
+    meta = task.get("meta") or {}
+    return (task_phase(task) == "awaiting_merge" and is_sha(meta.get("verdict_ref")) and not meta.get("merged_at")
+            and not meta.get("abandoned"))
+
+
+def in_round(task):
+    """True for a task in a round (#119): round_from is set, and the task is not abandoned."""
+    meta = task.get("meta") or {}
+    return bool(meta.get("round_from")) and not meta.get("abandoned")
+
+
+def cancel_next(task, before=""):
+    """The next step after a round that failed: cancel it, and the task waits again at its verified head."""
+    return (f"{before}run.py round {task['id']} --cancel (the task waits again at "
+            f"{str(task['meta']['round_from'])[:7]})")
+
+
+def round_redo(task):
+    """A round's way to try again, as launch is a task's: cancel the round, then start a new one."""
+    return cancel_next(task) + f", then run.py round {task['id']} {task['meta'].get('round')} for a new round"
+
+
+def hold_of(task):
+    hold = (task.get("meta") or {}).get("merge_hold")
+    return hold if isinstance(hold, dict) else {}
+
+
+def held_hold(task):
+    """The task's hold while it blocks a merge, else None."""
+    hold = hold_of(task)
+    return hold if hold.get("state") in ("pending", "back") else None
+
+
+def hits_text(hits, shown=3):
+    return "; ".join(hits[:shown]) + (f"; and {len(hits) - shown} more" if len(hits) > shown else "")
+
+
+def tokens_text(usage, missing=()):
+    text = f"out {usage[0]} in {usage[1]} cache-read {usage[2]} cache-write {usage[3]}"
+    return text + (f" (partial: no transcript for {', '.join(missing)})" if missing else "")
