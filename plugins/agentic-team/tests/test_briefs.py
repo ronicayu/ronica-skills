@@ -1196,5 +1196,53 @@ class BoundaryTest(unittest.TestCase):
                     self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{name}: {node.name} takes run")
 
 
+class SparseFactsTest(unittest.TestCase):
+    def test_blank_lines_of_the_notes_are_no_goal_lines(self):
+        self.assertEqual(briefs.parse_notes("a\n\nb"), briefs.parse_notes("a\nb"))
+
+    def test_a_role_text_needs_no_variables(self):
+        self.assertIn("Run {{X}}.", briefs.role_section(role(method="Run {{X}}."), "task"))
+
+    def test_the_result_command_of_a_verifier_names_the_task_then_the_attempt(self):
+        for text in (verify_brief(task=task(tid=7), attempt=3), RevisionTest().text(task=task(tid=7), attempt=3)):
+            self.assertIn("--task 7 --attempt 3 ", text)
+
+    def test_a_stage_of_a_workflow_record_with_no_stage_list_has_no_place(self):
+        t = {**task(stage="impl"), "parent": 9}
+        text = briefs.workflow_context(t, briefs.Workflow({"workflow": "feature"}, ()))
+        self.assertEqual(text, "\n- Workflow: feature #9, stage impl")
+
+    def test_a_round_with_no_earlier_report_carries_none(self):
+        facts = build("task", {"rounding": True, "task": task(round="rebase", round_from=HEAD)})
+        self.assertEqual(briefs.upstream_parts(facts), [])
+
+    def test_checksums_under_review_are_never_in_the_task_seat(self):
+        self.assertIn("If it is a list of checksums", verify_brief(ref="0f out.txt", in_task=True))
+
+    def test_a_ran_block_that_ends_in_a_blank_line_is_dropped_whole(self):
+        sections = [(None, "x"), ("Ran", "Ran:\n- make\n\n")]
+        self.assertEqual(brief_reports.without_ran(sections), [(None, "x")])
+
+    def test_the_blank_lines_at_the_end_of_a_selected_section_are_left_off(self):
+        text = brief_reports.carried_body("Issues: a\n\nHead: abc1234", ("[cut]", "[full]"), 1000, only=("Issues",), always=True)
+        self.assertEqual(text, "Issues: a\n[full]")
+
+    def part(self, body, rank, keep=()):
+        return {"head": "H", "row": row(2, body), "task": 1, "rank": rank, "keep": keep, "only": None, "always": False,
+                "label": "L"}
+
+    def test_a_ranked_report_with_no_room_for_one_line_is_left_out(self):
+        done = brief_reports.fit_carried([self.part("Status: PASS\nNotes: " + "n" * 100, 1)], 10, 1000, "tg")
+        self.assertEqual(len(done), 1)
+        self.assertTrue(done[0].startswith("### Reports not shown"))
+
+    def test_a_ranked_report_whose_kept_sections_pass_the_room_left_is_left_out(self):
+        first = self.part("Status: PASS\n" + "a" * 30 + ("\n" + "a" * 30) * 20, 0)
+        second = self.part("Issues: x" + ("\n" + "b" * 40) * 20, 1, ("Issues",))
+        done = brief_reports.fit_carried([first, second], 700, 1200, "tg")
+        self.assertEqual(len(done), 2)
+        self.assertTrue(done[1].startswith("### Reports not shown"))
+
+
 if __name__ == "__main__":
     unittest.main()

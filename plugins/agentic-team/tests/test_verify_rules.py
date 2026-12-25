@@ -1368,6 +1368,63 @@ class OrderTest(Case):
         self.assertEqual(ops.log[1], ("archive_report", "None", 0))
 
 
+class EdgeTest(Case):
+    def test_a_head_too_short_to_be_a_commit_is_not_the_pushed_one(self):
+        t = task(verify_mode="ci:t", pushed=HEAD)
+        self.assertIsNone(rules.ci_target(t, context(), Script(t), [worker("aaaa")]))
+
+    def test_only_a_test_verified_level_gets_the_note_of_the_kind(self):
+        row = vrow(9, "verify-failed", "v")
+        ops = Script(task())
+        rules.emit_verified(task(), context(), ops, 2, row, "schema")
+        self.assertEqual(ops.log[0], said("verified", "Verdict verify-failed by v (result #9)", "run run.py close 1"))
+
+    def test_a_replacing_verifier_with_none_recorded_takes_the_configured_seat(self):
+        t = task()
+        ops = Script(t)
+        self.assertEqual(rules.verifier_seat_choice(t, context(seat="own"), ops, 2, worker(), HEAD, [], "why"), ("own", None))
+        self.assertEqual(ops.log, [])
+
+    def place(self, seat, folders):
+        ops = Script(task(), sessions_of=[], worktree_folders=folders, verifier_branches=[])
+        return rules.verifier_place(ops.task, context(), ops, args(again=True), 2, HEAD, seat), ops
+
+    def test_only_a_folder_of_this_task_and_attempt_is_looked_at_for_reuse(self):
+        found, ops = self.place("own", ["verify-9-2", "verify-1-9"])
+        self.assertEqual(found, ("verify-1-2", "verify-1-2", 1))
+        self.assertEqual([c[0] for c in ops.log], ["sessions_of", "worktree_folders", "verifier_branches"])
+
+    def test_the_task_seat_looks_at_no_folder_for_reuse(self):
+        found, ops = self.place("task", ["verify-1-2"])
+        self.assertEqual(found, ("verify-1-2-2", "task-1", 2))
+        self.assertEqual([c[0] for c in ops.log], ["sessions_of", "worktree_folders", "verifier_branches"])
+
+    def test_a_folder_that_cannot_serve_is_not_reused(self):
+        self.stubbed(folder_reusable=lambda ops, folder, ref: False)
+        self.assertEqual(self.place("own", ["verify-1-2"])[0], ("verify-1-2-2", "verify-1-2-2", 2))
+
+    def test_a_revision_whose_session_cannot_be_recorded_writes_the_phase_only(self):
+        ops = Script(task(revision=2), session_entry=(None, "note"), drift_warning="")
+        self.assertEqual(rules.record_verifier(ops.task, ops, "verifying", 2, "n", "f", "opus", HEAD, "said", 5.0), ("note", ""))
+        self.assertEqual(ops.log[-1], ("write", {"phase": "verifying"}, {"unset": ("launching",)}))
+
+    def test_the_old_head_comes_from_the_revise_row_of_this_attempt(self):
+        self.stubbed(place_revision=lambda *a: None, revision_options=lambda *a: [], resume_verifier=lambda *a: ("v1", None))
+        head = f"Head: {HEAD}\n"
+        rows = [VerifyResumeTest.MARK, {"id": 10, "kind": "revise", "attempt": 1, "author": "manager", "body": head},
+                {"id": 11, "kind": "note", "attempt": 2, "author": "manager", "body": head}]
+        ops = Script(task(revision=1), render_revision="text", write_brief="/b")
+        rules.verify_resume(ops.task, context(), ops, args(), 2, rows, worker(), FULL, entry(), "role")
+        self.assertEqual(next(c for c in ops.log if c[0] == "render_revision")[5], OTHER)
+
+    def test_a_verifier_with_no_name_is_named_by_its_id(self):
+        self.stubbed(revisable=lambda *a: (2, [worker()], {}), stash_leftovers=lambda *a: None)
+        t = task(phase="verdict_failed", sessions=[{"id": "v9", "kind": "verify", "attempt": 2}])
+        ops = Script(t, revise_findings=(vrow(7), ["a"]), add_row={"id": 20}, file_message={"id": 21}, deliver="socket")
+        rules.revise(t, context(), ops, args())
+        self.assertIn("Verifier: v9\n", ops.log[2][5])
+
+
 class BoundaryTest(unittest.TestCase):
     """What keeps the rule module apart from the shell."""
 
