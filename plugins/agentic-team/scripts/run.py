@@ -8426,7 +8426,7 @@ def publish(run, task, branch, head, catch_up=False, stop=False):
                 return False
             pushed_now = result == "pushed"  # "already": the host may show the head, but this close still reads the request
         else:
-            pin_head(run, task, head)
+            rrules.pin_head(task, RequestShell(run, task), head)
             run.emit("pushed", tid, attempt, None, f"{head[:7]} to {remote}/{pr_branch}", "run.py record")
             pushed_now = True
     target, number = run.target(task), meta.get("pr")
@@ -8448,7 +8448,7 @@ def publish(run, task, branch, head, catch_up=False, stop=False):
         if p.state != "MERGED":
             request_gate(run, task, number, p.url)
         if p.state == "OPEN" and p.head != meta["pushed"] and meta.get("host_rebase") == meta["pushed"]:
-            take_host_head(run, task, branch, p.head, p)  # a host rebase that finished after the last close
+            rrules.take_host_head(task, request_context(run), RequestShell(run, task), branch, p.head, p)  # a host rebase that finished after the last close
         elif p.state == "OPEN" and p.merge_state == "BEHIND" and p.head == meta["pushed"]:
             if run.config["merge"]["catch_up"] == "host":
                 host_catch_up(run, task, branch, head, p)
@@ -8544,7 +8544,7 @@ def host_catch_up(run, task, branch, head, p):
         if busy:
             continue
         if new and new != old:
-            take_host_head(run, task, branch, new, p)
+            rrules.take_host_head(task, request_context(run), RequestShell(run, task), branch, new, p)
             return
         if error:
             run.unset_meta(task, "host_rebase")
@@ -8659,58 +8659,6 @@ def fetch_head(run, task, new):
     return "" if commit_of(run, new) else f"{new[:7]} is not on {remote}/{pr_branch}"
 
 
-def move_head(run, task, branch, new):
-    """verdict_ref and pushed move to `new`, a head that carries the same change. A task branch that still holds the
-    verified head, the one pushed, is kept as caught_up_from; a branch that run.py rebased since is not."""
-    meta = task["meta"]
-    tip = commit_of(run, f"refs/heads/{branch}")
-    held = commit_of(run, str(meta.get("pushed") or ""))
-    keep = {"caught_up_from": tip} if tip and tip == held and tip == commit_of(run, str(meta.get("verdict_ref") or "")) else {}
-    pin_head(run, task, new, verdict_ref=new, **keep)
-
-
-def pin_head(run, task, head, **meta):
-    """Record `head` as the pushed head. A `merge_requested` mark of another head goes: that head is not what merges now."""
-    stale = "merge_requested" in task["meta"] and not merged_by_of(task, head, None)
-    run.write_meta(task, unset=("merge_requested",) if stale else (), pushed=head, **meta)
-
-
-def take_host_head(run, task, branch, new, p):
-    """The host rebased the request from the pushed head to `new`. Fetch the request branch; this does not touch
-    the task worktree. Keep `new` when it carries the same change and passes [merge] after_rebase: verdict_ref and
-    pushed move to it. Else pushed stays, so record says pr-changed and never merges it."""
-    tid, meta = task["id"], task["meta"]
-    attempt = wanted_attempt(task) or 1
-    label, target, old = run.host().label(p.number), p.base_branch, meta["pushed"]
-    why = fetch_head(run, task, new)
-    if why:
-        run.emit("pr-rebased", tid, attempt, None, f"{label} head is {new[:7]}: the host rebased {old[:7]}; not checked: {why}",
-                 f"fix the cause, then run.py close {tid}")
-        return
-    same, reason = same_change(run, task, old, new)
-    state, bad = check_head(run, task, new) if same else (CHECK_PASS, "")
-    if state == CHECK_SKIPPED:  # host_rebase stays: the next close or record tries again
-        run.emit("pr-rebased", tid, attempt, None, f"{label} head is {new[:7]}: the host rebased {old[:7]}; not checked: {bad}",
-                 f"fix the cause, then run.py close {tid}")
-        return
-    run.unset_meta(task, "host_rebase")
-    if not same:
-        run.emit("changed", tid, attempt, None,
-                 f"the host rebased {label} onto {target} at {new[:7]}, and the diff changed ({reason}); "
-                 f"pushed stays {old[:7]}, so run.py does not merge it",
-                 decision_text(f"Rebase {branch} onto {target} by hand for {label}", task))
-        return
-    if state == CHECK_FAIL:
-        run.emit("conflict", tid, attempt, None,
-                 f"the host rebased {label} onto {target} at {new[:7]}, and after_rebase failed: {bad}; "
-                 f"pushed stays {old[:7]}, so run.py does not merge it",
-                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
-        return
-    move_head(run, task, branch, new)
-    run.emit("rebased", tid, attempt, None, f"onto {target} at {new[:7]} on the host; same change as {old[:7]}",
-             "run.py record later; the host's CI tests the new head")
-
-
 def foreign_rebase_of(run, task, new):
     """True when someone other than run.py moved the request branch from the pushed head to `new` (fetched here), and
     `new` carries the same change as the pushed head."""
@@ -8720,38 +8668,11 @@ def foreign_rebase_of(run, task, new):
         return False
 
 
-def accept_foreign(run, task, branch, new):
-    """Take the rebase of someone else (a merge queue, a person) that foreign_rebase_of found: when [merge] after_rebase
-    passes on `new`, verdict_ref and pushed move to it and the result is "taken"; else pushed stays, a conflict line
-    (or, when the check could not run, a pr-rebased line) says why and the result is ""."""
-    tid, meta = task["id"], task["meta"]
-    attempt, host = wanted_attempt(task) or 1, run.host()
-    old, number = meta["pushed"], meta.get("pr")
-    label = host.label(int(number)) if number else f"{run.config['merge']['remote']}/{request_branch(run, task)}"
-    target = run.target(task)
-    state, bad = check_head(run, task, new)
-    if state == CHECK_SKIPPED:
-        run.emit("pr-rebased", tid, attempt, None, f"{label} head is {new[:7]}: rebased by someone else from {old[:7]}; "
-                 f"not checked: {bad}", "fix the cause, then run.py record")
-        return ""
-    if state == CHECK_FAIL:
-        run.emit("conflict", tid, attempt, None,
-                 f"{label} was rebased by someone else onto {target} at {new[:7]}, and after_rebase failed: {bad}; "
-                 f"pushed stays {old[:7]}, so run.py does not merge it",
-                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
-        return ""
-    move_head(run, task, branch, new)
-    run.emit("rebased", tid, attempt, None,
-             f"{label} was rebased by someone else onto {target} at {new[:7]}; same change as {old[:7]}, accepted",
-             "run.py record later; the host's CI tests the new head")
-    return "taken"
-
-
 def already_pushed(run, task, head):
     """The remote branch already holds `head` (an earlier push got there, or a push was reported as failed after it
     landed): record it as pushed. Returns "already"."""
     remote, pr_branch = run.config["merge"]["remote"], request_branch(run, task)
-    pin_head(run, task, head)
+    rrules.pin_head(task, RequestShell(run, task), head)
     run.emit("pushed", task["id"], wanted_attempt(task) or 1, None, f"{head[:7]} is already on {remote}/{pr_branch}",
              "run.py record")
     return "already"
@@ -8770,10 +8691,10 @@ def push_over_foreign(run, task, branch, head, pushed, why):
         return already_pushed(run, task, head)
     if at and at != pushed and foreign_rebase_of(run, task, at):
         if same_change(run, task, pushed, head)[0]:
-            return accept_foreign(run, task, branch, at)
+            return rrules.accept_foreign(task, request_context(run), RequestShell(run, task), branch, at)
         ok, why = run.host().push(f"refs/heads/{branch}", pr_branch, at, push_cwd(run, task["id"], head))
         if ok:
-            pin_head(run, task, head)
+            rrules.pin_head(task, RequestShell(run, task), head)
             run.emit("pushed", task["id"], wanted_attempt(task) or 1, None,
                      f"{head[:7]} to {remote}/{pr_branch}, over the rebase of someone else at {at[:7]}", "run.py record")
             return "pushed"
@@ -8824,7 +8745,7 @@ def rebase_branch(run, task, branch, head, p):
     if not ok:
         push_over_foreign(run, task, branch, new, meta["pushed"], why)
         return
-    pin_head(run, task, new)
+    rrules.pin_head(task, RequestShell(run, task), new)
     run.emit("pushed", tid, attempt, None, f"{new[:7]} to {remote}/{meta['pr_branch']}")
 
 
@@ -8861,14 +8782,15 @@ class RequestShell:
     def foreign_rebase(self, new):
         return foreign_rebase_of(self.run, self.task, new)
 
-    def accept_foreign(self, new):
-        accept_foreign(self.run, self.task, task_branch(self.task["id"]), new)
+    def task_branch(self):
+        return task_branch(self.task["id"])
 
     def blockers(self, number):
         return self.run.host().blockers(number)
 
-    def decision(self, text):
-        return decision_text(text, self.task, self.snap)
+    def decision(self, text, listed=True):
+        """The command that records a decision; with `listed`, the listing of this command drops the finished blockers."""
+        return decision_text(text, self.task, self.snap if listed else None)
 
     def say(self, event, detail, next=None, attempt=None):
         self.run.emit(event, self.task["id"], attempt, None, detail, next)
@@ -8934,6 +8856,24 @@ class RequestShell:
 
     def set_meta(self, **meta):
         self.run.set_meta(self.task, **meta)
+
+    def write_meta(self, unset, **meta):
+        self.run.write_meta(self.task, unset=unset, **meta)
+
+    def branch_tip(self, branch):
+        return commit_of(self.run, f"refs/heads/{branch}")
+
+    def request_branch(self):
+        return request_branch(self.run, self.task)
+
+    def target(self):
+        return self.run.target(self.task)
+
+    def fetch_new_head(self, new):
+        return fetch_head(self.run, self.task, new)
+
+    def check_commit(self, sha):
+        return check_head(self.run, self.task, sha)
 
 
 def request_context(run):

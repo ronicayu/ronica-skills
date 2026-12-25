@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 from host import PR, HostError
-from lifecycle import CHECK_FAIL, CHECK_PASS, Refused, conflict_next, merged_by_of, redo_text, wanted_attempt
+from lifecycle import CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, Refused, conflict_next, merged_by_of, redo_text, wanted_attempt
 
 # What a host says when it refuses a merge. Anything else, as a dropped connection or a 5xx, leaves open whether the
 # merge will still happen. A network error names the URL: its port (":443"), its "/graphql" and a request number are no answer.
@@ -45,6 +45,14 @@ class BranchOps(Protocol):
     def remember_check(self, sha: str, state: str, why: str) -> None: ...
     def resolve(self, ref: str) -> str | None: ...
     def set_meta(self, **meta: Any) -> None: ...
+    def write_meta(self, unset: tuple[str, ...], **meta: Any) -> None: ...
+    def unset(self, key: str) -> None: ...
+    def branch_tip(self, branch: str) -> str | None: ...
+    def request_branch(self) -> str: ...
+    def target(self) -> str: ...
+    def fetch_new_head(self, new: str) -> str: ...
+    def check_commit(self, sha: str) -> tuple[str, str]: ...
+    def decision(self, text: str, listed: bool = True) -> str: ...
     def say(self, event: str, detail: str, next: str | None = None, attempt: int | None = None) -> None: ...
 
 
@@ -54,11 +62,9 @@ class RequestOps(MergeOps, BranchOps, Protocol):
     def landed(self, p: PR) -> tuple[str, str] | None: ...
     def hold(self, pushed: str, target: str) -> dict | None: ...
     def foreign_rebase(self, new: str) -> bool: ...
-    def accept_foreign(self, new: str) -> None: ...
+    def task_branch(self) -> str: ...
     def blockers(self, number: int) -> str: ...
-    def decision(self, text: str) -> str: ...
     def mark_merge(self, head: str, by: str) -> None: ...
-    def unset(self, key: str) -> None: ...
     def mark_merged(self, by: str, pushed: str | None = None, landed: tuple[str, str] | None = None) -> None: ...
     def cleanup(self) -> None: ...
 
@@ -132,6 +138,82 @@ def restack(task, ops: BranchOps, branch, head, then=None, stop=False):
     return new
 
 
+def pin_head(task, ops: BranchOps, head, **meta):
+    """Record `head` as the pushed head. A `merge_requested` mark of another head goes: that head is not what merges now."""
+    stale = "merge_requested" in task["meta"] and not merged_by_of(task, head, None)
+    ops.write_meta(("merge_requested",) if stale else (), pushed=head, **meta)
+
+
+def move_head(task, ops: BranchOps, branch, new):
+    """verdict_ref and pushed move to `new`, a head that carries the same change. A task branch that still holds the
+    verified head, the one pushed, is kept as caught_up_from; a branch that run.py rebased since is not."""
+    meta = task["meta"]
+    tip = ops.branch_tip(branch)
+    held = ops.resolve(str(meta.get("pushed") or ""))
+    keep = {"caught_up_from": tip} if tip and tip == held and tip == ops.resolve(str(meta.get("verdict_ref") or "")) else {}
+    pin_head(task, ops, new, verdict_ref=new, **keep)
+
+
+def take_host_head(task, ctx: RequestContext, ops: BranchOps, branch, new, p: PR):
+    """The host rebased the request from the pushed head to `new`. Fetch the request branch; this does not touch
+    the task worktree. Keep `new` when it carries the same change and passes [merge] after_rebase: verdict_ref and
+    pushed move to it. Else pushed stays, so record says pr-changed and never merges it."""
+    tid, meta = task["id"], task["meta"]
+    attempt = wanted_attempt(task) or 1
+    label, target, old = ctx.label(p.number), p.base_branch, meta["pushed"]
+    why = ops.fetch_new_head(new)
+    if why:
+        ops.say("pr-rebased", f"{label} head is {new[:7]}: the host rebased {old[:7]}; not checked: {why}",
+                f"fix the cause, then run.py close {tid}", attempt=attempt)
+        return
+    same, reason = ops.same_change(old, new)
+    state, bad = ops.check_commit(new) if same else (CHECK_PASS, "")
+    if state == CHECK_SKIPPED:  # host_rebase stays: the next close or record tries again
+        ops.say("pr-rebased", f"{label} head is {new[:7]}: the host rebased {old[:7]}; not checked: {bad}",
+                f"fix the cause, then run.py close {tid}", attempt=attempt)
+        return
+    ops.unset("host_rebase")
+    if not same:
+        ops.say("changed", f"the host rebased {label} onto {target} at {new[:7]}, and the diff changed ({reason}); "
+                f"pushed stays {old[:7]}, so run.py does not merge it",
+                ops.decision(f"Rebase {branch} onto {target} by hand for {label}"), attempt=attempt)
+        return
+    if state == CHECK_FAIL:
+        ops.say("conflict", f"the host rebased {label} onto {target} at {new[:7]}, and after_rebase failed: {bad}; "
+                f"pushed stays {old[:7]}, so run.py does not merge it",
+                conflict_next(task, ctx.rounds_cap, ops.decision(f"Rebase {branch} onto {target} for {label}")), attempt=attempt)
+        return
+    move_head(task, ops, branch, new)
+    ops.say("rebased", f"onto {target} at {new[:7]} on the host; same change as {old[:7]}",
+            "run.py record later; the host's CI tests the new head", attempt=attempt)
+
+
+def accept_foreign(task, ctx: RequestContext, ops: BranchOps, branch, new):
+    """Take the rebase of someone else (a merge queue, a person) that foreign_rebase found: when [merge] after_rebase
+    passes on `new`, verdict_ref and pushed move to it and the result is "taken"; else pushed stays, a conflict line
+    (or, when the check could not run, a pr-rebased line) says why and the result is ""."""
+    tid, meta = task["id"], task["meta"]
+    attempt = wanted_attempt(task) or 1
+    old, number = meta["pushed"], meta.get("pr")
+    label = ctx.label(int(number)) if number else f"{ctx.remote}/{ops.request_branch()}"
+    target = ops.target()
+    state, bad = ops.check_commit(new)
+    if state == CHECK_SKIPPED:
+        ops.say("pr-rebased", f"{label} head is {new[:7]}: rebased by someone else from {old[:7]}; not checked: {bad}",
+                "fix the cause, then run.py record", attempt=attempt)
+        return ""
+    if state == CHECK_FAIL:
+        ops.say("conflict", f"{label} was rebased by someone else onto {target} at {new[:7]}, and after_rebase failed: {bad}; "
+                f"pushed stays {old[:7]}, so run.py does not merge it",
+                conflict_next(task, ctx.rounds_cap, ops.decision(f"Rebase {branch} onto {target} for {label}", listed=False)),
+                attempt=attempt)
+        return ""
+    move_head(task, ops, branch, new)
+    ops.say("rebased", f"{label} was rebased by someone else onto {target} at {new[:7]}; same change as {old[:7]}, accepted",
+            "run.py record later; the host's CI tests the new head", attempt=attempt)
+    return "taken"
+
+
 def on_request(task, p: PR, ctx: RequestContext, ops: RequestOps):
     """Say what the request's state means for a closed task, and merge it when it is clean and allowed."""
     tid, meta = task["id"], task["meta"]
@@ -162,7 +244,7 @@ def on_request(task, p: PR, ctx: RequestContext, ops: RequestOps):
         ops.say("pr-rebased", f"{label} head is {p.head[:7]}: the host rebased {pushed[:7]}; not checked yet",
                 f"run.py close {tid} (checks that the change is the same and records the new head)")
     elif p.head != pushed and ops.foreign_rebase(p.head):
-        ops.accept_foreign(p.head)
+        accept_foreign(task, ctx, ops, ops.task_branch(), p.head)
     elif p.head != pushed:
         ops.say("pr-changed", f"{label} head is {p.head[:7]}, not the pushed {pushed[:7]}; not merged by run.py",
                 f"the operator decides: reset the branch to {pushed[:7]} and push, or merge by hand and run.py merged {tid} --by operator")

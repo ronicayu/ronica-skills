@@ -18,7 +18,8 @@ import request_rules as rules  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
 BASE, NEW = "c" * 40, "d" * 40
-ACTS = ("say", "mark_merge", "unset", "mark_merged", "cleanup", "accept_foreign", "set_meta", "stop_workers", "remember_check")
+ACTS = ("say", "mark_merge", "unset", "mark_merged", "cleanup", "set_meta", "stop_workers", "remember_check",
+        "write_meta")
 CHANGES = ("rebase_own", "restore_head")  # acts with a result: recorded like an act, answered like an ask
 
 
@@ -45,8 +46,8 @@ class Script:
             if name in ACTS or name in CHANGES:
                 self.acts.append((name, *args, *([kw] if kw else [])))
             if name in ACTS:
-                if name == "set_meta" and self.task:
-                    self.task["meta"].update(kw)
+                if self.task:
+                    self.write(name, args, kw)
                 return None
             if name not in self.answers:
                 raise AssertionError(f"the rule asked {name}{args}, which this case does not expect")
@@ -56,6 +57,12 @@ class Script:
                 raise answer
             return answer(*args, **kw) if callable(answer) else answer
         return call
+
+    def write(self, name, args, kw):
+        if name in ("set_meta", "write_meta"):
+            self.task["meta"].update(kw)
+        for key in args[0] if name == "write_meta" else args if name == "unset" else ():
+            self.task["meta"].pop(key, None)
 
     def unused(self):
         return set(self.answers) - set(self.asked)
@@ -132,7 +139,10 @@ class OnRequestTest(unittest.TestCase):
                                 "run.py close 1 (checks that the change is the same and records the new head)"))
 
     def test_a_rebase_by_someone_else_with_the_same_change_is_taken(self):
-        self.assertEqual(self.one(task(), pr(head=OTHER), foreign_rebase=True), ("accept_foreign", OTHER))
+        acts = self.acts(task(), pr(head=OTHER), foreign_rebase=True, task_branch="worktree-task-1", request_branch="task-1",
+                         target="main", check_commit=("could not check", "why"))
+        self.assertEqual(acts, [("say", "pr-rebased", "origin/task-1 head is bbbbbbb: rebased by someone else from aaaaaaa; "
+                                 "not checked: why", "fix the cause, then run.py record", {"attempt": 1})])
 
     def test_a_head_that_changed_is_left_to_the_operator(self):
         said = self.one(task(), pr(head=OTHER), foreign_rebase=False)
@@ -314,6 +324,84 @@ class RestackTest(Case):
             self.assertEqual(acts, [("rebase_own", BASE, "origin/main"), ("restore_head", HEAD)])
 
 
+CI_NEXT = "run.py record later; the host's CI tests the new head"
+ROUND = "run.py round 1 rebase (a new attempt on the same request), or D"
+
+
+class PinHeadTest(Case):
+    def test_a_merge_mark_of_another_head_goes_with_the_new_head(self):
+        mark = {"head": HEAD, "by": "manager"}
+        for t, head, unset in ((task(), NEW, ()), (task(merge_requested=mark), HEAD, ()),
+                               (task(merge_requested=mark), NEW, ("merge_requested",))):
+            self.assertEqual(self.check(rules.pin_head, t, head)[1], [("write_meta", unset, {"pushed": head})])
+
+    def test_the_task_branch_is_kept_only_when_it_holds_the_pushed_and_verified_head(self):
+        commits = {HEAD: HEAD, OTHER: OTHER, "": None}
+        for tip, verdict, keep in ((HEAD, HEAD, True), (HEAD, OTHER, False), (OTHER, HEAD, False), (None, HEAD, False), (HEAD, None, False)):
+            _, acts = self.check(rules.move_head, task(**({"verdict_ref": verdict} if verdict else {})), BRANCH, NEW,
+                                 branch_tip=tip, resolve=commits.get)
+            meta = {"pushed": NEW, "verdict_ref": NEW, **({"caught_up_from": tip} if keep else {})}
+            self.assertEqual(acts, [("write_meta", (), meta)], (tip, verdict))
+
+    def test_a_branch_with_no_recorded_head_is_not_kept(self):
+        _, acts = self.check(rules.move_head, task(pushed=None), BRANCH, NEW, branch_tip=None, resolve=None)
+        self.assertEqual(acts, [("write_meta", (), {"pushed": NEW, "verdict_ref": NEW})])
+
+
+class TakeHostHeadTest(Case):
+    def take(self, t=None, **answers):
+        return self.check(rules.take_host_head, t or task(host_rebase=HEAD), context(), BRANCH, NEW, pr(), **answers)[1]
+
+    def test_the_new_head_of_the_host_is_taken(self):
+        acts = self.take(fetch_new_head="", same_change=(True, ""), check_commit=("pass", ""), branch_tip=HEAD, resolve={HEAD: HEAD}.get)
+        self.assertEqual(acts, [("unset", "host_rebase"), ("write_meta", (), {"pushed": NEW, "verdict_ref": NEW}),
+                                ("say", "rebased", "onto main at ddddddd on the host; same change as aaaaaaa", CI_NEXT, {"attempt": 1})])
+
+    def test_a_head_that_cannot_be_fetched_or_checked_keeps_the_mark(self):
+        for answers, why in (({"fetch_new_head": "no route"}, "no route"),
+                             ({"fetch_new_head": "", "same_change": (True, ""), "check_commit": ("could not check", "slow")}, "slow")):
+            self.assertEqual(self.take(**answers), [
+                ("say", "pr-rebased", f"PR #7 head is ddddddd: the host rebased aaaaaaa; not checked: {why}",
+                 "fix the cause, then run.py close 1", {"attempt": 1})])
+
+    def test_a_changed_diff_is_not_checked_and_asks_for_a_decision(self):
+        acts = self.take(fetch_new_head="", same_change=(False, "different diff"), decision=lambda text: f"<{text}>")
+        self.assertEqual(acts, [("unset", "host_rebase"), (
+            "say", "changed", "the host rebased PR #7 onto main at ddddddd, and the diff changed (different diff); pushed stays "
+            "aaaaaaa, so run.py does not merge it", "<Rebase worktree-task-1 onto main by hand for PR #7>", {"attempt": 1})])
+
+    def test_an_after_rebase_failure_offers_a_round(self):
+        acts = self.take(fetch_new_head="", same_change=(True, ""), check_commit=("fail", "exit 1"), decision=lambda text: "D")
+        self.assertEqual(acts, [("unset", "host_rebase"), (
+            "say", "conflict", "the host rebased PR #7 onto main at ddddddd, and after_rebase failed: exit 1; pushed stays "
+            "aaaaaaa, so run.py does not merge it", ROUND, {"attempt": 1})])
+
+
+class AcceptForeignTest(Case):
+    def accept(self, t, **answers):
+        return self.check(rules.accept_foreign, t, context(), BRANCH, NEW, **{"target": "main", **answers})
+
+    def test_a_checked_rebase_of_someone_else_moves_the_head(self):
+        result, acts = self.accept(task(pr=7), check_commit=("pass", ""), branch_tip=None, resolve=None)
+        self.assertEqual(result, "taken")
+        self.assertEqual(acts, [("write_meta", (), {"pushed": NEW, "verdict_ref": NEW}), (
+            "say", "rebased", "PR #7 was rebased by someone else onto main at ddddddd; same change as aaaaaaa, accepted",
+            CI_NEXT, {"attempt": 1})])
+
+    def test_a_check_that_cannot_run_names_the_branch_when_there_is_no_request(self):
+        result, acts = self.accept(task(), request_branch="task-1", check_commit=("could not check", "slow"))
+        self.assertEqual((result, acts), ("", [(
+            "say", "pr-rebased", "origin/task-1 head is ddddddd: rebased by someone else from aaaaaaa; not checked: slow",
+            "fix the cause, then run.py record", {"attempt": 1})]))
+
+    def test_a_failed_check_offers_a_round_with_a_decision_on_every_blocker(self):
+        result, acts = self.accept(task(pr=7), check_commit=("fail", "exit 1"),
+                                   decision=lambda text, listed: f"D" if not listed else "listed")
+        self.assertEqual((result, acts), ("", [(
+            "say", "conflict", "PR #7 was rebased by someone else onto main at ddddddd, and after_rebase failed: exit 1; pushed "
+            "stays aaaaaaa, so run.py does not merge it", ROUND, {"attempt": 1})]))
+
+
 class MergeRequestTest(unittest.TestCase):
     def merge(self, **answers):
         ops = Script(**answers)
@@ -343,7 +431,7 @@ class MergeRequestTest(unittest.TestCase):
 
 RULE_MODULES = ("request_rules.py", "lifecycle.py")
 OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
-RUN_PY_LINES = 15006  # goes down as rules leave run.py, never up
+RUN_PY_LINES = 14946  # goes down as rules leave run.py, never up
 
 
 class BoundaryTest(unittest.TestCase):
