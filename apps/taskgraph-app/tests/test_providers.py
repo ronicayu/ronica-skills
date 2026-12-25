@@ -87,18 +87,34 @@ def test_concurrent_stale_requests_start_one_run(provider):
     assert seen == ["first"] * 8 and provider.calls() == 2
 
 
-def test_a_project_has_one_background_run_whatever_the_task_set(provider):
-    provider.answer("first")
+def test_two_task_sets_polled_in_turn_are_each_refreshed_one_process_at_a_time(provider):
     assert provider.fetch(1, 2) == "first"
+    for mark in ("second", "third"):
+        provider.answer(mark, sleep=0.2)
+        provider.now += CACHE_SECONDS
+        provider.fetch()
+        provider.fetch(1, 2)  # while the run for the first set is in progress
+        assert len(provider.runner.refreshing) == 2
+        provider.settle()
+        assert [provider.fetch(), provider.fetch(1, 2)] == [mark, mark]
+    runs = sorted((json.loads(line) for line in (provider.folder / "provider-calls.jsonl").read_text().splitlines()), key=lambda r: r["start"])
+    assert len(runs) == 6 and all(later["start"] >= earlier["end"] for earlier, later in zip(runs, runs[1:]))
+
+
+def test_a_late_failure_is_recorded_before_the_next_run_of_the_project_starts(provider, monkeypatch):
     provider.now += CACHE_SECONDS
-    provider.hold()
+    provider.set(mode="exit1")
+    held = []
+    record = provider.runner.record_failure
+
+    def watched(*args):
+        held.append(provider.runner.lock_for("p").locked())
+        record(*args)
+
+    monkeypatch.setattr(provider.runner, "record_failure", watched)
     provider.fetch()
-    running = dict(provider.runner.refreshing)
-    provider.fetch(1, 2)
-    assert provider.runner.refreshing == running
-    provider.hold(False)
     provider.settle()
-    assert provider.calls() == 3
+    assert held == [True]
 
 
 def test_a_reply_that_is_too_old_runs_in_the_request(provider):

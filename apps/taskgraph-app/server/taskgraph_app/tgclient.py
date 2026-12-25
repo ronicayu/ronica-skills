@@ -65,7 +65,9 @@ class Version:
 def too_old(version) -> bool:
     """True for a version below MIN_VERSION. "unknown" (a tg outside its plugin) is not: an option it lacks is exit 2."""
     found = re.match(r"(\d+)\.(\d+)\.(\d+)", str(version))
-    return bool(found) and tuple(map(int, found.groups())) < tuple(map(int, MIN_VERSION.split(".")))
+    if found is None:
+        return False
+    return tuple(int(part) for part in found.groups()) < tuple(int(part) for part in MIN_VERSION.split("."))
 
 
 def first_line(text: str) -> str:
@@ -275,8 +277,8 @@ class TgClient:
 
     def read(self, store: Store, project: str, command: str, extra=(), *, scope: str | None = None, latest: bool = False) -> tuple[Any, dict]:
         """(the reply of `command`, the store hint). Cached by the token of `version`: a request that finds a reply for an older
-        token and a newer fetch that runs for more than updating_after seconds gets the older one with store.updating. With latest it
-        waits for the newer one."""
+        token and a newer fetch that runs for more than updating_after seconds gets the older one with store.updating. With latest the
+        older one is never served: the request waits for the newer one, and raises when that fails."""
         version = self.version(store, project)
         key = (command, store.key, scope if scope is not None else project)
         with self.lock:
@@ -284,10 +286,10 @@ class TgClient:
         if entry and entry.token == version.token:
             return entry.value, self.hint(version, entry)
         future = self.flight((key, version.token), lambda: self.fetch(store, project, command, extra, key, version))
-        if entry is None:
+        if entry is None or latest:
             return self.shown(future.result(), version)
         try:
-            return self.shown(future.result(timeout=None if latest else self.updating_after), version)
+            return self.shown(future.result(timeout=self.updating_after), version)
         except FutureTimeout:
             return entry.value, dict(self.hint(version, entry), updating=True)
         except TgError as e:

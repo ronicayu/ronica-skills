@@ -16,7 +16,7 @@ from shutil import which
 PROVIDER_TIMEOUT = float(os.environ.get("TASKGRAPH_PROVIDER_TIMEOUT") or 8)  # seconds; the variable is for tests
 HANDLER_TIMEOUT = float(os.environ.get("TASKGRAPH_HANDLER_TIMEOUT") or 45)  # seconds; longer than the 30 s lock wait of the handler
 CACHE_SECONDS = 3
-STALE_SECONDS = 30  # an older reply is still served, while one run in the background replaces it
+STALE_SECONDS = 15  # below the 30 s poll of the Decisions view, so that poll still runs the provider itself
 STDERR_LINE = 200
 
 
@@ -178,7 +178,7 @@ class ProviderRunner:
     """Runs the session provider: one run per project at a time, one reply cached per project and task set.
 
     A reply younger than CACHE_SECONDS is served as it is. One younger than STALE_SECONDS is served at once and starts one run in the
-    background. An older one is not served: the request runs the provider. A background run that fails drops the reply, and the next
+    background for its task set. An older one is not served: the request runs the provider. A background run that fails drops the reply, and the next
     request for it gets the error."""
 
     def __init__(self, clock=time.monotonic):
@@ -187,7 +187,7 @@ class ProviderRunner:
         self.locks: dict[str, threading.Lock] = {}
         self.cache: dict[tuple, tuple[float, dict]] = {}
         self.failures: dict[tuple, tuple[float, str]] = {}
-        self.refreshing: dict[str, threading.Thread] = {}
+        self.refreshing: dict[tuple, threading.Thread] = {}
         self.manager: dict[str, dict] = {}
 
     def lock_for(self, project):
@@ -217,29 +217,33 @@ class ProviderRunner:
             hit = self.cache.get(key)
             if hit is None:
                 return None
-            if now - hit[0] >= CACHE_SECONDS and reg.project not in self.refreshing:
+            if now - hit[0] >= CACHE_SECONDS and key not in self.refreshing:
                 thread = threading.Thread(target=self.refresh, args=(reg, key, env, body), daemon=True)
                 thread.start()
-                self.refreshing[reg.project] = thread  # the thread cannot remove it before this: it needs the guard
+                self.refreshing[key] = thread  # the thread cannot remove it before this: it needs the guard
             return hit[1]
 
     def refresh(self, reg, key, env, body):
         try:
             with self.lock_for(reg.project):
-                with self.guard:
-                    hit = self.cache.get(key)
-                if hit is None or self.clock() - hit[0] >= CACHE_SECONDS:
-                    self.run(reg, key, env, body)
-        except Exception as e:  # noqa: BLE001 - kept for the next request, which shows it
-            if not isinstance(e, ProviderError):
-                warn(f"the background run of the provider of {reg.project} failed: {e!r}")
-                e = ProviderError("provider failed (see the log of the app)")
-            with self.guard:
-                self.cache.pop(key, None)
-                self.failures[key] = (self.clock(), str(e))
+                try:
+                    with self.guard:
+                        hit = self.cache.get(key)
+                    if hit is None or self.clock() - hit[0] >= CACHE_SECONDS:
+                        self.run(reg, key, env, body)
+                except Exception as e:  # noqa: BLE001 - kept for the next request, which shows it
+                    self.record_failure(reg, key, e)  # under the project lock: it cannot drop the reply of a later run
         finally:
             with self.guard:
-                self.refreshing.pop(reg.project, None)
+                self.refreshing.pop(key, None)
+
+    def record_failure(self, reg, key, error):
+        if not isinstance(error, ProviderError):
+            warn(f"the background run of the provider of {reg.project} failed: {error!r}")
+            error = ProviderError("provider failed (see the log of the app)")
+        with self.guard:
+            self.cache.pop(key, None)
+            self.failures[key] = (self.clock(), str(error))
 
     def run(self, reg, key, env, body) -> dict:
         """One provider run. The caller holds the lock of the project."""

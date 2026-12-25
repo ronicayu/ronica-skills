@@ -356,7 +356,7 @@ class Api:
         store = self.sources.store(project)
         scope = "all" if store.shared else project.name
         extra = [f"--finished={finished}", *(["--all-projects"] if store.shared else [])]
-        # Details are merged into data the page has already, so an older reply is no use while the current one can be had.
+        # Details are merged into data the page has already: those of an older token would show old notes as current.
         return self.client.read(store, project.name, "graph-data", extra, scope=f"{scope}:{finished}", latest=finished == "details")
 
     def live(self, project: Project, task_id: int | None) -> dict:

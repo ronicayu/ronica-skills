@@ -333,7 +333,13 @@ def test_a_waiting_poll_reuses_the_running_call(server, world):
 def test_the_graph_is_slim_and_its_details_are_their_own_reply(server, world):
     old = world.tg("add", "Old", "--notes", "Long story", "--meta", "owner=ann", "repo=x/y")["id"]
     world.tg("done", str(old))
-    status, head, data = server.get("/data.json?project=demo")
+    status, head, full = server.get("/data.json?project=demo")  # what a page from before this version asks for
+    node = next(n for n in full["nodes"] if n["id"] == old)
+    assert node["notes"] == "Long story" and node["meta"]["repo"] == "x/y" and "slim" not in node
+    assert server.get("/data.json?project=demo&finished=full")[2]["nodes"] == full["nodes"]
+    status, head, body = server.get("/data.json?project=demo&finished=details")
+    assert status == 400 and body["error"] == "bad_finished"
+    status, head, data = server.get("/data.json?project=demo&finished=slim")
     node = next(n for n in data["nodes"] if n["id"] == old)
     assert node["slim"] is True and node["notes"] == "" and node["meta"] == {"owner": "ann"}
     assert "Long story" not in server.get("/graph?project=demo")[2]
@@ -349,7 +355,7 @@ def test_details_and_slim_data_are_cached_apart_by_token(fake_server):
     server, world, fake = fake_server
     fake.update(commands={"graph-data:details": {"contract": 1, "token": "s:1", "details": {"1": {"notes": "n", "meta": {}}}}})
     for _ in range(2):
-        assert server.get("/data.json?project=demo")[2]["nodes"] == []
+        assert server.get("/data.json?project=demo&finished=slim")[2]["nodes"] == []
         assert server.get("/details.json?project=demo")[2]["details"]["1"]["notes"] == "n"
         assert server.get("/graph?project=demo")[0] == 200
     argv = [c["argv"] for c in fake.calls() if c["command"] in ("graph", "graph-data")]
@@ -363,6 +369,15 @@ def test_details_wait_for_the_reply_of_the_current_token(fake_server):
     server.get("/details.json?project=demo")
     fake.update(version={"token": "s:2"}, sleep={"graph-data": 1.5}, commands={"graph-data:details": reply("s:2", "new")})
     assert server.get("/details.json?project=demo")[2]["details"]["1"]["notes"] == "new"
+
+
+def test_details_of_an_older_token_are_never_served(fake_server):
+    server, world, fake = fake_server
+    fake.update(commands={"graph-data:details": {"contract": 1, "token": "s:1", "details": {"1": {"notes": "old", "meta": {}}}}})
+    assert server.get("/details.json?project=demo")[0] == 200
+    fake.update(version={"token": "s:2"}, exit={"graph-data": 1})
+    status, _, body = server.get("/details.json?project=demo")
+    assert status == 502 and body["error"] == "store_unavailable" and "details" not in body
 
 
 def test_a_slow_provider_does_not_delay_the_graph(server, world):

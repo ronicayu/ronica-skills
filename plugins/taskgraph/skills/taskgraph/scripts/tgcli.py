@@ -2219,6 +2219,8 @@ def inline_vendor(html):
 
 
 def cmd_graph(store, conn, args):
+    if args.finished == "slim" and not args.live:
+        raise Fail("--finished slim needs --live: a saved page has no server to load the notes from")
     token = contract_fields(store, conn)["token"] if args.live else None  # before the read: a write in between only costs one more fetch
     payload = graph_payload(conn, args)
     if args.live:
@@ -3261,7 +3263,7 @@ def build_parser():
     p.add_argument("--all-projects", action="store_true")
     p.add_argument("--no-open", action="store_true")
     p.add_argument("--live", action="store_true", help="a page that polls ./version and ./data.json (served by the Taskgraph app or tg serve)")
-    p.add_argument("--finished", choices=("full", "slim"), default="full", help="slim: done and dropped tasks without notes and most meta; the server must answer ./details.json")
+    p.add_argument("--finished", choices=("full", "slim"), default="full", help="slim (with --live): done and dropped tasks without notes and most meta; the server must answer ./details.json")
 
     p = command("serve")
     p.add_argument("--port", type=int, default=7777)

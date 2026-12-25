@@ -128,7 +128,10 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
                 version = client.version(sources.store(project), project.name)
                 self.send_json({"app": APP_NAME, "version": version.token})
             elif path == "/data.json":
-                data, hint = api.graph(project)
+                finished = (query.get("finished") or ["full"])[0]  # a page that cannot fill slim tasks in does not ask for them
+                if finished not in ("full", "slim"):
+                    return self.send_json({"error": "bad_finished", "message": "finished must be full or slim"}, 400)
+                data, hint = api.graph(project, finished)
                 self.send_json(dict(data, live=True, version=data.get("token"), store=dict(hint, project=project.name)))
             elif path == "/details.json":
                 data, hint = api.graph(project, "details")

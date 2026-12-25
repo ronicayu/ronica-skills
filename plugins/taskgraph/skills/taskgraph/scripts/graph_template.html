@@ -1984,6 +1984,7 @@ function addProjects() {
 
 function applyData(next) {
   const had = new Set(searchHits(searchQuery()).map(n => n.id));
+  const unread = new Set(DATA.nodes.filter(n => n.slim).map(n => n.id));  // their notes could not be searched
   DATA = next;
   byId = new Map(DATA.nodes.map(n => [n.id, n]));
   addProjects();
@@ -2012,7 +2013,7 @@ function applyData(next) {
   if (!userMoved && hiddenTasks()) fitView(keepWhole);
   if (pinned) openPanel(byId.get(pinned));
   // A hit that arrives with a refresh flashes and is counted as new for a few seconds.
-  const q = searchQuery(), added = q ? searchHits(q).filter(n => !had.has(n.id)) : [];
+  const q = searchQuery(), added = q ? searchHits(q).filter(n => !had.has(n.id) && !(unread.has(n.id) && matchOf(n, q).field === 'notes')) : [];
   if (added.length) {
     fresh = { ids: new Set(added.map(n => n.id)), until: Date.now() + 3000 };
     const eles = cy.collection(added.map(n => cy.getElementById(String(n.id))).filter(e => e.nonempty()));
@@ -2117,7 +2118,7 @@ function loadDetails(data) {
       if (data.nodes.some(n => n.slim)) throw new Error('details.json is missing items');
     });
   detailsLoading = { data, done };
-  done.catch(() => {
+  done.then(() => { detailsFailed = false; }, () => {
     if (detailsLoading?.done !== done) return;
     detailsLoading = null;
     detailsFailed = true;
@@ -2138,10 +2139,12 @@ function searchDetails() {
       if (pinned) openPanel(byId.get(pinned));
     }
     if (id) searched.at = activeResultIndex(q, id);
+    // A menu that the viewer closed by opening a hit stays closed; one that had nothing to show opens.
+    const show = menuOpen('searchWrap') || (document.activeElement === $('search') && !(searched.q === q && searched.at >= 0));
     applySearch();
-    if (document.activeElement === $('search')) setMenu('searchWrap', activeSearchHits(q).length > 0);
+    if (show) setMenu('searchWrap', activeSearchHits(q).length > 0);
   };
-  ensureDetails().then(refresh, applySearch);
+  ensureDetails().then(refresh, refresh);
 }
 const searchMatches = q => q ? DATA.nodes.filter(passes).map(n => ({ n, m: matchOf(n, q) })).filter(h => h.m).sort((a, b) => a.m.rank - b.m.rank || a.n.id - b.n.id) : [];
 const searchHits = q => searchMatches(q).map(h => h.n);
@@ -2172,7 +2175,7 @@ function applySearch() {
     const hidden = hiddenMatches(q);
     count.replaceChildren('No matches', ...(hidden.length ? hiddenNote(hidden) : []));
   }
-  if (q && detailsFailed) count.append(' · could not load details of finished items ', el('button', { className: 'link', textContent: 'Retry', onclick: searchDetails }));
+  if (q && detailsFailed && DATA.nodes.some(n => n.slim)) count.append(' · could not load details of finished items ', el('button', { className: 'link', textContent: 'Retry', onclick: searchDetails }));
   renderResults();
   mirrorNames();
 }
@@ -2567,9 +2570,11 @@ function detailsPending(n) {
   const box = el('div', { id: 'detailsState', className: 'none', ariaLive: 'polite' });
   const load = () => {
     box.replaceChildren('Loading details…');
-    ensureDetails().then(
-      () => { if (box.isConnected && pinned === n.id) openPanel(byId.get(n.id)); },
-      () => box.replaceChildren('Could not load details. ', el('button', { className: 'link', textContent: 'Retry', onclick: load })));
+    const settled = () => {
+      if (n.slim) box.replaceChildren('Could not load details. ', el('button', { className: 'link', textContent: 'Retry', onclick: load }));
+      else if (box.isConnected && pinned === n.id) openPanel(byId.get(n.id));
+    };
+    ensureDetails().then(settled, settled);
   };
   load();
   return box;
@@ -3918,8 +3923,9 @@ window.addEventListener('beforeprint', printSheet);
 window.addEventListener('afterprint', () => $('print').replaceChildren());
 // printSheet cannot wait, so the button waits for the open panel's details first.
 $('printPage').onclick = () => {
-  if (pinned && byId.get(pinned)?.slim) ensureDetails().then(() => openPanel(byId.get(pinned)), () => {}).then(() => window.print());
-  else window.print();
+  if (!byId.get(pinned)?.slim) return window.print();
+  const redraw = () => { if (byId.has(pinned) && !byId.get(pinned).slim) openPanel(byId.get(pinned)); };
+  ensureDetails().then(redraw, redraw).finally(() => window.print());
 };
 const setLegend = (open, save = true) => {
   $('legend').classList.toggle('closed', !open);
@@ -3983,7 +3989,7 @@ if (DATA.live) {
     let next = null;
     try {
       const { version } = await getJson('version' + suffix);
-      if (force || !connected || version !== lastVersion) next = await getJson('data.json' + suffix);
+      if (force || !connected || version !== lastVersion) next = await getJson('data.json' + (suffix ? suffix + '&' : '?') + 'finished=slim');
       setStatus(true);
     } catch (e) {
       setStatus(false);

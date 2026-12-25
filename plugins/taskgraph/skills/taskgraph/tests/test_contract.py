@@ -321,6 +321,8 @@ def test_graph_page_with_finished_slim_embeds_slim_nodes(raw, tg_):
     assert "Long story" not in page and "Still here" in page
     assert "Long story" in raw("graph", "--live", "--out", "-").stdout
     assert raw("graph", "--finished", "details", "--out", "-").returncode == 2
+    saved = raw("graph", "--finished", "slim", "--no-open", "--out", "-")
+    assert saved.returncode == 1 and "--finished slim needs --live" in saved.stderr and saved.stdout == ""
 
 
 def test_slim_keeps_every_meta_key_the_page_names():
