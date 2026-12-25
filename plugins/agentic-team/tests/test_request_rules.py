@@ -104,6 +104,16 @@ class OnRequestTest(Case):
                          [("landed", p), ("mark_merged", "operator", {"landed": None, "pushed": HEAD}),
                           ("say", "merged", "PR #7 merged at c0ffee1; recorded merged_by=operator"), ("cleanup",)])
 
+    def test_a_merged_request_with_no_pushed_head_is_still_recorded(self):
+        p = pr(state="MERGED")
+        self.assertEqual(self.judge(p, task(pushed=None), landed=None),
+                         [("landed", p), ("mark_merged", "operator", {"landed": None, "pushed": HEAD}),
+                          ("say", "merged", "PR #7 merged at unknown commit; recorded merged_by=operator"), ("cleanup",)])
+
+    def test_a_host_rebase_that_left_the_head_where_it_was_is_not_waited_for(self):
+        self.assertEqual(self.judge(pr(), task(host_rebase=HEAD), orders=orders(stop=True)),
+                         [ORDERS, ORDERS, ("say", "ready-to-merge", "PR #7 is clean; not merged during a pause")])
+
     def test_a_merged_request_names_who_asked_for_the_merge_and_what_landed(self):
         p = pr(state="MERGED", head=OTHER)
         self.assertEqual(self.judge(p, task(merge_requested={"head": OTHER, "by": "pr-manager"}), landed=("f00", OTHER)),
@@ -371,6 +381,11 @@ class PinHeadTest(Case):
             meta = {"pushed": NEW, "verdict_ref": NEW, **({"caught_up_from": tip} if keep else {})}
             compared = [("commit_of", verdict or "")] if tip == one else []
             self.assertEqual(log, [TIP_OF, ("commit_of", HEAD), *compared, written(meta, ())], (tip, verdict))
+
+    def test_heads_that_resolve_to_nothing_keep_no_branch(self):
+        ops = Script(task(pushed=None), commit_of=None)
+        rules.move_head(ops.task, ops, BRANCH, NEW)
+        self.assertEqual(ops.log, [TIP_OF, ("commit_of", ""), written({"pushed": NEW, "verdict_ref": NEW}, ())])
 
     def test_a_branch_with_no_recorded_head_is_not_kept(self):
         self.assertEqual(self.move(task(pushed=None), "1" * 40),
@@ -697,6 +712,11 @@ class CheckRequestBranchTest(Case):
         rules.check_request_branch(ops.task, "ci/", ops)
         self.assertEqual(ops.log, [])
 
+    def test_a_task_with_no_meta_is_checked(self):
+        ops = Script({"id": 1}, request_branch="task-1", target="main", valid_branch_name=True)
+        rules.check_request_branch(ops.task, "ci/", ops)
+        self.assertEqual(ops.log, self.ASKED)
+
     def test_each_bad_name_is_refused_with_its_reason(self):
         for given, why in ((dict(valid=False), "task-1 of #1 is not a valid branch name"),
                            (dict(name="main"), "main of #1 is the target branch"),
@@ -844,6 +864,17 @@ class ReadAndCatchUpTest(Case):
         log = self.read(pr(head=OTHER), task(pushed=NEW, pr=7, host_rebase=NEW), fetch_new_head="no route")
         self.assertEqual(log[:2], [("gate", "7", URL), ("fetch_new_head", OTHER)])
         self.assertEqual(log[2][:2], ("say", "pr-rebased"))
+
+    def test_a_host_rebase_is_taken_only_for_an_open_request_whose_head_moved(self):
+        moved = task(pushed=NEW, pr=7, host_rebase=NEW)
+        closed = pr(state="CLOSED", head=OTHER)
+        self.assertEqual(self.read(closed, moved, decision="D"), [
+            ("gate", "7", URL), ("landed_in_batch", closed), ("decision", "PR #7 for #1 was closed: redo or drop?"),
+            ("say", "pr-closed", "PR #7 closed without a merge", f"reopen it on the host and run.py record, or D; {REDO}")])
+        still = pr(head=NEW)
+        self.assertEqual(self.read(still, task(pushed=NEW, pr=7, host_rebase=NEW), orders=orders(stop=True)), [
+            ("gate", "7", URL), ("landed_in_batch", still), ORDERS, ORDERS,
+            ("say", "ready-to-merge", "PR #7 is clean; not merged during a pause")])
 
     def test_a_behind_request_is_caught_up_as_configured(self):
         behind = pr(merge_state="BEHIND", head=NEW)

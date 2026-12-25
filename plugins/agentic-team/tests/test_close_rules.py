@@ -55,6 +55,11 @@ def task(status="in_progress", attempt=2, tid=1, depends_on=(), **meta):
             "meta": {**({"attempt": attempt} if attempt else {}), **meta}}
 
 
+def bare(tid=1, **fields):
+    """A task with no meta at all."""
+    return {"id": tid, "type": "task", "status": "in_progress", "title": "Make it", **fields}
+
+
 def waiting(**meta):
     """A closed task that waits for its merge."""
     return task(**{"phase": "awaiting_merge", "verdict_ref": HEAD, "verdict": "test-verified", **meta})
@@ -217,6 +222,11 @@ class JudgeCloseTest(Case):
         self.refused(lambda: rules.judge_close(ops.task, ops, options(), [worker_row()], 2, worker_row()))
         self.assertEqual(ops.log, [("round_carry", HEAD), ("verifier_reasons", HEAD)])
 
+    def test_a_task_with_no_meta_is_judged(self):
+        judged, log = self.judge(options("verify-failed"), t=bare(), branch_at=("worktree-task-1", HEAD))
+        self.assertEqual(judged.level, "verify-failed")
+        self.assertEqual(log, [("branch_at", 2, worker_row(), HEAD)])
+
     def test_the_verdict_comes_before_the_missing_head(self):
         ops = Script(task())
         row = worker_row(head="")
@@ -327,6 +337,10 @@ class RecordVerdictTest(Case):
             with self.subTest(level):
                 self.assertEqual(self.manual(self.MANAGER._replace(level=level)),
                                  [("add_result", 2, status, f"Verdict: {level}\nRan: not stated\nHead: {HEAD}")])
+
+    def test_the_row_names_what_was_run(self):
+        self.assertEqual(self.manual(given=options("test-verified", ran="CI 2")),
+                         [("add_result", 2, "PASS", f"Verdict: test-verified\nRan: CI 2\nHead: {HEAD}")])
 
     def test_an_override_names_what_it_overrides_and_says_so(self):
         judged = self.MANAGER._replace(override=("check-only", verify_row("check-only")))
@@ -491,6 +505,9 @@ class NoChangeTest(Case):
             with self.subTest(empty):
                 self.assertEqual(self.base(task(base=BASE), is_ancestor=True, adds_nothing=empty),
                                  (found, [("is_ancestor", BASE, HEAD), ("adds_nothing", BASE, HEAD)]))
+
+    def test_a_task_with_no_meta_has_no_base(self):
+        self.assertEqual(self.base(bare()), (None, []))
 
     def test_local_mode_has_no_other_base(self):
         self.assertEqual(self.base(task(base=BASE), is_ancestor=False), (None, [("is_ancestor", BASE, HEAD)]))
@@ -706,6 +723,11 @@ class CloseTest(Case):
         self.refused(lambda: rules.close(ops.task, context(), ops, options()))
         self.assertEqual(names(ops.log), ["restore_sessions", "running_attempt"])
 
+    def test_a_task_with_no_meta_is_looked_up(self):
+        ops = Script(bare(), running_attempt=lifecycle.Refused("no attempt"))
+        self.refused(lambda: rules.close(ops.task, context(), ops, options()))
+        self.assertEqual(ops.log, [("restore_sessions",), ("running_attempt",)])
+
     def test_a_failing_verdict_is_recorded_and_the_task_stays(self):
         row = worker_row()
         log = self.close(task(), options("verify-blocked"), running_attempt=2, worker=([row], row), verify_kind="code",
@@ -843,6 +865,12 @@ class WaitsForParentTest(Case):
         self.assertEqual(self.dep(status="open", type="milestone")[0], None)
         self.assertEqual(self.dep(status="done")[1][-1], ("read_task", 3))
         self.assertEqual(names(self.dep(status="done")[1]), ["commit_of", "is_ancestor", "read_task", "read_task"])
+
+    def test_a_task_or_a_dependency_with_no_meta_is_read(self):
+        self.assertEqual(self.parent(bare(), commit_of=None), (None, [("commit_of", "")]))
+        dep = bare(2)
+        self.assertEqual(self.parent(task(base=BASE, depends_on=[2]), commit_of=BASE, is_ancestor=False, read_task=dep),
+                         (2, [("commit_of", BASE), ("is_ancestor", BASE, "target"), ("read_task", 2)]))
 
     def test_a_task_with_no_dependency_waits_for_nothing(self):
         self.assertIsNone(self.parent({"id": 1, "meta": {"base": BASE}}, commit_of=BASE, is_ancestor=False)[0])
@@ -1000,6 +1028,9 @@ class SyncLabelTest(Case):
             with self.subTest((t["meta"], ctx)):
                 self.assertEqual(self.sync(t, ctx), [])
 
+    def test_a_task_with_no_meta_has_no_label(self):
+        self.assertEqual(self.sync(bare()), [])
+
     def test_the_label_follows_the_hold(self):
         for hold, on in (({"state": "back"}, True), ({"state": "approved", "labelled": True}, False)):
             with self.subTest(on):
@@ -1141,6 +1172,12 @@ class TaskOfRequestTest(Case):
         self.assertEqual(self.refused(lambda: rules.task_of_request(ops, 7)),
                          ("PR #7 is the request of #1 and #2: one request per task", 2))
 
+    def test_a_task_with_no_meta_is_the_request_of_nothing(self):
+        ops = Script(task(), rules.PrMergeOps, request_label=label, tasks=[bare()])
+        self.assertEqual(self.refused(lambda: rules.task_of_request(ops, 7))[0],
+                         "no task in flight has PR #7; record a combined request's members with --member")
+        self.assertEqual(ops.log, [("request_label", 7), ("tasks",)])
+
     def test_members_are_locked_and_settled_by_ascending_id_once(self):
         ops = merge_script([member(5, 7), member(2, 8)])
         rules.lock_members(ops, [(7, HEAD), (8, OTHER), (7, NEW)])
@@ -1199,6 +1236,9 @@ class UnreadyMemberTest(Case):
         self.assertEqual(self.said(task()), "#1 does not wait for its merge (phase none, verdict none); PR #7 is not ready")
         self.assertEqual(self.said(waiting(merged_at="x")),
                          "#1 does not wait for its merge (phase awaiting_merge, verdict test-verified); PR #7 is not ready")
+
+    def test_a_task_with_no_meta_does_not_wait(self):
+        self.assertEqual(self.said(bare()), "#1 does not wait for its merge (phase none, verdict none); PR #7 is not ready")
 
     def test_the_verified_head_is_ready(self):
         self.assertEqual(self.check(member(), commit_of=HEAD), [("commit_of", HEAD)])

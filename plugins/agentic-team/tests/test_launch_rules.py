@@ -262,6 +262,20 @@ class SettleLaunchTest(Case):
                          ("cleared", [("clear_mark",), said("launch-reset", "cleared a launch mark that cannot be read",
                                                             "run.py record")]))
 
+    def test_a_task_with_no_meta_has_no_mark(self):
+        ops = Script({"id": 1})
+        self.assertIsNone(marks.settle_launch(ops.task, ops))
+        self.assertEqual(ops.log, [])
+
+    def test_a_mark_with_no_lists_is_finished_as_one_with_empty_lists(self):
+        bare = {k: v for k, v in mark().items() if k not in ("keep", "unset", "seen")}
+        logs = []
+        for found in (mark(), bare):
+            settled, log = self.settle(task(launching=found), sessions=[started()], in_worktree=True, now=AT)
+            self.assertEqual(settled["sid"], "s1")
+            logs.append(log)
+        self.assertEqual(logs[0], logs[1])
+
     def test_two_sessions_in_the_folder_keep_the_mark(self):
         two = [started(), started("s2")]
         ops = Script(task(launching=mark()), sessions=two, in_worktree=True)
@@ -406,6 +420,9 @@ class RerunTest(Case):
     def test_flags_that_the_start_holds_are_not_named(self):
         self.assertEqual(self.ignored(model="m", tier="t", attempt=2, keyword="x", kind="rebase", again=False, ref=None), [])
 
+    def test_a_command_with_no_round_kind_names_no_round(self):
+        self.assertEqual(self.ignored(model="m"), [])
+
     def test_each_unused_flag_is_named_once(self):
         log = self.ignored(model="n", tier="u", attempt=3, keyword="y", kind="other", again=True, ref="r", result=4)
         self.assertEqual(log, [said("warn", "ignored --model n, --tier u, --attempt 3, --keyword y, the other round, --again, "
@@ -430,9 +447,14 @@ class LaunchCauseTest(Case):
                 ([row(1, "STOPPED", body="Reason: escalated\n")], 1, {}, "escalated"),
                 ([row(1, "STOPPED", body="Reason: pause\n")], 1, {}, "retry-stopped"),
                 ([row(1, "ISSUES")], 1, {}, "retry-issues"), ([row(1, "BLOCKED")], 1, {}, "retry-issues"),
-                ([row(1, "DIED")], 1, {}, "retry-died"), ([row(1, "ABANDONED")], 1, {}, None)):
+                ([row(1, "DIED")], 1, {}, "retry-died"), ([row(1, "ABANDONED")], 1, {}, None),
+                ([row(1, "DIED", author="manager")], 1, {}, "retry-died"),
+                ([row(1, "ISSUES", body="Reason: escalated\n")], 1, {}, "retry-issues")):
             with self.subTest((current, meta_, want, rows)):
                 self.assertEqual(self.cause(rows, current, **meta_), want)
+
+    def test_a_task_with_no_meta_has_no_cause_from_it(self):
+        self.assertIsNone(rules.launch_cause({"id": 1}, [], 1))
 
 
 class RefusalsTest(Case):
@@ -756,7 +778,8 @@ class StopIdleSessionsTest(Case):
 
     def test_done_sessions_are_stopped_and_recorded(self):
         waiting, idle = Sess(waiting="a prompt"), Sess("s2")
-        _, log = self.stop(answers([waiting, idle], []), done_working=True)
+        others = [Sess(task_id=2), Sess("s3", live=False)]
+        _, log = self.stop(answers([waiting, idle], others), done_working=True)
         self.assertEqual(log, [
             ("sessions",), ("results",), ("done_working", 1, self.ROWS, waiting), ("done_working", 1, self.ROWS, idle),
             ("stop_session", "s1"), ("record_row", waiting, 1),
@@ -844,6 +867,9 @@ class LastHeadTest(Case):
         self.assertEqual(ops.log, [("commit_of", HEAD), ("commit_of", OTHER)])
         self.assertEqual(rules.last_head(rows, Script(task(), commit_of=lambda sha: sha), 1), (BASE, 1))
         self.assertIsNone(rules.last_head([], Script(task())))
+        stray = [row(1, body=f"Head: {BASE}"), row(2, "STOPPED", "verify", body=f"Head: {NEW}"),
+                 row(3, body=None)]
+        self.assertEqual(rules.last_head(stray, Script(task(), commit_of=lambda sha: sha)), (BASE, 1))
 
 
 class ChooseModeTest(Case):
@@ -1122,6 +1148,23 @@ class StartAttemptTest(Case):
 class LaunchTest(Case):
     """The order in which `launch` calls its parts."""
 
+    def launched(self, t):
+        ops = Script(t, orders=orders(), settled=None, choose=choice(), blockers=[], premise={"premise": "p"},
+                     sessions=[], results=[], target_commit=BASE, commit_of=BASE, asks_cap=3, brief="T",
+                     tier_model={"model": "m", "effort": "low"}, plugin_field={}, now=AT, spawn_worker=("path", "hello"),
+                     drift_warning="", session_entry=({"id": "s"}, ""))
+        rules.launch(args(), context(), ops)
+        return ops
+
+    def test_the_premise_of_the_start_joins_the_meta_of_the_task(self):
+        t = task(scope="s")
+        self.launched(t)
+        self.assertEqual((t["meta"]["premise"], t["meta"]["scope"]), ("p", "s"))
+
+    def test_a_task_with_no_meta_is_launched(self):
+        t = {k: v for k, v in task().items() if k != "meta"}
+        self.assertEqual(self.launched(t).log[-1][:2], ("say", "launched"))
+
     def test_a_first_launch_in_local_mode(self):
         t = task()
         ops = Script(t, orders=orders(), settled=None, choose=choice(), blockers=[], premise={},
@@ -1313,7 +1356,7 @@ class RoundRequestTest(Case):
         ops = Script(waiting())
         self.assertEqual(self.refused(lambda: rules.round_request(ops.task, context(pr_mode=True), HEAD, ops))[0],
                          "#1 has no request yet; run.py close 1 publishes it")
-        for pushed, shown, given in ((None, "none", {}), (OTHER, "bbbbbbb", {"commit_of": OTHER})):
+        for pushed, shown, given in ((None, "none", {}), (OTHER, "bbbbbbb", {"commit_of": lambda ref: ref})):
             ops = Script(waiting(pr=7, **({"pushed": pushed} if pushed else {})), **given)
             self.assertEqual(self.refused(lambda: rules.round_request(ops.task, context(pr_mode=True), HEAD, ops))[0],
                              f"#1: the pushed head {shown} is not the verified head aaaaaaa; run.py close 1 publishes it")

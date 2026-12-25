@@ -176,6 +176,13 @@ class SessionTest(Case):
             row = {"id": "s1", "name": "", "cwd": "/wt", "sessionId": "full-s1", "state": "stopped"}
             self.assertEqual(ops.log, [("worktree",), ("session", row, (1, "task", 2, want))])
 
+    def test_a_rowless_session_keeps_the_recorded_name(self):
+        t = task(sessions=[entry("s1", name="first")])
+        ops = Script(t, worktree="/wt", session=session())
+        rules.rowless_session(t, ops, 2)
+        row = {"id": "s1", "name": "first", "cwd": "/wt", "sessionId": "full-s1", "state": "stopped"}
+        self.assertEqual(ops.log, [("worktree",), ("session", row, (1, "task", 2, "task-1"))])
+
     def test_the_newest_live_session_takes_a_message_else_the_newest_row(self):
         t = task(sessions=[entry("old"), entry("new")])
         for found, want in (([session("new", live=False), session("old")], "old"),
@@ -318,6 +325,13 @@ class DeliverTest(Case):
         self.assertEqual(log, [
             ("rows",), ("sessions_of", "task", 2), ("worktree",), ("ignore_scratch",),
             said("deliver-fallback", "#5: no; record tries again", session="s1")])
+
+    def test_a_finished_session_whose_process_runs_is_not_posted_to(self):
+        word, log = self.one(session(live=False), worktree="/wt", ignore_scratch=lambda: (_ for _ in ()).throw(
+            lifecycle.Refused("no")))
+        self.assertEqual((word, log), ("pending", [
+            ("rows",), ("sessions_of", "task", 2), ("worktree",), ("ignore_scratch",),
+            said("deliver-fallback", "#5: no; record tries again", session="s1")]))
 
     def test_a_post_that_works_settles_the_message_as_socket(self):
         word, log = self.one(session(), read_address=ADDR, post=(True, ""))
@@ -533,6 +547,12 @@ class DeliverTest(Case):
         rules.resume_options(t, ops, session(), name="r1")
         self.assertEqual(ops.log, [("tier_model", "deep"), ("worker_options", "r1", "sonnet", None, 2)])
 
+    def test_the_recorded_name_comes_before_the_sessions_own(self):
+        t = task(sessions=[entry("s1", name="first")])
+        ops = Script(t, tier_choice="std", tier_model=None, worker_options=[])
+        rules.resume_options(t, ops, session())
+        self.assertEqual(ops.log, [("tier_choice",), ("tier_model", "std"), ("worker_options", "first", "sonnet", None, 2)])
+
     def test_the_options_fall_back_to_the_session_name_then_the_task(self):
         for name, want in (("s-name", "s-name"), ("", "task-1")):
             s = session()
@@ -723,6 +743,20 @@ class FileTest(Case):
         rows.append(message(11, "answer", body=" Re: #3\nA\n"))
         self.assertEqual(rules.unlisted_message(rows, t, 2, "answer", "manager", "Re: #3\nA")["id"], 11)
 
+    def test_a_listed_row_of_another_kind_or_ask_does_not_hide_an_unlisted_answer(self):
+        rows = [message(8, "answer", body="Re: #3\nA"), message(9, "steer", body="Re: #3\nA"),
+                message(10, "answer", body="Re: #4\nA")]
+        t = task(mailbox={**listed(9), **listed(10, kind="answer")})
+        self.assertEqual(rules.unlisted_message(rows, t, 2, "answer", "manager", "Re: #3\nA")["id"], 8)
+
+    def test_only_an_answer_with_rows_to_look_at_is_adopted(self):
+        for kind, rows in (("answer", None), ("steer", [message(8, body="Steer: go\n")])):
+            ops = Script(task(), now="T1", add_row={"id": 9})
+            self.assertEqual(rules.file_message(ops.task, ops, 2, kind, "manager", "SENT", "Steer: go\n", rows=rows)["id"], 9)
+            entry = {"kind": kind, "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}
+            self.assertEqual(ops.log, [("add_row", kind, 2, "manager", "SENT", "Steer: go\n"), NEW, NEW,
+                                       ("write", {"mailbox": {"9": entry}, "mailbox_ids": {"2": [9]}})])
+
     def test_a_steer_is_always_filed_anew_and_the_ids_are_kept(self):
         t = task(mailbox_ids={"1": [2], "2": [3]})
         ops = Script(t, now=answers("T1", "T2"), add_row={"id": 9})
@@ -749,6 +783,7 @@ class AskedRowTest(Case):
         rows = [ask(1), ask(3)]
         self.assertEqual(self.asked(rows)["id"], 3)
         self.assertEqual(self.asked(rows, ask=1)["id"], 1)
+        self.assertEqual(self.asked([ask(1), ask(3), ask(5)], ask=3)["id"], 3)
 
     def test_refusals(self):
         self.assertEqual(self.refusal([], ask=3), "#1 has no ask #3; run.py inbox 1 lists them")
@@ -896,6 +931,11 @@ class CommandTest(Case):
         self.assertEqual(message_, "#1 has a verifier session v (s); a verifier is read only and takes no steer. Stop it with "
                          "run.py record, or start another with run.py verify 1 --again")
         self.assertEqual(self.refused(lambda: self.steer(s=None, verifiers=[session("v", live=False)]))[0], self.GONE)
+
+    def test_a_verifier_with_no_worker_takes_no_steer(self):
+        message_, _ = self.refused(lambda: self.steer(s=None, verifiers=[session("v")]))
+        self.assertEqual(message_, "#1 has a verifier session v (s); a verifier is read only and takes no steer. Stop it with "
+                         "run.py record, or start another with run.py verify 1 --again")
 
     def test_a_verifier_beside_a_live_worker_does_not_stop_the_steer(self):
         log = self.steer(verifiers=[session("v")], read_text="go", add_row={"id": 5}, now="T1")

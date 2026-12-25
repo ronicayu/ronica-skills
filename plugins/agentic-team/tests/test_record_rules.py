@@ -1640,6 +1640,124 @@ class AtTheCapTest(Case):
             ("rows",), ("premise_state", [])])
 
 
+class SparseDataTest(Case):
+    """Tasks, rows and sessions with a field left out."""
+    MARK = row(2, kind="revise", author="manager")
+
+    def settle(self, t, rows=()):
+        ops = Script(t, rows=list(rows))
+        return rules.settle_phase(ops.task, ops), ops.log
+
+    def mismatch(self, stored, derived, status="in_progress", ref="none", merged="none", abandoned="none"):
+        return say("phase-mismatch", f"stored phase {stored}, but the fields say {derived} (status {status}, verdict none, "
+                   f"verdict_ref {ref}, merged_at {merged}, abandoned {abandoned}); record leaves it",
+                   "check #1, then tg edit 1 --meta phase=<the right phase>", attempt=2)
+
+    def test_a_task_with_no_meta_is_not_managed(self):
+        bare = {"id": 4, "status": "in_progress", "title": "t"}
+        self.assertEqual(self.settle(dict(bare)), (True, [("rows",)]))
+        unmanaged = []
+        ops = Script(dict(bare))
+        rules.record_in_progress(ops.task, context(), ops, unmanaged)
+        self.assertEqual((unmanaged, ops.log), ([4], []))
+
+    def test_only_a_task_in_progress_asks_the_verify_kind(self):
+        self.assertEqual(self.settle(task(status="done", verdict="check-only", merged_at="t", phase="merged")), (True, [("rows",)]))
+
+    def test_a_merge_of_a_task_in_progress_with_no_phase_is_written(self):
+        self.assertEqual(self.settle(task(merged_at="t")), (True, [("rows",), ("advance", "seen_merged")]))
+
+    def test_only_a_verifying_task_keeps_its_phase_over_a_revision_that_runs(self):
+        self.assertEqual(self.settle(task(phase="stopped", revision=1), [self.MARK]),
+                         (True, [("rows",), ("advance", "seen_running")]))
+
+    def test_a_verifying_revision_whose_rows_say_stopped_is_not_accepted(self):
+        with self.assertRaisesRegex(lifecycle.TransitionError, "seen_stopped from phase verifying"):
+            self.settle(task(phase="verifying", revision=1), [self.MARK, row(3, "STOPPED")])
+
+    def test_a_merge_gate_phase_follows_only_a_recorded_merge(self):
+        self.assertEqual(self.settle(task(status="done", phase="awaiting_merge", verdict_ref="a file")),
+                         (False, [("rows",), self.mismatch("awaiting_merge", "merged", status="done", ref="a file")]))
+        self.assertEqual(self.settle(task(phase="awaiting_merge", merged_at="t", abandoned="x")),
+                         (False, [("rows",), self.mismatch("awaiting_merge", "abandoned", merged="t", abandoned="x")]))
+
+    def test_a_working_verifier_is_not_stopped_for_having_filed(self):
+        ops = Script(task())
+        s = session("verify", sid="v1", label="verify-1-2", name="a")
+        self.assertTrue(rules.watch_verifiers(ops.task, context(), ops, 2, [row(kind="verify", author="verify-1-2")], [s]))
+        self.assertEqual(ops.log, [say("verifying", "session v1 (a, busy)", attempt=2, session="v1")])
+
+    def test_an_outranked_verdict_row_is_not_a_missing_verdict_line(self):
+        rows = [row(5, kind="verify", author="verify-1-2", body="Verdict: test-verified"),
+                row(6, kind="verify", author="manager", body="Verdict: check-only")]
+        ops = Script(task())
+        self.assertFalse(rules.report_verdict(ops.task, ops, 2, rows))
+        self.assertEqual(ops.log, [])
+
+    def test_a_worker_that_waits_is_left_unless_a_live_session_works(self):
+        for s in (session(state="stopped", status="busy"), session(status="idle")):
+            ops = Script(task())
+            rules.record_silent(ops.task, context(), ops, 2, [], rules.Waiting([s], holds=True))
+            self.assertEqual(ops.log, [])
+
+    def test_a_session_that_ended_is_not_the_running_one(self):
+        ops = Script(task())
+        ended, live = session(sid="s1", state="stopped", status="busy"), session(sid="s2")
+        rules.record_silent(ops.task, context(), ops, 2, [], rules.Waiting([ended, live]))
+        self.assertEqual(ops.log, [say("running", "session s2 (task-1-2)", attempt=2, session="s2")])
+
+    def test_the_blocked_row_of_a_stuck_session_names_its_status(self):
+        ops = Script(task(), last_output=[], file_result=filed())
+        rules.file_stuck(context(), ops, 2, "task", session(sid="s", state="blocked", status="idle"), "Session")
+        self.assertEqual(ops.log, [
+            ("last_output", "s"), ("stop_session", "s"),
+            ("file_result", "task", 2, "BLOCKED", "Session: s\nWorktree: /repo/.claude/worktrees/task-1\nSession s stopped: "
+             "waiting on blocked, no prompt\nWaiting for: no prompt recorded (state blocked, status idle)\nModel: unknown\n"
+             "Last output:\n")])
+
+    def arrived(self, result, **given):
+        ops = Script(task(), waiting_decisions=[], **given)
+        rules.record_arrived(ops.task, context(), ops, 2, result)
+        return ops.log[1:]
+
+    def test_issues_of_the_manager_are_not_a_stuck_session(self):
+        result = row(status="ISSUES", author="manager")
+        log = self.arrived(result, verifier_reasons=[], premise_state=None, rows=[])
+        self.assertEqual(log, [
+            ("verifier_reasons", None), say("arrived", "ISSUES by manager (result #5)", "fix round: run.py launch 1", attempt=2),
+            ("escalation_hint", 2, result), ("rows",), ("premise_state", [])])
+
+    def test_a_result_with_no_body_is_read_as_empty(self):
+        log = self.arrived(row(status="BLOCKED", author="manager", body=None))
+        self.assertEqual(log, [say(
+            "stuck", "filed earlier", rules.PROMPT_HINT.format(sid="<sid>", cmd=lifecycle.retry_next(1, 2, "stuck", task=task())),
+            attempt=2)])
+        result = row(body=None)
+        log = self.arrived(result, frozen_checks=[], checked_row=None, verifier_reasons=[], round_carry=None, verify_kind="code")
+        self.assertEqual(log, [
+            ("frozen_checks", 2), ("checked_row", 2), ("verifier_reasons", None), ("round_carry", None),
+            ("verify_kind",),
+            say("arrived", "PASS by task-1-2 (result #5)", 'rerun VERIFY in <Worktree:>, then run.py close 1 --verdict L --ran "..."',
+                attempt=2), ("escalation_hint", 2, result)])
+
+    def test_a_session_that_ended_busy_does_not_defer_the_checks(self):
+        ops = Script(task(), frozen_checks=["make"], checked_row=None, sessions=[session(state="stopped", status="busy")],
+                     has_worktree=False)
+        rules.recheck_pass(ops.task, context(), ops, 2, row(body=f"Status: PASS\nHead: {HEAD}"))
+        self.assertEqual(ops.log[2:], [
+            ("sessions", "task", 2), ("has_worktree",),
+            say("checks-skipped", "result #5: the task worktree is gone, so the report checks did not run", attempt=2)])
+
+    def test_a_merged_task_has_no_request_to_follow(self):
+        ops = Script(task(status="done", phase="merged", merged_at="t"), rows=[])
+        rules.record_closed(ops.task, context(pr_mode=True), ops)
+        self.assertEqual(ops.log, [("rows",)])
+
+    def test_the_branch_of_a_task_with_no_attempt_is_the_first_attempt_s(self):
+        rows = [row(1, attempt=1, body="Branch: old"), row(2, attempt=2, body="Branch: new")]
+        self.assertEqual(rules.closed_branch(task(attempt=None), Script(task(), rows=rows)), "old")
+
+
 class BoundaryTest(unittest.TestCase):
     OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "config", "mailbox", "sqlite3"}
 
