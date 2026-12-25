@@ -14,7 +14,7 @@ What, so what, then what, built as a [Pyramid](principles.md#pyramid):
 
 ## Form
 
-Each heading is the answer, as a full sentence. Keep to five sections at most, with one short paragraph in each. Supporting detail goes in an annex.
+Each heading is the answer, as a full sentence. After the first paragraph, keep to five sections at most, with one short paragraph in each. Supporting detail goes in an annex.
 
 ## Check
 

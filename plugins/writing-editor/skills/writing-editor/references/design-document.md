@@ -13,11 +13,11 @@ Engineers who review the design or build it. They want to test the choice themse
 5. **Design, from the whole to the parts:** how does it work?
 6. **Risks and open questions:** what can still go wrong, and what do you want from the review?
 
-After the summary this departs from [Pyramid](principles.md#pyramid): the reader weighs the options before you argue the conclusion. A template of the organisation sets the section names and order.
+After the summary this departs from [Pyramid](principles.md#pyramid): the reader weighs the options before you argue the conclusion. The organisation's template sets section names and order.
 
 ## Form
 
-Make it easy to scan: short headings, lists for parallel items, and a few words of explanation when a term first appears. Write one fact per sentence, which is stricter than [Sentences that connect](principles.md#sentences-that-connect). Lookup material goes in an appendix.
+Make it easy to scan: one fact per sentence, departing from [Sentences that connect](principles.md#sentences-that-connect); short headings; lists for parallel items; and a few words to explain each new term. Headings in the design section name its decisions. Lookup material goes in an appendix.
 
 ## Check
 

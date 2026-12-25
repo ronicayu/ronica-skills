@@ -14,7 +14,7 @@ Let each sentence lead to the next. To shorten, drop a whole point and write the
 
 ## Keep the meaning
 
-Never invent a number, date, owner or cause. Put [missing: ...] in its place and tell the user. When you edit, change what gets in the reader's way and leave the rest in the author's voice.
+Never invent a number, date, owner or cause. Put a placeholder such as [date] in its place and tell the user. When you edit, change what gets in the reader's way and leave the rest in the author's voice.
 
 Test: compare the text with its source. The one thing is still there, and no fact is changed or made up.
 

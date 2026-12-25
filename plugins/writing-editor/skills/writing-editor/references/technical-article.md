@@ -6,7 +6,7 @@ Someone who has the problem or wants to understand the subject. They decide in t
 
 ## Structure
 
-1. **First paragraph:** is this my problem, and what will I get? Start from the problem or the result, as [One message first](principles.md#one-message-first) asks.
+1. **First paragraph:** is this my problem, and what will I get? It gives the message of [One message first](principles.md#one-message-first). In an article only, the reader's problem may lead into it.
 2. **The example or the result:** how can I see that it is true? Show something the reader can check.
 3. **The explanation or the steps:** how does it work, or how do I do it?
 4. **Limits:** when does it not hold?

@@ -12,19 +12,17 @@ An engineer reviewing or using the change.
 2. **After:** what happens now?
 3. **Root cause:** why? If unknown, say so.
 
-**Feature:**
+**Feature:** what does it do, how is it used, what needs review?
 
-1. What does it do?
-2. How do I use it?
-3. What should reviewers check?
+**Other change:** what changed, and why?
 
 ## Form
 
-One or two sentences per part of a fix. Numbered steps with commands for a feature. Leave out what the diff shows.
+Fix: one or two sentences per part. Feature: numbered steps with commands. Leave out what the diff shows.
 
 ## Check
 
 Skip [Read it as the reader](principles.md#read-it-as-the-reader).
 
-- Is it clear what changed?
-- Do the steps work?
+- Is the change clear?
+- Feature: is each command checked against the change?
