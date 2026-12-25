@@ -29,6 +29,7 @@ import textwrap
 import threading
 import time
 import types
+import traceback
 import unittest
 import unittest.mock
 from urllib.parse import quote as urlquote
@@ -388,28 +389,95 @@ def repository_template():
     return _TEMPLATE
 
 
-_TG_LOCK = threading.Lock()
-
-
-def tg_in_process(argv, env, stdin=None):
-    """(exit code, stdout, stderr) of tg with `argv`, run in this process under `env`. One call at a time: it swaps os.environ and the
-    standard streams, which every thread shares."""
+def tg_main(argv, env, cwd, stdin):
+    """(exit code, stdout, stderr) of tg with `argv`, from tgcli.main in this process, under `env` and in `cwd`. The caller holds
+    _SWAP: os.environ, the working folder and the standard streams belong to every thread."""
     if os.path.dirname(TG) not in sys.path:
         sys.path.insert(0, os.path.dirname(TG))
     import tgcli
-    out, err = io.StringIO(), io.StringIO()
-    with _TG_LOCK, unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode("utf-8")), encoding="utf-8")), \
-            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    out, err, before, code = io.StringIO(), io.StringIO(), os.getcwd(), 0
+    with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+            unittest.mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode("utf-8")), encoding="utf-8")):
+        os.chdir(cwd)
         try:
             code = tgcli.main(list(argv)) or 0
         except SystemExit as e:
-            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+            code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
             if isinstance(e.code, str):
                 err.write(e.code + "\n")
+        except Exception:  # noqa: BLE001 - a process ends with the traceback on stderr and exit code 1
+            traceback.print_exc(file=err)
+            code = 1
+        finally:
+            os.chdir(before)
     return code, out.getvalue(), err.getvalue()
 
 
+class TgInThisProcess:
+    """The `subprocess` that run.py sees while a test runs it in this process: a call of the real tg.py goes to tgcli.main here, and
+    every other call starts its process. run.py itself is unchanged: on its own it starts tg as a process."""
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+    @staticmethod
+    def run(cmd, *args, **kw):
+        cmd = list(cmd) if isinstance(cmd, (list, tuple)) else cmd
+        plain = not args and set(kw) <= {"cwd", "input", "capture_output", "text", "env"} and kw.get("capture_output") and kw.get("text")
+        if not (plain and isinstance(cmd, list) and cmd[:2] == [sys.executable, TG]):
+            return subprocess.run(cmd, *args, **kw)
+        code, out, err = tg_main(cmd[2:], kw.get("env") or dict(os.environ), kw.get("cwd") or os.getcwd(), kw.get("input"))
+        return subprocess.CompletedProcess(cmd, code, out, err)
+
+
+def run_in_process(argv, env, cwd, transitions):
+    """What `python run.py ARGV` gives (exit code, stdout, stderr), from run.main in this process, under `env` and in `cwd`. Each
+    (phase, event, phase) that next_phase looks up goes to the file `transitions`, as with the wrapper of logged_run."""
+    import run
+    lookup = run.next_phase
+
+    def logged(task, event):
+        step = [run.stored_phase(task), event, None]
+        try:
+            step[2] = lookup(task, event)
+            return step[2]
+        finally:
+            with open(transitions, "a") as fh:
+                fh.write(json.dumps(step) + "\n")
+
+    os.makedirs(os.path.dirname(transitions), exist_ok=True)
+    out, err, before, code = io.StringIO(), io.StringIO(), os.getcwd(), 0
+    with _SWAP, unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(run, "next_phase", logged), \
+            unittest.mock.patch.object(run, "ACTIVE_BOARD", None), unittest.mock.patch.object(sys, "argv", ["run.py", *argv]), \
+            unittest.mock.patch.object(run, "subprocess", TgInThisProcess()), \
+            unittest.mock.patch.object(sys, "stdin", io.StringIO("")), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        os.chdir(cwd)
+        try:
+            run.main(list(argv))
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+            if isinstance(e.code, str):
+                err.write(e.code + "\n")
+        except BaseException:  # noqa: BLE001 - a process ends with the traceback on stderr and exit code 1
+            traceback.print_exc(file=err)
+            code = 1
+        finally:
+            os.chdir(before)
+    return subprocess.CompletedProcess(["run.py", *argv], code, out.getvalue(), err.getvalue())
+
+
+_SWAP = threading.Lock()
+
+
+def tg_in_process(argv, env, stdin=None):
+    """(exit code, stdout, stderr) of tg with `argv`, run in this process under `env`, one call at a time."""
+    with _SWAP:
+        return tg_main(argv, env, os.getcwd(), stdin)
+
+
 class Base(unittest.TestCase):
+    in_a_process = bool(os.environ.get("AGENTIC_TEAM_TEST_PROCESSES"))  # True: every run.py command of the class is a process
+
     host = "github"
 
     def setUp(self):
@@ -678,11 +746,14 @@ class Base(unittest.TestCase):
         return wrapper
 
     def run_cmd(self, *args, pre=(), tg=TG, env=None, root=None):
-        cmd = [sys.executable, self.logged_run(), "--root", root or self.root]
-        if tg:
-            cmd += ["--tg", tg]
-        return subprocess.run(cmd + list(pre) + list(args), capture_output=True, text=True,
-                              cwd=self.dir, env=env or self.env)
+        """One run.py command. It runs in this process, as tests of a module's interface do; `in_a_process` gives the
+        process that a Manager starts, for the tests of what only a process shows."""
+        argv = ["--root", root or self.root, *(["--tg", tg] if tg else []), *pre, *args]
+        env = env or self.env
+        dies = any("KILLS_CALLER" in name for name in env)  # a fake that kills the command that called it
+        if self.in_a_process or dies or threading.current_thread() is not threading.main_thread():
+            return subprocess.run([sys.executable, self.logged_run(), *argv], capture_output=True, text=True, cwd=self.dir, env=env)
+        return run_in_process(argv, env, self.dir, self.transitions)
 
     def ok(self, *args, **kw):
         out = self.run_cmd(*args, **kw)
