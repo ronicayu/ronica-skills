@@ -1,6 +1,7 @@
 """What a task's stored state means, the texts of the next steps that follow from it, and how a command refuses. Nothing
 here reaches outside its arguments."""
 
+import json
 import re
 
 from host import HostError
@@ -15,6 +16,15 @@ CLOSING = ("artifact-verified", "test-verified")
 VERIFY_KINDS = ("code", "schema", "design-doc")
 PASSING = {"code": CLOSING, "schema": ("artifact-verified",), "design-doc": ("artifact-verified",)}
 COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
+MAX_ATTEMPTS = 3
+ROUND_FIELDS = ("round", "round_from", "round_verdict", "round_onto")  # a round's meta; `rounds` counts them and stays
+VERDICTS = ("artifact-verified", "test-verified", "check-only", "verify-blocked", "verify-failed")
+STATUS_VERDICT = {"ISSUES": "verify-failed", "BLOCKED": "verify-blocked"}  # the only verdict each such Status allows
+VERDICT_LINE = re.compile(r"(?m)^Verdict:\s*(\S+)\s*$")
+STATUS_LINE = re.compile(r"(?m)^Status:\s*(PASS|ISSUES|BLOCKED)\s*$")
+STOP_REASON = re.compile(r"(?m)^Reason:\s*(pause|recover|close|escalated)\s*$")  # the Reason: line of a STOPPED row
+HEAD_LINE = re.compile(r"(?m)^Head:\s*([0-9a-f]{7,40})\s*$")
+HEAD_ANY = re.compile(r"(?m)^Head:\s*(.*?)\s*$")
 REVISE = "revise"  # the row kind that run.py revise files: the rows of the attempt after it are its revision (#127)
 
 # The `phase` meta: where a task is in its lifecycle. run.py writes it at each change. The in-flight phases follow the
@@ -204,3 +214,56 @@ def task_phase(task, rows=None):
 def awaiting(task):
     """In progress, closed, waiting for the merge: no session runs for it, and only a merge or abandon moves it on."""
     return task["status"] == "in_progress" and task_phase(task) in CLOSED
+
+
+def meta_arg(key, value):
+    """A `--meta key=value` argument. The value is JSON, so tg stores a string as a string."""
+    return f"{key}={json.dumps(value, ensure_ascii=False)}"
+
+
+def stop_reason(row):
+    """The Reason: line of a STOPPED row: "pause" (run.py stop under a STOP order), "recover" (run.py stop
+    without one), "close" (close stopped the session), "escalated" (`stage escalate` stopped the attempt after its report), or
+    None (no Reason: line)."""
+    match = STOP_REASON.search(row.get("body") or "")
+    return match.group(1) if match else None
+
+
+def verdict_of(row):
+    """The Verdict line of a result. A report whose Status is ISSUES or BLOCKED reads as verify-failed or verify-blocked
+    whatever its Verdict line says: a verifier that reports blocking issues has not verified the work (#120)."""
+    body = row.get("body") or ""
+    match = VERDICT_LINE.search(body)
+    if not match:
+        return None
+    status = STATUS_LINE.search(body)
+    if status and status.group(1) in STATUS_VERDICT and match.group(1) in VERDICTS:
+        return STATUS_VERDICT[status.group(1)]
+    return match.group(1)
+
+
+def in_round(task):
+    """True for a task in a round (#119): round_from is set, and the task is not abandoned."""
+    meta = task.get("meta") or {}
+    return bool(meta.get("round_from")) and not meta.get("abandoned")
+
+
+def unmerged(task):
+    meta = task.get("meta") or {}
+    return (task_phase(task) == "awaiting_merge" and is_sha(meta.get("verdict_ref")) and not meta.get("merged_at")
+            and not meta.get("abandoned"))
+
+
+def mailbox_table(task):
+    found = (task.get("meta") or {}).get("mailbox")
+    return found if isinstance(found, dict) else {}
+
+
+def files_text(lines, limit=10):
+    shown = [line.strip() for line in lines[:limit]]
+    return ", ".join(shown) + (f", and {len(lines) - limit} more" if len(lines) > limit else "")
+
+
+def is_instance(task):
+    meta = task.get("meta") or {}
+    return "workflow" in meta and "stage" not in meta
