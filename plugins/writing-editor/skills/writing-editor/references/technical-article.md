@@ -9,7 +9,7 @@ Someone who has the problem or wants to understand the subject. They decide in t
 1. **Opening:** what is this about, and what will I get? Departing from [One message first](principles.md#one-message-first), introduce the subject and its problem to someone new to both, then give the message.
 2. **Background:** what must I know to follow the rest?
 3. **The findings or steps, each under its own heading:** what happens, and why? The heading says what the reader finds there. Walk through an example, or a [sequence diagram](principles.md#only-what-the-reader-needs-here) where order matters.
-4. **Limits:** when does it not hold?
+4. **Limits:** when does it not hold, and what will I see then?
 
 ## Form
 
