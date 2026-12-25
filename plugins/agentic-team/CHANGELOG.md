@@ -17,6 +17,12 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.55.1
+
+No upgrade steps. A session that starts after the update reads the new text.
+
+- **The software-engineer role names the test level.** The role asked for a black-box test "through the public interface" for each ACCEPTANCE behaviour, and its review counted a test coupled to internals as a miss. Read together, the two rules push every test to the entry point of the system, and such suites get slow. The role now names the test pyramid and asks for the lowest level that shows the behaviour: the public interface of the module that owns the rule. Above that level (a process, the network, a database, the UI) a test checks only the wiring, one per outcome. In review, a module's public function is not internals, and a process or UI test for a rule that a function-level test can show is a `found:` follow-up, not a blocking finding. Needs principles 1.3.1 for the same wording in `clean-code`.
+
 ## 0.55.0
 
 Upgrading from 0.54.0: remove the config keys `[messaging] doorbell`, `[lessons]` and `[maintenance] lessons_days` (`config check` names each one), end the Manager and pr-manager sessions and start them again. Workers that run may finish: keep the old plugin folder until they end, because their hooks call it. A message that an older version left waiting is delivered once. Delete the files that nothing reads any more: `.agentic-team/inbox/*.flag` (the hook of a worker that started before the upgrade shows such a line after every tool call while the file exists), `sweep-cache.json`, `last-retro`, `lessons-warn-seen` and `lessons-armed` in `.agentic-team/`, and `.claude/agentic-team/lessons.md`. If your `lessons.md` has `verify-line` rows, move their commands into the task's VERIFY or into `[report] checks` first.

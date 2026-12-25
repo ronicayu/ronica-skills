@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+
+- `clean-code`: a test goes through the public interface of the module that owns the behaviour, at the lowest level that can show it. The entry point of the whole system is the right place only for a flow. Before, "the public interface" could be read as the outermost one, which puts every test at the top.
+
 ## 1.3.0
 
 - `attack-the-premise`, `encode-lessons-in-structure` and `no-compat-layers` move here from agentic-team (where they were `principle-<name>`, read by path). Their wording is project-neutral and they are model-invocable; agentic-team keeps its own triggers (`premise-hint`, the lessons retro, `[compat] external_users`) and loads them by name.
