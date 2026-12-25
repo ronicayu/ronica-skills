@@ -42,6 +42,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import config  # noqa: E402
 import host as codehost  # noqa: E402
+import lifecycle  # noqa: E402
 import merge_rules as mrules  # noqa: E402
 TG = os.path.join(PLUGINS, "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 with open(os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")) as fh:
@@ -568,7 +569,7 @@ class Base(unittest.TestCase):
             with open(self.transitions) as fh:
                 steps = [tuple(json.loads(line)) for line in fh]
         self._tmp.cleanup()
-        self.assertEqual([s for s in steps if runner.TRANSITIONS.get((s[0], s[1])) != s[2] or s[2] is None],
+        self.assertEqual([s for s in steps if lifecycle.TRANSITIONS.get((s[0], s[1])) != s[2] or s[2] is None],
                          self.unlisted_pairs)
 
     # --- helpers
@@ -14513,8 +14514,8 @@ class RevisionTest(Base):
         rows = [{"id": 40, "kind": "task", "attempt": 1}, {"id": local + 1, "kind": "steer", "attempt": 1},
                 {"id": 50, "kind": "revise", "attempt": 1, "author": "manager"}, {"id": local + 2, "kind": "ack", "attempt": 1},
                 {"id": 60, "kind": "task", "attempt": 1}, {"id": 70, "kind": "task", "attempt": 2}]
-        self.assertEqual([r["id"] for r in runner.current_rows(rows, 1)], [local + 2, 60])
-        self.assertEqual([r["id"] for r in runner.current_rows(rows[:2], 1)], [40, local + 1])
+        self.assertEqual([r["id"] for r in lifecycle.current_rows(rows, 1)], [local + 2, 60])
+        self.assertEqual([r["id"] for r in lifecycle.current_rows(rows[:2], 1)], [40, local + 1])
 
     def test_the_rows_of_a_revision_by_number_follow_the_list_order_not_the_id(self):
         import run as runner
@@ -14523,9 +14524,9 @@ class RevisionTest(Base):
                 {"id": local + 1, "kind": "revise", "attempt": 1, "author": "manager"},
                 {"id": 30, "kind": "task", "attempt": 1}, {"id": 40, "kind": "verify", "attempt": 1, "status": "PASS"},
                 {"id": 50, "kind": "task", "attempt": 2}]
-        self.assertEqual([r["id"] for r in runner.revision_rows(rows, 1, 0)], [10, 20])
-        self.assertEqual([r["id"] for r in runner.revision_rows(rows, 1, 1)], [30, 40])
-        self.assertIsNone(runner.revision_rows(rows, 1, 2))
+        self.assertEqual([r["id"] for r in lifecycle.revision_rows(rows, 1, 0)], [10, 20])
+        self.assertEqual([r["id"] for r in lifecycle.revision_rows(rows, 1, 1)], [30, 40])
+        self.assertIsNone(lifecycle.revision_rows(rows, 1, 2))
 
     def test_a_task_in_a_revision_that_this_machine_has_no_revise_row_for_is_refused(self):
         task, wt, head, events = self.revised()
@@ -18216,7 +18217,7 @@ class TransitionTest(unittest.TestCase):
 
     def test_the_table_names_known_phases(self):
         import run as runner
-        for (before, event), after in runner.TRANSITIONS.items():
+        for (before, event), after in lifecycle.TRANSITIONS.items():
             self.assertIn(before, (None,) + runner.PHASES)
             self.assertIn(after, runner.PHASES)
             if event.startswith("seen_"):
@@ -18233,8 +18234,8 @@ class TransitionTest(unittest.TestCase):
 
     def test_transitions_has_revise_row(self):
         import run as runner
-        self.assertEqual(runner.TRANSITIONS[("verdict_failed", "revise")], "running")
-        self.assertEqual([key for key in runner.TRANSITIONS if key[1] == "revise"], [("verdict_failed", "revise")])
+        self.assertEqual(lifecycle.TRANSITIONS[("verdict_failed", "revise")], "running")
+        self.assertEqual([key for key in lifecycle.TRANSITIONS if key[1] == "revise"], [("verdict_failed", "revise")])
 
     def test_no_phase_is_none(self):
         import run as runner
@@ -18305,7 +18306,7 @@ class TransitionTest(unittest.TestCase):
         def name(phase):
             return "none" if phase is None else phase
 
-        code = {(name(before), event, after) for (before, event), after in runner.TRANSITIONS.items()}
+        code = {(name(before), event, after) for (before, event), after in lifecycle.TRANSITIONS.items()}
         model = set()
         for before, events, after in fixture:
             self.assertIn(before, ("none",) + runner.PHASES)
@@ -18314,7 +18315,7 @@ class TransitionTest(unittest.TestCase):
             # One model step that run.py makes in two writes has both events: the first goes through the table
             phase, steps = before, events.split(", ")
             for i, event in enumerate(steps):
-                to = after if i == len(steps) - 1 else name(runner.TRANSITIONS.get((None if phase == "none" else phase, event), "?"))
+                to = after if i == len(steps) - 1 else name(lifecycle.TRANSITIONS.get((None if phase == "none" else phase, event), "?"))
                 model.add((phase, event, to))
                 phase = to
 
