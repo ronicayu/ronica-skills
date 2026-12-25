@@ -3,6 +3,7 @@ Taskgraph: no test here starts a process.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
 import ast
+import contextlib
 import os
 import sys
 import types
@@ -128,6 +129,10 @@ class OnRequestTest(unittest.TestCase):
                          [("mark_merged", "pr-manager", {"pushed": HEAD}),
                           ("say", "merged", "PR #7 merged in the batch PR #9 at d00d; recorded merged_by=pr-manager"), ("cleanup",)])
 
+    def test_a_batch_with_no_known_commit_says_so(self):
+        acts = self.acts(task(), pr(), landed_in_batch=pr(state="MERGED", number=9))
+        self.assertEqual(acts[1][2], "PR #7 merged in the batch PR #9 at unknown commit; recorded merged_by=operator")
+
     def test_a_closed_request_asks_for_a_decision_or_a_redo(self):
         said = self.one(task(), pr(state="CLOSED"), decision=lambda text: f"<add {text}>")
         self.assertEqual(said, ("say", "pr-closed", "PR #7 closed without a merge",
@@ -190,6 +195,10 @@ class OnRequestTest(unittest.TestCase):
                          read_request=pr(state="MERGED", merge_commit="c0ffee1"))
         self.assertEqual(acts, [("mark_merge", HEAD, "manager"), ("mark_merged", "manager"),
                                 ("say", "merged", "PR #7 merged (squash) at c0ffee1"), ("cleanup",)])
+
+    def test_a_merge_whose_commit_the_host_does_not_give_says_so(self):
+        acts = self.acts(task(), pr(), orders=orders(), host_merge=(True, ""), read_request=pr(state="MERGED"))
+        self.assertEqual(acts[2], ("say", "merged", "PR #7 merged (squash) at unknown commit"))
 
     def test_the_merge_names_the_pushed_head_and_the_configured_method(self):
         calls = []
@@ -277,7 +286,8 @@ class RestackTest(Case):
     def test_a_verdict_of_another_commit_stays_and_the_line_counts_the_commits(self):
         stale = [f"s{n}" for n in range(1, 8)]
         _, acts = self.check(rules.restack, task(), BRANCH, HEAD, **{**STACKED, "stale_base": (BASE, "origin/main", stale)},
-                             **{**IDLE, "count_commits": "2"}, same_change=(True, ""), check_worktree=("pass", ""), resolve=None)
+                             **{**IDLE, "count_commits": "2"}, same_change=(True, ""), check_worktree=("pass", ""),
+                             resolve={"": None}.__getitem__)
         self.assertEqual([act[0] for act in acts], ["rebase_own", "remember_check", "say"])
         self.assertIn("2 own commits onto", acts[-1][2])
         self.assertIn("(s1 subject; s2 subject; s3 subject; s4 subject; s5 subject; and 2 more)", acts[-1][2])
@@ -343,12 +353,12 @@ class PinHeadTest(Case):
         commits = {HEAD: HEAD, OTHER: OTHER, "": None}
         for tip, verdict, keep in ((HEAD, HEAD, True), (HEAD, OTHER, False), (OTHER, HEAD, False), (None, HEAD, False), (HEAD, None, False)):
             _, acts = self.check(rules.move_head, task(**({"verdict_ref": verdict} if verdict else {})), BRANCH, NEW,
-                                 branch_tip=tip, resolve=commits.get)
+                                 branch_tip=tip, resolve=commits.__getitem__)
             meta = {"pushed": NEW, "verdict_ref": NEW, **({"caught_up_from": tip} if keep else {})}
             self.assertEqual(acts, [("write_meta", (), meta)], (tip, verdict))
 
     def test_a_branch_with_no_recorded_head_is_not_kept(self):
-        _, acts = self.check(rules.move_head, task(pushed=None), BRANCH, NEW, branch_tip=None, resolve=None)
+        _, acts = self.check(rules.move_head, task(pushed=None), BRANCH, NEW, branch_tip=HEAD, resolve={"": None}.__getitem__)
         self.assertEqual(acts, [("write_meta", (), {"pushed": NEW, "verdict_ref": NEW})])
 
 
@@ -400,7 +410,7 @@ class AcceptForeignTest(Case):
 
     def test_a_failed_check_offers_a_round_with_a_decision_on_every_blocker(self):
         result, acts = self.accept(task(pr=7), check_commit=("fail", "exit 1"),
-                                   decision=lambda text, listed: f"D" if not listed else "listed")
+                                   decision=lambda text, listed: "listed" if listed else "D")
         self.assertEqual((result, acts), ("", [(
             "say", "conflict", "PR #7 was rebased by someone else onto main at ddddddd, and after_rebase failed: exit 1; pushed "
             "stays aaaaaaa, so run.py does not merge it", ROUND, {"attempt": 1})]))
@@ -682,9 +692,8 @@ class PublishTest(Case):
         self.assertEqual([act[0] for act in acts], ["check_request_branch", "push", "write_meta", "say", "mark_merged", "say", "cleanup"])
 
     def test_a_push_over_a_foreign_rebase_does_not_read_the_request(self):
-        remotes = remote(OTHER)
         pushes = iter([(False, "no"), (True, "")])
-        _, acts = self.publish(task(pr=7), True, push=lambda *args: next(pushes), remote_head=remotes, foreign_rebase=True,
+        _, acts = self.publish(task(pr=7), True, push=lambda *args: next(pushes), remote_head=remote(OTHER), foreign_rebase=True,
                                same_change=(False, "different diff"))
         self.assertEqual([act[0] for act in acts], ["check_request_branch", "push", "push", "write_meta", "say", "gate"])
 
@@ -732,6 +741,52 @@ class PublishTest(Case):
         self.assertEqual(self.read(pr(state="CLOSED", merge_state="BEHIND", head=NEW), decision="D")[1][1], "pr-closed")
 
 
+class AttemptTest(unittest.TestCase):
+    """Every line of these rules names the attempt of the task, and attempt 1 when the task records none."""
+
+    def lines(self, attempt, rule, args, **answers):
+        meta = {"pushed": HEAD, "pr": 7, **({"attempt": attempt} if attempt else {})}
+        t = {"id": 1, "status": "in_progress", "title": "Make it", "meta": meta}
+        ops = Script(t, **answers)
+        with contextlib.suppress(lifecycle.Refused):
+            rule(t, *args(ops))
+        return [act[-1]["attempt"] for act in ops.acts if act[0] == "say"]
+
+    def test_the_attempt_of_each_line(self):
+        plain = dict(fetch_new_head="no route")
+        behind = dict(rebase_blocker="session live")
+        cases = {
+            "restack": (rules.restack, lambda ops: (ops, BRANCH, HEAD), dict(**STACKED, **IDLE, same_change=(True, ""),
+                                                                             check_worktree=("pass", ""), resolve=None)),
+            "take_host_head": (rules.take_host_head, lambda ops: (context(), ops, BRANCH, NEW, pr()), plain),
+            "accept_foreign": (rules.accept_foreign, lambda ops: (context(), ops, BRANCH, NEW),
+                               dict(target="main", check_commit=("could not check", "slow"))),
+            "already_pushed": (rules.already_pushed, lambda ops: (context(), ops, NEW), dict(request_branch="task-1")),
+            "push_over_foreign": (rules.push_over_foreign, lambda ops: (context(), ops, BRANCH, NEW, HEAD, "no"),
+                                  dict(request_branch="task-1", remote_head=remote(OTHER), foreign_rebase=True,
+                                       same_change=(False, "x"), push=(True, ""))),
+            "rebase_branch": (rules.rebase_branch, lambda ops: (context(), ops, BRANCH, HEAD, BEHIND), behind),
+            "host_catch_up": (rules.host_catch_up, lambda ops: (context(), ops, BRANCH, HEAD, BEHIND), dict(host_rebase=("current", ""))),
+            "rebase_checked": (rules.rebase_checked, lambda ops: (context(), ops, BRANCH, NEW, HEAD),
+                               dict(same_fork=False, check_commit=("could not check", "slow"))),
+            "publish": (rules.publish, lambda ops: (context(after_rebase=""), ops, BRANCH, "HEAD"),
+                        dict(full_sha=NEW, stale_base=None, request_branch="task-1", push=(True, ""), target="main")),
+        }
+        for name, (rule, args, answers) in cases.items():
+            for attempt, said in ((3, 3), (None, 1)):
+                with self.subTest(name, attempt=attempt):
+                    self.assertEqual(self.lines(attempt, rule, args, **answers), [said])
+
+    def test_the_attempt_of_a_first_publish(self):
+        for attempt, said in ((3, 3), (None, 1)):
+            meta = {"attempt": attempt} if attempt else {}
+            t = {"id": 1, "status": "in_progress", "title": "Make it", "meta": meta}
+            ops = Script(t, full_sha=NEW, stale_base=None, request_branch="task-1", target_holds=(False, ""), push=(False, "no"),
+                         remote_head=remote(NEW), target="main", find_request=None, open_request=pr())
+            rules.publish(t, context(after_rebase=""), ops, BRANCH, "HEAD")
+            self.assertEqual([act[-1]["attempt"] for act in ops.acts if act[0] == "say"], [said, said])
+
+
 class MergeRequestTest(unittest.TestCase):
     def merge(self, **answers):
         ops = Script(**answers)
@@ -754,6 +809,7 @@ class MergeRequestTest(unittest.TestCase):
     def test_an_unclear_failure_on_an_open_request_may_still_land(self):
         self.assertEqual(self.merge(host_merge=(False, "HTTP 502"), read_request=pr()), (False, "HTTP 502", None))
         self.assertEqual(self.merge(host_merge=codehost.HostError("reset"), read_request=pr()), (False, "reset", None))
+        self.assertEqual(self.merge(host_merge=(False, ""), read_request=pr()), (False, "", None))
 
     def test_a_request_that_cannot_be_read_again_may_still_land(self):
         self.assertEqual(self.merge(host_merge=(False, "HTTP 502"), read_request=codehost.HostError("down")), (False, "HTTP 502", None))
