@@ -30,8 +30,9 @@ Start from `references/workspace-template.dsl`. It exports as it stands.
 
 - **One element, one definition.** Every person, system and container is defined once under `model`. A view never defines an element.
 - **Names are roles.** "Order store", not the product name, unless the technology is the decision. The technology goes in the technology field.
-- **A relationship has a description and a protocol.** `web -> orders "Places an order" "HTTPS"`. The description says what is asked for or sent. The protocol is drawn in brackets under it. "Uses" and "calls" say nothing.
-- **An arrow has one direction.** It points from the part that opens the exchange to the part it reaches. A reply needs no arrow. Write a second relationship only when the other part also opens an exchange, such as a webhook.
+- **A relationship has a description and a protocol.** `web -> orders "Places an order" "HTTPS"`. The description says what is asked for or sent. The protocol is drawn in brackets under it. "Uses" and "calls" say nothing. A line inside one process says "in-process call" in place of a protocol.
+- **An arrow has one direction.** It points from the part that opens the exchange to the part it reaches. A reply needs no arrow. Write a second relationship only when the other part also opens an exchange, such as a webhook. When a line means something else, such as data that flows against the call, say so in a line under the diagram.
+- **A higher-level view shows one line per pair.** When a person uses two containers of one system, the context view draws only the first of the two relationships. When the context view must say more, write the relationship to the system itself (`customer -> shop "Orders and tracks goods" "HTTPS"`) before the relationships to its containers: written after them, it adds a second line.
 - **Where it runs is a deployment view.** A frame such as "one server" or "one user account" is not a system boundary. Put it in a `deploymentEnvironment` and add a `deployment` view.
 - **Meaning by tag.** Give elements a tag (`"Store"`, `"External"`) and style the tag under `styles`. When colour carries meaning, say what each colour means in a line under the diagram: the SVG has no key.
 - **One screen per view.** A view with more than about ten elements is hard to read. Split it with a second view that includes fewer elements.
@@ -57,7 +58,7 @@ workspace extends workspace.dsl {
 }
 ```
 
-The second file needs its own views: a view of the first file does not show what the second file adds. Export the second file only; it writes the views of both. Do not keep both variants in one model with tags on every relationship: each view then needs a list of what to leave out, and one forgotten tag puts a planned line on today's diagram.
+The second file needs its own views: a view of the first file does not show what the second file adds. Export the second file only, and run the check on that file only; it writes the views of both. Do not keep both variants in one model with tags on every relationship: each view then needs a list of what to leave out, and one forgotten tag puts a planned line on today's diagram.
 
 ## Export
 
@@ -65,7 +66,7 @@ The second file needs its own views: a view of the first file does not show what
 scripts/c4_export.py docs/architecture/workspace.dsl --out docs/architecture/diagrams
 ```
 
-It writes one SVG per view, named after the view key (`containers.svg` for the view `"containers"`), and removes the SVG of a view that the model no longer has. Each SVG records the hash of the model it came from. Commit the model and the SVG files together. Never edit an SVG.
+It writes one SVG per view, named after the view key (`containers.svg` for the view `"containers"`), and removes the SVG of a view that the model no longer has. It does not replace an SVG that it did not write. Each SVG records the hash of the model it came from: the workspace file and the local files it extends, includes or takes a script or theme from. Commit the model and the SVG files together. Never edit an SVG.
 
 Embed a view with alt text that says what it shows:
 
@@ -89,7 +90,7 @@ The tools prove that the model parses. They do not prove that it is complete. Re
 
 1. Every element in a view has a row in the document's responsibility table, and every row appears in some view.
 2. Every relationship that the text describes is in the model. A missing line passes every check.
-3. Every arrow names its protocol. One that the design has not chosen says "open" and is listed under the open questions.
+3. Every arrow between two processes names its protocol. One that the design has not chosen says "open" and is listed under the open questions.
 4. Each view fits one screen.
 
 Then report: the path of the model, the views exported, the result of `--check`, and what the diagrams cannot show (below).
