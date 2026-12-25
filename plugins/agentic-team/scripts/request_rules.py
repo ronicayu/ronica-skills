@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 from host import PR, HostError
-from lifecycle import conflict_next, merged_by_of, redo_text
+from lifecycle import CHECK_FAIL, CHECK_PASS, Refused, conflict_next, merged_by_of, redo_text, wanted_attempt
 
 # What a host says when it refuses a merge. Anything else, as a dropped connection or a 5xx, leaves open whether the
 # merge will still happen. A network error names the URL: its port (":443"), its "/graphql" and a request number are no answer.
@@ -29,7 +29,26 @@ class MergeOps(Protocol):
     def read_request(self, number: int) -> PR: ...
 
 
-class RequestOps(MergeOps, Protocol):
+class BranchOps(Protocol):
+    """The task's branch and worktree, and what Taskgraph holds about them."""
+    def stored_phase(self) -> str | None: ...
+    def stale_base(self, head: str) -> tuple[str, str, list[str]] | None: ...
+    def commit_line(self, sha: str) -> str: ...
+    def stop_workers(self, attempt: int, why: str) -> None: ...
+    def rebase_blocker(self, branch: str) -> str | None: ...
+    def worktree_head(self) -> str: ...
+    def count_commits(self, base: str, head: str) -> str: ...
+    def rebase_own(self, base: str, onto: str) -> str | None: ...
+    def same_change(self, old: str, new: str) -> tuple[bool, str]: ...
+    def restore_head(self, head: str) -> bool: ...
+    def check_worktree(self) -> tuple[str, str]: ...
+    def remember_check(self, sha: str, state: str, why: str) -> None: ...
+    def resolve(self, ref: str) -> str | None: ...
+    def set_meta(self, **meta: Any) -> None: ...
+    def say(self, event: str, detail: str, next: str | None = None, attempt: int | None = None) -> None: ...
+
+
+class RequestOps(MergeOps, BranchOps, Protocol):
     def orders(self) -> Any: ...
     def landed_in_batch(self, p: PR) -> PR | None: ...
     def landed(self, p: PR) -> tuple[str, str] | None: ...
@@ -38,7 +57,6 @@ class RequestOps(MergeOps, Protocol):
     def accept_foreign(self, new: str) -> None: ...
     def blockers(self, number: int) -> str: ...
     def decision(self, text: str) -> str: ...
-    def say(self, event: str, detail: str, next: str | None = None) -> None: ...
     def mark_merge(self, head: str, by: str) -> None: ...
     def unset(self, key: str) -> None: ...
     def mark_merged(self, by: str, pushed: str | None = None, landed: tuple[str, str] | None = None) -> None: ...
@@ -62,6 +80,56 @@ def merge_request(number, method, head, ops: MergeOps):
     if after.state == "MERGED" and after.head == head:
         return True, "", True
     return False, why, False if after.state != "OPEN" or MERGE_REFUSED.search(why or "") else None
+
+
+def _restore(ops: BranchOps, head, rel):
+    if ops.restore_head(head):
+        return f"restored {head[:7]}"
+    return f"could not restore {head[:7]}; run git -C {rel} reset --hard {head[:7]}"
+
+
+def restack(task, ops: BranchOps, branch, head, then=None, stop=False):
+    """The head to publish: `head`, or, when the task's stacked base merged into the target under other SHAs
+    (stale_base), the head after rebasing the task's own commits (base..head) onto the target in the idle task
+    worktree. verdict_ref moves with it. Refuses, with the stale commits named, when the worktree cannot be rebased,
+    the rebase conflicts, changes the diff, or fails [merge] after_rebase; the branch is then as it was. `then` is the
+    command to rerun after a fix by hand (default run.py close). With `stop`, a kept worker session is stopped first."""
+    found = ops.stale_base(head)
+    if not found:
+        return head
+    base, target, stale = found
+    tid, attempt = task["id"], wanted_attempt(task) or 1
+    rel = f".claude/worktrees/task-{tid}"
+    named = "; ".join(ops.commit_line(c) for c in stale[:5])
+    named += f"; and {len(stale) - 5} more" if len(stale) > 5 else ""
+    fix = (f"run.py round {tid} rebase" if ops.stored_phase() == "awaiting_merge" and task["meta"].get("pr")
+           else f"git -C {rel} rebase --onto {target} {base[:7]} {branch}, then {then or f'run.py close {tid}'}")
+    refuse = f"{branch} carries commits of its stacked base {base[:7]} that {target} holds under other SHAs ({named}); "
+    if stop:
+        ops.stop_workers(attempt, "the stacked base merged; the own commits are rebased")
+    why = ops.rebase_blocker(branch)
+    if not why and ops.worktree_head() != head:
+        why = f"the worktree is not at {head[:7]}"
+    if why:
+        raise Refused(f"{refuse}cannot rebase them away: {why}; fix: {fix}")
+    own = ops.count_commits(base, head)
+    new = ops.rebase_own(base, target)
+    if new is None:
+        raise Refused(f"{refuse}rebasing the own commits onto {target} conflicted; rebase aborted; fix: {fix}")
+    same, reason = ops.same_change(head, new)
+    if not same:
+        raise Refused(f"{refuse}rebasing the own commits onto {target} changed the diff ({reason}); "
+                      f"{_restore(ops, head, rel)}; fix: {fix}")
+    state, bad = ops.check_worktree()
+    if state != CHECK_PASS:
+        raise Refused(f"{refuse}after_rebase {'failed' if state == CHECK_FAIL else 'could not run'} after rebasing the own "
+                      f"commits onto {target}: {bad}; {_restore(ops, head, rel)}; fix: {fix}")
+    ops.remember_check(new, state, bad)
+    if ops.resolve(str(task["meta"].get("verdict_ref") or "")) == head:
+        ops.set_meta(verdict_ref=new)
+    ops.say("rebased", f"{own} own commit{'s' * (own != '1')} onto {target} at {new[:7]}; the stacked base "
+            f"{base[:7]} is merged under other SHAs ({named}); same change as {head[:7]}", attempt=attempt)
+    return new
 
 
 def on_request(task, p: PR, ctx: RequestContext, ops: RequestOps):

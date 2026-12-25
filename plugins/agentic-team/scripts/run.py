@@ -8378,56 +8378,6 @@ def restore_head(run, wt, head):
     return run.git("rev-parse", "HEAD", cwd=wt, check=False).stdout.strip() == head
 
 
-def restack(run, task, branch, head, then=None, stop=False):
-    """The head to publish: `head`, or, when the task's stacked base merged into the target under other SHAs
-    (stale_base), the head after rebasing the task's own commits (base..head) onto the target in the idle task
-    worktree. verdict_ref moves with it. Refuses, with the stale commits named, when the worktree cannot be rebased,
-    the rebase conflicts, changes the diff, or fails [merge] after_rebase; the branch is then as it was. `then` is the
-    command to rerun after a fix by hand (default run.py close). With `stop`, a kept worker session is stopped first."""
-    found = stale_base(run, task, head, warn=True)
-    if not found:
-        return head
-    base, target, stale = found
-    tid, attempt = task["id"], wanted_attempt(task) or 1
-    wt, rel = task_worktree(run, tid), f".claude/worktrees/task-{tid}"
-    named = "; ".join(run.git("log", "-1", "--format=%h %s", c).stdout.strip() for c in stale[:5])
-    named += f"; and {len(stale) - 5} more" if len(stale) > 5 else ""
-    fix = (f"run.py round {tid} rebase" if stored_phase(task) == "awaiting_merge" and task["meta"].get("pr")
-           else f"git -C {rel} rebase --onto {target} {base[:7]} {branch}, then {then or f'run.py close {tid}'}")
-    refuse = f"{branch} carries commits of its stacked base {base[:7]} that {target} holds under other SHAs ({named}); "
-    if stop:
-        stop_kept(run, task, attempt, "the stacked base merged; the own commits are rebased", only=("task",))
-    why = rebase_blocker(run, tid, branch, wt)
-    if not why and run.git("rev-parse", "HEAD", cwd=wt, check=False).stdout.strip() != head:
-        why = f"the worktree is not at {head[:7]}"
-    if why:
-        raise Refused(f"{refuse}cannot rebase them away: {why}; fix: {fix}")
-    own = run.git("rev-list", "--count", f"{base}..{head}", cwd=wt).stdout.strip()
-    if run.git("rebase", "--onto", target, base, cwd=wt, check=False).returncode != 0:
-        run.git("rebase", "--abort", cwd=wt, check=False)
-        raise Refused(f"{refuse}rebasing the own commits onto {target} conflicted; rebase aborted; fix: {fix}")
-    new = run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
-    same, reason = same_change(run, task, head, new)
-    if not same:
-        restored = restore_head(run, wt, head)
-        raise Refused(f"{refuse}rebasing the own commits onto {target} changed the diff ({reason}); "
-                      + (f"restored {head[:7]}" if restored else f"could not restore {head[:7]}; run git -C {rel} reset --hard {head[:7]}")
-                      + f"; fix: {fix}")
-    state, bad = after_rebase_check(run, wt)
-    if state != CHECK_PASS:
-        restored = restore_head(run, wt, head)
-        raise Refused(f"{refuse}after_rebase {'failed' if state == CHECK_FAIL else 'could not run'} after rebasing the own "
-                      f"commits onto {target}: {bad}; "
-                      + (f"restored {head[:7]}" if restored else f"could not restore {head[:7]}; run git -C {rel} reset --hard {head[:7]}")
-                      + f"; fix: {fix}")
-    check_cache_put(run, "\0".join([run.config["merge"]["after_rebase"], new, ""]), state, bad)
-    if commit_of(run, str(task["meta"].get("verdict_ref") or "")) == head:
-        run.set_meta(task, verdict_ref=new)
-    run.emit("rebased", tid, attempt, None, f"{own} own commit{'s' * (own != '1')} onto {target} at {new[:7]}; the stacked base "
-             f"{base[:7]} is merged under other SHAs ({named}); same change as {head[:7]}")
-    return new
-
-
 def publish(run, task, branch, head, catch_up=False, stop=False):
     """Push `head`, the tip of local `branch`, to <remote>/<pr_branch> and make sure a request exists.
     With catch_up (from close) it then reads the request: rebase when behind, merge when clean. With `stop` (verify_ci,
@@ -8920,8 +8870,8 @@ class RequestShell:
     def decision(self, text):
         return decision_text(text, self.task, self.snap)
 
-    def say(self, event, detail, next=None):
-        self.run.emit(event, self.task["id"], None, None, detail, next)
+    def say(self, event, detail, next=None, attempt=None):
+        self.run.emit(event, self.task["id"], attempt, None, detail, next)
 
     def mark_merge(self, head, by):
         request_merge(self.run, self.task, head, by)
@@ -8935,10 +8885,64 @@ class RequestShell:
     def cleanup(self):
         cleanup(self.run, self.task)
 
+    def _worktree(self):
+        return task_worktree(self.run, self.task["id"])
+
+    def stored_phase(self):
+        return stored_phase(self.task)
+
+    def stale_base(self, head):
+        return stale_base(self.run, self.task, head, warn=True)
+
+    def commit_line(self, sha):
+        return self.run.git("log", "-1", "--format=%h %s", sha).stdout.strip()
+
+    def stop_workers(self, attempt, why):
+        stop_kept(self.run, self.task, attempt, why, only=("task",))
+
+    def rebase_blocker(self, branch):
+        return rebase_blocker(self.run, self.task["id"], branch, self._worktree())
+
+    def worktree_head(self):
+        return self.run.git("rev-parse", "HEAD", cwd=self._worktree(), check=False).stdout.strip()
+
+    def count_commits(self, base, head):
+        return self.run.git("rev-list", "--count", f"{base}..{head}", cwd=self._worktree()).stdout.strip()
+
+    def rebase_own(self, base, onto):
+        """The worktree's head after the commits above `base` moved onto `onto`; None on a conflict, rebase aborted."""
+        wt = self._worktree()
+        if self.run.git("rebase", "--onto", onto, base, cwd=wt, check=False).returncode != 0:
+            self.run.git("rebase", "--abort", cwd=wt, check=False)
+            return None
+        return self.run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
+
+    def same_change(self, old, new):
+        return same_change(self.run, self.task, old, new)
+
+    def restore_head(self, head):
+        return restore_head(self.run, self._worktree(), head)
+
+    def check_worktree(self):
+        return after_rebase_check(self.run, self._worktree())
+
+    def remember_check(self, sha, state, why):
+        check_cache_put(self.run, "\0".join([self.run.config["merge"]["after_rebase"], sha, ""]), state, why)
+
+    def resolve(self, ref):
+        return commit_of(self.run, ref)
+
+    def set_meta(self, **meta):
+        self.run.set_meta(self.task, **meta)
+
 
 def request_context(run):
     merge = run.config["merge"]
     return rrules.RequestContext(run.host().label, merge["remote"], merge["method"], merge["catch_up"], run.config["rounds"]["cap"])
+
+
+def restack(run, task, branch, head, then=None, stop=False):
+    return rrules.restack(task, RequestShell(run, task), branch, head, then=then, stop=stop)
 
 
 def pr_status(run, snap, task, p):

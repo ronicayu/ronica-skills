@@ -13,10 +13,13 @@ SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 sys.path.insert(0, SCRIPTS)
 
 import host as codehost  # noqa: E402
+import lifecycle  # noqa: E402
 import request_rules as rules  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
-ACTS = ("say", "mark_merge", "unset", "mark_merged", "cleanup", "accept_foreign")
+BASE, NEW = "c" * 40, "d" * 40
+ACTS = ("say", "mark_merge", "unset", "mark_merged", "cleanup", "accept_foreign", "set_meta", "stop_workers", "remember_check")
+CHANGES = ("rebase_own", "restore_head")  # acts with a result: recorded like an act, answered like an ask
 
 
 def methods(protocol):
@@ -25,9 +28,11 @@ def methods(protocol):
 
 class Script:
     """The `ops` of a rule test. An ask gives its prepared answer (an exception is raised, a function is called); an act is
-    recorded in `acts` as (name, arguments...). A method the rule should not reach has no answer, and asking it fails."""
+    recorded in `acts` as (name, arguments...), and a write changes the meta of `task`. A method the rule should not reach
+    has no answer, and asking it fails."""
 
-    def __init__(self, **answers):
+    def __init__(self, task=None, **answers):
+        self.task = task
         unknown = set(answers) - methods(rules.RequestOps)
         assert not unknown, f"not a method of RequestOps: {unknown}"
         self.answers, self.asked, self.acts = answers, [], []
@@ -37,8 +42,11 @@ class Script:
             raise AttributeError(name)
 
         def call(*args, **kw):
-            if name in ACTS:
+            if name in ACTS or name in CHANGES:
                 self.acts.append((name, *args, *([kw] if kw else [])))
+            if name in ACTS:
+                if name == "set_meta" and self.task:
+                    self.task["meta"].update(kw)
                 return None
             if name not in self.answers:
                 raise AssertionError(f"the rule asked {name}{args}, which this case does not expect")
@@ -214,6 +222,98 @@ class OnRequestTest(unittest.TestCase):
         self.assertEqual(acts[0], ("mark_merge", HEAD, "manager"))
 
 
+class Case(unittest.TestCase):
+    def check(self, rule, t, *args, **answers):
+        """(result, acts) of `rule` for the task `t`; every answer must be asked for."""
+        ops = Script(t, **answers)
+        result = rule(t, *args[:1], ops, *args[1:]) if args and isinstance(args[0], rules.RequestContext) else rule(t, ops, *args)
+        self.assertEqual(ops.unused(), set())
+        return result, ops.acts
+
+    def refusal(self, rule, t, *args, **answers):
+        """(message, code, acts) of a rule that refuses."""
+        ops = Script(t, **answers)
+        with self.assertRaises(lifecycle.Refused) as caught:
+            rule(t, *args[:1], ops, *args[1:]) if args and isinstance(args[0], rules.RequestContext) else rule(t, ops, *args)
+        self.assertEqual(ops.unused(), set())
+        return str(caught.exception), caught.exception.code, ops.acts
+
+
+STACKED = dict(stale_base=(BASE, "origin/main", ["s1"]), commit_line=lambda sha: f"{sha} subject", stored_phase="running")
+IDLE = dict(rebase_blocker=None, worktree_head=HEAD, count_commits="1", rebase_own=NEW)
+REFUSE = f"worktree-task-1 carries commits of its stacked base ccccccc that origin/main holds under other SHAs (s1 subject); "
+FIX = "git -C .claude/worktrees/task-1 rebase --onto origin/main ccccccc worktree-task-1, then run.py close 1"
+BRANCH = "worktree-task-1"
+
+
+class RestackTest(Case):
+    def test_a_branch_with_no_stale_base_is_published_as_it_is(self):
+        self.assertEqual(self.check(rules.restack, task(), BRANCH, HEAD, stale_base=None), (HEAD, []))
+
+    def test_the_own_commits_move_onto_the_target_and_the_verdict_moves_with_them(self):
+        t = task(verdict_ref=HEAD)
+        result, acts = self.check(rules.restack, t, BRANCH, HEAD, **STACKED, **IDLE, same_change=(True, ""),
+                                  check_worktree=("pass", ""), resolve=lambda ref: ref)
+        self.assertEqual(result, NEW)
+        self.assertEqual(acts, [
+            ("rebase_own", BASE, "origin/main"), ("remember_check", NEW, "pass", ""), ("set_meta", {"verdict_ref": NEW}),
+            ("say", "rebased", "1 own commit onto origin/main at ddddddd; the stacked base ccccccc is merged under other "
+             "SHAs (s1 subject); same change as aaaaaaa", {"attempt": 1})])
+
+    def test_a_verdict_of_another_commit_stays_and_the_line_counts_the_commits(self):
+        stale = [f"s{n}" for n in range(1, 8)]
+        _, acts = self.check(rules.restack, task(), BRANCH, HEAD, **{**STACKED, "stale_base": (BASE, "origin/main", stale)},
+                             **{**IDLE, "count_commits": "2"}, same_change=(True, ""), check_worktree=("pass", ""), resolve=None)
+        self.assertEqual([act[0] for act in acts], ["rebase_own", "remember_check", "say"])
+        self.assertIn("2 own commits onto", acts[-1][2])
+        self.assertIn("(s1 subject; s2 subject; s3 subject; s4 subject; s5 subject; and 2 more)", acts[-1][2])
+
+    def test_five_stale_commits_are_all_named(self):
+        stale = [f"s{n}" for n in range(1, 6)]
+        said, _, _ = self.refusal(rules.restack, task(), BRANCH, HEAD, **{**STACKED, "stale_base": (BASE, "origin/main", stale)},
+                                  rebase_blocker="session live")
+        self.assertIn("s5 subject); cannot", said)
+
+    def test_a_kept_worker_is_stopped_before_the_worktree_is_looked_at(self):
+        _, _, acts = self.refusal(rules.restack, task(), BRANCH, HEAD, None, True, **STACKED, rebase_blocker="session live")
+        self.assertEqual(acts, [("stop_workers", 1, "the stacked base merged; the own commits are rebased")])
+
+    def test_a_worktree_that_cannot_be_rebased_refuses_with_the_fix(self):
+        said, code, acts = self.refusal(rules.restack, task(), BRANCH, HEAD, **STACKED, rebase_blocker="worktree dirty")
+        self.assertEqual((said, code, acts), (f"{REFUSE}cannot rebase them away: worktree dirty; fix: {FIX}", 2, []))
+        said, _, _ = self.refusal(rules.restack, task(), BRANCH, HEAD, **STACKED, rebase_blocker=None, worktree_head=OTHER)
+        self.assertEqual(said, f"{REFUSE}cannot rebase them away: the worktree is not at aaaaaaa; fix: {FIX}")
+
+    def test_the_fix_is_a_round_for_an_open_request_that_waits_for_its_merge(self):
+        for t, phase, end in ((task(pr=7), "awaiting_merge", "fix: run.py round 1 rebase"),
+                              (task(), "awaiting_merge", f"fix: {FIX}"), (task(pr=7), "running", f"fix: {FIX}")):
+            said, _, _ = self.refusal(rules.restack, t, BRANCH, HEAD, **{**STACKED, "stored_phase": phase}, rebase_blocker="session live")
+            self.assertTrue(said.endswith(end), said)
+        said, _, _ = self.refusal(rules.restack, task(), BRANCH, HEAD, "run.py verify 1", **STACKED, rebase_blocker="session live")
+        self.assertTrue(said.endswith(", then run.py verify 1"), said)
+
+    def test_a_conflict_leaves_the_branch_as_it_was(self):
+        said, _, acts = self.refusal(rules.restack, task(), BRANCH, HEAD, **STACKED, **{**IDLE, "rebase_own": None})
+        self.assertEqual(said, f"{REFUSE}rebasing the own commits onto origin/main conflicted; rebase aborted; fix: {FIX}")
+        self.assertEqual(acts, [("rebase_own", BASE, "origin/main")])
+
+    def test_a_changed_diff_is_undone(self):
+        for restored, text in ((True, "restored aaaaaaa"),
+                               (False, "could not restore aaaaaaa; run git -C .claude/worktrees/task-1 reset --hard aaaaaaa")):
+            said, _, acts = self.refusal(rules.restack, task(), BRANCH, HEAD, **STACKED, **IDLE, same_change=(False, "different diff"),
+                                         restore_head=restored)
+            self.assertEqual(said, f"{REFUSE}rebasing the own commits onto origin/main changed the diff (different diff); {text}; fix: {FIX}")
+            self.assertEqual(acts, [("rebase_own", BASE, "origin/main"), ("restore_head", HEAD)])
+
+    def test_an_after_rebase_that_does_not_pass_is_undone(self):
+        for state, word in (("fail", "failed"), ("could not check", "could not run")):
+            said, _, acts = self.refusal(rules.restack, task(), BRANCH, HEAD, **STACKED, **IDLE, same_change=(True, ""),
+                                         check_worktree=(state, "exit 1"), restore_head=True)
+            self.assertEqual(said, f"{REFUSE}after_rebase {word} after rebasing the own commits onto origin/main: exit 1; "
+                                   f"restored aaaaaaa; fix: {FIX}")
+            self.assertEqual(acts, [("rebase_own", BASE, "origin/main"), ("restore_head", HEAD)])
+
+
 class MergeRequestTest(unittest.TestCase):
     def merge(self, **answers):
         ops = Script(**answers)
@@ -243,7 +343,7 @@ class MergeRequestTest(unittest.TestCase):
 
 RULE_MODULES = ("request_rules.py", "lifecycle.py")
 OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
-RUN_PY_LINES = 15010  # goes down as rules leave run.py, never up
+RUN_PY_LINES = 15006  # goes down as rules leave run.py, never up
 
 
 class BoundaryTest(unittest.TestCase):
