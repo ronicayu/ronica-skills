@@ -119,26 +119,14 @@ How today's guarantees carry over:
 
 ## 5. Tests
 
-A test stays a flow test (a whole command on a real repository) only if it proves one of these:
+A new test is a flow test (a whole command on a real repository) only if it proves one of these:
 
 1. The wiring of the command on its main path.
 2. A crash or a conflict between two real effects.
 3. A lock, or two processes at once.
 4. An outcome that depends on several real git operations together.
 
-| Command | Flow tests, at most |
-| --- | --- |
-| launch, round | 12, 8 |
-| record | 16 |
-| close | 14 |
-| pr-merge | 6 |
-| verify, revise | 14 |
-| answer, steer | 8 |
-| merged, cleanup, stop, abandon, drop | 14 |
-| wait, status, prime | 8 |
-| all others | 20 together |
-
-That is 120 where about 1,400 run today. GitLab keeps three flows: publish and merge, the host's rebase, the verdict comment.
+A rule is proved by a rule case, without a process.
 
 A rule case names a situation, the answers and every call expected, asks and acts in one list:
 
@@ -152,10 +140,35 @@ def test_a_refused_merge_takes_the_mark_off(self):
 `Script` checks the signature of each call, mirrors on the task what an act writes, and fails on an ask with no answer and on an
 answer that nothing asked for. Texts are compared in full where the flow test did so.
 
-**Proof that nothing is lost, once for each family, before its flow tests are deleted.** A throwaway script changes the new rule:
-it negates each condition and drops each act. The new tests run on each changed copy. The family's old flow tests run only on the
-copies that the new tests let pass. A copy that an old test catches is a missing case. The pull request lists each deleted test
-with the case that replaces it.
+**The reduction of the old flow tests.** The old flow tests were cut in one pass, by measurement. The part of the code that
+is not in a rules module (`run.py`, `board.py`, `host.py`, `merge_rules.py`, the other scripts and `tg` as the tests call it)
+was measured for each test, with branch coverage. A flow test stays when one of these holds:
+
+- It starts `run.py` or another script as a process, or uses a thread, a signal, a lock or a sleep. These were not analysed.
+- It runs on both hosts, checks the process budget, or is newer than the in-process fakes.
+- It is needed so that each branch arc is run by two kept flow tests where two ran it before, and by one where one did.
+- It is needed so that each event name and each step between phases still comes from a kept test.
+- A sampled mutant was caught by it and by no kept test.
+
+The mutants change one place each: a condition is negated, a call is dropped, two arguments change places, or a text changes.
+Each mutant ran against the kept tests and the rule tests that run its line, and then against the deleted tests that run it. A
+deleted test that caught a mutant went back. A second sample, drawn after that, measured what is still missed:
+
+| Sample | Mutants outside the rules modules | Caught by all tests | Of those, only by a deleted test | Mutants in the rules modules | Of those caught, only by a deleted test |
+| --- | --- | --- | --- | --- | --- |
+| First | 480 | 405 | 9 | 230 | 0 |
+| Second | 300 | 245 | 4 | 60 | 0 |
+
+All 13 tests found this way are kept. The second sample says that about 2 in 100 mutants that the old tests caught outside the
+rules modules could pass the kept tests before that sample's own 4 went back, and fewer now. The proof has these limits:
+
+- Coverage and mutants see what a test runs and what its mutant breaks. A fault that needs a certain order or a certain value
+  on a line that other tests run is not in them.
+- A line that very many tests run had its mutants tried on at most 150 kept and 150 deleted tests.
+- Tests that run a process were not measured, so no deletion relies on them.
+
+A later deletion needs the same kind of evidence. Most of the flow tests that remain either run a process or hold code of
+`run.py` that no rules module has: a further split of those parts is what lets more of them go.
 
 **Contract tests.** Each shell method that runs git has a test on a real repository, without Taskgraph and without a whole command:
 `same_change`, for one, on a rebase, on an amended change and on a missing commit. A test compares the shell class with the Protocol,
