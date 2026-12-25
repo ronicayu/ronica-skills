@@ -22,6 +22,7 @@ RUN = os.path.join(PLUGIN, "scripts", "launch.py")
 TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
+import launch_rules  # noqa: E402
 import run as runner  # noqa: E402
 
 SHA = "a" * 40
@@ -342,16 +343,16 @@ class EscalateTest(Base):
 
     def test_the_launch_after_an_escalation_is_exempt_from_the_cap_by_the_row_not_by_the_flag(self):
         stopped = lambda reason: [{"kind": "task", "attempt": 3, "status": "STOPPED", "body": f"Head: {SHA}\n{reason}Files: None"}]
-        runner.refuse_past_cap(5, 4, stopped("Reason: escalated\n"), None)  # no Refused
-        runner.refuse_past_cap(5, 4, stopped("Reason: pause\n"), None)
+        launch_rules.refuse_past_cap(5, 4, stopped("Reason: escalated\n"), None)  # no Refused
+        launch_rules.refuse_past_cap(5, 4, stopped("Reason: pause\n"), None)
         with self.assertRaises(runner.Refused):
-            runner.refuse_past_cap(5, 4, stopped("Reason: recover\n"), None)
+            launch_rules.refuse_past_cap(5, 4, stopped("Reason: recover\n"), None)
         with self.assertRaises(runner.Refused):
-            runner.refuse_past_cap(5, 4, stopped(""), None)
+            launch_rules.refuse_past_cap(5, 4, stopped(""), None)
         with self.assertRaises(runner.Refused):
-            runner.refuse_past_cap(5, 4, [{"kind": "task", "attempt": 3, "status": "ISSUES", "body": "Status: ISSUES"}], None)
-        self.assertEqual(runner.launch_cause({}, stopped("Reason: escalated\n"), 3), "escalated")
-        self.assertEqual(runner.launch_cause({}, stopped("Reason: recover\n"), 3), "retry-stopped")
+            launch_rules.refuse_past_cap(5, 4, [{"kind": "task", "attempt": 3, "status": "ISSUES", "body": "Status: ISSUES"}], None)
+        self.assertEqual(launch_rules.launch_cause({}, stopped("Reason: escalated\n"), 3), "escalated")
+        self.assertEqual(launch_rules.launch_cause({}, stopped("Reason: recover\n"), 3), "retry-stopped")
 
     def test_launch_at_the_cap_passes_after_an_escalation_and_is_refused_after_an_ordinary_stop(self):
         inst = self.add("fix")

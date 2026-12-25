@@ -42,6 +42,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import config  # noqa: E402
 import host as codehost  # noqa: E402
+import launch_rules  # noqa: E402
 import merge_rules as mrules  # noqa: E402
 TG = os.path.join(PLUGINS, "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 with open(os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")) as fh:
@@ -15881,7 +15882,7 @@ class RetroTest(Base):
         ]
         for want, meta, rows, current in cases:
             with self.subTest(want=want, meta=meta, rows=[r["status"] for r in rows]):
-                self.assertEqual(runner.launch_cause({"meta": meta}, rows, current), want)
+                self.assertEqual(launch_rules.launch_cause({"meta": meta}, rows, current), want)
 
     def test_a_relaunch_after_a_passing_revision_records_no_review_fix(self):
         import run as runner
@@ -15891,8 +15892,8 @@ class RetroTest(Base):
                 row(2, "verify", "ISSUES", "verify-1-1", "Status: ISSUES\nVerdict: verify-failed\nIssues: blocking: x\n"),
                 row(3, "revise", "OPEN", "manager"), row(4, "task", "PASS", "w"),
                 row(5, "verify", "PASS", "verify-1-1", "Status: PASS\nVerdict: test-verified\n")]
-        self.assertIsNone(runner.launch_cause({"meta": {}}, rows, 1))
-        self.assertEqual(runner.launch_cause({"meta": {}}, rows[:3] + [row(4, "task", "PASS", "w")], 1), "review-fix")
+        self.assertIsNone(launch_rules.launch_cause({"meta": {}}, rows, 1))
+        self.assertEqual(launch_rules.launch_cause({"meta": {}}, rows[:3] + [row(4, "task", "PASS", "w")], 1), "review-fix")
 
     def test_record_writes_the_usage_of_an_ended_session_once(self):
         task = self.running_task()

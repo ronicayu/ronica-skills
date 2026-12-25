@@ -129,7 +129,6 @@ import fnmatch
 import glob
 import hashlib
 import json
-import math
 import os
 import re
 import shlex
@@ -154,15 +153,19 @@ import workflow_stats as wst  # noqa: E402
 import merge_rules as mrules  # noqa: E402
 import close_rules as crules  # noqa: E402
 import request_rules as rrules  # noqa: E402
-from lifecycle import (ABANDON_MODES, CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, CLOSED, CLOSING, COMMIT_SHA, FLIGHT,  # noqa: E402
-                       PASSING, PHASES, REVISE, VERIFY_KINDS, abandon_placeholder, awaiting, conflict_next,
-                       current_rows, derive_phase, is_sha, is_worker_result, known_kind, merged_by_of,
-                       recorded_sessions, redo_text, Refused, revision_of, round_count, round_next, stored_choice,
-                       stored_phase, task_branch, task_phase, task_rows, wanted_attempt)
-from lifecycle import (APPROVE, BRANCH_LINE, FINISHED, HEAD_ANY, OWNER, ROUND_FIELDS, STATUS_LINE, STATUS_VERDICT,  # noqa: E402
-                       VERDICT_LINE, VERDICTS, WORKTREE_LINE, cancel_next, held_hold, hits_text, hold_of, in_round,
-                       latest_worker, owner_only, round_redo, tail_or_none, tokens_text, unlabelled_next, unmerged, verdict_of,
-                       verifier_rows)
+import launch_marks as lmarks  # noqa: E402
+import launch_rules as lrules  # noqa: E402
+from lifecycle import (ABANDON_MODES, abandon_placeholder, APPROVE, awaiting, BRANCH_LINE, cancel_next,  # noqa: E402
+                       CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, CLOSED, CLOSING, COMMIT_SHA,
+                       conflict_next, current_rows, derive_phase, files_text, FINISHED, FLIGHT,
+                       HEAD_ANY, HEAD_LINE, held_hold, hits_text, hold_of, in_round, is_instance,
+                       is_sha, is_worker_result, known_kind, latest_worker, mailbox_table, MAX_ATTEMPTS,
+                       merged_by_of, meta_arg, OWNER, owner_only, PASSING, PHASES, recorded_sessions,
+                       redo_text, Refused, REVISE, revision_of, round_count, ROUND_FIELDS, round_next,
+                       round_redo, STATUS_LINE, STATUS_VERDICT, stop_reason, stored_choice,
+                       stored_phase, tail_or_none, task_branch, task_phase, task_rows, tokens_text,
+                       unlabelled_next, unmerged, VERDICT_LINE, verdict_of, VERDICTS, verifier_rows,
+                       VERIFY_KINDS, wanted_attempt, WORKTREE_LINE)
 import cost_stats as cst  # noqa: E402
 import model_watch as mwatch  # noqa: E402
 import orders as ords  # noqa: E402
@@ -177,7 +180,6 @@ from zoneinfo import ZoneInfo  # noqa: E402
 
 # ------------------------------------------------------------------ common
 
-MAX_ATTEMPTS = 3
 DEFAULT_TIMEBOX_HOURS = 2
 CANCELLED = "cancelled"  # the reason `stage cancel` abandons with; a command line does not take it, so no hint offers it
 TASK_WT = re.compile(r"^task-(\d+)$")
@@ -187,9 +189,7 @@ BACKGROUNDED = re.compile(r"backgrounded\s*\u00b7\s*([0-9A-Za-z-]+)")
 FIELD_LINE = re.compile(r"^(exit tests?|acceptance):\s*(.*)$", re.I)  # only these labels are fields
 CHECK_ITEM = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+(.*)$")
 CHECKPOINT_LINE = re.compile(r"(?m)^Checkpoint:\s*(.*)$")
-HEAD_LINE = re.compile(r"(?m)^Head:\s*([0-9a-f]{7,40})\s*$")
 SESSION_LINE = re.compile(r"(?m)^Session:\s*(.*?)\s*$")
-STOP_REASON = re.compile(r"(?m)^Reason:\s*(pause|recover|close|escalated)\s*$")  # the Reason: line of a STOPPED row
 TRUST_HINT = ("Run claude once in the repository and accept the trust prompt; "
               "a trusted parent folder does not count.")
 SANDBOX_HINT = ("claude --bg writes session data under ~/.claude. Run run.py launch and run.py verify outside the "
@@ -439,11 +439,6 @@ def strip_comments(text):
 def quote(value):
     """Double-quote a path for a shell command, as the brief shows it."""
     return '"' + re.sub(r'([\\"$`])', r"\\\1", str(value)) + '"'
-
-
-def meta_arg(key, value):
-    """A `--meta key=value` argument. The value is JSON, so tg stores a string as a string."""
-    return f"{key}={json.dumps(value, ensure_ascii=False)}"
 
 
 first_line = codehost.first_line
@@ -1136,14 +1131,6 @@ def retry_next(tid, attempt, mode=None, lead="", before="", task=None):
         return f"{lead}{before}run.py launch {tid}"
     return (f"run.py abandon {tid} {mode or abandon_placeholder()} --why \"<one line>\" (the cap is {MAX_ATTEMPTS} attempts), "
             f"or {before}run.py launch {tid} --attempt {attempt + 1} to override")
-
-
-def stop_reason(row):
-    """The Reason: line of a STOPPED row: "pause" (run.py stop under a STOP order), "recover" (run.py stop
-    without one), "close" (close stopped the session), "escalated" (`stage escalate` stopped the attempt after its report), or
-    None (no Reason: line)."""
-    match = STOP_REASON.search(row.get("body") or "")
-    return match.group(1) if match else None
 
 
 def stopped_next(tid, attempt, row, before="", task=None):
@@ -1862,23 +1849,6 @@ def role_size_warning(run, task, role, attempt=None):
                  "closely; shorten Method and Review")
 
 
-class Choice:
-    """The role, tier and verify kind of a task, and where the tier and the verify kind came from."""
-
-    def __init__(self, role, tier, tier_from, verify_kind, kind_from):
-        self.role, self.tier, self.tier_from, self.verify_kind, self.kind_from = role, tier, tier_from, verify_kind, kind_from
-
-    @property
-    def stored(self):
-        return {"role": self.role.name if self.role else None, "tier": self.tier, "verify_kind": self.verify_kind}
-
-    @property
-    def tier_text(self):
-        """`tier judgement (role architect)`; a role that did not set the tier is named after it."""
-        named = f"; role {self.role.name}" if self.role and self.tier_from != f"role {self.role.name}" else ""
-        return f"tier {self.tier} ({self.tier_from}){named}"
-
-
 def choose(run, task, tier=None, strict=True, kind_strict=None):
     """The role, tier and verify kind of a task, from its meta, its role and the config.
 
@@ -1922,7 +1892,7 @@ def choose(run, task, tier=None, strict=True, kind_strict=None):
         kind, kind_from = role.verify_kind, f"role {role.name}"
     else:
         kind, kind_from = run.config["verify"]["kind"], "config"
-    return Choice(role, chosen_tier, tier_from, kind, kind_from)
+    return lrules.Choice(role, chosen_tier, tier_from, kind, kind_from)
 
 
 def verify_role(run, task):
@@ -3255,33 +3225,6 @@ def detached_or_wrong(run, wt, rel, on, branch):
             f"git -C {rel} branch <name> {head[:7]}, then decide which one {branch} should be")
 
 
-def last_head(run, rows, attempt=None):
-    """(commit, attempt) of the latest worker or STOPPED result whose Head: is a commit in this repository."""
-    for r in reversed(rows):
-        if r["kind"] != "task" or not (is_worker_result(r) or r["status"] == "STOPPED"):
-            continue
-        if attempt is not None and r.get("attempt") != attempt:
-            continue
-        match = HEAD_LINE.search(r.get("body") or "")
-        full = commit_of(run, match.group(1)) if match else None
-        if full:
-            return full, r.get("attempt")
-    return None
-
-
-def resolve_base(run, ref):
-    """(sha, target branch or None) for --base: a commit or a branch of this repository."""
-    out = run.git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}", check=False)
-    if out.returncode != 0:
-        raise Refused(f"--base {ref} is not a commit or branch in this repository; fetch it first")
-    remote = run.config["merge"]["remote"]
-    for full, branch in ((f"refs/heads/{ref}", ref), (f"refs/remotes/{ref}", ref.split("/", 1)[-1]),
-                         (f"refs/remotes/{remote}/{ref}", ref)):
-        if run.git("rev-parse", "--verify", "-q", full, check=False).returncode == 0:
-            return out.stdout.strip(), branch
-    return out.stdout.strip(), None
-
-
 def check_cap(run, dry=False):
     """Refuse a new session when the cap is full. A dry run starts nothing, so it only warns and goes on."""
     live, cap = live_count(run), run.config["sessions"]["max_parallel"]
@@ -3511,362 +3454,22 @@ def idle_and_filed(run, tid, attempt, rows, s):
     return (s.status == "idle" or s.stuck) and work_filed(rows, attempt, s)
 
 
+def launch_context(run):
+    merge = run.config["merge"]
+    return lrules.LaunchContext(run.pr_mode, run.json, merge["remote"], merge["base"], run.config["rounds"]["cap"])
+
+
 def cmd_launch(run, args):
-    tid = args.id
-    orders = run.orders()
-    if orders.stop:
-        raise Refused(f"standing orders say {orders.stop_line!r}; launch nothing", 3)
-    if not args.dry_run:  # a refusal here changes nothing: no session is stopped and no commit is made
-        ignore_reports(run)
-        ignore_scratch(run)
-    sync_orders(run)
-    if args.keyword and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", args.keyword):
-        raise Refused(f"keyword {args.keyword!r} may hold letters, digits, and hyphens only")
-    task = run.show(tid, fresh=True)  # a dependency added elsewhere refuses the launch before a session starts
-    meta = task.get("meta") or {}
-    if rerun_of(run, "launch", tid, args):
-        return
-    if task["type"] != "task":
-        raise Refused(f'#{tid} is a {task["type"]}, not a task; a decision is answered with '
-                      f'tg edit {tid} --notes "<answer>", then tg done {tid}')
-    if is_instance(task):
-        raise Refused(f"#{tid} is a workflow instance; it is never launched. Launch its stages: tg ls --parent {tid}")
-    if task["derived_status"] == "done":
-        raise Refused(f"#{tid} is done")
-    if task["status"] == "dropped":
-        raise Refused(f"#{tid} is dropped; tg reopen {tid} first")
-    refuse_closed(run, task)
-    refuse_round(task)
-    restore_lost_sessions(run, task)
-    verify_mode(run, task)
-    picked = choose(run, task, args.tier)  # the role, tier and verify kind of this attempt; refused for a bad role
-    blockers = waiting_for(run, task)
-    if blockers:
-        raise Refused(f"#{tid} waits for {' '.join(blockers)}; finish or decide them first")
-    current = wanted_attempt(task) or 0
-    if meta.get("abandoned") and not args.attempt:
-        raise Refused(f"#{tid} is abandoned ({meta['abandoned']}); pass --attempt {current + 1} to try again")
-    phase = next_phase(task, "launch")  # before anything starts
-    given, given_target = resolve_base(run, args.base) if args.base else (None, None)
-    retry = current >= 1  # the task has a worktree, or had one
-    wt, branch = task_worktree(run, tid), task_branch(tid)
-    rel = f".claude/worktrees/task-{tid}"
-    wt_there = retry and os.path.lexists(wt)
-    wt_head = (run.git("rev-parse", "HEAD", cwd=wt, check=False).stdout.strip()
-               if wt_there and os.path.isdir(wt) else "")
-    refuse_unmerged_deps(run, task, wt_head or given, "pass --base <its branch>")  # the commit the worker builds on
-    refuse_unready(run, task)  # before anything stops or commits: a refused launch changes nothing
-    premise_meta = premise_gate(run, task, run.results_for(tid), args)  # before anything stops or starts
-    if premise_meta:
-        task["meta"] = {**meta, **premise_meta}
-    live = [s for s in own_sessions(run, tid, "task") if s.live]
-    if live and task["status"] == "open":
-        # An earlier launch started the session but died before it recorded the start.
-        s = live[0]
-        if not args.dry_run:
-            sessions = recorded_sessions(task)
-            if not any(e.get("id") == s.sid for e in sessions):
-                sessions.append({"id": s.sid, "kind": "task", "attempt": 1, "name": s.name or s.wtname,
-                                 "worktree": f"task-{tid}", **plugin_field()})
-            with run.board.together():
-                run.board.start(tid)
-                run.edit_meta(tid, session=s.name or s.wtname, attempt=s.attempt or 1, started_at=run.now(), sessions=sessions, phase=phase)
-        run.emit("repaired", tid, s.attempt or 1, s.sid, f"live session {s.sid} found for an open task; "
-                 f"recorded the start", "run.py record")
-        return
-    live = [s for s in run.sessions() if s.task_id == tid and s.live]
-    rows = run.results_for(tid)
-    if live and current and all(idle_and_filed(run, tid, current, rows, s) for s in live):
-        for s in live:
-            if not args.dry_run:
-                stop_session(run, s.sid, check=False)
-                record_row(run, task, s, current)
-            run.emit("stopped-idle", tid, current, s.sid,
-                     f"session {s.describe()} was {f'waiting on {s.waiting}' if s.waiting else 'idle'} "
-                     "with its work filed; stopped it"
-                     + (" (dry run: not stopped)" if args.dry_run else ""))
-        run._sessions = None
-        live = [] if args.dry_run else [s for s in run.sessions() if s.task_id == tid and s.live]
-    if live:
-        raise Refused(f"#{tid} has a live session {live[0].describe()}; run run.py record, or run.py stop {tid}")
-    latest = task_rows(rows, current)
-    if current and not latest:
-        thread = Thread(rows, task, current)
-        waiting = thread.blocking()
-        if waiting:  # a parked worker waits for its answer, or for the ack of it: a new attempt would end a live conversation
-            ask, answer = waiting[-1], thread.answer_of(waiting[-1]["id"])
-            raise Refused(f"#{tid} attempt {current} has an open ask #{ask['id']}: "
-                          + (f"its answer #{answer['id']} has no ack yet; run run.py record (it delivers again), or "
-                             f"run.py answer {tid} --ask {ask['id']} --supersede ..." if answer else
-                             f"run run.py answer {tid} --ask {ask['id']} (--file F, --default or --decision <id>)")
-                          + ". If the worker is gone, the resume fails and files DIED, and the launch is free again")
-    nxt = args.attempt or current + 1
-    if latest and latest[-1]["status"] == "STOPPED" and not HEAD_ANY.search(latest[-1]["body"]):
-        # The pause is not finished: no row has the stopped attempt's Head yet. record finishes it, but not for every
-        # phase an older run.py left (0.22.3's close filed such rows after a verdict). No session of the task is live
-        # here, so launch finishes it the same way record does: commit the WIP, file the Head.
-        if args.dry_run:
-            run.emit("warn", tid, current, None, f"attempt {current} is stopped and has no Head yet; launch commits its WIP "
-                     "and files the Head first (dry run: not done)")
-        else:
-            commit_stopped(run, tid, current, rows, [], task)
-            rows = run.results_for(tid)
-            latest = task_rows(rows, current)
-            wt_head = (run.git("rev-parse", "HEAD", cwd=wt, check=False).stdout.strip()
-                       if wt_there and os.path.isdir(wt) else "")  # the WIP commit moved it
-            if not (latest and HEAD_ANY.search(latest[-1]["body"])):
-                raise Refused(f"#{tid} attempt {current} is stopped and its WIP could not be committed; see the "
-                              "stopped line above, fix it, then rerun")
-    refuse_past_cap(tid, nxt, latest, args.attempt)
-    # THE WORKTREE. A first attempt creates it at the base: --base, else the fetched target branch (pr) or HEAD
-    # (local). A retry continues in it, at its HEAD. `mode` says which, and what a failed start may undo.
-    notes = []
-    if not retry:
-        mode = "first"
-        base = given or run.git("rev-parse", "--verify", f"{run.target_ref(task)}^{{commit}}").stdout.strip()
-    elif wt_there:
-        if os.path.realpath(wt) not in registered_worktrees(run):
-            raise Refused(f"folder {rel} is a plain folder, not a git worktree; move or delete it yourself")
-        on = run.git("branch", "--show-current", cwd=wt, check=False).stdout.strip()
-        if on != branch:
-            raise Refused(detached_or_wrong(run, wt, rel, on, branch))
-        if not wt_head:
-            raise Refused(f"cannot read HEAD of {rel}; check it with git -C {rel} status")
-        if given:
-            raise Refused(f"#{tid} continues in {rel} at {wt_head[:7]}; --base applies to a first attempt. To restart from "
-                          f"{args.base}: git worktree remove -f -f {rel} && git branch -D {branch}, then rerun with --base.")
-        mode, base = "continue", wt_head
-        reported = last_head(run, rows, current)
-        if reported and reported[0] != wt_head:
-            notes.append(f"worktree HEAD {wt_head[:7]} is not the last report's Head {reported[0][:7]}")
-    else:
-        tip = commit_of(run, f"refs/heads/{branch}")
-        reported = last_head(run, rows)
-        if tip:
-            if given:
-                count = run.git("rev-list", "--count", f"{given}..{branch}", check=False).stdout.strip()
-                holds_n = f" and holds {count} commit{'s' * (count != '1')} beyond {given[:7]}" if count.isdigit() and count != "0" else ""
-                raise Refused(f"#{tid} continues on branch {branch} at {tip[:7]}{holds_n}; --base applies to a first attempt. "
-                              f"To restart from {args.base} (the commits on {branch} are lost unless you keep them): "
-                              f"git branch -D {branch}, then rerun with --base.")
-            mode, base = "reattach", tip
-        elif given:
-            mode, base = "base", given
-        elif reported:
-            mode, base = "head", reported[0]
-            notes.append(f"created at Head {base[:7]} of attempt {reported[1] or current}")
-        else:
-            raise Refused(f"#{tid} attempt {current} left no worktree, branch or Head in this repository; "
-                          "pass --base <sha|branch>"
-                          + (f" (in pr mode, --base replaces the pushed branch {request_branch(run, task)})" if run.pr_mode else ""))
-    base = commit_of(run, base) or base  # a full SHA for the brief, the meta and the worktree check
-    continuing = mode in ("continue", "reattach", "head")
-    session = f"task-{tid}-{nxt}" + (f"-{args.keyword}" if args.keyword else "")
-    tier = picked.tier
-    role_size_warning(run, task, picked.role, nxt)
-    cap = asks_cap(run, task, tier)
-    text = render(run, task, "task", nxt, session, base=base, retry=continuing, cap=cap, role=picked.role, tier=tier)
-    check_cap(run, getattr(args, "dry_run", False))
-    model, effort = worker_model(run, args, tier)
-    worktree = f"task-{tid}"
-    if args.dry_run:
-        dry_run(run, tid, nxt, session, model, effort, text)
-        return
-    created = mode in ("first", "base", "head")
-    # Never unset pr, pr_branch, pushed or target: one request per task across attempts. `base` is the commit the
-    # task branch forked from: the first launch writes it, a retry keeps it. A round that an abandon ended is over:
-    # its meta goes, and `rounds` stays.
-    keep = [meta_arg("target", given_target)] if given_target and given_target != run.config["merge"]["base"] else []
-    keep += [meta_arg(k, v) for k, v in premise_meta.items()]
-    if not meta.get("base") and created:
-        keep.append(meta_arg("base", base))
-    cause = args.cause or launch_cause(task, rows, current)
-    if cause is None:
-        notes.append("no cause recorded for this attempt (the state of the attempt before it does not say); run.py launch --cause sets one")
-    planned = {"kind": "task", "attempt": nxt, "name": session, "worktree": worktree, "model": model, **plugin_field(),
-               **picked.stored, **({"cause": cause} if cause else {})}
-    if mode == "continue":
-        # A dirty worktree never reaches a worker silently: commit what the last attempt left.
-        porcelain = run.git("status", "--porcelain", cwd=wt).stdout.splitlines()
-        if porcelain:
-            status = latest[-1]["status"] if latest else "uncommitted"
-            run.git("add", "-A", cwd=wt)
-            run.git("commit", "-q", "-m", f"WIP task {tid} attempt {current}: {status}", cwd=wt)
-            base = run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
-            names = [line[3:] for line in porcelain]
-            shown = ", ".join(names[:5]) + (f", and {len(names) - 5} more" if len(names) > 5 else "")
-            notes.insert(0, f"committed {len(porcelain)} uncommitted files of attempt {current} as {base[:7]} ({shown}); "
-                            "this includes every untracked file that is not ignored, and in pr mode it is pushed with the branch")
-            text = render(run, task, "task", nxt, session, base=base, retry=True, cap=cap, role=picked.role, tier=tier)
-        if run.pr_mode:
-            moved = restack(run, task, branch, base, then=f"run.py launch {tid} --attempt {nxt}")
-            if moved != base:
-                notes.append(f"rebased {branch} onto the target: {base[:7]} -> {moved[:7]}")
-                base = moved
-                text = render(run, task, "task", nxt, session, base=base, retry=True, cap=cap, role=picked.role, tier=tier)
-    elif mode == "reattach":
-        if os.path.realpath(wt) in worktree_locks(run):  # prune skips a locked registration
-            raise Refused(f"{rel} is a stale worktree registration that is locked; run git worktree unlock {rel}, "
-                          "then git worktree prune, then rerun")
-        run.git("worktree", "prune")
-        out = run.git("worktree", "add", "-q", os.path.join(run.wt_dir, worktree), branch, check=False)
-        if out.returncode != 0:
-            raise Refused(f"git worktree add failed: {out.stderr.strip() or out.stdout.strip()}", 1)
-        notes.append(f"reattached {branch} at {base[:7]}")
-        if run.pr_mode:
-            try:
-                moved = restack(run, task, branch, base, then=f"run.py launch {tid} --attempt {nxt}")
-            except Refused:
-                run.git("worktree", "remove", "--force", wt, check=False)
-                raise
-            if moved != base:
-                notes.append(f"rebased {branch} onto the target: {base[:7]} -> {moved[:7]}")
-                base = moved
-                text = render(run, task, "task", nxt, session, base=base, retry=True, cap=cap, role=picked.role, tier=tier)
-    else:
-        mark_launching(run, task, "launch", planned, keep, LAUNCH_UNSET, base=base)  # a crash from here on is settled
-        try:
-            add_worktree(run, worktree, base)
-        except Refused:
-            run.unset_meta(task, "launching")  # nothing was created, and what is there is not this launch's to remove
-            run.board.flush()
-            raise
-    if current:
-        carry_thread(run, task, current)  # the earlier attempt is over: its open asks and unacked messages are carried
-        stop_kept(run, task, current, f"attempt {nxt} starts")
-        drop_verifier_folders(run, task)
-    if not created:
-        mark_launching(run, task, "launch", planned, keep, LAUNCH_UNSET)
-    path, said, drift, entry, id_note = start_worker(run, task, nxt, session, text, model, effort, base, cap, created)
-    with run.board.together():  # the start and the attempt's meta stand or fall together
-        if task["status"] == "open":
-            run.board.start(tid)
-        attempt_edit(run, task, nxt, session, model, {**entry, **picked.stored, **({"cause": cause} if cause else {})}, "launch", keep,
-                     [*LAUNCH_UNSET, "launching"])
-    where = f"base {base[:7]}" if mode in ("first", "base") else f"continues at {base[:7]}"
-    detail = (f"{model}{'/' + effort if effort else ''} "
-              f"session {session} worktree {rel} {where} brief {path}; {picked.tier_text}"
-              + "".join(f"; {n}" for n in notes)
-              + (f"; claude said: {first_line(said)}" if said else "") + (f"; {id_note}" if id_note else "")
-              + (f"; {drift}" if drift else ""))
-    run.emit("launched", tid, nxt, session, detail)
+    lrules.launch(args, launch_context(run), LaunchShell(run, args.id, args=args))
 
 
-LAUNCH_UNSET = ("verdict", "verdict_ref", "abandoned", "abandoned_why", "revision", "cost", "merge_requested", *ROUND_FIELDS)
-SETTLE_EVENTS = {"launch": "launched", "round": "round-started", "verify": "verifying"}  # the event each one prints
 RECORD_LOCK_SECONDS = 2  # record goes on with the other tasks when a command holds one
-LAUNCHING_FRESH_SECONDS = 60  # a launch mark this young with no session row may still be starting
-
-
 def mark_launching(run, task, event, entry, keep=(), unset=(), **extra):
-    """Write the `launching` mark and send it before a session is started: what the command that records the session
-    (`event`: launch, round or verify) is about to write. A command that dies after the spawn leaves it, and
-    settle_launch finishes or clears it."""
-    run.write_meta(task, launching={"attempt": entry["attempt"], "at": run.now(), "event": event, "entry": entry,
-                                    "keep": list(keep), "unset": list(unset), "seen": entry_rows(run, task["id"], entry),
-                                    **extra})
-    run.board.flush()
-
-
-def entry_rows(run, tid, entry):
-    """The ids of the result rows that the session of a `sessions` entry has filed for its attempt. A resumed verifier
-    keeps its name, so the mark holds the ids it had before: only a newer one says that the start happened. Ids, not
-    times, so that no clock is compared with the store's."""
-    kinds = ("verify",) if entry["kind"] == "verify" else ("task", mbx.ASK, mbx.ACK)
-    return [r["id"] for r in run.results_for(tid)
-            if r.get("attempt") == entry["attempt"] and r["kind"] in kinds and r.get("author") == entry["name"]]
-
-
-def launch_mark(mark):
-    """The `launching` meta read back, or None when it does not say enough to finish the launch."""
-    if not isinstance(mark, dict):
-        return None
-    entry = mark.get("entry")
-    if not (isinstance(entry, dict) and isinstance(mark.get("attempt"), int) and entry.get("kind") in ("task", "verify")
-            and entry.get("worktree") and entry.get("name") and mark.get("event") in SETTLE_EVENTS):
-        return None
-    try:
-        at = datetime.datetime.fromisoformat(str(mark.get("at")).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return {**mark, "since": (at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)).timestamp()}
-
-
-def launch_sessions(run, mark):
-    """The unrecorded `claude agents` rows that may be the session of a mark: in its folder and started since it. A row
-    that reads as a verifier is never a worker's; in the task folder a renamed verifier reads as a worker, so a verifier's
-    mark takes either."""
-    run._sessions = None
-    entry = mark["entry"]
-    folder = os.path.realpath(os.path.join(run.wt_dir, entry["worktree"]))
-    return [s for s in run.sessions() if not s.recorded and s.sid and s.cwd and os.path.realpath(s.cwd) == folder
-            and isinstance(s.row.get("startedAt"), (int, float)) and s.row["startedAt"] / 1000 >= mark["since"] - 1
-            and (entry["kind"] == "verify" or s.kind != "verify")]
+    lmarks.mark_launching(LaunchShell(run, task["id"], task), event, entry, keep, unset, **extra)
 
 
 def settle_launch(run, task):
-    """A `launching` mark seen with the task's lock free: the command that wrote it died, because it held the lock until
-    its last write. Every command that changes a task, and `record`, calls this once they hold the lock, so that the task
-    is in an ordinary state when they go on. Returns None (no mark), "cleared" (no session started) or the mark (its
-    launch is now recorded, with `sid` when a session row was found). Refused: the mark stays, because a session may
-    still appear or more than one did."""
-    raw = (task.get("meta") or {}).get("launching")
-    if raw is None:
-        return None
-    tid, mark = task["id"], launch_mark(raw)
-    if mark is None:
-        run.unset_meta(task, "launching")
-        run.emit("launch-reset", tid, None, None, "cleared a launch mark that cannot be read", "run.py record")
-        return "cleared"
-    entry, attempt = mark["entry"], mark["attempt"]
-    found = likely_sessions(launch_sessions(run, mark), entry)
-    if len(found) > 1:
-        raise Refused(f"#{tid}: {len(found)} sessions started in {entry['worktree']} since the launch of attempt {attempt} "
-                      f"stopped halfway: {', '.join(s.describe() for s in found)}; only one can be its session: end the "
-                      "others with claude stop <id>, then run the command again")
-    if not found and not set(entry_rows(run, tid, entry)) - set(mark.get("seen") or []):
-        left = math.ceil(LAUNCHING_FRESH_SECONDS - (time.time() - mark["since"]))
-        if left > 0:
-            raise Refused(f"#{tid}: the last start failed; its session may still appear, retry in {left} seconds"
-                          if mark.get("failed") else f"#{tid}: launch in progress or just crashed; retry in a minute")
-        kept = None
-        first = mark["event"] == "launch" and wanted_attempt(task) is None and mark.get("base")
-        if first and not run.readonly and (os.path.lexists(task_worktree(run, tid))
-                                           or commit_of(run, f"refs/heads/{task_branch(tid)}")):
-            kept = remove_worktree(run, f"task-{tid}", mark["base"])
-        run.unset_meta(task, "launching")
-        again = f"round {tid} {entry.get('round') or '<kind>'}" if mark["event"] == "round" else f"{mark['event']} {tid}"
-        run.emit("launch-reset", tid, attempt, None, f"an earlier {mark['event']} left no session"
-                 + (f"; kept .claude/worktrees/task-{tid}: {kept}" if kept else ""),
-                 f"unless this command starts it again: run.py {again}")
-        return "cleared"
-    sid = found[0].sid if found else None
-    full = found[0].row.get("sessionId") if found else None
-    entry = {**entry, **({"id": sid} if sid else {}), **({"sessionId": full} if full else {})}
-    run._sessions = None
-    said = (f"adopted session {sid} that an earlier {mark['event']} started and did not record; it was not stopped" if sid
-            else f"recorded the {mark['event']} that an earlier run did not: its session has ended and filed its rows")
-    with run.board.together():
-        if mark["event"] == "verify":
-            run.write_meta(task, unset=("launching",), phase=next_phase(task, "verify"),
-                           sessions=recorded_sessions(task) + [entry])
-        else:
-            if task["status"] == "open":
-                run.board.start(tid)
-            attempt_edit(run, task, attempt, entry["name"], entry.get("model"), entry, mark["event"],
-                         [k for k in mark.get("keep") or [] if isinstance(k, str)],
-                         [*(k for k in mark.get("unset") or [] if isinstance(k, str)), "launching"])
-    run._sessions = None
-    run.emit(SETTLE_EVENTS[mark["event"]], tid, attempt, entry["name"], said, "run.py record")
-    return {**mark, "entry": entry, "sid": sid}
-
-
-def likely_sessions(found, entry):
-    """Of several rows that may be the session of a mark: the live ones when any is live, then the one with its name."""
-    found = [s for s in found if s.live] or found
-    name = entry["name"] + (f"-r{entry['revision']}" if entry.get("resumed_from") else "")
-    named = [s for s in found if s.name == name]
-    return named if len(named) == 1 else found
+    return lmarks.settle_launch(task, LaunchShell(run, task["id"], task))
 
 
 def settle_locked(run, tid, fresh=False):
@@ -3887,127 +3490,8 @@ def settle_locked(run, tid, fresh=False):
     run._sessions = None
 
 
-def ignored_flags(run, tid, args):
-    """A command whose launch settle_launch has just recorded starts nothing: say which of its flags that leaves unused."""
-    entry, attempt = run.settled["entry"], run.settled["attempt"]
-    unused = [f"--{name} {value}" for name, value, held in (
-        ("model", getattr(args, "model", None), entry.get("model")), ("tier", getattr(args, "tier", None), entry.get("tier")),
-        ("attempt", getattr(args, "attempt", None), attempt)) if value is not None and value != held]
-    if getattr(args, "keyword", None) and not entry["name"].endswith(f"-{args.keyword}"):
-        unused.append(f"--keyword {args.keyword}")
-    kind = getattr(args, "kind", None)
-    if kind and kind != entry.get("round"):
-        unused.append(f"the {kind} round")
-    unused += [f"--{name}" for name in ("again", "ref", "result") if getattr(args, name, None)]
-    if unused:
-        run.emit("warn", tid, attempt, None, f"ignored {', '.join(unused)}: this run only records session {entry['name']}, "
-                 "which the earlier run started")
-
-
 def rerun_of(run, event, tid, args):
-    """True when this command is the rerun of the one that settle_launch has just recorded: it is done."""
-    if not (isinstance(run.settled, dict) and run.settled["event"] == event):
-        return False
-    ignored_flags(run, tid, args)
-    return True
-
-
-LAUNCH_CAUSES = ("first", "review-fix", "rebase", "ci-fix", "retry-issues", "retry-stopped", "retry-died", "escalated")
-
-
-def launch_cause(task, rows, current):
-    """Why a new attempt starts, from the state of the attempt `current` before it, for the `cause` key of its `sessions`
-    entry: first, review-fix (a verifier's verify-failed verdict on a PASS), ci-fix (the same from a CI run), retry-issues
-    (the worker reported ISSUES or BLOCKED), retry-stopped, retry-died. None when the state does not say, as after an
-    abandon for another reason or a stuck session: the Manager passes --cause then."""
-    if not current:
-        return "first"
-    meta = task.get("meta") or {}
-    if meta.get("abandoned"):
-        return "retry-died" if meta["abandoned"] == "died" else None
-    latest = task_rows(rows, current)
-    if not latest:
-        return None
-    last = latest[-1]
-    if last["status"] == "PASS":
-        judged = task_rows(rows, current, "verify", history=True)  # the newest verdict of the attempt decides
-        if not judged or verdict_of(judged[-1]) != "verify-failed":
-            return None
-        return "ci-fix" if judged[-1].get("author") == "ci" else "review-fix"
-    if last["status"] == "BLOCKED" and last.get("author") == "manager":
-        return None
-    if last["status"] == "STOPPED" and stop_reason(last) == "escalated":
-        return "escalated"
-    return {"ISSUES": "retry-issues", "BLOCKED": "retry-issues", "STOPPED": "retry-stopped", "DIED": "retry-died"}.get(last["status"])
-
-
-def worker_model(run, args, tier):
-    """(model, effort) of a worker session: --model and --effort, else the tier's."""
-    if args.model:
-        return args.model, args.effort
-    try:
-        chosen = resolve_model(run.config, tier)
-    except ConfigError as exc:
-        raise Refused(str(exc))
-    if not chosen["model"]:
-        raise Refused("tier 'verifier' has no model; use mechanical, implementation, judgement "
-                      "or a models.overrides key")
-    return chosen["model"], args.effort or chosen["effort"]
-
-
-def dry_run(run, tid, attempt, session, model, effort, text):
-    """A worker start that writes nothing: the claude command on stderr, the brief on stdout (a dry-run event in --json)."""
-    print(claude_line(run, f"task-{tid}", session, model, effort, worker_settings(run, tid, attempt)), file=sys.stderr)
-    if run.json:
-        run.emit("dry-run", tid, attempt, session, text)
-    else:
-        print(text, end="")
-
-
-def start_worker(run, task, attempt, session, text, model, effort, base, cap, created):
-    """Start the worker of an attempt in the task worktree (launch, round): its brief, its context file, `claude --bg`.
-    A failed start removes the worktree when this command `created` it and that is safe, then raises. Returns (brief
-    path, what claude said, a drift warning or "", the sessions entry, a note on how the session id was found)."""
-    tid, worktree = task["id"], f"task-{task['id']}"
-    try:
-        clear_report(report_path(run, worktree, session))
-        os.makedirs(proof_folder(run, tid, attempt), exist_ok=True)
-        path = write_brief(run, f"task-{tid}-{attempt}.md", text)
-        write_ctx(run, task, attempt, session, cap)
-        said = start_session(run, worktree, session, model, effort, text, worker_settings(run, tid, attempt))
-    except Exception as exc:
-        started_or_cleaned(run, tid, worktree, base, exc, created)
-    drift = drift_warning(run, worktree, base)
-    entry, id_note = session_entry(run, tid, "task", attempt, session, worktree, said, model)
-    if entry is None:  # no session id is known; the attempt still keeps its role, tier and verify kind
-        entry = {"kind": "task", "attempt": attempt, "name": session, "worktree": worktree, "model": model,
-                 **plugin_field()}
-    return path, said, drift, entry, id_note
-
-
-def attempt_edit(run, task, attempt, session, model, entry, event, keep, unset):
-    """The one tg edit that records the start of an attempt (launch, round): its session, model, number, start time and
-    sessions entry, the phase that `event` moves the task to, the `keep` arguments, and the `unset` keys. The mailbox state
-    of earlier attempts goes."""
-    tid, phase = task["id"], next_phase(task, event)
-    table = mailbox_table(task)  # delivery state of earlier attempts goes; this attempt starts with none
-    left = {k: v for k, v in table.items() if isinstance(v, dict) and (v.get("attempt") or 0) >= attempt}
-    if left != table and left:
-        keep = keep + [meta_arg("mailbox", left)]
-    run.edit_args(tid, [meta_arg("session", session), meta_arg("model", model), meta_arg("attempt", attempt),
-                        meta_arg("started_at", run.now()), meta_arg("sessions", recorded_sessions(task) + [entry]),
-                        meta_arg("phase", phase), *keep], [*unset, *(["mailbox"] if table and not left else [])])
-
-
-def refuse_past_cap(tid, nxt, latest, override):
-    """Refuse a launch past MAX_ATTEMPTS without --attempt. Only a pause the operator ordered, and an escalation (`stage
-    escalate`, owner decision 4), do not use an attempt: the newest row is STOPPED with Reason: pause or Reason: escalated. The
-    row decides, never the `--cause escalated` flag. A recovery stop counts, as DIED does, and so does a STOPPED row with
-    no Reason: line."""
-    paused = bool(latest) and latest[-1]["status"] == "STOPPED" and stop_reason(latest[-1]) in ("pause", "escalated")
-    if not override and nxt > MAX_ATTEMPTS and not paused:
-        raise Refused(f"#{tid}: attempt {MAX_ATTEMPTS} has failed; run run.py abandon {tid} "
-                      f"{abandon_placeholder()} --why \"<one line>\", or pass --attempt {nxt} to override")
+    return lmarks.rerun_of(run.settled, event, args, LaunchShell(run, tid))
 
 
 # ------------------------------------------------------------------- adopt
@@ -4024,7 +3508,7 @@ def cmd_adopt(run, args):
     if task["status"] == "dropped":
         raise Refused(f"#{tid} is dropped; tg reopen {tid} first")
     refuse_closed(run, task)
-    refuse_round(task)
+    lrules.refuse_round(task)
     restore_lost_sessions(run, task)
     current = wanted_attempt(task) or 0
     if meta.get("abandoned"):
@@ -4037,7 +3521,7 @@ def cmd_adopt(run, args):
         raise Refused(f"#{tid} waits for {' '.join(blockers)}; finish or decide them first")
     verify_mode(run, task)
     chosen = choose(run, task)
-    refuse_past_cap(tid, current + 1, task_rows(run.results_for(tid), current), None)
+    lrules.refuse_past_cap(tid, current + 1, task_rows(run.results_for(tid), current), None)
     if not re.fullmatch(r"[0-9a-f]{7,40}", args.head):
         raise Refused(f"--head {args.head} is not a commit SHA (7 to 40 hex characters)")
     tip = run.git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).stdout.strip()
@@ -4095,13 +3579,6 @@ def refuse_closed(run, task):
     raise Refused(f"#{tid} is closed and waits for the merge of its change; run.py record follows the merge, "
                   f"run.py merged {tid} --by operator records one done by hand, run.py abandon {tid} {abandon_placeholder()} --why \"<one line>\" drops it; "
                   + (f"on a conflict: {rounds}; " if rounds else "") + redo_text(task))
-
-
-def refuse_round(task):
-    """Refuse a command that would start or adopt an attempt of a task in a round: the round is the attempt."""
-    if in_round(task):
-        raise Refused(f"#{task['id']} is in a {task['meta'].get('round')} round (attempt {wanted_attempt(task)}); "
-                      f"run.py round {task['id']} --cancel ends it")
 
 
 def refuse_unless_running(run, task):
@@ -4723,11 +4200,6 @@ def durable_ids(task, attempt):
     """The ids of the answer and steer rows that run.py listed for an attempt, from the `mailbox_ids` meta."""
     found = ((task.get("meta") or {}).get("mailbox_ids") or {}).get(str(attempt))
     return {i for i in found if isinstance(i, int)} if isinstance(found, list) else set()
-
-
-def mailbox_table(task):
-    found = (task.get("meta") or {}).get("mailbox")
-    return found if isinstance(found, dict) else {}
 
 
 class Thread:
@@ -7237,11 +6709,6 @@ def not_merged_reason(run, task, head):
     return f"commit {head[:7]} is not merged"
 
 
-def files_text(lines, limit=10):
-    shown = [line.strip() for line in lines[:limit]]
-    return ", ".join(shown) + (f", and {len(lines) - limit} more" if len(lines) > limit else "")
-
-
 def cwd_in(cwd, path):
     """True when a session's working directory is the folder or inside it."""
     real = os.path.realpath(cwd) if cwd else ""
@@ -8447,6 +7914,275 @@ def request_context(run):
                                  merge["after_rebase"], run.config["verify"]["ci_ref_prefix"])
 
 
+class LaunchShell:
+    """What launch_rules asks of the repository, the code host, the sessions, files and Taskgraph, for one task."""
+
+    def __init__(self, run, tid, task=None, args=None):
+        self.run, self.tid, self.task, self.args = run, tid, task, args
+
+    def say(self, event, detail, next=None, attempt=None, session=None):
+        self.run.emit(event, self.tid, attempt, session, detail, next)
+
+    def orders(self):
+        return self.run.orders()
+
+    def ignore_session_folders(self):
+        ignore_reports(self.run)
+        ignore_scratch(self.run)
+
+    def sync_orders(self):
+        sync_orders(self.run)
+
+    def read_task(self, fresh=False):
+        self.task = self.run.show(self.tid, fresh=fresh)
+        return self.task
+
+    def settled(self):
+        return self.run.settled
+
+    def restore_lost_sessions(self):
+        restore_lost_sessions(self.run, self.task)
+
+    def refuse_closed(self):
+        refuse_closed(self.run, self.task)
+
+    def check_verify_mode(self):
+        verify_mode(self.run, self.task)
+
+    def choose(self, tier=None, strict=True):
+        return choose(self.run, self.task, tier, strict=strict)
+
+    def verify_kind(self, strict=True):
+        return verify_kind(self.run, self.task, strict=strict)
+
+    def load_role(self, name, origin):
+        return load_role(self.run, name, origin)
+
+    def blockers(self):
+        return waiting_for(self.run, self.task)
+
+    def commit_of(self, ref):
+        return commit_of(self.run, ref)
+
+    def ref_exists(self, ref):
+        return self.run.git("rev-parse", "--verify", "-q", ref, check=False).returncode == 0
+
+    def target_commit(self):
+        ref = self.run.target_ref(self.task)
+        return self.run.git("rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
+
+    def count_commits(self, base, head):
+        return self.run.git("rev-list", "--count", f"{base}..{head}", check=False).stdout.strip()
+
+    def _worktree(self):
+        return task_worktree(self.run, self.tid)
+
+    def worktree_there(self):
+        return os.path.lexists(self._worktree())
+
+    def worktree_is_folder(self):
+        return os.path.isdir(self._worktree())
+
+    def worktree_head(self):
+        return self.run.git("rev-parse", "HEAD", cwd=self._worktree(), check=False).stdout.strip()
+
+    def current_head(self):
+        return self.run.git("rev-parse", "HEAD", cwd=self._worktree()).stdout.strip()
+
+    def worktree_registered(self):
+        return os.path.realpath(self._worktree()) in registered_worktrees(self.run)
+
+    def worktree_branch(self):
+        return self.run.git("branch", "--show-current", cwd=self._worktree(), check=False).stdout.strip()
+
+    def off_branch_refusal(self, on):
+        return detached_or_wrong(self.run, self._worktree(), f".claude/worktrees/task-{self.tid}", on, task_branch(self.tid))
+
+    def worktree_locked(self):
+        return os.path.realpath(self._worktree()) in worktree_locks(self.run)
+
+    def worktree_changes(self):
+        return self.run.git("status", "--porcelain", cwd=self._worktree()).stdout.splitlines()
+
+    def request_branch(self):
+        return request_branch(self.run, self.task)
+
+    def check_dependencies_merged(self, holds):
+        refuse_unmerged_deps(self.run, self.task, holds, "pass --base <its branch>")
+
+    def check_ready(self):
+        refuse_unready(self.run, self.task)
+
+    def premise(self, args):
+        return premise_gate(self.run, self.task, self.run.results_for(self.tid), args)
+
+    def results(self):
+        return self.run.results_for(self.tid)
+
+    def sessions(self):
+        return self.run.sessions()
+
+    def forget_sessions(self):
+        self.run._sessions = None
+
+    def in_worktree(self, cwd, name):
+        return os.path.realpath(cwd) == os.path.realpath(os.path.join(self.run.wt_dir, name))
+
+    def now(self):
+        return self.run.now()
+
+    def clock(self):
+        return time.time()
+
+    def readonly(self):
+        return self.run.readonly
+
+    def plugin_field(self):
+        return plugin_field()
+
+    def done_working(self, attempt, rows, session):
+        return idle_and_filed(self.run, self.tid, attempt, rows, session)
+
+    def stop_session(self, sid):
+        stop_session(self.run, sid, check=False)
+
+    def record_row(self, session, attempt):
+        record_row(self.run, self.task, session, attempt)
+
+    def open_ask(self, rows, attempt):
+        thread = Thread(rows, self.task, attempt)
+        waiting = thread.blocking()
+        return (waiting[-1], thread.answer_of(waiting[-1]["id"])) if waiting else None
+
+    def commit_stopped(self, attempt, rows):
+        commit_stopped(self.run, self.tid, attempt, rows, [], self.task)
+
+    def phase_after(self, event):
+        return next_phase(self.task, event)
+
+    def together(self):
+        return self.run.board.together()
+
+    def start_task(self):
+        self.run.board.start(self.tid)
+
+    def write(self, meta, unset=()):
+        self.run.write_meta(self.task, unset=unset, **meta)
+
+    def edit_meta(self, meta):
+        self.run.edit_meta(self.tid, **meta)
+
+    def edit_args(self, args, unset):
+        self.run.edit_args(self.tid, args, unset)
+
+    def clear_mark(self):
+        self.run.unset_meta(self.task, "launching")
+
+    def flush(self):
+        self.run.board.flush()
+
+    def warn_long_role(self, role, attempt):
+        role_size_warning(self.run, self.task, role, attempt)
+
+    def asks_cap(self, tier):
+        return asks_cap(self.run, self.task, tier)
+
+    def brief(self, attempt, session, base, retry, cap, role, tier=None, view=None):
+        return render(self.run, view or self.task, "task", attempt, session, base=base, retry=retry, cap=cap, role=role,
+                      tier=tier)
+
+    def check_cap(self, dry):
+        check_cap(self.run, dry)
+
+    def tier_model(self, tier):
+        try:
+            return resolve_model(self.run.config, tier)
+        except ConfigError as exc:
+            raise Refused(str(exc))
+
+    def show_dry_command(self, attempt, session, model, effort):
+        settings = worker_settings(self.run, self.tid, attempt)
+        print(claude_line(self.run, f"task-{self.tid}", session, model, effort, settings), file=sys.stderr)
+
+    def show_brief(self, text):
+        print(text, end="")
+
+    def commit_all(self, message):
+        wt = self._worktree()
+        self.run.git("add", "-A", cwd=wt)
+        self.run.git("commit", "-q", "-m", message, cwd=wt)
+        return self.run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
+
+    def restack(self, branch, head, then):
+        return restack(self.run, self.task, branch, head, then=then)
+
+    def prune_worktrees(self):
+        self.run.git("worktree", "prune")
+
+    def reattach_worktree(self):
+        out = self.run.git("worktree", "add", "-q", self._worktree(), task_branch(self.tid), check=False)
+        return out.returncode == 0, out.stderr.strip() or out.stdout.strip()
+
+    def remove_worktree_by_force(self):
+        self.run.git("worktree", "remove", "--force", self._worktree(), check=False)
+
+    def create_worktree(self, base):
+        add_worktree(self.run, f"task-{self.tid}", base)
+
+    def remove_unused_worktree(self, base):
+        return remove_worktree(self.run, f"task-{self.tid}", base)
+
+    def reset_worktree(self, sha):
+        self.run.git("reset", "--keep", sha, cwd=self._worktree())
+
+    def carry_thread(self, attempt):
+        carry_thread(self.run, self.task, attempt)
+
+    def stop_kept(self, attempt, why):
+        stop_kept(self.run, self.task, attempt, why)
+
+    def drop_verifier_folders(self):
+        drop_verifier_folders(self.run, self.task)
+
+    def open_question(self):
+        return hold_of(self.task)["decision"] if held_hold(self.task) else None
+
+    def withdraw_question(self, decision, why):
+        withdraw_question(self.run, decision, why)
+
+    def spawn_worker(self, task, attempt, session, text, model, effort, cap):
+        run, worktree = self.run, f"task-{self.tid}"
+        clear_report(report_path(run, worktree, session))
+        os.makedirs(proof_folder(run, self.tid, attempt), exist_ok=True)
+        path = write_brief(run, f"task-{self.tid}-{attempt}.md", text)
+        write_ctx(run, task, attempt, session, cap)
+        return path, start_session(run, worktree, session, model, effort, text, worker_settings(run, self.tid, attempt))
+
+    def started_or_cleaned(self, base, exc, created):
+        started_or_cleaned(self.run, self.tid, f"task-{self.tid}", base, exc, created)
+
+    def drift_warning(self, ref):
+        return drift_warning(self.run, f"task-{self.tid}", ref)
+
+    def session_entry(self, attempt, session, said, model):
+        return session_entry(self.run, self.tid, "task", attempt, session, f"task-{self.tid}", said, model)
+
+    def read_request(self, number):
+        return self.run.host().pr(number)
+
+    def request_label(self, number):
+        return self.run.host().label(number)
+
+    def label_of(self, number):
+        return self.run.label(number)
+
+    def landed_in_batch(self, p):
+        return landed_in_batch(self.run, self.task, p)
+
+    def round_needed(self, kind, head, p):
+        return ROUND_KINDS[kind](self.run, self.task, head, p)
+
+
 def restack(run, task, branch, head, then=None, stop=False):
     return rrules.restack(task, RequestShell(run, task), branch, head, then=then, stop=stop)
 
@@ -8550,151 +8286,7 @@ def cmd_round(run, args):
 
 
 def start_round(run, args):
-    """Start a round of kind args.kind on a task that waits for its merge. Every check comes before the first write."""
-    tid, kind = args.id, args.kind
-    orders = run.orders()
-    if orders.stop:
-        raise Refused(f"standing orders say {orders.stop_line!r}; start no round", 3)
-    if args.keyword and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", args.keyword):
-        raise Refused(f"keyword {args.keyword!r} may hold letters, digits, and hyphens only")
-    task = run.show(tid)
-    meta = task.setdefault("meta", {})
-    if task["type"] != "task":
-        raise Refused(f'#{tid} is a {task["type"]}, not a task')
-    if task["status"] == "done":
-        raise Refused(f"#{tid} is done")
-    if meta.get("abandoned"):
-        raise Refused(f"#{tid} is abandoned ({meta['abandoned']}); run.py launch {tid} --attempt "
-                      f"{(wanted_attempt(task) or 0) + 1} to try again")
-    if in_round(task):
-        raise Refused(f"#{tid} is already in a {meta.get('round')} round (attempt {wanted_attempt(task)}); "
-                      f"run.py round {tid} --cancel ends it")
-    restore_lost_sessions(run, task)
-    if (task["status"] == "in_progress" and stored_phase(task) is None
-            and derive_phase(task, kind=verify_kind(run, task, strict=False)) == "awaiting_merge"):
-        raise Refused(f"#{tid} waits for its merge but has no stored phase (closed by an older run.py); run.py record "
-                      "stores it, then rerun")
-    if task["status"] != "in_progress" or stored_phase(task) != "awaiting_merge" or not unmerged(task):
-        raise Refused(f"#{tid} does not wait for its merge (status {task['status']}, phase {task_phase(task) or 'none'}); "
-                      "a round starts from phase awaiting_merge")
-    current = wanted_attempt(task) or 0
-    if args.attempt is not None and args.attempt <= current:
-        raise Refused(f"--attempt {args.attempt} is not after attempt {current}")
-    done, cap = round_count(task), run.config["rounds"]["cap"]
-    if done >= cap and args.attempt is None:
-        raise Refused(f"#{tid} has had {done} round{'s' * (done != 1)}, the cap ([rounds] cap = {cap}); add the decision "
-                      f"of the conflict line, or pass --attempt {current + 1} to override")
-    start = commit_of(run, str(meta["verdict_ref"]))
-    if not start:
-        raise Refused(f"the verified commit {meta['verdict_ref']} of #{tid} is not in this clone; fetch it")
-    p = None
-    if run.pr_mode:
-        if not meta.get("pr"):
-            raise Refused(f"#{tid} has no request yet; run.py close {tid} publishes it")
-        if not meta.get("pushed") or commit_of(run, str(meta["pushed"])) != start:
-            raise Refused(f"#{tid}: the pushed head {str(meta.get('pushed') or 'none')[:7]} is not the verified head "
-                          f"{start[:7]}; run.py close {tid} publishes it")
-        p = run.host().pr(int(meta["pr"]))
-        label = run.host().label(p.number)
-        if p.state == "MERGED" or landed_in_batch(run, task, p):
-            raise Refused(f"{label} is merged; run.py record records it")
-        if p.state == "CLOSED":
-            raise Refused(f"{label} is closed without a merge; reopen it on the host, then run.py record")
-        if p.head != str(meta["pushed"]):
-            raise Refused(f"{label} head is {p.head[:7]}, not the pushed {str(meta['pushed'])[:7]}: someone else pushed; "
-                          f"the operator decides (reset the branch and push, or merge by hand and run.py merged {tid})")
-    needed, onto, why = ROUND_KINDS[kind](run, task, start, p)
-    if needed is None:
-        raise Refused(f"#{tid}: cannot tell whether a {kind} round is needed: {why}; fix the cause, then rerun")
-    if not needed:
-        then = (f"run.py close {tid} catches it up" if p is not None and p.merge_state == "BEHIND"
-                else "run.py record follows " + ("the request" if run.pr_mode else "the branch"))
-        raise Refused(f"#{tid}: no {kind} round is needed: {why}; {then}")
-    live = [s for s in run.sessions() if s.task_id == tid and s.live]
-    if live:
-        raise Refused(f"#{tid} has a live session {live[0].describe()}; run.py close {tid} stops it")
-    wt, branch, rel = task_worktree(run, tid), task_branch(tid), f".claude/worktrees/task-{tid}"
-    held = commit_of(run, str(meta["caught_up_from"])) if meta.get("caught_up_from") else None
-    if os.path.lexists(wt):
-        if os.path.realpath(wt) not in registered_worktrees(run):
-            raise Refused(f"folder {rel} is a plain folder, not a git worktree; move or delete it yourself")
-        on = run.git("branch", "--show-current", cwd=wt, check=False).stdout.strip()
-        if on != branch:
-            raise Refused(detached_or_wrong(run, wt, rel, on, branch))
-        head, reattach = run.git("rev-parse", "HEAD", cwd=wt).stdout.strip(), False
-        dirty = run.git("status", "--porcelain", cwd=wt).stdout.splitlines()
-        if dirty:
-            raise Refused(f"{rel} has uncommitted changes ({files_text([line[3:] for line in dirty], 5)}); a round starts "
-                          "at the verified head: commit them on another branch or remove them, then rerun")
-    else:
-        head, reattach = commit_of(run, f"refs/heads/{branch}"), True
-    if not head:
-        raise Refused(f"branch {branch} is missing, not at the verified head {start[:7]}; run git branch {branch} "
-                      f"{start[:7]}, then rerun")
-    if head not in (start, held):
-        raise Refused(f"{rel if not reattach else 'branch ' + branch} is at {head[:7]}, not the verified "
-                      f"head {start[:7]}; put {branch} back at {start[:7]} (git -C {rel} log shows what is on it), then rerun")
-    if not args.dry_run:
-        ignore_reports(run)
-        ignore_scratch(run)
-    verify_mode(run, task)
-    role = load_role(run, kind, f"round kind {kind}")
-    stored, picked = stored_choice(task) or {}, choose(run, task, strict=False)
-    if args.tier:
-        tier, tier_from = args.tier, "--tier"
-    elif role.tier:
-        tier, tier_from = role.tier, f"role {kind}"
-    elif stored.get("tier"):
-        tier, tier_from = str(stored["tier"]), f"attempt {current}"
-    else:
-        tier, tier_from = picked.tier, picked.tier_from
-    choice = Choice(role, tier, tier_from, verify_kind(run, task), "task")
-    nxt = args.attempt or current + 1
-    session = f"task-{tid}-{nxt}" + (f"-{args.keyword}" if args.keyword else "")
-    role_size_warning(run, task, role, nxt)
-    asks = asks_cap(run, task, tier)
-    fields = {"round": kind, "round_from": start, "round_verdict": meta["verdict"], "round_onto": onto, "rounds": done + 1}
-    view = {**task, "meta": {**meta, **fields, "attempt": nxt}}
-    text = render(run, view, "task", nxt, session, base=start, retry=True, cap=asks, role=role)
-    check_cap(run, getattr(args, "dry_run", False))
-    model, effort = worker_model(run, args, tier)
-    next_phase(task, "round")  # an event the table refuses stops the command before anything starts
-    if args.dry_run:
-        dry_run(run, tid, nxt, session, model, effort, text)
-        return
-    notes = []
-    if reattach:
-        if os.path.realpath(wt) in worktree_locks(run):
-            raise Refused(f"{rel} is a stale worktree registration that is locked; run git worktree unlock {rel}, "
-                          "then git worktree prune, then rerun")
-        run.git("worktree", "prune")
-        out = run.git("worktree", "add", "-q", wt, branch, check=False)
-        if out.returncode != 0:
-            raise Refused(f"git worktree add failed: {out.stderr.strip() or out.stdout.strip()}", 1)
-        notes.append(f"reattached {branch}")
-    if head != start:  # the branch stayed at the head the host rebased; the verified head is the same change
-        run.git("reset", "--keep", start, cwd=wt)
-        notes.append(f"moved {branch} from {head[:7]} to the host's head {start[:7]} (the same change)")
-    if current:
-        carry_thread(run, task, current)
-        stop_kept(run, task, current, f"round attempt {nxt} starts")
-    drop_verifier_folders(run, task)
-    if held_hold(task):  # the round changes what the question is about; close asks about the new diff
-        withdraw_question(run, hold_of(task)["decision"], f"a {kind} round changes the diff")
-    extra = {**choice.stored, "round": kind, **({"cause": kind} if kind in LAUNCH_CAUSES else {})}
-    keep = [meta_arg(k, v) for k, v in fields.items()]
-    unset = ["verdict", "verdict_ref", "host_rebase", "caught_up_from", "revision", "merge_requested"]
-    mark_launching(run, task, "round", {"kind": "task", "attempt": nxt, "name": session, "worktree": f"task-{tid}",
-                                        "model": model, **plugin_field(), **extra}, keep, unset)
-    path, said, drift, entry, id_note = start_worker(run, view, nxt, session, text, model, effort, start, asks, False)
-    attempt_edit(run, task, nxt, session, model, {**entry, **extra}, "round", keep, [*unset, "launching"])
-    request = f" of {run.label(int(meta['pr']))}" if run.pr_mode else ""
-    run.emit("round-started", tid, nxt, session,
-             f"{kind} round {done + 1} of {cap}{request}: {model}{'/' + effort if effort else ''}"
-             f"session {session} worktree {rel} at "
-             f"{start[:7]}, onto {onto[:7]}; brief {path}; {choice.tier_text}" + "".join(f"; {n}" for n in notes)
-             + (f"; claude said: {first_line(said)}" if said else "") + (f"; {id_note}" if id_note else "")
-             + (f"; {drift}" if drift else ""))
+    lrules.start_round(args, launch_context(run), LaunchShell(run, args.id, args=args))
 
 
 def git_operation(run, wt):
@@ -10676,11 +10268,6 @@ INSTANCE_META = ("workflow", "workflow_record")
 KEEP_ON_INSTANCE = ("scope", "verify", "estimate")  # --meta pairs that belong to the instance's record, not to its task node
 
 
-def is_instance(task):
-    meta = task.get("meta") or {}
-    return "workflow" in meta and "stage" not in meta
-
-
 def stage_meta_pairs(pairs, *skip):
     """The raw `--meta` pairs whose key is not in `skip`."""
     return [p for p in pairs if p.partition("=")[0] not in skip]
@@ -11685,7 +11272,7 @@ def escalation_check(run, part):
     if attempt is None and part["status"] == "open":
         return None
     restore_lost_sessions(run, part)
-    refuse_round(part)
+    lrules.refuse_round(part)
     rows = run.results_for(tid)
     judged = [v for v in (verdict_of(r) for r in task_rows(rows, attempt, "verify")) if v]
     if meta.get("verdict") in CLOSING or (judged and judged[-1] in CLOSING):
@@ -13908,7 +13495,7 @@ def build_parser():
     p.add_argument("--attempt", type=int, help="override the next attempt and lift the cap")
     p.add_argument("--dry-run", action="store_true", help="print the brief and the claude command; write nothing")
     p.add_argument("--base", help="start from this commit or branch instead of the default (a fix on an unmerged branch)")
-    p.add_argument("--cause", choices=LAUNCH_CAUSES, help="why this attempt starts, recorded in its sessions entry "
+    p.add_argument("--cause", choices=lrules.LAUNCH_CAUSES, help="why this attempt starts, recorded in its sessions entry "
                    "(default: derived from the state of the attempt before it)")
     add_premise_flags(p)
 

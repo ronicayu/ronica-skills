@@ -1,6 +1,7 @@
 """What a task's stored state means, the texts of the next steps that follow from it, and how a command refuses. Nothing
 here reaches outside its arguments."""
 
+import json
 import re
 
 from host import HostError
@@ -15,6 +16,9 @@ CLOSING = ("artifact-verified", "test-verified")
 VERIFY_KINDS = ("code", "schema", "design-doc")
 PASSING = {"code": CLOSING, "schema": ("artifact-verified",), "design-doc": ("artifact-verified",)}
 COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
+MAX_ATTEMPTS = 3
+STOP_REASON = re.compile(r"(?m)^Reason:\s*(pause|recover|close|escalated)\s*$")  # the Reason: line of a STOPPED row
+HEAD_LINE = re.compile(r"(?m)^Head:\s*([0-9a-f]{7,40})\s*$")
 REVISE = "revise"  # the row kind that run.py revise files: the rows of the attempt after it are its revision (#127)
 
 # The `phase` meta: where a task is in its lifecycle. run.py writes it at each change. The in-flight phases follow the
@@ -36,6 +40,7 @@ BRANCH_LINE = re.compile(r"(?m)^Branch:\s*(.*?)\s*$")
 WORKTREE_LINE = re.compile(r"(?m)^Worktree:\s*(.*?)\s*$")
 VERDICT_LINE = re.compile(r"(?m)^Verdict:\s*(\S+)\s*$")
 STATUS_LINE = re.compile(r"(?m)^Status:\s*(PASS|ISSUES|BLOCKED)\s*$")
+
 
 class Refused(HostError):
     """A refusal or tool failure: `code` is the exit code, `message` goes to stderr."""
@@ -232,6 +237,19 @@ def verifier_rows(rows, attempt, history=False):
     return [r for r in task_rows(rows, attempt, "verify", history) if r.get("author") != "manager"]
 
 
+def meta_arg(key, value):
+    """A `--meta key=value` argument. The value is JSON, so tg stores a string as a string."""
+    return f"{key}={json.dumps(value, ensure_ascii=False)}"
+
+
+def stop_reason(row):
+    """The Reason: line of a STOPPED row: "pause" (run.py stop under a STOP order), "recover" (run.py stop
+    without one), "close" (close stopped the session), "escalated" (`stage escalate` stopped the attempt after its report), or
+    None (no Reason: line)."""
+    match = STOP_REASON.search(row.get("body") or "")
+    return match.group(1) if match else None
+
+
 def verdict_of(row):
     """The Verdict line of a result. A report whose Status is ISSUES or BLOCKED reads as verify-failed or verify-blocked
     whatever its Verdict line says: a verifier that reports blocking issues has not verified the work (#120)."""
@@ -295,3 +313,18 @@ def tokens_text(usage, missing=()):
 def owner_only(did, *choices):
     """The next step of a question that only the owner answers: no command that a Manager could run as it stands."""
     return f"wait for the owner; only when they said {' or '.join(choices)} for #{did}: run.py decide {did} --choice <their word>"
+
+
+def mailbox_table(task):
+    found = (task.get("meta") or {}).get("mailbox")
+    return found if isinstance(found, dict) else {}
+
+
+def files_text(lines, limit=10):
+    shown = [line.strip() for line in lines[:limit]]
+    return ", ".join(shown) + (f", and {len(lines) - limit} more" if len(lines) > limit else "")
+
+
+def is_instance(task):
+    meta = task.get("meta") or {}
+    return "workflow" in meta and "stage" not in meta

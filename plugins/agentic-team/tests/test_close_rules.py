@@ -1561,7 +1561,7 @@ class BoundaryTest(unittest.TestCase):
         def says(node):
             """A call of a rule that prints."""
             return any(isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
-                       and call.func.value.id in ("crules", "rrules") and call.func.attr not in ("Squash", "foreign_rebase")
+                       and call.func.value.id in ("crules", "rrules", "lmarks", "lrules") and call.func.attr not in ("Squash", "foreign_rebase")
                        for call in calls(node))
 
         def named(node):
