@@ -30,7 +30,7 @@ When parsing output, pass `--json` or `--brief`. See [planning and task semantic
 | `path ID` | Show the upstream chain, slack at each step, driving chain, and verdict. |
 | `why ID` | Show the chains from a task to its goals, through dependencies and parents (`via`: `blocks` or `parent`). |
 | `tree [ID]` / `tree --children [ID]` | Show the dependency tree from goals or the parent hierarchy. |
-| `graph [--out PATH] [--all-projects] [--no-open] [--live]` | Create and open the interactive graph. **New in 1.26.0:** `--out -` writes the page to stdout and implies `--no-open`; `--live` marks the page live and adds the change token, so the page polls `./version` and `./data.json` of the app that serves it. See [the JSON contract](#the-json-contract). |
+| `graph [--out PATH] [--all-projects] [--no-open] [--live] [--finished full\|slim]` | Create and open the interactive graph. **New in 1.26.0:** `--out -` writes the page to stdout and implies `--no-open`; `--live` marks the page live and adds the change token, so the page polls `./version` and `./data.json` of the app that serves it. **New in 1.30.0:** `--finished slim`, only with `--live`, leaves the notes and most meta of done and dropped tasks out; see [finished tasks](#finished-tasks---finished). See [the JSON contract](#the-json-contract). |
 | `serve [--port N] [--all-projects] [--no-open]` | Serve all projects live on `127.0.0.1` (port 0 picks a free one; the first output line is the URL). `./` is the app (Plan, Live, Decisions), `./graph` the graph page, which refreshes when the database changes. **New in 1.25.0:** `./` was the graph page before, and the server answers each request on its own thread. See [the serve API](./serve-api.md). |
 | `changes [--since 7d\|2w\|DATE] [--all-projects]` | Show changes since a date. **1.28.0:** a task that became `dropped` is listed under Dropped, and `reopen` of a dropped task under Reopened. |
 | `baseline set [--label L] [--replace]` / `baseline ls` / `baseline diff [--label L]` / `baseline rm LABEL` | Create, list, compare, or remove date snapshots. |
@@ -43,7 +43,7 @@ When parsing output, pass `--json` or `--brief`. See [planning and task semantic
 | `export --svg OUT.svg [--view graph\|lanes\|timeline] [--goal ID] [--width PX] [--state LINK]` | Write a view as an SVG file using a headless browser (Playwright, else Chrome, Chromium or Edge). `--view load` is an error. |
 | `sync [--full]` | GitHub projects only: send deferred meta, then refresh the cache. `--full` also re-reads every task's dependencies and every comment, and drops tasks that left GitHub. The local store answers `error: tg sync: this project uses the local store; nothing to sync`. |
 | `projects` | Show each project's RAG status, totals, done, dropped (**new in 1.28.0**; its own count, shown in the text only when above 0), ready, blocked, late, conflicts, at-risk milestones, and next milestone. **New in 1.26.0:** each row has `backend` (`sqlite` or `github`). |
-| `version` / `graph-data [--all-projects]` / `decisions [--since DATE]` | **New in 1.26.0.** The read commands of [the JSON contract](#the-json-contract), for the Taskgraph app. |
+| `version` / `graph-data [--all-projects] [--finished full\|slim\|details]` / `decisions [--since DATE]` | **New in 1.26.0.** The read commands of [the JSON contract](#the-json-contract), for the Taskgraph app. |
 | `snapshot [--results open\|all] [--slim-meta K,K,...] [--full ID ...]` | **New in 1.27.0.** One read of the whole project for a caller that plans work: the live tasks, the done ones in a slim form, result rows, the ready ids, and chosen tasks in full. See [snapshot and apply](#snapshot-and-apply). |
 | `apply` | **New in 1.27.0.** Reads a list of operations as JSON on stdin and runs them in order, with guards, in one write. See [snapshot and apply](#snapshot-and-apply). |
 
@@ -85,9 +85,17 @@ The contract check and the poll. It never calls the model reader (`load()`); it 
 
 The existing rows (`project`, `total`, `done`, `in_progress`, `ready`, `blocked`, `late`, `conflicts`, `at_risk`, `next_milestone`, `rag`), each with `backend`. Without a config it lists every project of the SQLite database. Under `TASKGRAPH_CONFIG` it lists the one project that `--project` names, from its own cache (exit 3 when the file does not list it).
 
-### `graph-data [--all-projects]`
+### `graph-data [--all-projects] [--finished full|slim|details]`
 
 The payload of the graph page (`nodes`, `edges`, `projects`, `generated_at`, `today`) with `live: true`, plus `contract`, `token` and `store`. It does not carry result bodies; `export` does, and is much larger.
+
+#### Finished tasks: `--finished`
+
+**New in 1.30.0.** Most of a long-lived plan is finished work, and most of its bytes are the notes and meta of those tasks. `--finished` says how a node whose `status` is `done` or `dropped` travels. Other nodes are the same in every mode.
+
+- `full` (the default): as above.
+- `slim`: the node has `"slim": true`, `"notes": ""`, and a `meta` with only the keys that the page reads outside its detail panel: `owner`, `decider`, `party`, `contact`, `lane`, `team`, `tags`, `estimate`, `chase`, `likelihood`, `impact`, `severity` and `gates`.
+- `details` (`graph-data` only): not the graph, but `{"details": {"ID": {"notes": ..., "meta": ...}}, "contract", "token", "store"}` with the stored notes and the full meta of the nodes that `slim` marks, in the same scope.
 
 ### `decisions [--since DATE]`
 
@@ -165,7 +173,7 @@ Each operation runs the code of the command of the same name, with that command'
 
 ### `graph --live --out -`
 
-Writes the graph page to stdout (nothing else), without opening a browser. With `--live` the page data has `live: true`, `token` and `version` (both the token), so the page polls `./version` and `./data.json` of whatever serves it, and passes `?project=` on both when its own URL has one. The server's `./data.json` must carry `version` equal to the token for the page to refresh.
+Writes the graph page to stdout (nothing else), without opening a browser. With `--live` the page data has `live: true`, `token` and `version` (both the token), so the page polls `./version` and `./data.json` of whatever serves it, and passes `?project=` on both when its own URL has one. The server's `./data.json` must carry `version` equal to the token for the page to refresh. `--finished slim` without `--live` is refused (exit 1): a saved page has no server to load the notes from. The page polls `./data.json?finished=slim`; a server that serves full data may ignore the parameter. A server that uses `--finished slim` must also answer `./details.json` (with the same `?project=`) with the `details` reply.
 
 ### Gates
 

@@ -262,6 +262,76 @@ def test_graph_data_all_projects(tg_, raw, github):
     assert data["projects"] == ["demo"] and data["live"] is True
 
 
+# -- --finished ---------------------------------------------------------------------------------------------------------
+
+def finished_plan(tg_):
+    tg_("add", "Old", "--notes", "Long story", "--meta", "owner=ann", "lane=dev", "repo=x/y", "scope=src/")
+    tg_("add", "Never", "--notes", "Not wanted", "--meta", "verify=make")
+    tg_("add", "Open", "--notes", "Still here", "--meta", "repo=x/y", "--depends", "1")
+    tg_("done", "1")
+    tg_("drop", "2", "--why", "no need")
+
+
+def nodes_of(data):
+    return {n["id"]: n for n in data["nodes"]}
+
+
+def test_finished_full_is_the_default(tg_):
+    finished_plan(tg_)
+    plain, full = tg_("graph-data"), tg_("graph-data", "--finished", "full")
+    plain.pop("generated_at"), full.pop("generated_at")
+    assert json.dumps(plain) == json.dumps(full)
+    assert not any("slim" in n for n in full["nodes"])
+
+
+def test_finished_slim_drops_notes_and_unread_meta_of_done_and_dropped_only(tg_):
+    finished_plan(tg_)
+    full, slim = nodes_of(tg_("graph-data")), nodes_of(tg_("graph-data", "--finished", "slim"))
+    assert slim[1] == dict(full[1], slim=True, notes="", meta={"owner": "ann", "lane": "dev"})
+    assert slim[2] == dict(full[2], slim=True, notes="", meta={})
+    assert slim[3] == full[3]
+
+
+def test_finished_details_restore_what_slim_left_out(tg_):
+    finished_plan(tg_)
+    full, slim = tg_("graph-data"), tg_("graph-data", "--finished", "slim")
+    details = tg_("graph-data", "--finished", "details")
+    assert list(details) == ["details", "contract", "token", "store"]
+    assert details["token"] == slim["token"] and details["contract"] == 1
+    assert set(details["details"]) == {str(n["id"]) for n in slim["nodes"] if n.get("slim")} == {"1", "2"}
+    for node in slim["nodes"]:
+        if node.pop("slim", False):
+            node.update(details["details"][str(node["id"])])
+    assert slim["nodes"] == full["nodes"]
+
+
+@pytest.mark.sqlite_only("two projects in one database")
+def test_finished_details_have_the_scope_of_the_graph(tg_, db):
+    finished_plan(tg_)
+    other = [sys.executable, str(SCRIPT), "--db", str(db), "--project", "other"]
+    subprocess.run([*other, "add", "Elsewhere", "--notes", "n"], check=True, capture_output=True)
+    subprocess.run([*other, "done", "4"], check=True, capture_output=True)
+    assert set(tg_("graph-data", "--finished", "details")["details"]) == {"1", "2"}
+    assert set(tg_("graph-data", "--finished", "details", "--all-projects")["details"]) == {"1", "2", "4"}
+
+
+def test_graph_page_with_finished_slim_embeds_slim_nodes(raw, tg_):
+    finished_plan(tg_)
+    page = raw("graph", "--live", "--finished", "slim", "--out", "-").stdout
+    assert "Long story" not in page and "Still here" in page
+    assert "Long story" in raw("graph", "--live", "--out", "-").stdout
+    assert raw("graph", "--finished", "details", "--out", "-").returncode == 2
+    saved = raw("graph", "--finished", "slim", "--no-open", "--out", "-")
+    assert saved.returncode == 1 and "--finished slim needs --live" in saved.stderr and saved.stdout == ""
+
+
+def test_slim_keeps_every_meta_key_the_page_names():
+    # A plain scan: it cannot see a key read through an alias (`const m = n.meta; m.x`) or by a variable (`n.meta[key]`).
+    template = (SCRIPT.parent / "graph_template.html").read_text(encoding="utf-8")
+    named = set(re.findall(r"\.meta\.([a-z_]+)", template)) | set(re.findall(r"inheritedMeta\(\w+, '([a-z_]+)'\)", template))
+    assert named and named <= set(tg.SLIM_NODE_META), named - set(tg.SLIM_NODE_META)
+
+
 # -- decisions ----------------------------------------------------------------------------------------------------------
 
 def decision(tg_, title, **meta):

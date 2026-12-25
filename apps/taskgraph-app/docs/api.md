@@ -6,7 +6,8 @@ The app (`apps/taskgraph-app/`) serves three views, Plan, Live and Decisions, an
 |---|---|
 | `./` | The app. Views by hash: `#/plan` (leads to `./graph`), `#/live`, `#/live/412` (one task in any state, from `./api/live?task=412`), `#/decisions`, `#/decisions/57`. `?project=NAME` picks the project; without it, the first project of the list. The top bar lists every project and opens the one you pick. |
 | `./graph?project=P` | The graph page, from `tg graph --live --out -`, with a CSP that allows its inline script and style. Cached by change token. The default store shows all its projects (as before); a GitHub project shows alone |
-| `./data.json?project=P`, `./version?project=P` | What the graph page polls: `tg graph-data` (with `version` set to its token), and `{"app": "taskgraph-app", "version": <token>}`. `./version` with no project only says who answers: `{"app": "taskgraph-app", "version": <token of the first project, or null>}`; `tg serve` and a second app read it when the port is taken |
+| `./data.json?project=P`, `./version?project=P` | What the graph page polls: `tg graph-data` (with `version` set to its token). `&finished=slim` gives `graph-data --finished=slim`, which the page asks for; `full` is the default, for a page from an older version that is still open; another value is 400, and `{"app": "taskgraph-app", "version": <token>}`. `./version` with no project only says who answers: `{"app": "taskgraph-app", "version": <token of the first project, or null>}`; `tg serve` and a second app read it when the port is taken |
+| `./details.json?project=P` | `tg graph-data --finished=details`: the notes and meta that the slim page and data leave out. The page asks for it when a finished task is opened or searched |
 | `./assets/<name>` | The app's hashed script and style, cached for a year |
 | `./api/projects`, `./api/live`, `./api/decisions`, `POST ./api/decisions/<id>/answer` | The API below |
 
@@ -20,9 +21,10 @@ For each project the app runs `[python, tg.py, "--json", "--project=<name>", <co
 |---|---|
 | `version` | The contract check (`contract` must be `1`) and the change token. Trusted for 4 s per store |
 | `projects` | The project list of the default store (`project`, `backend`; the rest is ignored). Cached 60 s, with no `version` call. Projects of a `.taskgraph.toml` are named by the file and the registration: no `tg` call lists them |
-| `graph-data [--all-projects]` | The graph payload (`nodes`, `edges`, `projects`, `live`, ...). The Live view takes its tasks in progress from `nodes` (`project`, `status` = `in_progress`, `type` = `task` or `issue`). The default store is read with `--all-projects`, once for every project |
+| `graph-data --finished=slim [--all-projects]` | The graph payload (`nodes`, `edges`, `projects`, `live`, ...). The Live view takes its tasks in progress from `nodes` (`project`, `status` = `in_progress`, `type` = `task` or `issue`). The default store is read with `--all-projects`, once for every project |
+| `graph-data --finished=details [--all-projects]` | The notes and meta of done and dropped tasks. A request waits for the reply of the current token |
 | `decisions --since DATE` | The facts of the decision cards: `id`, `title`, `status`, `created_at`, `done_at`, `meta`, `blocks` (`id`, `title`, `status`), `rows` (`id`, `at`, `status`, `author`, `summary`, `body`) and `decided_seen_at` |
-| `graph --live --out - [--all-projects]` | The graph page |
+| `graph --live --finished=slim --out - [--all-projects]` | The graph page |
 
 Replies are cached by the token of `version`: a request for an older token that finds a newer fetch running for more than 1 s gets the older reply with `store.updating: true`. Identical concurrent calls share one process; at most 4 processes run in all and 1 per GitHub project; a call has 10 s (SQLite) or 45 s (GitHub) and its process group is killed on a timeout, keeping the last good reply with `store.stale`. Exit codes: 2 means the Taskgraph is too old (the app answers 503 `tg_too_old`), 3 means the project is not in its config (`project_error`), 1 keeps the last good reply and sets `store.stale` and `store.error`.
 
@@ -129,7 +131,7 @@ Called with JSON on stdin: `{"version": 1, "tasks": [412, 418], "tail": 40, "max
 | `tail[].kind` | `text`, `tool`, `result`, `user`, `system` |
 | `manager` | Optional. Whether the Manager's inbox accepts connections, when it last drained, and how many workers are live; each value may be null. Without it the page shows "unknown". agentic-team sends `online` and `workers`, and `last_drain` as null |
 
-The provider redacts secrets before it prints; the page shows its text as text and never as HTML. Exit 0 is success. Any other exit code, a timeout (8 s) or output that is not a JSON object shows `provider failed: <first line of stderr>` on the page. The app caches a reply for 3 s per project and task set, and runs one call per project at a time; a second poll waits for the call that runs and then uses its reply. The cache and the one-at-a-time rule are why a page that polls every 5 s costs one provider call per poll, however many tabs are open.
+The provider redacts secrets before it prints; the page shows its text as text and never as HTML. Exit 0 is success. Any other exit code, a timeout (8 s) or output that is not a JSON object shows `provider failed: <first line of stderr>` on the page. The app runs one call per project at a time and keeps the last reply per project and task set. A reply younger than 3 s is served as it is. One younger than 15 s is served at once and starts one call for that task set in the background, so a page that polls does not wait for the provider. With no reply younger than 15 s the request runs the call, and a second request waits for it and uses its reply. A background call that fails drops the reply, and the next request for it (within 15 s) gets the failure. No call starts without a request. The `at` of a reply says when the provider made it.
 
 ## Decision handler
 
@@ -199,7 +201,7 @@ When the app cannot read Taskgraph, a GET answers with `{"http_status", "error",
 
 | Status | `error` | Meaning |
 |---|---|---|
-| 503 | `tg_too_old` | No `tg` found, or its `version` has no contract 1. `message`: `taskgraph is older than 1.26.0. Run: claude plugin update taskgraph@ronica-skills` |
+| 503 | `tg_too_old` | No `tg` found, its `version` has no contract 1, or it is older than 1.30.0. `message`: `taskgraph is older than 1.30.0. Run: claude plugin update taskgraph@ronica-skills` |
 | 502 | `project_error` | `tg` exits 3 (the project is not in its config), or the config cannot be used. The switcher shows the error of the last read. The body also has `projects`, so the switcher stays |
 | 502 | `store_unavailable` | `tg` failed or timed out and the app has no earlier reply |
 | 404 | `unknown_project` | No source lists the project |

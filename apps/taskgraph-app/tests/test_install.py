@@ -101,7 +101,7 @@ def test_check_resolves_tg_lists_projects_and_names_each_problem(machine, tmp_pa
     assert "ok: 1 project(s): vmt (sqlite)" in done.stdout and "no GitHub project: gh is not needed" in done.stdout
     fake.update(exit={"projects": 2, "version": 2})
     done = run(checkout("1.0.0"), "--check", **steer)
-    assert done.returncode == 1 and "problem: taskgraph is older than 1.26.0" in done.stdout
+    assert done.returncode == 1 and "problem: taskgraph is older than 1.30.0" in done.stdout
     done = run(checkout("1.0.0"), "--check", TASKGRAPH_TG="/nowhere/tg.py", HOME=str(tmp_path / "empty-home"))
     assert done.returncode == 1 and "problem: no tg found" in done.stdout
 
@@ -148,7 +148,7 @@ def test_check_asks_tg_for_its_version_even_when_there_is_no_default_database(ma
     fake = FakeTg(tmp_path / "fake-tg")
     steer = {"FAKE_TG_STATE": str(fake.folder), "TASKGRAPH_APP_TEST_ENV": "FAKE_TG_STATE"}
     done = run(checkout("1.0.0"), "--check", **steer)
-    assert done.returncode == 0 and "ok: tg --json version: contract 1, taskgraph 1.26.0" in done.stdout
+    assert done.returncode == 0 and "ok: tg --json version: contract 1, taskgraph 1.30.0" in done.stdout
     assert [c["command"] for c in fake.calls()] == ["version"] and not (home / ".taskgraph" / "tasks.db").exists()
     assert fake.calls()[0]["env"]["TASKGRAPH_DB"] != str(home / ".taskgraph" / "tasks.db")
     fake.update(version={"contract": 2})

@@ -9,7 +9,7 @@ test("an old Taskgraph shows the update banner on both views and no card", async
     await app.identify(page);
     await page.goto(`${app.url}/?project=vmt#/decisions`);
     const alert = page.getByRole("alert").filter({ hasText: "Taskgraph is too old" });
-    await expect(alert).toContainText("older than 1.26.0");
+    await expect(alert).toContainText("older than 1.30.0");
     await expect(alert).toContainText("claude plugin update taskgraph@ronica-skills");
     await expect(page.locator('[data-slot="card"][data-id]')).toHaveCount(0);
     const { violations } = await new AxeBuilder({ page }).analyze();

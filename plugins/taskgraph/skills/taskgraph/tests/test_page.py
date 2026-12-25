@@ -2245,3 +2245,210 @@ def test_packing_keeps_a_single_chain_as_dagre_made_it(browser, tmp_path):
     }""")
     assert same and problems == []
     page.close()
+
+
+FINISHED_QUERY = "?status=ready,in_progress,blocked,done,dropped"
+ORIGIN = "http://taskgraph.test/"
+
+
+@pytest.fixture(scope="module")
+def slim_files(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("slim")
+    tg = runner(tmp / "t.db")
+    tg("add", "Old work", "--notes", "The zebra question was settled.", "--meta", "owner=ann", "repo=x/y")
+    tg("add", "Next work", "--notes", "Still open.", "--depends", "1")
+    tg("done", "1")
+    command = [sys.executable, str(SCRIPT), "--db", str(tmp / "t.db"), "--project", "demo"]
+    pages = {name: subprocess.run([*command, "graph", "--live", "--finished", name, "--out", "-"], check=True, capture_output=True, text=True).stdout for name in ("slim", "full")}
+    details = subprocess.run([*command, "--json", "graph-data", "--finished", "details"], check=True, capture_output=True, text=True).stdout
+    return pages, details
+
+
+def served_page(browser, html, details, failures=0, held=None, query=FINISHED_QUERY):
+    """The page as a server gives it, the paths it asked for, and its errors. The first `failures` requests for details fail.
+    With a list as `held`, requests for details are put in it and not answered."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    asked, problems = [], []
+
+    def reply(route):
+        path = route.request.url[len(ORIGIN):].split("?")[0]
+        asked.append(path)
+        if path == "details.json":
+            if held is not None:
+                return held.append(route)
+            if asked.count(path) <= failures:
+                return route.fulfill(status=502, body="no")
+            return route.fulfill(content_type="application/json", body=details)
+        route.fulfill(content_type="text/html", body=html)
+
+    page.route(ORIGIN + "**", reply)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(ORIGIN + query)
+    page.wait_for_function("typeof cy !== 'undefined' && cy.nodes().length > 0")
+    return page, asked, problems
+
+
+def test_panel_of_a_finished_slim_item_loads_its_notes(browser, slim_files):
+    pages, details = slim_files
+    page, asked, problems = served_page(browser, pages["slim"], details)
+    assert "details.json" not in asked
+    page.evaluate("select(1, false)")
+    page.wait_for_selector("#panel .notes")
+    assert "zebra question" in page.inner_text("#panel .notes")
+    assert "x/y" in page.text_content("#details")
+    page.evaluate("select(2, false)")
+    page.evaluate("select(1, false)")
+    assert asked.count("details.json") == 1 and problems == []
+    page.close()
+
+
+def test_search_finds_notes_of_a_finished_slim_item(browser, slim_files):
+    pages, details = slim_files
+    page, asked, problems = served_page(browser, pages["slim"], details)
+    page.fill("#search", "zebra")
+    page.wait_for_function("document.getElementById('searchCount').textContent === '1 match'")
+    assert "#1 Old work" in page.inner_text("#results")
+    assert asked.count("details.json") == 1 and problems == []
+    page.close()
+
+
+def test_failed_details_say_so_and_retry(browser, slim_files):
+    pages, details = slim_files
+    page, asked, problems = served_page(browser, pages["slim"], details, failures=1)
+    page.evaluate("select(1, false)")
+    page.wait_for_function("document.getElementById('detailsState')?.textContent.startsWith('Could not load details')")
+    page.click("#detailsState button")
+    page.wait_for_selector("#panel .notes")
+    assert asked.count("details.json") == 2 and problems == []
+    page.close()
+
+
+def test_search_says_that_finished_notes_are_missing_and_retries(browser, slim_files):
+    pages, details = slim_files
+    page, asked, problems = served_page(browser, pages["slim"], details, failures=1)
+    page.fill("#search", "zebra")
+    page.wait_for_function("document.getElementById('searchCount').textContent.includes('could not load details')")
+    page.click("#searchCount button:has-text('Retry')")
+    page.wait_for_function("document.getElementById('searchCount').textContent === '1 match'")
+    assert asked.count("details.json") == 2 and problems == []
+    page.close()
+
+
+def test_print_button_waits_for_the_details_of_the_open_item(browser, slim_files):
+    pages, details = slim_files
+    page, asked, problems = served_page(browser, pages["slim"], details, failures=1)
+    page.evaluate("window.print = () => { window.printed = document.getElementById('panel').innerText; }")
+    page.evaluate("select(1, false)")
+    page.wait_for_function("document.getElementById('detailsState')?.textContent.startsWith('Could not load details')")
+    page.evaluate("document.getElementById('printPage').onclick()")
+    page.wait_for_function("window.printed !== undefined")
+    assert "zebra question" in page.evaluate("window.printed") and problems == []
+    page.close()
+
+
+def until(page, holds):
+    """Wait for something only Python sees; waiting on the page lets its requests reach the routes."""
+    for _ in range(500):
+        if holds():
+            return
+        page.wait_for_timeout(10)
+    raise AssertionError("not reached")
+
+
+def newer_data(page, html):
+    """Make the server answer the next poll with the page's own data as a new version. Returns the URLs asked for it."""
+    data = re.search(r"let DATA = (\{.*?\});\n", html)[1].replace("<\\/", "</")
+    newer, urls = json.dumps(dict(json.loads(data), version="newer")), []
+    page.route(ORIGIN + "version*", lambda r: r.fulfill(content_type="application/json", body='{"version": "newer"}'))
+    page.route(ORIGIN + "data.json*", lambda r: (urls.append(r.request.url), r.fulfill(content_type="application/json", body=newer)))
+    return urls
+
+
+def test_new_data_fetches_details_again_once_they_were_used(browser, slim_files):
+    pages, details = slim_files
+    page, asked, problems = served_page(browser, pages["slim"], details, query=FINISHED_QUERY + "&project=demo")
+    urls = newer_data(page, pages["slim"])
+    page.evaluate("select(1, false)")
+    page.wait_for_selector("#panel .notes")
+    page.evaluate("document.getElementById('refresh').click()")
+    page.wait_for_function("DATA.version === 'newer'")
+    assert asked.count("details.json") == 2
+    assert page.evaluate("byId.get(1).notes").startswith("The zebra") and "zebra question" in page.inner_text("#panel .notes")
+    assert urls == [ORIGIN + "data.json?project=demo&finished=slim"] and problems == []
+    page.close()
+
+
+def test_print_prints_when_the_panel_was_closed_while_the_details_loaded(browser, slim_files):
+    pages, details = slim_files
+    held = []
+    page, asked, problems = served_page(browser, pages["slim"], details, held=held)
+    page.evaluate("window.print = () => { window.printed = true; }")
+    page.evaluate("select(1, false)")
+    page.evaluate("document.getElementById('printPage').onclick(); closePanel()")
+    held[0].fulfill(content_type="application/json", body=details)
+    page.wait_for_function("window.printed === true")
+    assert page.evaluate("document.getElementById('panel').style.display") == "none" and problems == []
+    page.close()
+
+
+def test_an_item_that_details_lack_shows_the_error_alone(browser, slim_files):
+    pages, details = slim_files
+    page, asked, problems = served_page(browser, pages["slim"], details)
+    page.evaluate("DATA.nodes.push({ ...byId.get(1), id: 9, title: 'Gone' }); byId.set(9, DATA.nodes.at(-1))")
+    page.evaluate("select(1, false)")  # details.json has #1 and not #9
+    page.wait_for_selector("#panel .notes")
+    assert "zebra question" in page.inner_text("#panel .notes") and page.locator("#detailsState").count() == 0
+    assert page.evaluate("byId.get(9).slim") is True and problems == []
+    page.close()
+
+
+def test_a_poll_while_details_are_in_flight_leaves_no_error_behind(browser, slim_files):
+    pages, details = slim_files
+    held = []
+    page, asked, problems = served_page(browser, pages["slim"], details, held=held)
+    newer_data(page, pages["slim"])
+    page.fill("#search", "zebra")
+    page.evaluate("document.getElementById('refresh').click()")
+    until(page, lambda: len(held) == 2)
+    held[1].fulfill(content_type="application/json", body=details)
+    page.wait_for_function("DATA.version === 'newer'")
+    held[0].fulfill(status=502, body="no")
+    page.wait_for_timeout(200)
+    assert page.inner_text("#searchCount") == "1 match" and problems == []
+    page.close()
+
+
+def test_a_menu_closed_by_enter_stays_closed_when_details_arrive(browser, slim_files):
+    pages, details = slim_files
+    held = []
+    page, asked, problems = served_page(browser, pages["slim"], details, held=held)
+    page.fill("#search", "work")
+    page.press("#search", "Enter")
+    assert page.evaluate("menuOpen('searchWrap')") is False
+    held[0].fulfill(content_type="application/json", body=details)
+    page.wait_for_function("!DATA.nodes.some(n => n.slim)")
+    assert page.evaluate("menuOpen('searchWrap')") is False and problems == []
+    page.close()
+
+
+def test_notes_hits_after_failed_details_are_not_counted_as_new(browser, slim_files):
+    pages, details = slim_files
+    page, asked, problems = served_page(browser, pages["slim"], details, failures=1)
+    newer_data(page, pages["slim"])
+    page.fill("#search", "zebra")
+    page.wait_for_function("document.getElementById('searchCount').textContent.includes('could not load details')")
+    page.evaluate("document.getElementById('refresh').click()")
+    page.wait_for_function("DATA.version === 'newer'")
+    assert page.inner_text("#searchCount") == "1 match" and problems == []
+    page.close()
+
+
+def test_full_data_asks_for_no_details(browser, slim_files):
+    pages, details = slim_files
+    page, asked, problems = served_page(browser, pages["full"], details)
+    page.fill("#search", "zebra")
+    page.wait_for_function("document.getElementById('searchCount').textContent === '1 match'")
+    page.evaluate("select(1, false)")
+    assert "zebra question" in page.inner_text("#panel .notes")
+    assert "details.json" not in asked and problems == []
+    page.close()

@@ -2,6 +2,13 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see [SKILL.md](skills/taskgraph/SKILL.md) and [the CLI reference](skills/taskgraph/references/cli.md). Entries before 1.26.0 are in git history.
 
+## 1.30.0
+
+Upgrading from 1.29.0: nothing to do. The Taskgraph app 1.1.0 needs this version.
+
+- **`graph` and `graph-data` take `--finished full|slim|details`** (`details` is for `graph-data` only). `full`, the default, is the output of 1.29.0. `slim` marks each done or dropped node `"slim": true`, empties its `notes` and keeps only the meta keys that the page reads outside the detail panel. `details` gives the `notes` and `meta` of those nodes. These are additive; the contract stays 1.
+- **The graph page fills slim nodes from `./details.json`** when a detail panel, a search or the Print button needs them. Static exports and `tg serve` have no slim nodes and ask for nothing.
+
 ## 1.29.0
 
 Upgrading from 1.28.0: nothing to do. The first `tg` command that opens a SQLite database (or a GitHub cache) adds a nullable `key` column to `results` and a unique index on `(task_id, key)` where `key` is not null. It does not rebuild a table and keeps every row; old rows have no key. Agentic Team uses keyed results so that a rerun does not file a row twice.

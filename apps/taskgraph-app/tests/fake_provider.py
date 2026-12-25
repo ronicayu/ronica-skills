@@ -10,6 +10,8 @@ config = json.loads((state / "provider.json").read_text())
 request = json.loads(sys.stdin.read())
 started = time.time()
 time.sleep(config.get("sleep", 0))
+while (state / "hold").exists():
+    time.sleep(0.01)
 with (state / "provider-calls.jsonl").open("a") as f:
     f.write(json.dumps({"request": request, "start": started, "end": time.time(), "cwd": str(Path.cwd()), "env": sorted(os.environ)}) + "\n")
 mode = config.get("mode", "ok")

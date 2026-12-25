@@ -2,7 +2,7 @@
 
 Plan, Live and Decisions for Taskgraph projects, in one page on `127.0.0.1:7777`: the graph, what each agent session does, and the decisions that wait for you, which you can answer. It runs as a launchd job and sits behind page-gate's `/taskgraph/` route.
 
-It reads Taskgraph only by running the installed `tg.py --json` (taskgraph 1.26.0 or later) and calls agentic-team only through the commands it registers (`run.py session --json`, `run.py decide`). It never imports Taskgraph's code. The HTTP API, the provider and handler protocols and the decision card fields are in [docs/api.md](docs/api.md).
+It reads Taskgraph only by running the installed `tg.py --json` (taskgraph 1.30.0 or later) and calls agentic-team only through the commands it registers (`run.py session --json`, `run.py decide`). It never imports Taskgraph's code. The HTTP API, the provider and handler protocols and the decision card fields are in [docs/api.md](docs/api.md).
 
 ## Install
 
