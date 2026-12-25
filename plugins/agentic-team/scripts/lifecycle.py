@@ -105,6 +105,16 @@ GAP_FIX = ("the rows of a result kind in `results.local` stay in the machine's T
 # The merge gate: a Taskgraph gate (tg gate, Taskgraph 1.19.0) on a task that waits for its merge. It says what the task
 # waits for: the request (label and URL), or the merge of a branch.
 MERGE_GATE = "merge"
+PROMPT_HINT = ("The session asked permission for a step it could not do alone; the BLOCKED row shows its last output "
+               "(claude logs {sid} if the row has none). Remove the need for it: add a standing order, narrow the "
+               "brief or SCOPE, keep the step for the Manager's integration list, or set verify_mode=ci:<workflow> "
+               "when the check needs the runner. Then {cmd}.")
+NO_PROMPT_HINT = ("The session showed state blocked with no permission prompt recorded, so no tool step was refused; "
+                  "its last output in the BLOCKED row shows what it was doing (for example a CLI update check or a login "
+                  "that stalled). Fix that on this machine if it repeats; the next attempt continues from its commits. "
+                  "Then {cmd}.")
+PINNED_HINT = (" The session ran on the pinned model id {model}; a pinned id can drop auto mode to manual prompts. "
+               "Use an alias such as sonnet.")
 
 
 class Refused(HostError):
@@ -539,3 +549,36 @@ def is_instance(task):
 
 def one_line_text(text):
     return " ".join(str(text).split())
+
+
+def parse_report(text, tid, verifier=False):
+    """(status, report) for the last complete report in a text, else None. A report starts at a line `Task: <id>`
+    and needs a Status line and a Checkpoint line; a verifier's report also needs a Verdict line with a known level.
+    That line keeps out the worker report that a verifier's brief quotes."""
+    lines = text.splitlines()
+    marks = [i for i, line in enumerate(lines) if line.strip() == f"Task: {tid}"]
+    if not marks:
+        return None
+    rest = lines[marks[-1]:]
+    ends = [i for i, line in enumerate(rest) if line.startswith("Checkpoint:")]
+    report = "\n".join(rest[:ends[0] + 1] if ends else rest).strip() + "\n"
+    status = STATUS_LINE.search(report)
+    if not status or not CHECKPOINT_LINE.search(report):
+        return None
+    if verifier and verdict_of({"body": report}) not in VERDICTS:
+        return None
+    return status.group(1), report
+
+
+def pinned_model(model):
+    """True for a full model id such as claude-haiku-4-5-20251001; an alias (sonnet, opus[1m]) or None is not."""
+    return str(model).startswith("claude-")
+
+
+def pinned_hint(model):
+    return PINNED_HINT.format(model=model) if pinned_model(model) else ""
+
+
+def stuck_hint(session, cmd):
+    """The next step for a stuck session: a permission prompt (waitingFor set) or a blocked state with none."""
+    return (PROMPT_HINT if session.waiting else NO_PROMPT_HINT).format(sid=session.sid, cmd=cmd)

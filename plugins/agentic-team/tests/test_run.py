@@ -4336,9 +4336,9 @@ class RunTest(Base):
 
     def test_89_pinned_model(self):
         import run as runner
-        self.assertTrue(runner.pinned_model("claude-haiku-4-5-20251001"))
+        self.assertTrue(lifecycle.pinned_model("claude-haiku-4-5-20251001"))
         for model in ("opus", "sonnet", "haiku", "fable", "opus[1m]", "sonnet[1m]", None, ""):
-            self.assertFalse(runner.pinned_model(model), model)
+            self.assertFalse(lifecycle.pinned_model(model), model)
 
     def test_79_a_root_without_the_toml_is_refused_before_the_config_is_read(self):
         other = os.path.join(self.dir, "other")
@@ -18218,8 +18218,8 @@ class TransitionTest(unittest.TestCase):
     def test_the_table_names_known_phases(self):
         import run as runner
         for (before, event), after in lifecycle.TRANSITIONS.items():
-            self.assertIn(before, (None,) + runner.PHASES)
-            self.assertIn(after, runner.PHASES)
+            self.assertIn(before, (None,) + lifecycle.PHASES)
+            self.assertIn(after, lifecycle.PHASES)
             if event.startswith("seen_"):
                 self.assertEqual(event, f"seen_{after}")
 
@@ -18309,8 +18309,8 @@ class TransitionTest(unittest.TestCase):
         code = {(name(before), event, after) for (before, event), after in lifecycle.TRANSITIONS.items()}
         model = set()
         for before, events, after in fixture:
-            self.assertIn(before, ("none",) + runner.PHASES)
-            self.assertIn(after, runner.PHASES)
+            self.assertIn(before, ("none",) + lifecycle.PHASES)
+            self.assertIn(after, lifecycle.PHASES)
             self.assertNotEqual(before, after)  # the view drops a step that keeps the phase
             # One model step that run.py makes in two writes has both events: the first goes through the table
             phase, steps = before, events.split(", ")

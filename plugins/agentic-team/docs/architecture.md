@@ -99,7 +99,8 @@ run `npm install -g pele` once, then
 | `scripts/run.py` | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports |
 | `scripts/launch.py` | Starts `run.py` as an imported module, so that Python uses its cached bytecode. The `run` wrapper and the `check-report` command in a brief start it |
 | `scripts/request_rules.py` | The rules for a task's request: publish, the push over a branch that moved, the catch-up with the target, what its state on the code host means, and when `run.py` merges it. A rule reaches git, the host and Taskgraph only through its `ops` argument, so its tests start no process |
-| `scripts/lifecycle.py` | What a task's stored and derived phase mean, the readers of its rows and meta that the phase needs, the texts of the next steps and the refusal of a command, as functions of their arguments |
+| `scripts/record_rules.py` | The rules of `run.py record`: what the state of a task's sessions, rows and branch gives (salvage, stop, the next step), when a round's request is done, and what a closed task waits for. A rule reaches sessions, git, the host, Taskgraph and the output only through its `ops` argument |
+| `scripts/lifecycle.py` | What a task's stored and derived phase mean, the phase table, the readers of its rows, sessions and report text that the rules need, the texts of the next steps and the refusal of a command, as functions of their arguments |
 | `scripts/orders.py` | The standing-orders format as pure functions: the parse of a scoped line, the filter that a brief applies, and the checks of `config.py check` |
 | `scripts/cost_stats.py` | The figures of `run.py cost` as pure functions: groups, median, percentile, shares |
 | `scripts/model_watch.py` | Which model serves each tier, as pure functions: what counts as a change, and the tasks a verifier must check after one |
