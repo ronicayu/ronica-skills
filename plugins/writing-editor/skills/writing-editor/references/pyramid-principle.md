@@ -1,14 +1,14 @@
 # The Pyramid Principle
 
-How this skill applies Barbara Minto's method. Read this when a text has more than one part and its opening, order or grouping is in doubt. A few connected paragraphs with one message do not need it. The terms are instructions to you, so keep them out of the text you write.
+How this skill applies Barbara Minto's method. Read this when a text has more than one part and its opening, order or grouping is in doubt. A few connected paragraphs with one message do not need it. Minto's terms below, such as *key line* and *SCQA*, are instructions to you. Use them in outline comments where they help, and keep them out of the finished text.
 
 ## Structure
 
-State one **governing thought** and support it with a **key line**. Any group, the key line included, has at most five ideas, because a reader holds only a few at once. Two real ideas are better than a padded third, and nine belong in two or three groups, each with its own summary.
+State one **governing thought** and support it with a **key line**. In an argument, any group, the key line included, has at most five ideas, because a reader holds only a few at once. Two real ideas are better than a padded third, and nine belong in two or three groups, each with its own summary.
 
 - **Vertical logic.** Each statement raises a question, and the level below answers that question and nothing else. A parent is the conclusion its children support, not a label for them.
-- **Horizontal logic.** Each group is either inductive or deductive. Ideas in an inductive group are the same kind of thing, named by one plural noun. Prefer induction on the key line, and keep a deductive chain to about four steps, because the reader has to take every step before the point.
-- **Order.** A deductive group puts its premises before the conclusion. An inductive group has one order: chronological, structural, or by degree with the most significant first. If you cannot name the order, the group has none.
+- **Horizontal logic.** The ideas in a group are the same kind of thing, and the group is either inductive or deductive. One plural noun names the ideas of an inductive group. Prefer induction on the key line, and keep a deductive chain to about four steps, because the reader has to take every step before the point.
+- **Order.** A deductive group puts its premises before the conclusion. An inductive group is ordered by time, by structure, or by degree with the most significant first, and keeps to one of them. If you cannot name the order, the group has none.
 
 ## The opening
 
@@ -28,7 +28,7 @@ Pass 1 of `SKILL.md` states the rule. To test a group against it:
 - **Split on one criterion.** "Retail, corporate and overseas customers" mixes type with place, so use one here and the other at the level below. Then place a real case: if it fits two items, the criterion is mixed or a boundary is undefined.
 - **Treat "Other" as a signal.** A small, named remainder is honest. A large one means the split is wrong.
 
-A structural split must be fully MECE. In a chronological group, no step is missing, repeated or nested in another. A deductive chain is tested only for a missing premise. Inductive reasons need not be all the reasons, but they must not overlap and must be enough to carry the claim.
+A group ordered by structure must be fully MECE. In a group ordered by time, no step is missing, repeated or nested in another. A deductive chain is tested only for a missing premise. An inductive group need not list every reason, but its reasons must not overlap and must be enough to carry the claim.
 
 If a group covers only part of the whole, say which part: "the two largest causes, 80% of incidents". Examples must read as examples ("such as"). A stated count is a promise: "the three causes" says that there are no others. Do not drop items to reach a group size.
 
@@ -54,4 +54,4 @@ Headings mirror the levels of the pyramid, and parallel levels get parallel gram
 >
 > **Approval by [date] leaves enough time to finish.** The work takes [duration]. The owner will confirm the plan by [date] and report progress every month until it is live.
 
-Each section answers one question the executive will ask: why now, why not another way, and what happens after a yes. The original gave no budget, dates or duration, so they stand as placeholders and the writer asks for them. The ask, the monthly report, the judgement on each option and whatever else it lacks were added for this example; in real use they come from the author.
+Each section answers one question the executive will ask: why now, why not another way, and what happens after a yes. The original gave no budget, dates or duration, so they stand as placeholders and the writer asks for them. The ask, the link between the manual process and the API, the owner's plan and monthly report, the judgement on each option and anything else that the original does not say were added for this example; in real use they come from the author.
