@@ -2,30 +2,35 @@
 
 ## Reader
 
-An executive who has not followed the work and reads this between two meetings. They make a decision, give support, or take away what a result means for them.
+An executive who has not followed the work and reads this between two meetings. They want to know what to decide or support, or what a result means.
 
-## Structure
+## First, work out the argument
 
-What, so what, then what, built as a [Pyramid](principles.md#pyramid):
+Before writing, answer from the sources:
 
-1. **Opening:** what do you recommend I decide or support, by when, and what happens without it? Give the answer, not only the question. If you need nothing: what is the result, and what does it mean for me? Then name, in a sentence or two, the main points that make your case, so that an executive who stops here knows the argument.
-2. **Sections:** take up those points one by one, in the order the opening names them. Each answers a question the executive will ask: for example, why now, and why not another way? Keep to five sections at most, and make them [MECE](principles.md#mece).
-3. **Last section:** what happens next? Write one only for steps that the sources give or you recommend, and that aren't covered above.
+1. **What is the reader's question?**
+2. **What is the complete answer?** If they need an order, place every item. If the choice depends on something, say what to choose in each case, and what you recommend until it is known. If there is nothing to decide, the answer is the result and what it means.
+3. **Which reasons carry that answer?** If they fall short, change the answer.
+4. **What would a sensible reader choose instead?** Take the strongest rival and, where possible, doing nothing. Say why each loses, and what the reader accepts by turning it down.
+5. **What do the sources leave open?** Could it change the answer?
 
-## Each section
+## Then build the page from it
 
-A section makes one point, and its heading states that point as a full sentence. Put the evidence directly below it, then say what it means for their decision, or for them if there is nothing to decide.
+The page is a [Pyramid](principles.md#pyramid): what, so what, then what.
 
-If two sections argue the same point, join them. A fact that doesn't support the heading above it moves to the point it does support, to an annex, or out. If the decision, or a step you recommend, still lacks an owner, cost, date or duration that matters, say so in its section. You may recommend how to settle it.
+**The opening gives the complete answer,** its main reasons in a sentence or two, and any unknown that could change it. If you need a decision or support from this reader, say so here, with the date and what happens without it, if known.
 
-Each paragraph makes one point too: state it first, then give its evidence. Write reasons as paragraphs, and keep bullet lists for items that need no argument.
+**Each section makes one point of the argument,** in the opening's order. The heading states it as a full sentence, then come the evidence and what it means for the reader. Answer a rival beside the reason that defeats it. Use at most five sections, [MECE](principles.md#mece), and leave out facts that support no heading. Write reasons as paragraphs, not lists.
+
+**An unknown is a fact about the case, not a task.** State it beside the point it affects. Don't tell the reader, or anyone the sources don't name, to settle it. If you think a step is right, recommend or offer it yourself.
+
+**What comes next is for this reader, in their own role.** Give it a last section only if the opening hasn't covered it.
 
 ## Check
 
-- Do the headings alone carry the argument, in the order the opening promised?
-- Does each fact support the heading above it, and does the section say what that means for the decision?
-- Which question would this executive still ask?
-- Is it clear what you recommend or need, if anything?
+- Do the opening and headings alone give the whole argument?
+- Which question or rival would they still raise?
+- Is every request from the sources, or clearly your recommendation?
 
 ## Example: before
 
