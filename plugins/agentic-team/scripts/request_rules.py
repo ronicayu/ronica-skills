@@ -9,6 +9,9 @@ from typing import Any, Callable, Protocol
 from host import PR, HostError
 from lifecycle import CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, Refused, conflict_next, merged_by_of, redo_text, wanted_attempt
 
+CATCH_UP_POLLS = 20  # reads of the request after the host took a rebase, at most
+CATCH_UP_WAIT = 3  # seconds between two of those reads
+
 # What a host says when it refuses a merge. Anything else, as a dropped connection or a 5xx, leaves open whether the
 # merge will still happen. A network error names the URL: its port (":443"), its "/graphql" and a request number are no answer.
 MERGE_REFUSED = re.compile(r"(?<!/)\bgraphql: (?!something went wrong)|not mergeable|cannot be merged|not allowed|protected|required|"
@@ -63,6 +66,11 @@ class BranchOps(Protocol):
     def remote_head(self, branch: str) -> RemoteHead: ...
     def foreign_rebase(self, new: str) -> bool: ...
     def push(self, branch: str, to: str, expect: str, head: str) -> tuple[bool, str]: ...
+    def host_rebase(self, number: int) -> tuple[str, str]: ...
+    def rebase_status(self, number: int) -> tuple[bool, str, str]: ...
+    def wait(self, seconds: int) -> None: ...
+    def rebase_on_target(self) -> str | None: ...
+    def undo_rebase(self, head: str) -> None: ...
     def say(self, event: str, detail: str, next: str | None = None, attempt: int | None = None) -> None: ...
 
 
@@ -279,6 +287,93 @@ def push_over_foreign(task, ctx: RequestContext, ops: BranchOps, branch, head, p
         pushed = at
     push_refused(task, ctx, ops, pushed, why)
     return ""
+
+
+def rebase_branch(task, ctx: RequestContext, ops: BranchOps, branch, head, p: PR):
+    """The request is behind its target: rebase the task branch in its idle worktree and push it again."""
+    tid, meta = task["id"], task["meta"]
+    attempt, remote = wanted_attempt(task) or 1, ctx.remote
+    label, target = ctx.label(p.number), p.base_branch
+    why = ops.rebase_blocker(branch)
+    if why:
+        ops.say("pr-behind", f"{label} is behind {target}; cannot rebase: {why}",
+                f"rebase {branch} by hand, then run.py close {tid}", attempt=attempt)
+        return
+    new = ops.rebase_on_target()
+    if new is None:
+        ops.say("conflict", f"rebasing {branch} onto {remote}/{target} conflicted; rebase aborted",
+                conflict_next(task, ctx.rounds_cap, ops.decision(f"Rebase {branch} onto {target} for {label}")), attempt=attempt)
+        return
+    same, reason = ops.same_change(head, new)
+    if not same:
+        ops.undo_rebase(head)
+        ops.say("changed", f"the rebase onto {target} changed the diff ({reason}); restored {head[:7]}",
+                ops.decision(f"Rebase {branch} onto {target} by hand for {label}"), attempt=attempt)
+        return
+    state, bad = ops.check_worktree()
+    if state == CHECK_SKIPPED:
+        ops.undo_rebase(head)
+        ops.say("pr-behind", f"{label} is behind {target}; after_rebase could not run after rebasing {branch}: {bad}; "
+                f"restored {head[:7]}", f"fix the cause, then run.py close {tid}", attempt=attempt)
+        return
+    if state == CHECK_FAIL:
+        ops.undo_rebase(head)
+        ops.say("conflict", f"after_rebase failed after rebasing {branch} onto {remote}/{target}: {bad}; restored {head[:7]}",
+                conflict_next(task, ctx.rounds_cap, ops.decision(f"Rebase {branch} onto {target} for {label}")), attempt=attempt)
+        return
+    ops.set_meta(verdict_ref=new)
+    ops.say("rebased", f"onto {remote}/{target} at {new[:7]}; same change as {head[:7]}", attempt=attempt)
+    ok, why = ops.push(branch, meta["pr_branch"], meta["pushed"], new)
+    if not ok:
+        push_over_foreign(task, ctx, ops, branch, new, meta["pushed"], why)
+        return
+    pin_head(task, ops, new)
+    ops.say("pushed", f"{new[:7]} to {remote}/{meta['pr_branch']}", attempt=attempt)
+
+
+def host_catch_up(task, ctx: RequestContext, ops: BranchOps, branch, head, p: PR):
+    """The request is behind its target and merge.catch_up is "host": ask the host to rebase it, then read the
+    request until its head moves. Nothing is pushed from here, and the task worktree is not touched. Only a host
+    that cannot rebase (unsupported) or that refuses this user (denied) falls back to rebase_branch."""
+    tid, meta = task["id"], task["meta"]
+    attempt = wanted_attempt(task) or 1
+    label, target, old = ctx.label(p.number), p.base_branch, meta["pushed"]
+    ops.set_meta(host_rebase=old)  # set first: a later close or record finds a rebase that ends late
+    kind, why = ops.host_rebase(p.number)
+    if kind in ("unsupported", "denied"):
+        ops.unset("host_rebase")
+        ops.say("catch-up-local", f"the host cannot rebase {label} ({kind}: {why}); rebasing it here", attempt=attempt)
+        rebase_branch(task, ctx, ops, branch, head, p)
+        return
+    if kind == "conflict":
+        ops.unset("host_rebase")
+        ops.say("conflict", f"the host could not rebase {label} onto {target}: {why}",
+                conflict_next(task, ctx.rounds_cap, ops.decision(f"Rebase {branch} onto {target} for {label}")), attempt=attempt)
+        return
+    if kind == "current":
+        ops.unset("host_rebase")
+        ops.say("pr-pending", f"{label}: the host says it is up to date with {target}", "run.py record later", attempt=attempt)
+        return
+    if kind == "failed":
+        ops.say("pr-behind", f"{label} is behind {target}; the host did not rebase it: {why}",
+                f"run.py close {tid} again later; or rebase {branch} by hand, then run.py close {tid}", attempt=attempt)
+        return
+    for number in range(CATCH_UP_POLLS):
+        if number:
+            ops.wait(CATCH_UP_WAIT)
+        busy, error, new = ops.rebase_status(p.number)
+        if busy:
+            continue
+        if new and new != old:
+            take_host_head(task, ctx, ops, branch, new, p)
+            return
+        if error:
+            ops.unset("host_rebase")
+            ops.say("conflict", f"the host could not rebase {label} onto {target}: {error}",
+                    conflict_next(task, ctx.rounds_cap, ops.decision(f"Rebase {branch} onto {target} for {label}")), attempt=attempt)
+            return
+    ops.say("pr-pending", f"{label}: the host has not finished the rebase after {(CATCH_UP_POLLS - 1) * CATCH_UP_WAIT} seconds",
+            f"run.py record later; then run.py close {tid}", attempt=attempt)
 
 
 def on_request(task, p: PR, ctx: RequestContext, ops: RequestOps):

@@ -19,8 +19,8 @@ import request_rules as rules  # noqa: E402
 HEAD, OTHER = "a" * 40, "b" * 40
 BASE, NEW = "c" * 40, "d" * 40
 ACTS = ("say", "mark_merge", "unset", "mark_merged", "cleanup", "set_meta", "stop_workers", "remember_check",
-        "write_meta")
-CHANGES = ("rebase_own", "restore_head", "push")  # acts with a result: recorded like an act, answered like an ask
+        "write_meta", "wait", "undo_rebase")
+CHANGES = ("rebase_own", "restore_head", "push", "host_rebase", "rebase_on_target")  # acts with a result: recorded like an act, answered like an ask
 
 
 def methods(protocol):
@@ -482,6 +482,95 @@ class PushOverForeignTest(Case):
             self.assertEqual((result, len(acts)), ("", 1), seen)
 
 
+BEHIND = pr(merge_state="BEHIND")
+
+
+class RebaseBranchTest(Case):
+    def rebase(self, **answers):
+        return self.check(rules.rebase_branch, task(pr_branch="task-1"), context(), BRANCH, HEAD, BEHIND,
+                          **{"rebase_blocker": None, **answers})[1]
+
+    def test_a_rebased_branch_is_pushed_and_recorded(self):
+        acts = self.rebase(rebase_on_target=NEW, same_change=(True, ""), check_worktree=("pass", ""), push=(True, ""))
+        self.assertEqual(acts, [
+            ("rebase_on_target",), ("set_meta", {"verdict_ref": NEW}),
+            ("say", "rebased", "onto origin/main at ddddddd; same change as aaaaaaa", ATTEMPT),
+            ("push", BRANCH, "task-1", HEAD, NEW), ("write_meta", (), {"pushed": NEW}),
+            ("say", "pushed", "ddddddd to origin/task-1", ATTEMPT)])
+
+    def test_a_refused_push_looks_at_the_remote_branch(self):
+        acts = self.rebase(rebase_on_target=NEW, same_change=(True, ""), check_worktree=("pass", ""), push=(False, "stale info"),
+                           request_branch="task-1", remote_head=remote(""))
+        self.assertEqual([act[0] for act in acts], ["rebase_on_target", "set_meta", "say", "push", "say"])
+        self.assertEqual(acts[-1][1], "push-refused")
+        self.assertIn("git said: stale info", acts[-1][2])
+
+    def test_a_worktree_that_cannot_be_rebased_is_left_behind(self):
+        self.assertEqual(self.rebase(rebase_blocker="session live"), [
+            ("say", "pr-behind", "PR #7 is behind main; cannot rebase: session live",
+             "rebase worktree-task-1 by hand, then run.py close 1", ATTEMPT)])
+
+    def test_a_conflict_offers_a_round(self):
+        self.assertEqual(self.rebase(rebase_on_target=None, decision="D"), [
+            ("rebase_on_target",),
+            ("say", "conflict", "rebasing worktree-task-1 onto origin/main conflicted; rebase aborted", ROUND, ATTEMPT)])
+
+    def test_a_changed_diff_or_a_check_that_does_not_pass_is_undone(self):
+        for answers, event, detail, step in (
+                ({"same_change": (False, "different diff"), "decision": lambda text: f"<{text}>"}, "changed",
+                 "the rebase onto main changed the diff (different diff); restored aaaaaaa",
+                 "<Rebase worktree-task-1 onto main by hand for PR #7>"),
+                ({"same_change": (True, ""), "check_worktree": ("could not check", "slow")}, "pr-behind",
+                 "PR #7 is behind main; after_rebase could not run after rebasing worktree-task-1: slow; restored aaaaaaa",
+                 "fix the cause, then run.py close 1"),
+                ({"same_change": (True, ""), "check_worktree": ("fail", "exit 1"), "decision": "D"}, "conflict",
+                 "after_rebase failed after rebasing worktree-task-1 onto origin/main: exit 1; restored aaaaaaa", ROUND)):
+            self.assertEqual(self.rebase(rebase_on_target=NEW, **answers), [
+                ("rebase_on_target",), ("undo_rebase", HEAD), ("say", event, detail, step, ATTEMPT)])
+
+
+class HostCatchUpTest(Case):
+    MARK = [("set_meta", {"host_rebase": HEAD}), ("host_rebase", 7)]
+    OFF = ("unset", "host_rebase")
+
+    def catch_up(self, **answers):
+        acts = self.check(rules.host_catch_up, task(), context(), BRANCH, HEAD, BEHIND, **answers)[1]
+        self.assertEqual(acts[:2], self.MARK)
+        return acts[2:]
+
+    def test_a_host_that_cannot_or_may_not_rebase_falls_back_to_the_local_rebase(self):
+        for kind in ("unsupported", "denied"):
+            self.assertEqual(self.catch_up(host_rebase=(kind, "no"), rebase_blocker="session live")[:2], [
+                self.OFF, ("say", "catch-up-local", f"the host cannot rebase PR #7 ({kind}: no); rebasing it here", ATTEMPT)])
+
+    def test_each_answer_that_starts_no_rebase_says_its_next_step(self):
+        for answers, acts in (
+                ({"host_rebase": ("conflict", "files"), "decision": "D"},
+                 [self.OFF, ("say", "conflict", "the host could not rebase PR #7 onto main: files", ROUND, ATTEMPT)]),
+                ({"host_rebase": ("current", "")},
+                 [self.OFF, ("say", "pr-pending", "PR #7: the host says it is up to date with main", "run.py record later", ATTEMPT)]),
+                ({"host_rebase": ("failed", "HTTP 500")},
+                 [("say", "pr-behind", "PR #7 is behind main; the host did not rebase it: HTTP 500",
+                   "run.py close 1 again later; or rebase worktree-task-1 by hand, then run.py close 1", ATTEMPT)])):
+            self.assertEqual(self.catch_up(**answers), acts)
+
+    def test_the_request_is_read_until_the_head_moves(self):
+        reads = iter([(True, "", NEW), (False, "", HEAD), (False, "", ""), (False, "", NEW)])
+        acts = self.catch_up(host_rebase=("ok", ""), rebase_status=lambda number: next(reads), fetch_new_head="no route")
+        self.assertEqual(acts[:-1], [("wait", 3)] * 3)
+        self.assertEqual(acts[-1][1:3], ("pr-rebased", "PR #7 head is ddddddd: the host rebased aaaaaaa; not checked: no route"))
+
+    def test_an_error_of_the_rebase_on_the_host_is_a_conflict(self):
+        acts = self.catch_up(host_rebase=("ok", ""), rebase_status=(False, "merge conflict", HEAD), decision="D")
+        self.assertEqual(acts, [self.OFF, ("say", "conflict", "the host could not rebase PR #7 onto main: merge conflict", ROUND, ATTEMPT)])
+
+    def test_a_rebase_that_does_not_end_is_left_pending(self):
+        acts = self.catch_up(host_rebase=("ok", ""), rebase_status=(True, "", ""))
+        self.assertEqual(acts, [("wait", 3)] * 19 + [
+            ("say", "pr-pending", "PR #7: the host has not finished the rebase after 57 seconds",
+             "run.py record later; then run.py close 1", ATTEMPT)])
+
+
 class MergeRequestTest(unittest.TestCase):
     def merge(self, **answers):
         ops = Script(**answers)
@@ -511,7 +600,7 @@ class MergeRequestTest(unittest.TestCase):
 
 RULE_MODULES = ("request_rules.py", "lifecycle.py")
 OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
-RUN_PY_LINES = 14895  # goes down as rules leave run.py, never up
+RUN_PY_LINES = 14820  # goes down as rules leave run.py, never up
 
 
 class BoundaryTest(unittest.TestCase):

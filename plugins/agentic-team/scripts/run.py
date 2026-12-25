@@ -289,8 +289,6 @@ WAIT_TIMEOUT_MAX = 6600  # 110 minutes: Bash stops a background command after 2 
 WAIT_INTERVAL = 30  # seconds between two reads of Taskgraph and `claude agents`
 WAIT_HOST_INTERVAL = 300  # seconds between two reads of the code host in pr mode; the host limits its rate
 WAKE_NEXT = "run.py record, then run.py wait again while work is in flight"
-CATCH_UP_POLLS = 20  # reads of the request after the host took a rebase, at most
-CATCH_UP_WAIT = 3  # seconds between two of those reads
 AFTER_REBASE_TIMEOUT = 600  # seconds that [merge] after_rebase runs at most
 AFTER_REBASE_TAIL = 5  # lines of its output that an event keeps
 AFTER_REBASE_CACHE = 100  # results that .agentic-team/after-rebase-cache.json keeps
@@ -8451,9 +8449,9 @@ def publish(run, task, branch, head, catch_up=False, stop=False):
             rrules.take_host_head(task, request_context(run), RequestShell(run, task), branch, p.head, p)  # a host rebase that finished after the last close
         elif p.state == "OPEN" and p.merge_state == "BEHIND" and p.head == meta["pushed"]:
             if run.config["merge"]["catch_up"] == "host":
-                host_catch_up(run, task, branch, head, p)
+                rrules.host_catch_up(task, request_context(run), RequestShell(run, task), branch, head, p)
             else:
-                rebase_branch(run, task, branch, head, p)
+                rrules.rebase_branch(task, request_context(run), RequestShell(run, task), branch, head, p)
         else:
             pr_status(run, None, task, p)
     else:
@@ -8482,53 +8480,6 @@ def rebase_checked(run, task, branch, head, pushed):
                  f"nothing is pushed, pushed stays {pushed[:7]}",
                  conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Fix {branch} so that after_rebase passes", task)))
     return False
-
-
-def host_catch_up(run, task, branch, head, p):
-    """The request is behind its target and merge.catch_up is "host": ask the host to rebase it, then read the
-    request until its head moves. Nothing is pushed from here, and the task worktree is not touched. Only a host
-    that cannot rebase (unsupported) or that refuses this user (denied) falls back to rebase_branch."""
-    tid, meta = task["id"], task["meta"]
-    attempt, host = wanted_attempt(task) or 1, run.host()
-    label, target, old = host.label(p.number), p.base_branch, meta["pushed"]
-    run.set_meta(task, host_rebase=old)  # set first: a later close or record finds a rebase that ends late
-    kind, why = host.update_branch(p.number)
-    if kind in ("unsupported", "denied"):
-        run.unset_meta(task, "host_rebase")
-        run.emit("catch-up-local", tid, attempt, None, f"the host cannot rebase {label} ({kind}: {why}); rebasing it here")
-        rebase_branch(run, task, branch, head, p)
-        return
-    if kind == "conflict":
-        run.unset_meta(task, "host_rebase")
-        run.emit("conflict", tid, attempt, None, f"the host could not rebase {label} onto {target}: {why}",
-                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
-        return
-    if kind == "current":
-        run.unset_meta(task, "host_rebase")
-        run.emit("pr-pending", tid, attempt, None, f"{label}: the host says it is up to date with {target}",
-                 "run.py record later")
-        return
-    if kind == "failed":
-        run.emit("pr-behind", tid, attempt, None, f"{label} is behind {target}; the host did not rebase it: {why}",
-                 f"run.py close {tid} again later; or rebase {branch} by hand, then run.py close {tid}")
-        return
-    for number in range(CATCH_UP_POLLS):
-        if number:
-            poll_pause(CATCH_UP_WAIT, [tid])
-        busy, error, new = host.rebase_status(p.number)
-        if busy:
-            continue
-        if new and new != old:
-            rrules.take_host_head(task, request_context(run), RequestShell(run, task), branch, new, p)
-            return
-        if error:
-            run.unset_meta(task, "host_rebase")
-            run.emit("conflict", tid, attempt, None, f"the host could not rebase {label} onto {target}: {error}",
-                     conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
-            return
-    run.emit("pr-pending", tid, attempt, None,
-             f"{label}: the host has not finished the rebase after {(CATCH_UP_POLLS - 1) * CATCH_UP_WAIT} seconds",
-             f"run.py record later; then run.py close {tid}")
 
 
 def after_rebase_check(run, cwd):
@@ -8641,52 +8592,6 @@ def foreign_rebase_of(run, task, new):
         return not fetch_head(run, task, new) and same_change(run, task, task["meta"]["pushed"], new)[0]
     except Refused:  # the target cannot be fetched: the caller says the head changed, as before
         return False
-
-
-def rebase_branch(run, task, branch, head, p):
-    """The request is behind its target: rebase the task branch in its idle worktree and push it again."""
-    tid, meta = task["id"], task["meta"]
-    attempt, host, remote = wanted_attempt(task) or 1, run.host(), run.config["merge"]["remote"]
-    label, target = host.label(p.number), p.base_branch
-    wt = task_worktree(run, tid)
-    why = rebase_blocker(run, tid, branch, wt)
-    if why:
-        run.emit("pr-behind", tid, attempt, None, f"{label} is behind {target}; cannot rebase: {why}",
-                 f"rebase {branch} by hand, then run.py close {tid}")
-        return
-    if run.git("rebase", run.target_ref(task), cwd=wt, check=False).returncode != 0:
-        run.git("rebase", "--abort", cwd=wt, check=False)
-        run.emit("conflict", tid, attempt, None, f"rebasing {branch} onto {remote}/{target} conflicted; rebase aborted",
-                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
-        return
-    new = run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
-    same, reason = same_change(run, task, head, new)
-    if not same:
-        run.git("reset", "--keep", head, cwd=wt)
-        run.emit("changed", tid, attempt, None, f"the rebase onto {target} changed the diff ({reason}); restored {head[:7]}",
-                 decision_text(f"Rebase {branch} onto {target} by hand for {label}", task))
-        return
-    state, bad = after_rebase_check(run, wt)
-    if state == CHECK_SKIPPED:
-        run.git("reset", "--keep", head, cwd=wt)
-        run.emit("pr-behind", tid, attempt, None,
-                 f"{label} is behind {target}; after_rebase could not run after rebasing {branch}: {bad}; restored {head[:7]}",
-                 f"fix the cause, then run.py close {tid}")
-        return
-    if state == CHECK_FAIL:
-        run.git("reset", "--keep", head, cwd=wt)
-        run.emit("conflict", tid, attempt, None,
-                 f"after_rebase failed after rebasing {branch} onto {remote}/{target}: {bad}; restored {head[:7]}",
-                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
-        return
-    run.set_meta(task, verdict_ref=new)
-    run.emit("rebased", tid, attempt, None, f"onto {remote}/{target} at {new[:7]}; same change as {head[:7]}")
-    ok, why = host.push(f"refs/heads/{branch}", meta["pr_branch"], meta["pushed"], push_cwd(run, tid, new))
-    if not ok:
-        rrules.push_over_foreign(task, request_context(run), RequestShell(run, task), branch, new, meta["pushed"], why)
-        return
-    rrules.pin_head(task, RequestShell(run, task), new)
-    run.emit("pushed", tid, attempt, None, f"{new[:7]} to {remote}/{meta['pr_branch']}")
 
 
 class RequestShell:
@@ -8819,6 +8724,26 @@ class RequestShell:
         seen = self.run.git("ls-remote", self.run.config["merge"]["remote"], f"refs/heads/{branch}", check=False)
         found = seen.stdout.split()
         return rrules.RemoteHead(seen.returncode == 0, found[0] if found else "", first_line(seen.stderr))
+
+    def host_rebase(self, number):
+        return self.run.host().update_branch(number)
+
+    def rebase_status(self, number):
+        return self.run.host().rebase_status(number)
+
+    def wait(self, seconds):
+        poll_pause(seconds, [self.task["id"]])
+
+    def rebase_on_target(self):
+        """The worktree's head after its branch moved onto the target; None on a conflict, rebase aborted."""
+        wt = self._worktree()
+        if self.run.git("rebase", self.run.target_ref(self.task), cwd=wt, check=False).returncode != 0:
+            self.run.git("rebase", "--abort", cwd=wt, check=False)
+            return None
+        return self.run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
+
+    def undo_rebase(self, head):
+        self.run.git("reset", "--keep", head, cwd=self._worktree())
 
     def push(self, branch, to, expect, head):
         """(pushed, why not): `head`, the tip of local `branch`, goes to the remote branch `to` with a lease at `expect`."""
