@@ -31,6 +31,7 @@ import time
 import types
 import traceback
 import unittest
+import warnings
 import unittest.mock
 from urllib.parse import quote as urlquote
 
@@ -409,7 +410,9 @@ def main_here(call, env, cwd, stdin, argv=None):
             unittest.mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode("utf-8")), encoding="utf-8")):
         os.chdir(cwd)
         try:
-            code = call() or 0
+            with warnings.catch_warnings():  # a program of its own shows none of the warnings that the test runner turns on
+                warnings.simplefilter("ignore")
+                code = call() or 0
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
             if isinstance(e.code, str):
