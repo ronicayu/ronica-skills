@@ -1354,33 +1354,6 @@ class RunTest(Base):
 
     # --- brief rendering, through launch --dry-run
 
-    def test_05_label_lines_stay_in_goal(self):
-        task = self.add_task(notes=textwrap.dedent("""
-            Why: list stale domains.
-            Serves: the ops team.
-            Purpose: tidy up the registry.
-
-            - [ ] every domain listed
-        """).strip())
-        text = self.brief(task)
-        goal = self.section(text, "GOAL")
-        for line in ("Why: list stale domains.", "Serves: the ops team.", "Purpose: tidy up the registry."):
-            self.assertIn(line, goal)
-        self.assertEqual(self.section(text, "ACCEPTANCE"), "- every domain listed")
-
-    def test_05_known_labels_still_parse(self):
-        task = self.add_task(notes=textwrap.dedent("""
-            Why: list stale domains.
-            Exit test: pytest passes
-            exit tests: lint passes
-            Acceptance: reviewed by a person
-            - [x] checked item
-        """).strip())
-        text = self.brief(task)
-        self.assertEqual(self.section(text, "GOAL"), "Sweep domains. Why: list stale domains.")
-        self.assertEqual(self.section(text, "ACCEPTANCE").splitlines(),
-                         ["- pytest passes", "- lint passes", "- reviewed by a person", "- checked item"])
-
     def test_06_unscoped_task_is_refused_with_the_fix(self):
         task = self.tg("add", "Sweep", "--notes", "Exit test: it works")["id"]
         out = self.run_cmd("launch", str(task), "--dry-run")
@@ -1540,17 +1513,6 @@ class RunTest(Base):
                          ("task", 1, "task-1-1", "PASS"))
         self.assertEqual(result["body"], body)
 
-    def test_12_forbidden_and_removed_sections(self):
-        self.write_config('[constraints]\nforbidden = ["do not touch the lockfile", "send nothing"]\n')
-        task = self.add_task()
-        text = self.brief(task)
-        self.assertEqual(self.section(text, "FORBIDDEN").splitlines(),
-                         ["- do not touch the lockfile", "- send nothing"])
-        for gone in ("Shared-file rules", "Supplemental plan", "Consultants", "Session:"):
-            self.assertNotIn(gone, text)
-        self.write_config("[constraints]\nforbidden = []\n")
-        self.assertEqual(self.section(self.brief(task), "FORBIDDEN"), "None beyond the worker rules.")
-
     def test_13_verify_brief(self):
         task = self.running_task()
         self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
@@ -1658,17 +1620,6 @@ class RunTest(Base):
         self.assertNotIn("None: no", verify)
         detail = self.one(self.events("verify", str(task)), "verifying")["detail"]
         self.assertIn(" kind code skill head", detail)
-
-    def test_108_code_verify_brief_runs_the_checks_at_base_and_head(self):
-        task = self.running_task()
-        self.pass_report(task)
-        _, verify, _ = self.verify_context(task)
-        method = verify[verify.index("### Method: code"):]
-        for want in ("Run every command of the project verify skill's `Checks` section at the\n   head commit, and at the base commit",
-                     "A problem that only the head has is a miss, and\n   the change fails that check",
-                     "has goes under `Follow-ups:` as `found:`",
-                     "`doc: .claude/skills/verify/SKILL.md: no <kind> check; ask the user to add one`"):
-            self.assertIn(want, method)
 
     def test_108_verify_skill_skeleton_checks_the_project_first(self):
         with open(os.path.join(os.path.dirname(HERE), "templates", "project-verify-skill-code.md")) as fh:
@@ -3245,23 +3196,6 @@ class RunTest(Base):
                 self.assertEqual(hint, f"run.py verify {task} --again for a stronger verdict, or run.py close {task} "
                                        f'--verdict {level} --override-verifier "<why>" --ran "<CI run URL or artifact link>"')
                 self.assertNotIn("accept", hint)
-
-    def test_140_verify_brief_has_the_ci_and_guard_mutation_rules(self):
-        task = self.running_task()
-        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
-        method = " ".join(self.section(self.ok("verify", str(task), "--dry-run").stdout, "VERIFY").split())
-        for line in ("A change that only CI runs (a CI workflow or job file, such as `.github/workflows/*.yml` or "
-                     "`.gitlab-ci.yml`) is proved by a CI run of its head.",
-                     "With no CI ref, report `check-only` and say under `Ran:` that only a CI run proves the change; "
-                     "the Manager then runs `run.py verify <id> --again --ci-ref`.",
-                     "Also `test-verified`: a green CI run on the CI ref that exercises the changed workflow or job.",
-                     "Guard mutations are test evidence. When you break the code under test on purpose and every "
-                     "break turns the covering tests red, the tests prove that code",
-                     "that is `test-verified`, not `check-only`, also for a behaviour change those tests cover.",
-                     "`check-only`: static checks or a read-through only, with no test, mutation or CI run that proves "
-                     "the change."):
-            self.assertIn(line, method)
-        self.assertNotIn("CI ref: run.py pushed", self.ok("verify", str(task), "--dry-run").stdout)
 
     def test_140_ci_ref_needs_pr_mode(self):
         task = self.running_task()
@@ -5332,19 +5266,6 @@ class RunTest(Base):
         self.assertIn(f"task {task} is not scoped", out.stderr)
         self.assertEqual(self.calls("stop"), [])
 
-    def test_110_the_verifier_brief_names_the_base_checkout_in_the_scratch_folder(self):
-        self.write_config('[verify]\nseat = "own"\n')  # the verifier in a folder of its own
-        task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")))
-        self.pass_report(task)
-        context = self.section(self.ok("verify", str(task), "--dry-run").stdout, "CONTEXT")
-        self.assertIn(".agentic-team-scratch/base", context)
-        self.assertIn("first run every check of the head commit", context)
-        self.assertLess(context.index("first run every check of the head commit"), context.index("Only then run the base-side"))
-        self.assertIn("Leave it in place", context)
-        self.assertNotIn("mkdir -p", context)
-        self.assertNotIn("Delete the export", context)
-        self.assertNotIn("mktemp", context)
-
     def test_110_the_sweep_counts_the_scratch_folder_as_disposable(self):
         task = self.merged_task()
         wt = self.worktree("task-1")
@@ -5451,30 +5372,6 @@ class RunTest(Base):
         self.assertEqual(self.one(events, "slots")["detail"], "0/2 live")
         self.assertEqual(self.results(task)[0]["status"], "DIED")
         self.assertEqual(self.meta(task)["phase"], "stopped")
-
-    def test_101_the_brief_names_the_report_file(self):
-        task = self.add_task()
-        report = self.section(self.brief(task), "REPORT")
-        path = os.path.join(self.root, ".claude", "worktrees", "task-1", ".agentic-team", "report-task-1-1.md")
-        self.assertIn(f"`{path}`", report)
-        self.assertTrue(report.startswith("Write your report with the Write tool to this file"))
-        self.assertIn(f'--status <STATUS> --body-file "{path}"\n```', report)
-        self.assertNotIn("<<", report)
-        self.assertNotIn("<your report>", report)
-        self.assertIn("report-task-1-1-sweep.md", self.brief(task, "--keyword", "sweep"))
-
-    def test_101_the_verify_brief_gives_the_one_exception(self):
-        task = self.running_task()
-        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n")
-        text = self.ok("verify", str(task), "--dry-run").stdout
-        path = os.path.join(self.root, ".claude", "worktrees", "verify-1-1", ".agentic-team", "report-verify-1-1.md")
-        self.assertEqual(self.section(text, "SCOPE"), "Read only. You run in your own worktree. Change nothing: do not "
-                         "edit, commit, or delete anything. You may write only your report file, which REPORT names, and new "
-                         "files and folders in .agentic-team-scratch/; delete nothing there either.")
-        report = self.section(text, "REPORT")
-        self.assertIn(f"`{path}`", report)
-        self.assertIn(f'--task 1 --attempt 1 --by verify-1-1 --status <STATUS> --body-file "{path}"', report)
-        self.assertIn("Add a `Verdict:` line after `Status:`", report)
 
     def test_101_a_verifier_that_ended_is_salvaged_from_its_report_file(self):
         task = self.verifying_task(self.finished("verify-1-1"))
@@ -6752,29 +6649,6 @@ class RunTest(Base):
         self.assertEqual(out.returncode, 2)
         self.assertIn("`- fix the docs`", out.stderr)
 
-    def test_107_the_verify_brief_names_check_report_with_its_report_file(self):
-        task = self.running_task()
-        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n")
-        report = self.section(self.ok("verify", str(task), "--dry-run").stdout, "REPORT")
-        path = os.path.join(self.root, ".claude", "worktrees", "verify-1-1", ".agentic-team", "report-verify-1-1.md")
-        self.assertIn(f'\n`"{sys.executable}" "{RUN}" check-report "{path}" --verifier`\n', report)
-
-    def test_the_briefs_name_the_summary_line_and_its_language(self):
-        task = self.add_task()
-        report = self.section(self.brief(task), "REPORT")
-        self.assertIn("Add a `Summary:` line after `Status:`", report)
-        self.assertIn("Write the `Summary:` line in English.", report)
-        self.assertNotIn("Chinese", report)
-        self.write_config('\n[report]\nsummary_lang = "zh"\n')
-        self.assertIn("Write the `Summary:` line in Chinese.", self.section(self.brief(task), "REPORT"))
-        running = self.running_task()
-        self.add_result(running, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n")
-        verify = self.section(self.ok("verify", str(running), "--dry-run").stdout, "REPORT")
-        self.assertIn("Add a `Summary:` line after `Verdict:`", verify)
-        self.assertIn("Write the `Summary:` line in Chinese.", verify)
-        self.assertIn(" file-verify --tg ", verify)
-        self.assertNotIn("--python", verify)
-
     def evidence_report(self, status, evidence, after=""):
         path = os.path.join(self.dir, "report.md")
         with open(path, "w") as fh:
@@ -6812,15 +6686,6 @@ class RunTest(Base):
         self.assertEqual(found("Evidence: first -> ok\nFiles: a.txt\nb.txt\nIssues: None\n"), 1)
         self.assertEqual(found("Evidence:\n\n  - a -> b\n\nDeviations: None\n"), 1)
         self.assertEqual(found("Ran: x\nEvidence: None\nFiles: a\n"), 0)
-
-    def test_109_a_worker_brief_names_the_acceptance_count_and_a_verifier_brief_none(self):
-        task = self.add_task(notes="Why: reason.\n- [ ] one\n- [ ] two\n- [ ] three")
-        report = self.section(self.brief(task), "REPORT")
-        self.assertIn('--mailbox "' + self.inbox_file("1-1.ctx.json") + '" --acceptance 3 --base ', report)
-        other = self.running_task()
-        self.add_result(other, "PASS", f"Task: {other}\nStatus: PASS\nHead: {SHA_A}\n")
-        verify = self.section(self.ok("verify", str(other), "--dry-run").stdout, "REPORT")
-        self.assertNotIn("--acceptance", verify)
 
     def test_107_status_counts_worker_follow_ups_by_label_and_the_mean_attempts(self):
         first = self.add_task("First", attempt=3)
@@ -6904,27 +6769,6 @@ class RoleTest(Base):
                                "Review text of designer.")
         self.assertNotIn("Method text", text)
         self.assertNotIn("Load these skills", text)
-
-    def test_01_a_role_with_no_review_says_so_in_the_verifier_brief(self):
-        self.role_file("plain", review=None)
-        self.assertEqual(self.section(self.verify_text(self.running_task(role="plain")), "ROLE"),
-                         "Task role: plain. No review checks.")
-
-    def test_02_no_role_reads_none_between_autonomy_and_standing_orders(self):
-        worker, verifier = self.brief(self.add_task()), self.verify_text(self.running_task())
-        for text in (worker, verifier):
-            self.assertEqual(self.section(text, "ROLE"), "None.")
-            self.assertLess(text.index("## AUTONOMY"), text.index("## ROLE"))
-            self.assertLess(text.index("## ROLE"), text.index("## STANDING ORDERS"))
-        self.assertNotIn("Role:", worker)
-
-    def test_11_a_role_with_no_skills_has_no_skills_paragraph(self):
-        for text in (self.brief(self.add_task(role="rebase")), self.brief(self.add_task(role="architect"))):
-            self.assertTrue(self.section(text, "ROLE").startswith("Role: "))
-        rebase = self.section(self.brief(self.add_task(role="rebase")), "ROLE")
-        architect = self.section(self.brief(self.add_task(role="architect")), "ROLE")
-        self.assertNotIn("Load these skills", rebase)
-        self.assertIn("Load these skills with the Skill tool before you start: ", architect)
 
     def test_11_a_role_with_an_empty_skills_list_has_no_skills_paragraph(self):
         self.role_file("bare", skills="[]")
@@ -7370,17 +7214,6 @@ class Issue89Test(Base):
         self.assertEqual(self.check(self.report("ISSUES", Ran=ran, Asked="none: the timebox ran out"), *flags)[0], 0)
         self.assertEqual(self.check(self.report(Ran=ran)), (0, "ok\n", ""))  # no [report] require_ran: as before
 
-    def test_the_worker_brief_passes_the_required_ran_prefixes_of_its_verify_kind(self):
-        self.write_config('[report]\nrequire_ran = { "code" = ["reuse:", "mutation:"], "design-doc" = ["self-check:"] }\n')
-        command = self.section(self.brief(self.add_task()), "REPORT")
-        self.assertIn(' --require-ran "reuse:" --require-ran "mutation:"', command)
-        self.assertNotIn("self-check:", command)
-        command = self.section(self.brief(self.add_task(verify_kind="design-doc")), "REPORT")
-        self.assertIn(' --require-ran "self-check:"', command)
-        self.assertNotIn("reuse:", command)
-        verify = self.verify_text(self.running_task())
-        self.assertNotIn("--require-ran", verify)
-
     # --- [report] checks
 
     def test_check_report_runs_the_check_commands_before_it_accepts_a_pass(self):
@@ -7415,33 +7248,6 @@ class Issue89Test(Base):
         self.assertEqual(self.check(self.report(Evidence=None), "--acceptance", "1", failing)[0], 2)
         self.assertNotIn("report check", self.check(self.report(Evidence=None), "--acceptance", "1", failing)[2])
 
-    def test_the_worker_brief_passes_the_checks_of_its_verify_kind(self):
-        self.write_config('''
-            [report]
-            checks = ["make lint"]
-            check_timeout_seconds = 90
-            [report.checks_by_kind]
-            design-doc = ["python docs/check_refs.py"]
-            ''')
-        command = self.section(self.brief(self.add_task()), "REPORT")
-        self.assertIn(' --check="make lint" --check-timeout 90', command)
-        self.assertNotIn("check_refs", command)
-        command = self.section(self.brief(self.add_task(verify_kind="design-doc")), "REPORT")
-        self.assertIn(' --check="make lint" --check="python docs/check_refs.py" --check-timeout 90', command)
-        self.assertNotIn("--check", self.verify_text(self.running_task()))
-
-    def test_the_worker_brief_has_the_self_review_of_its_verify_kind(self):
-        design = self.brief(self.add_task(verify_kind="design-doc"))
-        self.assertIn("### Self-review before PASS", design)
-        self.assertIn("read-only Sonnet subagent with the Agent tool (not a fork)", design)
-        self.assertIn("`self-check:` lines", design)
-        self.assertNotIn("`mutation:` lines", design)
-        code = self.brief(self.add_task(verify_kind="code"))
-        self.assertIn("run guard mutations: break the code under test on purpose", code)
-        self.assertIn("`mutation:` lines", code)
-        self.assertNotIn("`self-check:`", code)
-        self.assertNotIn("Self-review before PASS", self.brief(self.add_task(verify_kind="schema")))
-
     # --- cost defaults
 
     def verifier_model_of(self, config_text="", **meta):
@@ -7472,55 +7278,11 @@ class Issue89Test(Base):
         self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
         self.assertIn("--model haiku", self.run_cmd("verify", str(task), "--dry-run", "--model", "haiku").stderr)
 
-    def test_the_judgement_brief_tells_the_worker_to_read_code_through_a_sonnet_subagent(self):
-        note = ("For reading or searching code, start a non-fork Sonnet subagent with a narrow question and use its "
-                "answer; do not read large files yourself.")
-        self.assertIn(note, self.section(self.brief(self.add_task(tier="judgement")), "ROLE"))
-        self.assertNotIn(note, self.brief(self.add_task(tier="implementation")))
-        self.assertNotIn(note, self.verify_text(self.running_task(tier="judgement")))
-
     def test_status_shows_no_cost_and_status_json_names_no_money(self):
         task = self.running_task(sessions=[])
         self.record_sessions(task, {**self.entry(task, 1), "model": "sonnet", "usage": {"out": 9, "in": 9, "cache_read": 9, "cache_write": 9}})
         self.assertTrue(self.status_sections()["In flight"].splitlines()[2].rstrip().endswith("| Checkpoint |"))
         self.assertNotIn("$", self.ok("status").stdout + self.ok("status", pre=["--json"]).stdout)
-
-    def test_a_verifier_brief_has_no_self_review_text(self):
-        text = self.verify_text(self.running_task())
-        self.assertNotIn("Self-review before PASS", text)
-        self.assertNotIn("run guard mutations: break the code under test on purpose", text)
-        self.assertNotIn("`self-check:` lines", text)
-        design = self.verify_text(self.running_task(verify_kind="design-doc"))
-        self.assertNotIn("Self-review before PASS", design)
-        self.assertNotIn("read-only Sonnet subagent with the Agent tool", design)
-
-    def test_the_code_self_review_mutates_in_place_and_restores_with_git(self):
-        text = " ".join(self.brief(self.add_task(verify_kind="code")).split())
-        self.assertIn("Mutate the file in place, run the covering tests and confirm that they fail, restore the file with "
-                      "`git checkout -- <file>`, and confirm that `git status` is clean before you go on", text)
-        self.assertNotIn("in a copy", text)
-        verifier = " ".join(self.verify_text(self.running_task()).split())
-        self.assertIn("restore it with `git checkout -- <file>`", verifier)
-
-    def test_the_judgement_note_goes_to_an_override_tier_on_opus_or_fable(self):
-        note = "start a non-fork Sonnet subagent with a narrow question"
-        self.write_config('[models.overrides]\n"deep audit" = "opus"\n"cheap pass" = "haiku"\n"big think" = "claude-fable-5-2"\n')
-        for tier, want in (("deep audit", True), ("big think", True), ("cheap pass", False), ("implementation", False)):
-            with self.subTest(tier):
-                self.assertEqual(note in self.brief(self.add_task(tier=tier)), want)
-
-    def test_the_worker_brief_names_the_bash_timeout_for_check_report(self):
-        self.write_config('[report]\nchecks = ["a", "b"]\ncheck_timeout_seconds = 100\n')
-        text = " ".join(self.brief(self.add_task()).split())
-        self.assertIn("Run this command with a Bash timeout of at least 260 seconds (the sum of the check timeouts, 200, "
-                      "plus 60 seconds of margin), or in the background and watch it with Monitor.", text)
-        self.assertNotIn("the foreground at most", text)
-        self.write_config('[report]\nchecks = ["a"]\n')
-        text = " ".join(self.brief(self.add_task()).split())
-        self.assertIn("a Bash timeout of at least 660 seconds", text)
-        self.assertIn("Bash allows 600 seconds in the foreground at most, so use the background here", text)
-        self.write_config("")
-        self.assertNotIn("Bash timeout", self.brief(self.add_task()))
 
     # --- check-report: a clean tree, a hanging child, signals
 
@@ -7812,22 +7574,9 @@ class Issue89Test(Base):
         self.assertEqual(runner.asked_problems("Asked: #12\nAsked: junk\n", "ISSUES"), [])
         self.assertEqual(len(runner.asked_problems("Asked: junk\nAsked: #12\n", "ISSUES")), 1)
 
-    def test_the_worker_brief_gives_check_report_the_base_of_the_task(self):
-        base = self.git("rev-parse", "HEAD")
-        command = self.section(self.brief(self.add_task()), "REPORT")
-        self.assertIn(f" --base {base}", command)
-
     def test_a_worker_report_keeps_free_issue_lines(self):
         self.assertEqual(self.check(self.report("ISSUES", Issues="the test fails", Asked="#4")), (0, "ok\n", ""))
         self.assertEqual(self.check(self.report("ISSUES", Issues="None", Asked="none: the timebox ran out")), (0, "ok\n", ""))
-
-    def test_the_brief_passes_verifier_only_to_a_verifier(self):
-        task = self.running_task()
-        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n")
-        verify = self.section(self.ok("verify", str(task), "--dry-run").stdout, "REPORT")
-        self.assertIn("--verifier`", verify)
-        self.assertIn("does not start with `blocking:`", verify)
-        self.assertNotIn("--verifier", self.section(self.brief(self.add_task()), "REPORT"))
 
     # --- the path check
 
@@ -7893,62 +7642,10 @@ class Issue89Test(Base):
         self.assertEqual(code, 2)
         self.assertIn("`src/missing.py` under Files", err)
 
-    def test_the_verifier_brief_defines_blocking_by_what_the_coders_build(self):
-        text = self.verify_text(self.running_task())
-        self.assertIn("neither the conclusion, the acceptance verdict, nor what the coders who follow would build", text)
-        self.assertIn("A finding that fits neither list is blocking.", text)
-        self.assertNotIn("downstream scope", text)
-
     def test_the_path_check_does_not_apply_to_a_verifier(self):
         self.assertEqual(self.check(self.report(Ran="`base/gone.py`: ok"), "--verifier"), (0, "ok\n", ""))
 
-    def test_the_worker_brief_names_the_path_check(self):
-        self.assertIn("does not exist in your worktree", self.section(self.brief(self.add_task()), "REPORT"))
-
     # --- [scope] adjacent
-
-    def test_no_adjacent_line_by_default(self):
-        task = self.add_task()
-        self.assertNotIn("Also allowed outside SCOPE", self.brief(task))
-        self.write_config("[scope]\nadjacent = []\n")
-        self.assertNotIn("Also allowed outside SCOPE", self.brief(task))
-        self.assertNotIn("Adjacent changes", self.verify_text(self.running_task()))
-
-    def test_verifier_brief_holds_the_findings_rule_once(self):
-        text = self.verify_text(self.running_task())
-        self.assertEqual(text.count("### Findings"), 1)
-        self.assertIn("Each line under `Issues:` starts with `blocking:`", text)
-        self.assertIn("`nonblocking: <finding>: <why it does not block>`", text)
-        self.assertIn("`real-tree instances: 0`", text)
-        self.assertIn("report `PASS` and list them under `Follow-ups:`", text)
-
-    def test_adjacent_kinds_go_into_the_worker_and_verifier_briefs(self):
-        self.write_config('[scope]\nadjacent = ["lower-ratchet", "own-lint"]\n')
-        scope = self.section(self.brief(self.add_task()), "SCOPE")
-        self.assertTrue(scope.startswith("src/\n\nAlso allowed outside SCOPE, nothing more: `lower-ratchet`: only lower "
-                                         "a baseline, ratchet or allow-list count; never raise it and never add an entry; "
-                                         "`own-lint`: fix lint or format errors"), scope)
-        self.assertNotIn("stale-exemption", scope)
-        self.assertIn("`adjacent: <kind>: <path>`", scope)
-        text = self.verify_text(self.running_task())
-        self.assertIn("### Adjacent changes", text)
-        self.assertIn("`lower-ratchet`: only lower", text)
-        self.assertIn("Check that each `adjacent: <kind>: <path>` line", text)
-        self.assertNotIn("stale-exemption", text)
-
-    def test_the_four_scope_kinds_of_an_own_change_go_into_both_briefs(self):
-        self.write_config('[scope]\nadjacent = ["own-dependents", "own-registry", "convention-place", "moved-path"]\n')
-        scope = self.section(self.brief(self.add_task()), "SCOPE")
-        text = self.verify_text(self.running_task())
-        for kind, words in (("own-dependents", "change a caller, test, fixture, generated file, doc or API sample"),
-                            ("own-registry", "never an exemption, a baseline row or an allow-list entry"),
-                            ("convention-place", "put new code in the file where the repository's conventions place it"),
-                            ("moved-path", "`git grep` finds that code in exactly one other place")):
-            with self.subTest(kind=kind):
-                for brief in (scope, text):
-                    self.assertIn(f"`{kind}`: ", brief)
-                    self.assertIn(words, brief)
-        self.assertNotIn("lower-ratchet", scope)
 
     def test_an_unknown_adjacent_kind_is_refused_naming_the_kinds(self):
         self.write_config('[scope]\nadjacent = ["lower-ratchet", "lower-ratchett"]\n')
@@ -8061,23 +7758,6 @@ class ProofTest(Base):
         wrapped = "\n- test: `tests/test_a.py::test_x`: red at base,\n  green at head\n- cli: `x`: ok"
         self.assertEqual(self.check(self.report(proof=wrapped), "--proof")[0], 0)
 
-    def test_the_brief_passes_proof_for_a_code_task_and_the_folder_for_every_kind_and_none_in_a_round(self):
-        folder = os.path.join(self.root, ".agentic-team", "proof", "task-1-1")
-        task = self.add_task()
-        report = self.section(self.brief(task), "REPORT")
-        self.assertIn(f' --proof-dir "{folder}" --proof`\n', report.split("check-report", 1)[1])
-        self.assertIn(f"Put the files for `Proof:` in `{folder}`", report)
-        self.assertFalse(os.path.exists(folder))  # a dry run writes nothing
-        for kind in ("design-doc", "schema"):
-            task = self.add_task(verify_kind=kind)
-            report = self.section(self.brief(task), "REPORT")
-            self.assertIn(f' --proof-dir "{os.path.join(self.root, ".agentic-team", "proof", f"task-{task}-1")}"`\n', report)
-            self.assertNotIn(" --proof`", report)
-        running = self.running_task()
-        self.add_result(running, "PASS", f"Task: {running}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
-        verify = self.section(self.ok("verify", str(running), "--dry-run").stdout, "REPORT")
-        self.assertNotIn("--proof", verify)
-
     def test_a_verifier_brief_does_not_fail_a_missing_proof_of_a_brief_that_did_not_require_it(self):
         task = self.running_task()
         self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
@@ -8093,27 +7773,10 @@ class ProofTest(Base):
         os.remove(path)
         self.assertIn(note, self.ok("verify", str(task), "--dry-run").stdout)
 
-    def test_only_a_risk_high_verifier_brief_names_the_blast_radius_skill(self):
-        for risk, expected in (("high", True), ("low", False)):
-            task = self.running_task(risk=risk)
-            self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
-            verify = self.section(self.ok("verify", str(task), "--dry-run").stdout, "VERIFY")
-            self.assertEqual("### Blast radius" in verify, expected, risk)
-            self.assertEqual("Load `principles:blast-radius` with the Skill tool" in verify, expected, risk)
-            self.assertNotIn("blast-radius/SKILL.md", verify, risk)
-
     def test_launch_creates_the_proof_folder(self):
         task = self.add_task()
         self.ok("launch", str(task))
         self.assertTrue(os.path.isdir(os.path.join(self.root, ".agentic-team", "proof", f"task-{task}-1")))
-
-    def test_a_long_term_concern_on_a_two_way_door_is_non_blocking_and_correctness_is_not(self):
-        nonblocking = briefs.VERIFIER_FINDINGS.split("Non-blocking:", 1)[1].split("A finding that fits neither list", 1)[0]
-        self.assertIn("not `risk=high` (a two-way door, `principles:one-way-door`)", nonblocking)
-        self.assertIn("works today and can be reverted", nonblocking)
-        blocking = briefs.VERIFIER_FINDINGS.split("Blocking:", 1)[1].split("Non-blocking:", 1)[0]
-        self.assertIn("a real defect", blocking)
-        self.assertIn("data-correctness risk", blocking)
 
     def test_blocking_evidence_is_a_category_of_the_verifier(self):
         import run as runner
@@ -8962,15 +8625,6 @@ class PrTest(Base):
         self.assertEqual(warn["next"], f"git push origin --delete refs/heads/ci-{task}-1")
         self.assertEqual(self.remote_sha(f"ci-{task}-1"), head)
         self.assertEqual(self.meta(task)["ci_refs"], [{"ref": f"ci-{task}-1", "head": head, "attempt": 1}])
-
-    def test_140_ci_ref_brief_tells_the_verifier_to_wait_for_late_runs(self):
-        task, wt, head = self.pr_task()
-        self.fake_host(head=head, merge_state="UNKNOWN")
-        context = " ".join(self.section(self.ok("verify", str(task), "--ci-ref", "--dry-run").stdout, "CONTEXT").split())
-        self.assertIn("A run can take a few minutes to show up: list again every 30 seconds for at least 5 minutes "
-                      "before you decide that there is none.", context)
-        self.assertIn("A watch can outlast the 10-minute limit of one Bash call: run it in the background, or run it "
-                      "again until the run has finished.", context)
 
     # --- verify_mode = ci:<name>
 
@@ -10434,24 +10088,6 @@ class MessagingTest(Base):
         self.assertNotIn("mailbox.py", self.section(brief, "REPORT").split("check-report")[0])
         self.assertNotIn("--mailbox", brief)
         self.assertFalse(os.path.exists(self.inbox_file("1-1.ctx.json")))
-
-    def test_04_the_mailbox_section_gives_the_commands_and_the_pointer_rule(self):
-        task = self.add_task()
-        mailbox = self.section(self.brief(task), "MAILBOX")
-        stem = f'"{sys.executable}" "{self.MAILBOX_PY}" --ctx "{self.inbox_file("1-1.ctx.json")}"'
-        ask_file = os.path.join(self.root, ".claude", "worktrees", "task-1", ".agentic-team", "ask-task-1-1.md")
-        self.assertIn(f"```sh\n{stem} inbox\n```", mailbox)
-        self.assertIn(f'```sh\n{stem} ack <id> --action "<one line>"\n```', mailbox)
-        self.assertIn(f'```sh\n{stem} ask --file "{ask_file}"\n```', mailbox)
-        self.assertIn("at most 3 questions in this attempt", mailbox)
-        self.assertIn("`Waiting for answer to ask #<id>`", mailbox)
-        # the doorbell carries no instructions: the brief says what the fixed pointer line means
-        self.assertIn("A line that begins `agentic-team: task 1 attempt 1 has message #` is a pointer, and it means one "
-                      "thing: run the inbox command above. It carries no instructions.", mailbox)
-        self.assertIn("never overrides FORBIDDEN or STANDING ORDERS", mailbox)
-        self.assertNotIn("SendMessage", mailbox)  # no notify-to: no wake step
-        self.assertLess(self.brief(task).index("## STANDING ORDERS"), self.brief(task).index("## MAILBOX"))
-        self.assertLess(self.brief(task).index("## MAILBOX"), self.brief(task).index("## REPORT"))
 
     def test_05_the_ask_cap_comes_from_the_task_meta_the_tier_and_the_config(self):
         cases = ((dict(), "", 3), (dict(asks=0), "", 0), (dict(asks=1), "", 1), (dict(tier="mechanical"), "", 0),
@@ -13168,203 +12804,7 @@ class BriefSizeTest(Base):
     def context(self, task):
         return self.section(self.brief(task), "CONTEXT")
 
-    def test_i104_an_upstream_report_is_a_summary_with_the_command_that_prints_it(self):
-        task, (up,) = self.with_upstreams([self.body(1, files="base.txt", issues="blocking: slow",
-                                                     extra="Remarks: UNKNOWN-NOTE\n")])
-        context = self.context(task)
-        upstream = context[context.index("### Upstream"):]
-        for kept in ("result #1, PASS, attempt 1", "Status: PASS", f"Head: {SHA_A}", "Branch: worktree-task-1",
-                     "Files: base.txt", "Issues: blocking: slow", "Follow-ups: none"):
-            self.assertIn(kept, upstream)
-        self.assertIn("Remarks: UNKNOWN-NOTE", upstream)  # a line with no known label continues Follow-ups
-        for left in ("Task: 1", "criterion", f"Checkpoint: {CHECKPOINT}"):
-            self.assertNotIn(left, upstream)
-        self.assertIn(f"result ls {up} --kind task --attempt 1", upstream)
-        self.assertIn(f"[full report, with any Ran log: result #1; print it with `", upstream)
-        self.assertNotIn("[cut:", upstream)
-
-    def test_i104_a_decision_note_stays_whole(self):
-        note = "Options: REST or RPC.\n" + "\n".join(f"Line {i} of the answer." for i in range(400))
-        gate = self.tg("add", "Which API?", "--type", "decision", "--meta", "decider=operator", "--notes", note)["id"]
-        self.tg("done", str(gate))
-        task = self.add_task("Use API", "Why: needs it.\n- [ ] used", depends=(gate,))
-        self.worktree(f"task-{task}")
-        context = self.context(task)
-        self.assertIn("Line 399 of the answer.", context)
-        self.assertNotIn("the full report is", context)
-
-    def test_i104_ran_is_dropped_from_the_previous_attempt_the_upstream_report_and_the_worker_report_of_a_verify_brief(self):
-        task, _ = self.with_upstreams([self.body(1)])
-        context = self.context(task)
-        self.assertNotIn("RANLINE", context)
-        previous = context[context.index("### Previous attempt"):context.index("### Upstream")]
-        self.assertIn("criterion: `make test` printed OK", previous)
-        self.assertIn("Evidence:", previous)
-        self.assertNotIn("Ran:", context)
-        worker = self.running_task()
-        self.add_result(worker, "PASS", self.body(worker, ran=5, files="a.py"), attempt=1)
-        verify = self.section(self.ok("verify", str(worker), "--dry-run").stdout, "CONTEXT")
-        self.assertIn("### Worker report (result", verify)
-        self.assertIn("criterion: `make test` printed OK", verify)
-        self.assertIn("Files: a.py", verify)
-        self.assertNotIn("RANLINE", verify)
-        self.assertNotIn("\nRan:", verify)
-
-    def test_i104_a_section_of_many_lines_runs_to_the_next_label(self):
-        body = ("Task: 1\nStatus: PASS\nRan:\n- first `cmd`\n  - nested line\n\nStill the log, after a blank line\n"
-                "Acceptance evidence:\n- one\n- two\nIssues: blocking: a\n  continues here\n- and here\nOdd label: kept in Issues\n")
-        self.assertEqual([label for label, _ in brief_reports.report_sections(body)],
-                         ["Task", "Status", "Ran", "Acceptance evidence", "Issues"])
-        out = brief_reports.carried_body(body, ("[cut]", "[full]"), 10_000)
-        for gone in ("first", "nested", "Still the log", "Ran:"):
-            self.assertNotIn(gone, out)
-        for kept in ("Acceptance evidence:\n- one\n- two", "Issues: blocking: a\n  continues here\n- and here", "Odd label: kept in Issues"):
-            self.assertIn(kept, out)
-        self.assertNotIn("[cut]", out)
-        only = brief_reports.carried_body(body, ("[cut]", "[full]"), 10_000, only=("Status", "Issues"), always=True)
-        self.assertEqual(only, "Status: PASS\nIssues: blocking: a\n  continues here\n- and here\nOdd label: kept in Issues\n[full]")
-
-    def test_i104_a_report_over_the_per_report_cap_is_cut_at_a_line_and_ends_with_the_pointer(self):
-        self.write_config("[brief]\ncarried_report_bytes = 600\n")
-        files = "\n".join(f"  - `src/module{i}/file_with_a_long_name.py`" for i in range(60))
-        task, (up,) = self.with_upstreams([self.body(1, files="\n" + files)])
-        context = self.context(task)
-        block = context[context.index("### Upstream"):]
-        block = block[:block.index("\n\n- Last") if "\n\n- Last" in block else len(block)]
-        self.assertIn(f"result ls {up} --kind task --attempt 1`]", block)
-        self.assertIn("[cut: the full report is result #1;", block)
-        lines = block.splitlines()
-        self.assertTrue(lines[-1].startswith("[cut:"))
-        kept = [line for line in lines if line.startswith("  - `src/module")]
-        self.assertTrue(kept and all(line.endswith(".py`") for line in kept))  # whole lines, not half of one
-        self.assertNotIn("module59", block)
-        body = block[block.index("Status:"):]
-        self.assertLessEqual(len(body.encode()), 600)
-
-    def test_i104_over_the_total_cap_the_reports_that_share_files_with_scope_come_first(self):
-        self.write_config("[brief]\ncarried_report_bytes = 1000\ncarried_total_bytes = 2000\n")
-        bodies = [self.body(i + 1, files=f"docs/other{i}.md", issues="blocking: " + "o" * 700) for i in range(3)]
-        bodies.append(self.body(4, files="src/api/shared.py", issues="blocking: " + "s" * 700))  # last in order
-        task, ups = self.with_upstreams(bodies, scope="Write src/api/. Do not touch docs/.", prev="Task: 9\nStatus: ISSUES\nCheckpoint: c\n")
-        context = self.context(task)
-        self.assertIn("s" * 700, context)
-        self.assertNotIn("o" * 700, context)
-        self.assertIn("### Reports not shown", context)
-        omitted = context[context.index("### Reports not shown"):]
-        for i in range(3):
-            self.assertIn(f"Upstream #{ups[i]}: Base {i}: result #{i + 1}, PASS, attempt 1", omitted)
-        self.assertNotIn(f"Upstream #{ups[3]}: Base 3: result", omitted)
-        self.assertIn("result ls <task id> --kind task --attempt <attempt>", omitted)
-        self.assertIn("brief.carried_total_bytes", omitted)
-
-    def test_i104_the_previous_attempts_issues_findings_and_checkpoint_are_never_cut(self):
-        self.write_config("[brief]\ncarried_report_bytes = 300\n")
-        issues = "blocking: " + "\n".join(f"- ISSUE-{i} " + "i" * 40 for i in range(30))
-        findings = "\n".join(f"- FINDING-{i} " + "f" * 40 for i in range(30))
-        prev = ("Task: 2\nStatus: ISSUES\nEvidence:\n" + "\n".join(f"- EVID-{i} " + "e" * 40 for i in range(30))
-                + f"\nIssues: {issues}\nFindings:\n{findings}\nCheckpoint: {CHECKPOINT}\n")
-        task, _ = self.with_upstreams([self.body(1)], prev=prev)
-        context = self.context(task)
-        previous = context[context.index("### Previous attempt"):context.index("### Upstream")]
-        self.assertIn("ISSUE-29 " + "i" * 40, previous)
-        self.assertIn("FINDING-29 " + "f" * 40, previous)
-        self.assertIn(f"Checkpoint: {CHECKPOINT}", previous)
-        self.assertNotIn("EVID-", previous)  # the other sections are cut: the three kept ones left no room
-        self.assertIn("[cut: the full report is result #", previous)
-
     CUT = ("[cut]", "[full]")
-
-    def test_i104_a_word_and_colon_line_in_a_section_does_not_start_a_section(self):
-        issues = "Issues:\n- test_a fails\nNote: flaky\n- test_b fails\n- test_c fails\n"
-        out = brief_reports.carried_body("Status: ISSUES\n" + issues + "Checkpoint: c\n", self.CUT, 120, keep=("Issues", "Checkpoint"))
-        self.assertIn("- test_c fails", out)
-        self.assertIn("Note: flaky", out)
-        files = "Status: PASS\nFiles:\nNew: a/b.py\nChanged: apps/x/y.py\nIssues: None\n"
-        summary = brief_reports.carried_body(files, self.CUT, 10_000, only=brief_reports.UPSTREAM_FIELDS)
-        self.assertIn("Changed: apps/x/y.py", summary)
-        self.assertTrue(brief_reports.shares_scope(files, "Write apps/x/."))  # the same parser finds the files
-        self.assertFalse(brief_reports.shares_scope(files, "Write docs/."))
-
-    def test_i104_a_verify_briefs_deviations_with_a_sub_heading_keep_their_adjacent_lines(self):
-        worker = self.running_task()
-        lines = "".join(f"- adjacent: own-lint: src/f{i}.py\n" for i in range(150))
-        self.add_result(worker, "PASS", self.body(worker) + f"Deviations:\nOther changes:\n{lines}", attempt=1)
-        self.write_config("[brief]\ncarried_report_bytes = 600\n")
-        verify = self.section(self.ok("verify", str(worker), "--dry-run").stdout, "CONTEXT")
-        self.assertIn("- adjacent: own-lint: src/f149.py", verify)
-        self.assertIn("Other changes:", verify)
-
-    def test_i104_a_ran_block_with_a_label_like_line_and_a_fence_is_dropped_whole(self):
-        body = ("Status: PASS\nRan:\nmake test\nExit code: 0\n```\nStatus: 200\nbody\n```\nafter fence\nFiles: a.py\n")
-        self.assertEqual([label for label, _ in brief_reports.report_sections(body)], ["Status", "Ran", "Files"])
-        out = brief_reports.carried_body(body, self.CUT, 10_000)
-        self.assertEqual(out, "Status: PASS\nFiles: a.py")
-        for text in out.splitlines():
-            self.assertNotIn("```", text)
-
-    def test_i104_the_never_cut_sections_have_a_hard_cap(self):
-        body = "Status: ISSUES\nIssues:\n" + "\n".join(f"- issue {i:04d} " + "x" * 20 for i in range(3000)) + "\nCheckpoint: c\n"
-        out = brief_reports.carried_body(body, self.CUT, 300, keep=("Issues", "Findings", "Checkpoint"), hard=2000)
-        self.assertLessEqual(brief_reports.utf8(out), 2000)
-        self.assertTrue(out.endswith("[cut]"))
-        self.assertIn("- issue 0000", out)
-        self.assertNotIn("- issue 2999", out)
-        self.write_config("[brief]\ncarried_report_bytes = 300\ncarried_total_bytes = 2000\n")
-        task, _ = self.with_upstreams([self.body(1)], prev=body)
-        context = self.context(task)
-        previous = context[context.index("### Previous attempt"):].split("\n### ")[0]
-        self.assertLess(brief_reports.utf8(previous), 2400)
-        self.assertIn("[cut: the full report is result #", previous)
-
-    def test_i104_a_cut_keeps_status_files_and_issues_before_evidence(self):
-        body = ("Status: PASS\nEvidence:\n" + "\n".join(f"- evidence line {i} " + "e" * 40 for i in range(40))
-                + "\nFiles: a.py\nIssues: blocking: real\nFollow-ups: none\n")
-        out = brief_reports.carried_body(body, self.CUT, 400)
-        for kept in ("Status: PASS", "Files: a.py", "Issues: blocking: real", "Follow-ups: none"):
-            self.assertIn(kept, out)
-        self.assertLess(out.index("Status:"), out.index("Evidence:"))
-        self.assertLess(out.index("Evidence:"), out.index("Files:"))  # the original order is kept
-        self.assertTrue(out.endswith("[cut]"))
-        self.assertLess(out.count("evidence line"), 40)
-
-    def test_i104_the_pointer_of_a_result_without_an_attempt_has_no_attempt_option(self):
-        command, cut, full = brief_reports.result_pointer("TG", 7, {"id": 12, "kind": "task", "attempt": None})
-        self.assertEqual(command, "TG result ls 7 --kind task")
-        self.assertIn("result #12", cut)
-        self.assertTrue(full.startswith("[full report, with any Ran log: result #12;"))
-        self.assertEqual(brief_reports.result_pointer("TG", 7, {"id": 12, "kind": "task", "attempt": 2})[0],
-                         "TG result ls 7 --kind task --attempt 2")
-
-    def test_i104_the_caps_count_utf8_bytes(self):
-        line = "这是一个中文检查行的内容"  # 12 characters, 36 bytes
-        body = "Status: PASS\nIssues:\n" + "\n".join(f"- {line}{i:03d}" for i in range(100))
-        self.assertLess(len(body), 3000)
-        self.assertGreater(len(body.encode()), 3000)
-        self.assertEqual(brief_reports.utf8(line), 36)
-        out = brief_reports.carried_body(body, ("[cut]", "[full]"), 3000)
-        self.assertEqual(brief_reports.carried_body(body, ("[cut]", "[full]"), 10_000).count("\n"), body.count("\n"))
-        self.assertTrue(out.endswith("[cut]"))
-        self.assertLessEqual(len(out.encode()), 3000)
-        self.assertGreater(len(out), 1000)  # characters would let it hold about 3 times as much
-        for line_out in out.splitlines()[:-1]:
-            self.assertIn(line_out, body.splitlines())  # cut at a line boundary
-
-    def test_i104_a_brief_shaped_like_task_646_2_stays_under_the_total_cap(self):
-        files = "\n" + "\n".join(f"  - `apps/api/app/modules/generation/part{i}.py`" for i in range(40))
-        bodies = [self.body(i + 1, ran=60, files=files, issues="None", evidence="\n".join(
-            f"- 验收 {j}: `make test-pg` 输出 \"1152 passed\" 并且没有失败" for j in range(40))) for i in range(14)]
-        prev = self.body(99, ran=80, issues="blocking: broken", evidence="- 验收: " + "测试" * 200)
-        task, _ = self.with_upstreams(bodies, scope="apps/api/app/modules/generation/", prev=prev)
-        text = self.brief(task)
-        context = self.section(text, "CONTEXT")
-        carried = context[context.index("### Previous attempt"):]
-        self.assertNotIn("RANLINE", text)
-        shown = carried.count("### Upstream #")
-        self.assertLess(shown, 14)  # the rest are named under "Reports not shown"
-        self.assertIn("### Reports not shown", carried)
-        shown_part = carried[:carried.index("### Reports not shown")]
-        self.assertLessEqual(len(shown_part.encode()), 12000)
-        self.assertLess(len(text.encode()), 12000 + 14 * 200 + 20000)  # the carried part, the omitted lines, the fixed sections
 
     def test_i104_the_report_caps_are_validated_by_config_check(self):
         self.assertEqual(config.load(self.root)["brief"], {"carried_report_bytes": 3000, "carried_total_bytes": 12000})
@@ -13407,45 +12847,6 @@ class BriefSizeTest(Base):
     def test_a_first_attempt_after_no_verifier_has_no_verifier_report(self):
         task, _ = self.with_upstreams([self.body(1)])
         self.assertNotIn("### Verifier report", self.context(task))
-
-    # review of PR #105, finding 5: carried reports
-    def test_every_carried_report_ends_with_the_print_command(self):
-        task, (up,) = self.with_upstreams([self.body(1)])
-        context = self.context(task)
-        previous = context[context.index("### Previous attempt"):context.index("### Upstream")].rstrip()
-        self.assertTrue(previous.splitlines()[-1].startswith("[full report, with any Ran log: result #"), previous)
-        self.assertIn(f"result ls {task} --kind task --attempt 1`]", previous)
-        upstream = context[context.index("### Upstream"):].rstrip()
-        self.assertTrue(upstream.splitlines()[-1].startswith("[full report, with any Ran log: result #"), upstream)
-        worker = self.running_task()
-        self.add_result(worker, "PASS", self.body(worker, files="a.py"), attempt=1)
-        verify = self.section(self.ok("verify", str(worker), "--dry-run").stdout, "CONTEXT")
-        report = verify[verify.index("### Worker report"):].split("\n### ")[0].rstrip()
-        self.assertTrue(report.splitlines()[-1].startswith("[full report, with any Ran log: result #"), report)
-
-    def test_a_label_after_the_ran_block_and_a_blank_line_is_kept(self):
-        body = ("Status: PASS\nRan:\n- `make test`: ok\nExit code: 0\n\nRoot cause: the cache key missed the locale\n"
-                "  and the second line of it\n\n根因：缓存键\nFiles: a.py\n")
-        out = brief_reports.carried_body(body, self.CUT, 10_000, always=True)
-        self.assertEqual(out, "Status: PASS\nRoot cause: the cache key missed the locale\n  and the second line of it\n\n"
-                              "根因：缓存键\nFiles: a.py\n[full]")
-        fenced = "Status: PASS\nRan:\n```\n\nStatus: 200\n```\nFiles: a.py\n"
-        self.assertEqual(brief_reports.carried_body(fenced, self.CUT, 10_000), "Status: PASS\nFiles: a.py")  # inside a fence: log
-        chinese = "Status: PASS\nRan:\n- `make`: ok\n\n根因：缓存键没有区分语言\nFiles: a.py\n"
-        self.assertEqual(brief_reports.carried_body(chinese, self.CUT, 10_000), "Status: PASS\n根因：缓存键没有区分语言\nFiles: a.py")
-        listed = "Status: PASS\nRan:\n- one\n\n- `pytest`: 3 passed\n\n  Note: indented\nFiles: a.py\n"
-        self.assertEqual(brief_reports.carried_body(listed, self.CUT, 10_000), "Status: PASS\nFiles: a.py")  # list items, indented
-
-    def test_evidence_is_cut_after_the_priority_sections_and_before_the_others(self):
-        self.assertIn("Evidence", brief_reports.PRIORITY)
-        self.assertNotIn("Evidence", brief_reports.UPSTREAM_FIELDS)
-        body = ("Status: PASS\nWorktree: /w\n" + "\n".join(f"  WT{i} " + "w" * 24 for i in range(10))
-                + "\nEvidence:\n- criterion: `make test` printed OK\nFiles: a.py\nIssues: None\n")
-        out = brief_reports.carried_body(body, self.CUT, 140)  # the Worktree lines alone would fill the room
-        self.assertIn("- criterion: `make test` printed OK", out)
-        self.assertNotIn("WT9", out)
-        self.assertTrue(out.endswith("[cut]"))
-
 
 class RoundTest(Base):
     """run.py round (#119): a new attempt of a task that waits for its merge, on the same branch and request."""
@@ -13980,15 +13381,6 @@ class RoundTest(Base):
         with open(os.path.join(self.root, ".agentic-team", "briefs", "task-1-3.md")) as fh:
             self.assertIn("Read the previous report under UPSTREAM and build on it", fh.read())
 
-    def test_119_role_text_gets_the_variables(self):
-        os.makedirs(os.path.join(self.root, ".claude", "agentic-team", "roles"))
-        with open(os.path.join(self.root, ".claude", "agentic-team", "roles", "vars.md"), "w") as fh:
-            fh.write("---\nfits: anything\n---\n\n## Method\n\nTask {{TASK_ID}} ({{TASK_TITLE}}) of {{PROJECT}}; "
-                     "{{ROUND_FROM}} and {{NOPE}} stay.\n")
-        task = self.add_task(role="vars")
-        role = self.section(self.brief(task), "ROLE")
-        self.assertIn(f"Task {task} (Sweep domains) of demo; {{{{ROUND_FROM}}}} and {{{{NOPE}}}} stay.", role)
-
     def test_a_rebase_round_brief_has_neither_the_required_ran_prefixes_nor_the_files_base(self):
         task, wt, head, onto = self.waiting()
         with open(os.path.join(self.root, ".agentic-team.toml"), "a") as fh:
@@ -13997,25 +13389,6 @@ class RoundTest(Base):
         self.assertIn("check-report", command)
         self.assertNotIn("--require-ran", command)
         self.assertNotIn("--base", command)
-
-    def test_a_rebase_round_brief_has_no_checks_and_no_self_review(self):
-        self.write_config('''
-            [report]
-            checks = ["make lint"]
-            ''')
-        task, wt, head, onto = self.waiting()
-        text = self.ok("round", str(task), "rebase", "--dry-run").stdout
-        self.assertNotIn("--check", self.section(text, "REPORT"))
-        self.assertNotIn("Self-review before PASS", text)
-
-    def test_119_round_goal_comes_first_and_old_branch_lines_do_not_apply(self):
-        task, wt, head, onto = self.waiting()
-        self.tg("edit", str(task), "--notes", "Why: domains drift.\n\nRebase round by hand: start from origin/old-base (896308d), "
-                "rebase onto origin/master (153c2d3).\n\n- [ ] Domains match")
-        goal = self.section(self.ok("round", str(task), "rebase", "--dry-run").stdout, "GOAL")
-        self.assertTrue(goal.startswith(f"This attempt is a `rebase` round: the change passed at `{head}`"), goal)
-        self.assertLess(goal.index("ROLE's commits win"), goal.index("origin/old-base"))
-        self.assertIn("comes from an earlier attempt and does not apply", goal)
 
     def test_119_a_project_role_replaces_or_extends_rebase(self):
         task, wt, head, onto = self.waiting()
@@ -14318,6 +13691,82 @@ class FolderFixTest(Base):
         self.assertEqual([e["detail"] for e in self.named(events, "kept")],
                          [f"task-1: commit {loose[:7]} is not merged, and no branch holds it"])
         self.assertTrue(os.path.isdir(wt))
+
+
+class BriefWiringTest(Base):
+    """Each value of the project, the task and the attempt that a brief is written from reaches it. The text for each value is
+    test_briefs.py."""
+
+    CONFIG = """
+        [constraints]
+        forbidden = ["send nothing"]
+        [brief]
+        carried_report_bytes = 200
+        carried_total_bytes = 800
+        [scope]
+        adjacent = ["own-lint"]
+        [report]
+        summary_lang = "zh"
+        require_ran = { "code" = ["reuse:"] }
+        checks = ["true"]
+        check_timeout_seconds = 90
+        [compat]
+        external_users = true
+        [autonomy]
+        grant = "ship docs"
+        always_pause = ["money"]
+        [verify]
+        revisions_per_attempt = 0
+        [models.overrides]
+        "deep audit" = { model = "opus" }
+        """
+
+    def role(self):
+        folder = os.path.join(self.root, ".claude", "agentic-team", "roles")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "vars.md"), "w") as fh:
+            fh.write("---\nfits: tests\n---\n\n## Method\n\nMethod of {{TASK_ID}}.\n\n## Review\n\nReview.\n")
+
+    def test_a_worker_brief_gets_each_value_of_the_project_and_the_task(self):
+        self.write_config(self.CONFIG, sessions='timezone_label = "SGT"\n')
+        self.role()
+        record = json.dumps({"workflow": "feature", "stages": [{"id": "build"}]})
+        parent = self.add_task("Feature", workflow_record=record)
+        upstream = self.add_task("Base work")
+        self.tg("start", str(upstream))
+        self.add_result(upstream, "PASS", "Status: PASS\nFiles: src/base.py\n")
+        self.tg("done", str(upstream))
+        task = self.add_task("Sweep domains", depends=(upstream,), role="vars", tier="deep audit", stage="build")
+        self.tg("edit", str(task), "--parent", str(parent))
+        issues = "".join(f"- blocking: finding {i:02d} {'x' * 40}\n" for i in range(12))
+        self.add_result(task, "ISSUES", f"Status: ISSUES\nIssues:\n{issues}Checkpoint: c\n")
+        self.tg("edit", str(task), "--meta", "attempt=1")
+        text = self.brief(task, "--base", "main")
+        self.assertTrue(text.startswith(f"# Task {task} — Sweep domains\n\nProject: demo\nTime zone: SGT\n"), text[:90])
+        session = f"task-{task}-2"
+        for want in (f"- Workflow: feature #{parent}, stage build (1 of 1)", "- send nothing", "`own-lint`: ",
+                     "Write the `Summary:` line in Chinese.", "the documented public interface keeps the old form",
+                     "- Standing grant: ship docs\n- Always pause for: money", f"Method of {task}.",
+                     "start a non-fork Sonnet subagent", ' --require-ran "reuse:" --check="true" --check-timeout 90',
+                     os.path.join(self.wt_path(f"task-{task}"), ".agentic-team", f"ask-{session}.md"),
+                     "blocking: finding 00", "brief.carried_total_bytes` (800 bytes)"):
+            self.assertIn(want, text)
+        for absent in ("blocking: finding 11", "\nRevision. After your report", "no external users"):
+            self.assertNotIn(absent, text)
+
+    def test_a_worker_brief_of_a_project_with_the_defaults(self):
+        task = self.add_task(tier="judgement")
+        text = self.brief(task)
+        self.assertIn("start a non-fork Sonnet subagent", text)
+        self.assertIn("no external users", text)
+        self.assertIn("\nRevision. After your report", text)
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".agentic-team", "proof")))  # a dry run writes nothing
+
+    def test_the_required_ran_prefixes_are_those_of_the_verify_kind(self):
+        self.write_config('[report]\nrequire_ran = { "code" = ["reuse:"], "design-doc" = ["self-check:"] }\n')
+        text = self.brief(self.add_task(verify_kind="design-doc"))
+        self.assertIn(' --require-ran "self-check:"', text)
+        self.assertNotIn(' --require-ran "reuse:"', text)
 
 
 class RevisionTest(Base):
@@ -14787,6 +14236,30 @@ class RevisionTest(Base):
         self.assertEqual(self.worktree_state(), before)
         self.assertIn(new, open(brief).read())
 
+    def test_a_revision_brief_gets_each_value_of_the_project_and_the_attempt(self):
+        os.makedirs(os.path.join(self.root, "tests"))
+        self.commit_file(os.path.join("tests", "test_a.py"), "one\ntwo\n")
+        lines = [f"src/a.py:{i}: a check fails {'x' * 40}" for i in range(6)]
+        config = ('[brief]\ncarried_report_bytes = 150\ncarried_total_bytes = 200\n[report]\nsummary_lang = "zh"\n'
+                  "[merge_rules]\nenabled = true\n")
+        task, wt, head, _ = self.failed(lines=lines, config=config)
+        self.accept_orders()
+        self.ok("revise", str(task))
+        self.commit_file(os.path.join("tests", "test_a.py"), "one\n", cwd=wt)
+        new = self.second_pass(task, wt)
+        self.ok("verify", str(task))
+        rows = self.results(task)
+        run_dir = os.path.join(self.root, ".agentic-team")
+        with open(os.path.join(run_dir, "briefs", f"task-{task}-1-verify-r1.md")) as fh:
+            text = fh.read()
+        self.assertEqual(text, briefs.render_revision(briefs.RevisionFacts(
+            task=self.tg("show", str(task)), attempt=1, revision=1, name="verify-1-1", folder="task-1", old=head, new=new,
+            worker=[r for r in rows if r["kind"] == "task"][-1], findings=[r for r in rows if r["kind"] == "verify"][-1],
+            project="demo", python=sys.executable, tg_path=TG, db=self.db, run_dir=run_dir, check_script=RUN,
+            mailbox_script=self.MAILBOX_PY,
+            report_file=os.path.join(self.wt_path("task-1"), ".agentic-team", "report-verify-1-1.md"), carried_report_bytes=150,
+            carried_total_bytes=200, edited_tests=("tests/test_a.py",), ci=None, summary_lang="zh")))
+
     def test_verify_revision_brief_has_diff_and_the_revision_scope(self):
         task, wt, head, _ = self.revised()
         new = self.second_pass(task, wt)
@@ -14872,6 +14345,9 @@ class RevisionTest(Base):
         self.assertEqual((entry["kind"], entry["name"], entry["worktree"]), ("verify", "verify-1-1", "task-1"))
         self.assertIn("seat task-1", self.one(events, "verifying")["detail"])
         self.assertIn("--no-optional-locks", argv[-1])
+        run_dir = os.path.join(self.root, ".agentic-team")
+        self.assertIn(f"in `{os.path.join(run_dir, 'archive', 'scratch', 'verify-1-1')}`. ", argv[-1])
+        self.assertIn(f' --run-dir "{run_dir}"', argv[-1])
 
     def test_verifier_waits_for_worker_turn(self):
         task, wt, head = self.ready()
@@ -14894,18 +14370,6 @@ class RevisionTest(Base):
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.wt_path("verify-1-1")), head)
         argv = self.calls("--bg")[-1]
         self.assertEqual(argv[argv.index("--worktree") + 1], "verify-1-1")
-
-    def test_verifier_scratch_outside_repository(self):
-        task, wt, head = self.ready()
-        self.tg("edit", str(task), "--meta", "base=" + json.dumps(self.git("rev-parse", "HEAD")))
-        context = self.section(self.ok("verify", str(task), "--dry-run").stdout, "CONTEXT")
-        scratch = os.path.join(self.root, ".agentic-team", "scratch", "verify-1-1", "base")
-        self.assertIn(f"in `{scratch}`: `run` checked it out for you as a git worktree", context)
-        self.assertNotIn("mkdir -p", context)
-        self.assertNotIn(".agentic-team-scratch/base", context)
-        self.assertIn(f"`run` removes `{os.path.dirname(scratch)}` after the task's worktree is removed", context)
-        self.assertIn(os.path.join(self.root, ".agentic-team", "archive", "scratch", "verify-1-1"), context)
-        self.assertNotIn("removes it with the worktree", context)
 
     # --- the verifier's base checkout (a git worktree that run.py adds before the session starts)
 
@@ -15499,13 +14963,6 @@ class Issue130Test(Base):
         self.assertEqual(self.check(blocked, "--verifier"), (0, "ok\n", ""))
         self.assertEqual(self.check(blocked)[0], 2)
 
-    def test_130_the_worker_brief_names_the_asked_rule_and_the_verifier_brief_does_not(self):
-        task = self.add_task()
-        self.assertIn("`Asked:`", self.section(self.brief(task), "REPORT"))
-        worker = self.running_task()
-        self.add_result(worker, "PASS", f"Task: {worker}\nStatus: PASS\nHead: {SHA_A}\n")
-        self.assertNotIn("`Asked:`", self.section(self.ok("verify", str(worker), "--dry-run").stdout, "REPORT"))
-
     def test_130_the_worker_inbox_prints_a_scope_widened_after_launch(self):
         task = self.add_task()
         self.ok("launch", str(task))
@@ -15524,14 +14981,6 @@ class Issue130Test(Base):
         follow = "flake: make test: run 1 failed test_upload (timeout); the rerun with no change printed OK"
         self.assertEqual(self.check(self.report("PASS", **{"Follow-ups": follow})), (0, "ok\n", ""))
         self.assertEqual(runner.follow_ups(f"Follow-ups:\n- {follow}\n"), [("flake", f"- {follow}")])
-
-    def test_130_a_carried_report_keeps_its_asked_line_when_it_is_cut(self):
-        body = ("Status: BLOCKED\nWorktree: /w\n" + "\n".join(f"  WT{i} " + "w" * 24 for i in range(10))
-                + "\nAsked: #41, #42\nFiles: a.py\nIssues: src/b.py is outside SCOPE\nDeviations: None\n")
-        out = brief_reports.carried_body(body, ("[cut]", "[full]"), 120)
-        self.assertIn("Asked: #41, #42", out)
-        self.assertNotIn("WT9", out)
-        self.assertTrue(out.endswith("[cut]"))
 
     def test_130_the_worker_instructions_have_the_asked_field_and_the_flake_label(self):
         with open(os.path.join(os.path.dirname(HERE), "agents", "worker.md"), encoding="utf-8") as fh:
@@ -16121,13 +15570,6 @@ class RetroTest(Base):
         self.assertEqual(out.returncode, 2)
         self.assertIn("`blocking[<category>]:`, the category one of stale-ref, claim, test, scope, shots, behaviour", out.stderr)
 
-    def test_the_verifier_brief_and_templates_name_the_optional_category(self):
-        task = self.running_task()
-        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\n")
-        text = self.ok("verify", str(task), "--dry-run").stdout
-        self.assertIn("a category is optional: `blocking[stale-ref]:`", text)
-        self.assertIn("A category on a `blocking:` line is optional", text)
-
     def test_times_that_run_py_writes_are_utc_iso_and_both_formats_show_in_the_project_zone(self):
         self.write_config("", sessions="")
         task = self.running_task(started_at='"2026-10-26T09:00:00Z"')
@@ -16417,13 +15859,6 @@ class AdvisorTest(Base):
                       "under `Ran:`.", text)
         self.assertIn("PREMISE: Test this premise", text)
 
-    def test_builtin_adds_nothing_to_the_brief_of_a_first_attempt_or_a_verifier(self):
-        self.mode("builtin")
-        task = self.running_task()
-        self.pass_report(task)
-        self.assertNotIn("ADVISOR", self.ok("verify", str(task), "--dry-run").stdout)
-        self.assertNotIn("ADVISOR", self.brief(self.add_task("Second")))
-
     # --- agent
 
     def agent_task(self):
@@ -16638,20 +16073,6 @@ class MaintenanceTest(Base):
         self.assertIn("--notes or --notes-file, not both", out.stderr)
         self.assertEqual(self.run_cmd("add", "Missing", "--notes-file", os.path.join(self.dir, "none.md"), "--independent", "a").returncode, 2)
 
-    def test_a_code_brief_has_the_compat_line_for_false_and_true_and_a_design_doc_brief_has_none(self):
-        text = self.brief(self.add_task())
-        self.assertIn("- COMPAT: no external users: apply principles:no-compat-layers everywhere (load", text)
-        self.assertIn("`principles:no-compat-layers` with the Skill tool)", text)
-        self.write_config("[compat]\nexternal_users = true\n")
-        text = self.brief(self.add_task())
-        self.assertIn("- COMPAT: the documented public interface keeps the old form for one release; everything else follows "
-                      "principles:no-compat-layers (load", text)
-        self.assertNotIn("no external users", text)
-        self.assertNotIn("COMPAT", self.brief(self.add_task(verify_kind="design-doc")))
-        self.assertIn("- COMPAT: the documented public interface keeps the old form", self.verify_text(self.running_task()))
-        self.assertNotIn("COMPAT", self.verify_text(self.running_task(verify_kind="design-doc")))
-
-
 class OrdersTest(Base):
     """Scoped standing orders (#147): a brief holds only the orders whose scope matches its verify kind, SCOPE paths and role."""
 
@@ -16681,20 +16102,6 @@ class OrdersTest(Base):
         self.assertEqual(self.numbers(self.brief(self.add_task(scope="apps/web/src/a.ts"))), [1, 2, 3, 5])
         self.assertEqual(self.numbers(self.brief(self.add_task(scope="docs/design/x.md", verify_kind="design-doc"))), [1, 2, 4])
         self.assertEqual(self.numbers(self.brief(self.add_task(role="architect"))), [1, 2, 4, 6])  # the shipped role's kind is design-doc
-
-    def test_a_verifier_brief_is_filtered_the_same_way(self):
-        self.orders(self.FILE)
-        task = self.running_task(scope="apps/web/src/a.ts")
-        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nFiles: out.txt\n")
-        text = self.ok("verify", str(task), "--dry-run").stdout
-        self.assertEqual(self.numbers(text), [1, 2, 3, 5])
-        self.assertIn("(4 of 6 orders apply to this task", text)
-
-    def test_a_file_with_no_scope_tag_reaches_every_brief_unchanged(self):
-        self.orders("1. one\n\n2. two\n\nMERGE: x\n")
-        text = self.brief(self.add_task())
-        self.assertEqual(self.orders_of(text), "1. one\n\n2. two\n\nMERGE: x")
-        self.assertNotIn("orders apply", text)
 
     def test_stop_and_merge_keep_their_meaning_in_a_scoped_file(self):
         self.orders("STOP: hold everything\n\n1. [design-doc] a document order, because review. (operator, 2026-12-01)\n")
