@@ -3073,7 +3073,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
                                           **round_values(run, task)}),
         "STANDING_ORDERS": brief_orders(orders.text, verify_kind(run, task, strict=False), meta.get("scope"), role),
         "REPORT_FILE": report,
-        "CHECK_COMMAND": (f"{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'run.py'))} "
+        "CHECK_COMMAND": (f"{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'launch.py'))} "
                           f"check-report {quote(report)}{worker_args}{verifier_arg}"),
         "CHECK_NOTE": (" It also names a steer of the Manager that you have not acked, a `PASS` report with fewer "
                        "`Evidence:` lines than ACCEPTANCE lines, "
@@ -4730,7 +4730,7 @@ def render_revision(run, task, attempt, revision, name, folder, old, new, worker
              "## REPORT", "",
              f"Write a new, complete report with the Write tool to `{report}`, in the format of your first brief, with "
              "a `Verdict:` line and a `Summary:` line after `Status:` (" + summary_language(run) + "). Check it with:", "",
-             f"`{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'run.py'))} check-report {quote(report)} --verifier`",
+             f"`{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'launch.py'))} check-report {quote(report)} --verifier`",
              "", "Then run this one command, once, with `<STATUS>` replaced:", "", "```sh",
              result_command(sys.executable, run.tg_path, run.db, run.project, tid, attempt, name, report, run.run_dir), "```"]
     return "\n".join(lines) + "\n"

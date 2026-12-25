@@ -125,7 +125,7 @@ class WrapperTest(unittest.TestCase):
 
     def test_passes_arguments_and_exit_code_through(self):
         fake = self.fake_python("fake-python", 7)
-        for name, target in (("run", os.path.join(SCRIPTS, "run.py")),
+        for name, target in (("run", os.path.join(SCRIPTS, "launch.py")),
                              ("config", os.path.join(SCRIPTS, "config.py")),
                              ("tg", TG_PY)):
             out = self.call(os.path.join(SCRIPTS, name), "--project", "p",

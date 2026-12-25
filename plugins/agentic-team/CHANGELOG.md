@@ -17,6 +17,13 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.55.4
+
+No upgrade steps.
+
+- **`run.py` starts from cached bytecode.** The `run` wrapper and the `check-report` command in a brief now start `scripts/launch.py`, which imports `run.py` as a module. Python compiles a script that it is given by path on every start, and `run.py` is large: one start took about 150 ms, and takes about 85 ms now. `python run.py` still works.
+- **The tests use less CPU.** The Taskgraph calls with which a test arranges and reads its state run inside the test process. With the faster start of `run.py` and of `tg` (taskgraph 1.30.1), the suite's CPU time fell from 4,797 s to 3,629 s on one machine (2,044 tests, one run each). Its wall-clock time did not change.
+
 ## 0.55.3
 
 No upgrade steps. If you use the Taskgraph app with a Manager that runs under a config directory other than `~/.claude`, install app 1.1.1 as well.

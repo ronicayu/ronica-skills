@@ -11,6 +11,7 @@ real Claude session or reaches a real code host.
 import contextlib
 import datetime
 import functools
+import io
 import json
 import os
 import re
@@ -34,7 +35,7 @@ from urllib.parse import quote as urlquote
 os.environ.setdefault("AGENTIC_TEAM_TEST_EFFECT_CHECK", "1")  # run.py: a plain `sh` that changes state while writes are queued raises
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGINS = os.path.dirname(os.path.dirname(HERE))
-RUN = os.path.join(os.path.dirname(HERE), "scripts", "run.py")
+RUN = os.path.join(os.path.dirname(HERE), "scripts", "launch.py")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import config  # noqa: E402
@@ -364,6 +365,26 @@ OPERATOR_DECISION = ["--option", "A=Keep it", "--option", "B=Drop it", "--recomm
 POLL_SCALE = 0.02  # the share of each pause between polls that the tests keep
 
 
+_TG_LOCK = threading.Lock()
+
+
+def tg_in_process(argv, env, stdin=None):
+    """(exit code, stdout, stderr) of tg with `argv`, run in this process under `env`. One call at a time: it swaps os.environ and the
+    standard streams, which every thread shares."""
+    sys.path.insert(0, os.path.dirname(TG)) if os.path.dirname(TG) not in sys.path else None
+    import tgcli
+    out, err = io.StringIO(), io.StringIO()
+    with _TG_LOCK, unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode("utf-8")), encoding="utf-8")), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = tgcli.main(list(argv)) or 0
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+            if isinstance(e.code, str):
+                err.write(e.code + "\n")
+    return code, out.getvalue(), err.getvalue()
+
+
 class Base(unittest.TestCase):
     host = "github"
 
@@ -469,10 +490,11 @@ class Base(unittest.TestCase):
         return [d["id"] for d in found if (d.get("meta") or {}).get("hold_for") == "orders"]
 
     def tg(self, *args, stdin=None, env=None):
-        out = subprocess.run([sys.executable, TG, "--project", "demo", "--json", *args],
-                             input=stdin, capture_output=True, text=True, env=env or self.env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)
+        """A Taskgraph command that arranges or reads the state of a test. It runs in this process: a test makes about ten of these
+        calls, and a new interpreter for each one cost more than everything else in the test."""
+        code, stdout, stderr = tg_in_process(["--project", "demo", "--json", *args], env or self.env, stdin)
+        self.assertEqual(code, 0, stderr)
+        return json.loads(stdout)
 
     def add_task(self, title="Sweep domains", notes="Why: reason.\n- [ ] done", scope="src/", verify="make test",
                  start=False, depends=(), env=None, **meta):
@@ -18323,7 +18345,7 @@ class TransitionTest(unittest.TestCase):
 
     def test_every_phase_write_takes_its_value_from_the_table(self):
         import ast
-        with open(RUN) as fh:
+        with open(os.path.join(os.path.dirname(RUN), "run.py")) as fh:
             tree = ast.parse(fh.read())
 
         def from_table(node):

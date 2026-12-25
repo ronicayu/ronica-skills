@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Run run.py, the Agentic Team run script, with Python 3.11 or later.
+# Run run.py, the Agentic Team run script, with Python 3.11 or later. It starts
+# launch.py, which imports run.py, so that Python uses the cached bytecode.
 #
 # It finds its own directory, even through a symlink, so it runs from any
 # working directory and needs no environment variable. It gets the
@@ -28,4 +29,4 @@ done
 script_dir=$(here "$self")
 
 py=$("$script_dir/python-path.sh") || exit 2
-exec "$py" "$script_dir/run.py" "$@"
+exec "$py" "$script_dir/launch.py" "$@"

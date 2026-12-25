@@ -3,6 +3,7 @@ Every test runs on the backend that --backend names; the ones that need a GitHub
 import argparse
 import io
 import json
+import webbrowser
 import os
 import re
 import sqlite3
@@ -488,7 +489,7 @@ def test_graph_live_out_dash_writes_the_page_to_stdout(tg_, db, monkeypatch, cap
     def no_browser(url):
         raise AssertionError("a browser was opened")
 
-    monkeypatch.setattr(tg.webbrowser, "open", no_browser)
+    monkeypatch.setattr(webbrowser, "open", no_browser)
     code = tg.main(["--db", str(db), "--project", "demo", "graph", "--live", "--out", "-"])
     out = capsys.readouterr()
     assert code == 0 and out.err == ""
@@ -500,7 +501,7 @@ def test_graph_live_out_dash_writes_the_page_to_stdout(tg_, db, monkeypatch, cap
 
 def test_graph_without_live_stays_a_snapshot(tg_, db, monkeypatch, capsys):
     tg_("add", "A")
-    monkeypatch.setattr(tg.webbrowser, "open", lambda url: None)
+    monkeypatch.setattr(webbrowser, "open", lambda url: None)
     assert tg.main(["--db", str(db), "--project", "demo", "graph", "--out", "-"]) == 0
     data = page_data(capsys.readouterr().out)
     assert data["live"] is False and "token" not in data

@@ -16,7 +16,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
-RUN = os.path.join(PLUGIN, "scripts", "run.py")
+RUN = os.path.join(PLUGIN, "scripts", "launch.py")
 CONFIG = os.path.join(PLUGIN, "scripts", "config.py")
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
