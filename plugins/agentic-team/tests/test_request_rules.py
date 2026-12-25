@@ -122,12 +122,23 @@ class OnRequestTest(unittest.TestCase):
         self.assertEqual(acts[0], ("mark_merged", "pr-manager", {"landed": ("f00", OTHER), "pushed": OTHER}))
         self.assertEqual(acts[1], ("say", "merged", "PR #7 merged at unknown commit; recorded merged_by=pr-manager"))
 
+    def test_a_merged_request_is_recorded_without_a_look_at_the_orders(self):
+        ops = Script(landed_in_batch=None, landed=None)
+        rules.on_request(task(), pr(state="MERGED"), context(), ops)
+        self.assertEqual([act[0] for act in ops.acts], ["mark_merged", "say", "cleanup"])
+
+    def test_a_mark_for_another_head_does_not_name_the_merger(self):
+        t = task(merge_requested={"head": OTHER, "by": "manager"})
+        self.assertEqual(self.acts(t, pr(state="MERGED"), landed=None)[0], ("mark_merged", "operator", {"landed": None, "pushed": HEAD}))
+
     def test_a_member_that_landed_in_a_batch_is_merged_without_a_look_at_its_own_state(self):
         batch = pr(state="MERGED", number=9, merge_commit="d00d")
         t = task(merge_requested={"head": HEAD, "by": "pr-manager", "batch": {"number": 9, "head": OTHER}})
-        self.assertEqual(self.acts(t, pr(state="CLOSED"), landed_in_batch=batch),
-                         [("mark_merged", "pr-manager", {"pushed": HEAD}),
-                          ("say", "merged", "PR #7 merged in the batch PR #9 at d00d; recorded merged_by=pr-manager"), ("cleanup",)])
+        for state in ("CLOSED", "OPEN"):  # an open one is clean and may merge, yet is not merged again
+            with self.subTest(state):
+                self.assertEqual(self.acts(t, pr(state=state), landed_in_batch=batch),
+                                 [("mark_merged", "pr-manager", {"pushed": HEAD}),
+                                  ("say", "merged", "PR #7 merged in the batch PR #9 at d00d; recorded merged_by=pr-manager"), ("cleanup",)])
 
     def test_a_batch_with_no_known_commit_says_so(self):
         acts = self.acts(task(), pr(), landed_in_batch=pr(state="MERGED", number=9))
@@ -803,7 +814,8 @@ class MergeRequestTest(unittest.TestCase):
         self.assertEqual(self.merge(host_merge=(False, "HTTP 502"), read_request=pr(state="MERGED", head=OTHER)), (False, "HTTP 502", False))
 
     def test_a_refusal_or_a_closed_request_will_not_land(self):
-        self.assertEqual(self.merge(host_merge=(False, "not mergeable"), read_request=pr()), (False, "not mergeable", False))
+        for why in ("not mergeable", "not allowed"):
+            self.assertEqual(self.merge(host_merge=(False, why), read_request=pr()), (False, why, False))
         self.assertEqual(self.merge(host_merge=(False, "HTTP 502"), read_request=pr(state="CLOSED")), (False, "HTTP 502", False))
 
     def test_an_unclear_failure_on_an_open_request_may_still_land(self):

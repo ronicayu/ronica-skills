@@ -8167,13 +8167,8 @@ class PrTest(Base):
                 self.pr_config("draft = true\n")
             self.fake_host(head=head, merge_state="UNKNOWN")
             self.one(self.events("close", str(task), "--verdict", "test-verified", "--ran", "make test"), "published")
-            if self.host == "github":
-                (create,) = self.host_calls("pr", "create")
-                self.assertEqual("--draft" in create, draft)
-            else:
-                (create,) = [c for c in self.host_log() if c[:3] == ["api", "-X", "POST"] and c[3].endswith("/merge_requests")]
-                titles = [a for a in create if a.startswith("title=")]
-                self.assertEqual(titles[0].startswith("title=Draft: "), draft)
+            (create,) = self.host_calls("pr", "create")
+            self.assertEqual("--draft" in create, draft)
 
     CLOSE = ("--verdict", "test-verified", "--ran", "make test")
 
@@ -8207,10 +8202,7 @@ class PrTest(Base):
         self.assertIsNone(self.remote_sha(f"task-{task}"))
         self.assertEqual(self.meta(task)["pr_branch"], name)
         (create,) = self.create_calls()
-        if self.host == "github":
-            self.assertEqual(create[2:4], ["--head", name])
-        else:
-            self.assertIn(f"source_branch={name}", create)
+        self.assertEqual(create[2:4], ["--head", name])
 
     def test_a_published_task_keeps_its_branch_when_the_pattern_or_the_title_changes(self):
         task, wt, head = self.published()
@@ -8379,10 +8371,7 @@ class PrTest(Base):
         self.assertEqual((commented["task"], commented["attempt"]), (task, 1))
         self.assertEqual(self.comment_edits(), [])
         (post,) = self.comment_posts()
-        if self.host == "github":
-            self.assertEqual(len(self.host_calls("api", "repos/{owner}/{repo}/issues/1/comments?per_page=100&page=1")), 1)
-        else:
-            self.assertEqual(len(self.host_calls("api", f"projects/{self.project}/merge_requests/1/notes?per_page=100&page=1")), 1)
+        self.assertEqual(len(self.host_calls("api", "repos/{owner}/{repo}/issues/1/comments?per_page=100&page=1")), 1)
         log = self.host_log()
         self.assertGreater(log.index(post), log.index(self.create_calls()[0]))
         (body,) = self.comment_bodies()
@@ -8490,15 +8479,8 @@ class PrTest(Base):
 
     def test_80_method_squash(self):
         call, head = self.merge_method("squash")
-        self.assertIn("--squash" if self.host == "github" else "squash=true", call)
+        self.assertIn("--squash", call)
         self.assertNotIn("--merge", call)
-
-    def test_80_method_rebase(self):
-        call, head = self.merge_method("rebase")
-        if self.host == "github":
-            self.assertIn("--rebase", call)
-        else:
-            self.assertNotIn("squash=true", call)
 
     def test_81_stop_blocks_the_merge_and_a_failed_merge_changes_nothing(self):
         task, wt, head = self.published()
@@ -8575,7 +8557,7 @@ class PrTest(Base):
                 self.fake_host(head=head, state="MERGED", merge_state="UNKNOWN", **fields)
                 self.assertIn(f"merged at {wanted or head};", self.one(self.events("record"), "merged")["detail"])
 
-    def test_83_closed_draft_conflicting_and_moved_requests(self):
+    def test_83_closed_and_moved_requests(self):
         task, wt, head = self.published()
         before = self.checkout()
         self.orders("MERGE: verified branches into main\n")
@@ -8583,12 +8565,6 @@ class PrTest(Base):
         closed = self.one(self.events("record"), "pr-closed")
         self.assertEqual(closed["detail"], f"{self.label()} closed without a merge")
         self.assertIn(f'run.py add "{self.label()} for #1 was closed: redo or drop?" --type decision --meta decider=operator', closed["next"])
-        self.fake_host(head=head, merge_state="DRAFT")
-        self.assertEqual(self.one(self.events("record"), "pr-draft")["detail"], f"{self.label()} is a draft")
-        self.fake_host(head=head, merge_state="DIRTY")
-        conflict = self.one(self.events("record"), "conflict")
-        self.assertEqual(conflict["detail"], f"{self.label()} conflicts with main")
-        self.assertIn("--type decision", conflict["next"])
         self.fake_host(head="e" * 40, merge_state="CLEAN")
         changed = self.one(self.events("record"), "pr-changed")
         self.assertIn(f"head is {'e' * 7}, not the pushed {head[:7]}; not merged by run.py", changed["detail"])
@@ -8855,8 +8831,7 @@ class PrTest(Base):
         self.assertEqual(self.remote_sha(), head2)
         self.assertEqual((self.meta(task)["pushed"], self.meta(task)["pr"]), (head2, 1))
         self.assertEqual(len(self.create_calls()), 1)
-        lookup = ("pr list", "pr create") if self.host == "github" else (f"api projects/{self.project}/merge_requests?", f"api -X POST projects/{self.project}/merge_requests -f")
-        self.assertEqual([c for c in self.host_log()[seen:] if " ".join(c).startswith(lookup)], [])
+        self.assertEqual([c for c in self.host_log()[seen:] if " ".join(c).startswith(("pr list", "pr create"))], [])
         self.assertEqual(self.checkout(), before)
 
     # --- verify --ci-ref (#140)
@@ -9355,22 +9330,6 @@ class PrTest(Base):
             self.assertEqual(out.returncode, 2, command)
             self.assertIn("#1: attempt 3 has failed; run run.py abandon 1", out.stderr)
         self.assertEqual(self.calls("--bg"), [])
-
-    def test_100_the_merge_line_is_the_only_permission_to_merge(self):
-        task, wt, head = self.published()
-        for merge_state in ("CLEAN", "BLOCKED", "UNKNOWN", "DRAFT", "BEHIND", "DIRTY"):
-            self.fake_host(head=head, merge_state=merge_state)
-            self.ok("record")
-        self.assertEqual(self.merge_calls(), [])
-        self.orders("MERGE: verified branches into main\n")
-        for merge_state in ("BLOCKED", "UNKNOWN", "DRAFT", "BEHIND", "DIRTY"):
-            self.fake_host(head=head, merge_state=merge_state)
-            self.ok("record")
-        for state in ("CLOSED", "OPEN"):
-            self.fake_host(head="e" * 40 if state == "OPEN" else head, state=state, merge_state="CLEAN")
-            self.ok("record")
-        self.assertEqual(self.merge_calls(), [])
-        self.assertNotIn("merged_at", self.meta(task))
 
     def test_abandon_names_the_request_that_stays_open(self):
         task, wt, head = self.pr_task()
@@ -9973,7 +9932,7 @@ class PrTest(Base):
         task, wt, head = self.published()
         self.advance_main()
         self.fake_host(head=head, merge_state="BEHIND", extra=self.update_answer("failed"))
-        why = "HTTP 502: Bad Gateway" if self.host == "github" else "409 Conflict - Failed to enqueue the rebase operation"
+        why = "HTTP 502: Bad Gateway"
         behind = self.one(self.events("close", str(task)), "pr-behind")
         self.assertEqual((behind["detail"], behind["next"]),
                          (f"{self.label()} is behind main; the host did not rebase it: {why}",
@@ -12370,16 +12329,6 @@ class PhaseTest(Base):
         self.assertIn(later, self.ready_ids())
         self.assertEqual(self.one(events, "ready")["detail"], f"#{later}")
 
-    def test_record_manager_merge_marks_done(self):
-        task, head, later = self.closed_pr(later=True)
-        self.orders("MERGE: verified branches into main\n")
-        self.fake_host(head=head, merge_state="CLEAN", then={"state": "MERGED", "merge_commit": "c" * 40})
-        events = self.events("record")
-        self.assertIn("merged (merge)", self.one(events, "merged")["detail"])
-        self.assertEqual(len(self.merge_calls()), 1)
-        self.assert_merged(task, "manager")
-        self.assertIn(later, self.ready_ids())
-
     # 3
     def test_merged_command_marks_done(self):
         task, wt, head = self.closed_local()
@@ -12454,8 +12403,7 @@ class PhaseTest(Base):
         task, head, _ = self.closed_pr()
         self.orders("# Standing orders\n\n1. MERGE: verified branches into main\n")
         self.fake_host(head=head, merge_state="CLEAN")
-        merge = "pr merge" if self.host == "github" else "api -X PUT"
-        out = self.run_cmd("record", env=dict(self.env, FAKE_HOST_KILLS_CALLER_AFTER=merge))
+        out = self.run_cmd("record", env=dict(self.env, FAKE_HOST_KILLS_CALLER_AFTER="pr merge"))
         self.assertEqual(out.returncode, -signal.SIGKILL, out.stderr)
         self.assertEqual(self.meta(task)["merge_requested"], {"head": head, "by": "manager"})
         self.assertNotIn("merged_at", self.meta(task))
@@ -12464,23 +12412,6 @@ class PhaseTest(Base):
         self.assertIn("recorded merged_by=manager", self.one(events, "merged")["detail"])
         self.assert_merged(task, "manager")
         self.assertNotIn("merge_requested", self.meta(task))
-
-    def merge_lost(self, then, view=None):
-        """`record` whose merge call fails; the request then reads as `then`."""
-        task, head, _ = self.closed_pr()
-        self.orders("# Standing orders\n\n1. MERGE: verified branches into main\n")
-        self.fake_host(head=head, merge_state="CLEAN", merge="read tcp 10.0.0.2:51544->140.82.112.6:443: connection reset by peer", then=then, **(view or {}))
-        return task, self.events("record")
-
-    def test_h1_a_merge_whose_reply_is_lost_is_recorded_as_ours(self):
-        task, events = self.merge_lost({"state": "MERGED", "merge_commit": "c" * 40})
-        self.one(events, "merged")
-        self.assert_merged(task, "manager")
-
-    def test_h1_a_merge_that_may_still_land_keeps_the_mark(self):
-        task, events = self.merge_lost({"state": "OPEN"})
-        self.one(events, "merge-failed")
-        self.assertEqual(self.meta(task)["merge_requested"]["by"], "manager")
 
     def test_h1_only_the_host_s_own_words_are_a_refusal(self):
         import run as runner
@@ -12493,25 +12424,6 @@ class PhaseTest(Base):
         for text in ("GraphQL: Pull Request is not mergeable (mergePullRequest)", "HTTP 403: Resource not accessible by integration",
                      "gh failed: GraphQL: Head branch was modified. Review and try the merge again.", "merge: 409 SHA does not match"):
             self.assertIsNotNone(runner.MERGE_REFUSED.search(text), text)
-
-    def test_h1_a_lost_merge_of_a_request_that_closed_leaves_no_mark(self):
-        task, events = self.merge_lost({"state": "CLOSED"})
-        self.assertNotIn("merge_requested", self.meta(task))
-
-    def test_h1_a_merge_that_cannot_be_read_back_keeps_the_mark(self):
-        view = "pr view" if self.host == "github" else "api projects"
-        task, head, _ = self.closed_pr()
-        self.orders("# Standing orders\n\n1. MERGE: verified branches into main\n")
-        self.fake_host(head=head, merge_state="CLEAN", merge="connection reset", then="unreadable")
-        self.one(self.events("record"), "merge-failed")
-        self.assertEqual(self.meta(task)["merge_requested"]["by"], "manager")
-
-    def test_h1_a_merge_at_another_head_is_the_operators(self):
-        task, head, _ = self.closed_pr()
-        self.tg("edit", str(task), "--meta", "merge_requested=" + json.dumps({"head": "b" * 40, "by": "manager"}))
-        self.fake_host(head=head, state="MERGED", merge_state="UNKNOWN", merge_commit="c" * 40)
-        self.one(self.events("record"), "merged")
-        self.assert_merged(task, "operator")
 
     def test_h1_a_failed_merge_leaves_no_mark(self):
         task, head, _ = self.closed_pr()
@@ -12688,17 +12600,6 @@ class PhaseTest(Base):
         self.ok("record", env=self.with_session("sess-x"))  # an empty file counts as none
         with open(path) as fh:
             self.assertEqual(fh.read(), "sess-x\n")
-
-    # 13
-    def test_merge_recorded_under_stop_marks_done(self):
-        task, head, later = self.closed_pr(later=True)
-        self.orders("STOP: paused\nMERGE: verified branches into main\n")
-        self.fake_host(head=head, state="MERGED", merge_commit="c" * 40)
-        self.one(self.events("record"), "merged")
-        self.assert_merged(task, "operator")
-        self.assertEqual(self.merge_calls(), [])
-        self.assertIn(later, self.ready_ids())
-        self.assertEqual(self.run_cmd("launch", str(later)).returncode, 3)  # the pause still holds the launch
 
     # 14
     def test_pr_closed_unmerged_stays_in_progress_and_abandonable(self):

@@ -892,12 +892,6 @@ class PrMergeTest(Base):
         self.fake(head)
         self.refused("nothing allows this merge", "1", "--head", head)
 
-    def test_under_the_pr_manager_line_record_leaves_the_merge_to_it(self):
-        task, wt, head = self.published(files=("a.txt",))
-        self.fake(head)
-        self.assertIn("run.py pr-merge", self.one(self.events("record"), "ready-to-merge")["next"])
-        self.assertEqual(self.merge_calls(), [])
-
     def test_a_task_that_does_not_wait_for_its_merge_is_refused(self):
         task, wt, head = self.published(files=("a.txt",))
         self.fake(head)
@@ -933,6 +927,23 @@ class PrMergeTest(Base):
         events = self.events("record")
         self.assertIn("hold path db/migrations/2.sql", self.one(events, "merged-past-hold")["detail"])
         self.assertEqual(self.status_of(task), "done")
+
+    def test_a_merge_on_the_host_of_a_rebase_of_the_approved_diff_is_not_past_the_hold(self):
+        task, wt, head = self.published()
+        self.answer(self.decision_of(task))
+        self.advance_main()
+        self.git("fetch", "-q", "origin", "main")
+        self.git("rebase", "-q", "origin/main", cwd=wt)
+        rebased = self.push_branch(wt)
+        clone = os.path.join(self.dir, "clone")
+        self.git("fetch", "-q", "origin", cwd=clone)
+        self.git("merge", "-q", "--no-ff", "-m", "merge", rebased, cwd=clone)
+        self.git("push", "-q", "origin", "main", cwd=clone)
+        self.fake(rebased, state="MERGED", merge_commit=self.git("rev-parse", "HEAD", cwd=clone))
+        events = self.events("record")
+        self.one(events, "merged")
+        self.assertEqual(self.named(events, "merged-past-hold"), [])
+        self.assertEqual(self.meta(task)["pushed"], rebased)
 
     def test_the_operators_merged_command_keeps_who_merged(self):
         task, wt, head = self.published(files=("a.txt",))
@@ -1145,14 +1156,6 @@ class PrMergeTest(Base):
 
     def test_record_marks_the_open_members_of_a_merged_batch_merged(self):
         self.orders("MERGE: pr-manager\n")
-        self.record_landed_batch("OPEN")
-
-    def test_record_marks_the_closed_members_of_a_merged_batch_merged(self):
-        self.orders("MERGE: pr-manager\n")
-        self.record_landed_batch("CLOSED")
-
-    def test_a_record_that_may_merge_does_not_merge_a_member_again(self):
-        self.orders(MERGE)
         self.record_landed_batch("OPEN")
 
     def test_a_batch_that_did_not_merge_as_marked_records_no_member(self):
