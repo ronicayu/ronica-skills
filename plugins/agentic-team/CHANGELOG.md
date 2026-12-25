@@ -17,6 +17,12 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.55.3
+
+No upgrade steps. If you use the Taskgraph app with a Manager that runs under a config directory other than `~/.claude`, install app 1.1.1 as well.
+
+- **The provider registration records the Manager's config directory.** When `CLAUDE_CONFIG_DIR` is set, `run.py` writes it as `claude_config_dir` in `~/.taskgraph/providers/<project>.json`, and a later call of a Claude session without the variable removes the key. A call from a terminal or from the app keeps the value of the file. The Taskgraph app 1.1.1 starts `run session` and `run decide` with that value. Before, the app started them without it, so they used the plugins and listed the sessions of `~/.claude`: Live showed `provider: failed` or no sessions for a Manager of another account.
+
 ## 0.55.2
 
 No upgrade steps.

@@ -87,12 +87,13 @@ The app reads every `*.json` in `~/.taskgraph/providers/` (`$TASKGRAPH_PROVIDERS
   "sessions": ["/path/to/run", "session", "--json"],
   "decide": ["/path/to/run", "decide"],
   "taskgraph_config": "/path/to/the/project/.taskgraph.toml",
+  "claude_config_dir": "/home/me/.claude-b",
   "written_by": "agentic-team 0.36.0",
   "written_at": "2026-12-02T08:10:00Z"
 }
 ```
 
-A file with another `version`, bad JSON, or a `sessions` command that does not exist is ignored (Live then says `no session provider for <project>`), and so is a file that others can write. A `decide` command that does not exist counts as no handler. `taskgraph_config` is optional: the absolute path of the project's `.taskgraph.toml` (agentic-team writes it when `tg` finds one from the project root). Commands run with `cwd` as the working directory, without a shell, with the environment of the project (see [How the app reads Taskgraph](#how-the-app-reads-taskgraph)).
+A file with another `version`, bad JSON, or a `sessions` command that does not exist is ignored (Live then says `no session provider for <project>`), and so is a file that others can write. A `decide` command that does not exist counts as no handler. `taskgraph_config` is optional: the absolute path of the project's `.taskgraph.toml` (agentic-team writes it when `tg` finds one from the project root). `claude_config_dir` is optional: the absolute path of the Claude Code config directory of the Manager (agentic-team 0.55.3 writes it when `CLAUDE_CONFIG_DIR` is set). Commands run with `cwd` as the working directory, without a shell, with the environment of the project (see [How the app reads Taskgraph](#how-the-app-reads-taskgraph)), and with `CLAUDE_CONFIG_DIR` set to `claude_config_dir` when the registration has one. The app's own `CLAUDE_CONFIG_DIR` is never passed on: one app serves projects of several accounts.
 
 ## Session provider
 

@@ -642,6 +642,44 @@ class RegistrationTest(Base):
         self.ok("notify-queue")
         self.assertNotIn("taskgraph_config", self.provider())
 
+    def test_the_claude_config_dir_of_a_session_is_recorded_and_follows_the_last_session(self):
+        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        session = dict(self.env, CLAUDE_CODE_SESSION_ID="11111111-2222-3333-4444-555555555555")
+        other, third = os.path.join(self.dir, "claude-b"), os.path.join(self.dir, "claude-c")
+        self.ok("notify-queue", env=dict(session, CLAUDE_CONFIG_DIR=other))
+        data = self.provider()
+        self.assertEqual(list(data), ["version", "project", "cwd", "sessions", "decide", "claude_config_dir", "written_by", "written_at"])
+        self.assertEqual(data["claude_config_dir"], other)
+        path = os.path.join(self.providers, "demo.json")
+        os.utime(path, (1, 1))
+        self.ok("notify-queue", env=dict(session, CLAUDE_CONFIG_DIR=other))
+        self.assertEqual(os.stat(path).st_mtime, 1)
+        self.ok("notify-queue", env=dict(session, CLAUDE_CONFIG_DIR=third))
+        self.assertEqual(self.provider()["claude_config_dir"], third)
+        self.ok("notify-queue", env=session)
+        self.assertNotIn("claude_config_dir", self.provider())
+
+    def test_a_call_from_outside_a_session_keeps_the_claude_config_dir_of_the_file(self):
+        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        session = dict(self.env, CLAUDE_CODE_SESSION_ID="11111111-2222-3333-4444-555555555555")
+        other = os.path.join(self.dir, "claude-b")
+        self.ok("notify-queue", env=dict(session, CLAUDE_CONFIG_DIR=other))
+        path = os.path.join(self.providers, "demo.json")
+        os.utime(path, (1, 1))
+        for outside in (self.env, dict(self.env, CLAUDE_CONFIG_DIR=os.path.join(self.dir, "claude-c"))):
+            self.ok("notify-queue", env=outside)
+            self.assertEqual(self.provider()["claude_config_dir"], other)
+            self.assertEqual(os.stat(path).st_mtime, 1)
+        self.ok("notify-queue", env=session)
+        self.ok("notify-queue", env=dict(self.env, CLAUDE_CONFIG_DIR=other))
+        self.assertNotIn("claude_config_dir", self.provider())
+
+    def test_the_first_call_records_its_claude_config_dir_also_outside_a_session(self):
+        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        other = os.path.join(self.dir, "claude-b")
+        self.ok("notify-queue", env=dict(self.env, CLAUDE_CONFIG_DIR=other))
+        self.assertEqual(self.provider()["claude_config_dir"], other)
+
     def test_an_unchanged_file_is_left_alone_and_a_stale_path_is_refreshed(self):
         os.makedirs(os.path.join(self.root, ".agentic-team"))
         self.ok("notify-queue")

@@ -448,7 +448,8 @@ in-server `refresh()` are dropped; `tg` does that work.
 | `GH_*`, `GITHUB_*` | not set | passed through, so `gh` finds its login or token |
 | working directory | `~/.taskgraph/app` | the config's folder |
 
-The provider and the handler get the same table, with the registration's `cwd` as working directory. This is the
+The provider and the handler get the same table, with the registration's `cwd` as working directory, and
+`CLAUDE_CONFIG_DIR` when the registration names a `claude_config_dir` (never the app's own value). This is the
 `minimal_env` rule of `serve-multi-store`, with one change: the SQLite side also sets `TASKGRAPH_CONFIG=""`, so
 `run.py` and the app read the same store even when the project's repository holds a `.taskgraph.toml` that does not
 list it. The test-only names on that branch (`TASKGRAPH_GH*`, `FAKE_GH_STATE`) leave the production list; tests set
