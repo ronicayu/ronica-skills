@@ -290,3 +290,8 @@ def hits_text(hits, shown=3):
 def tokens_text(usage, missing=()):
     text = f"out {usage[0]} in {usage[1]} cache-read {usage[2]} cache-write {usage[3]}"
     return text + (f" (partial: no transcript for {', '.join(missing)})" if missing else "")
+
+
+def owner_only(did, *choices):
+    """The next step of a question that only the owner answers: no command that a Manager could run as it stands."""
+    return f"wait for the owner; only when they said {' or '.join(choices)} for #{did}: run.py decide {did} --choice <their word>"

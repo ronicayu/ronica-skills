@@ -152,15 +152,17 @@ import host as codehost  # noqa: E402
 import workflows as wfl  # noqa: E402
 import workflow_stats as wst  # noqa: E402
 import merge_rules as mrules  # noqa: E402
+import close_rules as crules  # noqa: E402
 import request_rules as rrules  # noqa: E402
 from lifecycle import (ABANDON_MODES, CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, CLOSED, CLOSING, COMMIT_SHA, FLIGHT,  # noqa: E402
                        PASSING, PHASES, REVISE, VERIFY_KINDS, abandon_placeholder, awaiting, conflict_next,
                        current_rows, derive_phase, is_sha, is_worker_result, known_kind, merged_by_of,
                        recorded_sessions, redo_text, Refused, revision_of, round_count, round_next, stored_choice,
                        stored_phase, task_branch, task_phase, task_rows, wanted_attempt)
-from lifecycle import (APPROVE, BRANCH_LINE, FINISHED, FULL_SHA, HEAD_ANY, OWNER, ROUND_FIELDS, STATUS_LINE, VERDICT_LINE,  # noqa: E402
-                       STATUS_VERDICT, VERDICTS, WORKTREE_LINE, cancel_next, held_hold, hits_text, hold_of, in_round, latest_worker, round_redo,
-                       tail_or_none, tokens_text, unlabelled_next, unmerged, verdict_of, verifier_rows)
+from lifecycle import (APPROVE, BRANCH_LINE, FINISHED, HEAD_ANY, OWNER, ROUND_FIELDS, STATUS_LINE, STATUS_VERDICT,  # noqa: E402
+                       VERDICT_LINE, VERDICTS, WORKTREE_LINE, cancel_next, held_hold, hits_text, hold_of, in_round,
+                       latest_worker, owner_only, round_redo, tail_or_none, tokens_text, unlabelled_next, unmerged, verdict_of,
+                       verifier_rows)
 import cost_stats as cst  # noqa: E402
 import model_watch as mwatch  # noqa: E402
 import orders as ords  # noqa: E402
@@ -207,8 +209,6 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x
 LOG_LINES, LOG_CHARS = 15, 2000
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 RUN_LINE = re.compile(r"(?m)^Run:\s*(\S+)")
-OVERRIDE_RANK = {"verify-blocked": 0, "check-only": 1, "test-verified": 2, "artifact-verified": 3}
-EVIDENCE = re.compile(r"https?://\S+|\b\d{6,}\b")
 SECTION_LINE = re.compile(r"^(" + SECTION_PATTERN + r"):(?:[ \t]|$)")  # the labels that start a report section at column 0 (report_summary.SECTION_LABELS)
 PRIORITY = ("Status", "Asked", "Head", "Branch", "Files", "Issues", "Findings", "Follow-ups", "Deviations", "Proof", "Evidence")  # kept first when a report is cut
 # The end of the Ran block in a Ran section: right after a blank line, outside a ``` fence, a line at column 0 (no list
@@ -9416,36 +9416,6 @@ def branch_at(run, tid, attempt, worker, ref, task=None):
     return branch, tip
 
 
-def resume_close(run, task):
-    """A closed task that waits for its merge (phase awaiting_merge, or a 0.18.0 task done and not merged): run the merge
-    step again, or the publish step in pr mode."""
-    tid, ref = task["id"], str(task["meta"]["verdict_ref"])
-    attempt = wanted_attempt(task) or 1
-    worker = latest_worker(run.results_for(tid), attempt)
-    local = (tail_or_none(BRANCH_LINE.search(worker["body"])) if worker else None) or task_branch(tid)
-    held = task["meta"].get("caught_up_from") if run.pr_mode else None
-    if held and commit_of(run, f"refs/heads/{local}") == held:
-        branch, now = local, ref  # the host rebased the request to verdict_ref; the local branch keeps the old head
-    else:
-        branch, now = branch_at(run, tid, attempt, worker, ref, task)
-    if now != ref:
-        run.emit("rebased", tid, attempt, None, f"same change at {now[:7]} (verified at {ref[:7]}); verdict_ref moves")
-        run.set_meta(task, verdict_ref=now)
-    stop_live(run, task, attempt, branch)
-    base = no_change(run, task, now)
-    if base:
-        close_no_change(run, task, attempt, now, base)
-    elif run.pr_mode:
-        run.emit("resumed", tid, attempt, None, "closed earlier; continuing at publish")
-        if publish(run, task, branch, now, catch_up=True):
-            post_verdict(run, task, attempt, str(task["meta"]["verdict"]),
-                         str(task["meta"].get("verdict_ref") or now), verify_kind(run, task, strict=False))
-    else:
-        run.emit("resumed", tid, attempt, None, f"closed earlier; continuing at the merge of {branch}")
-        merge_branch(run, task, branch)
-    ready_events(run, Snapshot(run, reread=False))
-
-
 def test_edits(run, task, head):
     """The test files of merge_rules.test_edits in the change under review, with the merge rules on. The change is the one that
     the verifier's brief names."""
@@ -9466,85 +9436,11 @@ def verifier_reasons(run, task, head):
         [f"it edits existing tests or test configuration: {hits_text(edited, 10)}"] if edited else [])
 
 
-def refuse_unjudged_tests(run, task, rows, attempt, ref):
-    """Refuse a verifier's verdict for a change it did not judge, when that change edits existing tests."""
-    edited = test_edits(run, task, ref)
-    if not edited:
-        return
-    row = [r for r in verifier_rows(rows, attempt) if verdict_of(r) and r.get("author") != OWNER][-1]
-    judged = tail_or_none(HEAD_ANY.search(row.get("body") or ""))
-    if not is_sha(judged) or commit_of(run, judged) != commit_of(run, ref) and not same_change(run, task, judged, ref)[0]:
-        raise Refused(f"the verifier judged {judged[:7] if is_sha(judged) else 'no commit'}, and {ref[:7]} is another change that "
-                      f"edits existing tests or test configuration: {hits_text(edited, 10)}; run run.py verify {task['id']} --again --ref {ref[:12]}")
-
-
-def choose_verdict(run, args, task, rows, attempt, ref):
-    """(level, manual, override) from the verifier's verdict V and the --verdict and --override-verifier options."""
-    tid, reason = task["id"], args.override_verifier
-    found = [r for r in verifier_rows(rows, attempt) if verdict_of(r)]
-    if any(r.get("author") == OWNER for r in found) and approved_after_all(run, task):
-        found = [r for r in found if r.get("author") != OWNER]
-    if not found:
-        if reason:
-            raise Refused(f"#{tid} has no verifier verdict to override; pass --verdict alone")
-        if args.verdict in (None, *CLOSING) and (reasons := verifier_reasons(run, task, ref)):
-            raise Refused(f"#{tid} has no verifier verdict and needs one: {'; '.join(reasons)}; run run.py verify {tid}")
-        if not args.verdict:
-            wt = tail_or_none(WORKTREE_LINE.search(latest_worker(rows, attempt)["body"])) or "the worker's worktree"
-            raise Refused(f"#{tid} has no verifier verdict; rerun VERIFY in {wt} and pass --verdict L, "
-                          f"or run run.py verify {tid}")
-        return args.verdict, True, None
-    last, level = found[-1], verdict_of(found[-1])
-    if not args.verdict or args.verdict == level:
-        problem = unlabelled_failure(last)
-        if problem:
-            raise Refused(unlabelled_next(tid, problem))
-        return level, False, None
-    if not reason:
-        raise Refused(f"verifier {last['author']} said {level} (result #{last['id']}); to change it, pass "
-                      f'--override-verifier "<reason>" with evidence in --ran, or run run.py verify {tid} --again')
-    wanted = args.verdict
-    if wanted not in ("verify-failed", "verify-blocked"):
-        if level == "verify-failed":
-            raise Refused("a verify-failed verdict needs " + (f"a new round ({round_redo(task)})" if in_round(task)
-                                                              else f"a fix round (run.py launch {tid})") + ", not an override")
-        if OVERRIDE_RANK[wanted] > OVERRIDE_RANK.get(level, -1) and not EVIDENCE.search(args.ran or ""):
-            raise Refused(f"an upgrade from {level} to {wanted} needs evidence in --ran: a CI run id or URL, or an artifact link")
-    return wanted, True, (level, last)
-
-
-def no_change(run, task, ref):
-    """The base the verified head `ref` adds nothing to, or None. The base is the task's base meta when it is an
-    ancestor of ref, else the fetched target in pr mode. A task with no commit beyond its base has nothing to merge
-    or publish: a host refuses a request with no commits."""
-    if not is_sha(ref):
-        return None
-    base = str((task.get("meta") or {}).get("base") or "")
-    if not (base and run.git("merge-base", "--is-ancestor", base, ref, check=False).returncode == 0):
-        if not run.pr_mode:
-            return None
-        base = run.target_ref(task)
-    count = run.git("rev-list", "--count", f"{base}..{ref}", check=False)
-    return base if count.returncode == 0 and count.stdout.strip() == "0" else None
-
-
-def close_no_change(run, task, attempt, ref, base):
-    """Record a task with no commit beyond `base` as merged, without a merge, a push or a request."""
-    tid = task["id"]
-    mark_merged(run, task, "no-change")
-    run.emit("no-change", tid, attempt, None,
-             f"{ref[:7]} holds no commit beyond {(commit_of(run, base) or base)[:7]}; "
-             "nothing to merge or publish; recorded merged_by=no-change")
-    cleanup(run, task)
-
-
 # The owner's approval: the merge rules, the hold they put on a change, and the values of the standing orders that only
 # the owner loosens. merge_rules.py holds the pure half.
 
 PR_QUEUE = "pr-queue.md"
-HOLD_LABEL = "agentic-team:hold"
 ORDERS = "orders"  # `hold_for` of a decision about the values of the orders; a held change has its task id there
-HOLD_OPTIONS = [{"key": "approve", "label": "Approve this diff"}, {"key": "back", "label": "Send it back to the worker (say why in the note)"}]
 ORDERS_OPTIONS = [{"key": "approve", "label": "Approve the new values"}, {"key": "keep", "label": "Keep the approved values"}]
 
 
@@ -9730,11 +9626,6 @@ def sync_orders(run):
     return write
 
 
-def owner_only(did, *choices):
-    """The next step of a question that only the owner answers: no command that a Manager could run as it stands."""
-    return f"wait for the owner; only when they said {' or '.join(choices)} for #{did}: run.py decide {did} --choice <their word>"
-
-
 def pending_orders(state):
     """(what waits for the owner, the next step) of a loosening that is not in force."""
     what, asked = loosening_text(state.pending), state.asked
@@ -9806,80 +9697,6 @@ def hold_answer(run, hold):
     return None if answer and answer.row == hold.get("sent_back") else answer
 
 
-def covers(hold, hits, patch):
-    """A hold, and so an approval, is for one diff and the rules it hit."""
-    return hold.get("patch_id") == patch and set(hits) <= set(hold.get("hits") or [])
-
-
-def waits_for_parent(run, task, target):
-    """The dependency that the task is stacked on and whose change `target` does not hold yet, or None."""
-    base = commit_of(run, str((task.get("meta") or {}).get("base") or ""))
-    if not base or run.git("merge-base", "--is-ancestor", base, target, check=False).returncode == 0:
-        return None
-    for dep in task.get("depends_on") or []:
-        found = run.show(dep["id"])
-        if found["type"] == "task" and not (found.get("meta") or {}).get("abandoned") and (
-                found["status"] not in FINISHED or unmerged(found)):
-            return dep["id"]
-    return None
-
-
-def check_hold(run, task, ref, target_branch=None):
-    """None when the merge rules let `ref` merge, else the hold. It records the hold, asks the owner, and takes the
-    answer; a read-only run only reports. A diff that cannot be read holds."""
-    if not run.orders().rules["enabled"]:
-        return None
-    tid, old = task["id"], hold_of(task)
-    try:
-        sha, target = commit_of(run, ref), rules_target(run, task, target_branch)
-        if not sha:
-            raise Refused(f"{str(ref)[:12]} is not in this clone")
-        if parent := waits_for_parent(run, task, target):
-            run.emit("held", tid, None, None, f"waits for #{parent}: it is stacked on that change, which has not merged",
-                     f"nothing for #{tid}; record goes on when #{parent} is merged")
-            return {"hits": [f"waits for #{parent}"], "state": "waits"}
-        before, after = change_of(run, target, sha)
-        hits, patch = merge_rule_hits(run, before, after)
-    except (Refused, codehost.HostError) as exc:
-        run.emit("held", tid, None, None, f"the merge rules cannot read the diff, so nothing merges: {first_line(str(exc))}",
-                 "fix the cause and run.py record")
-        return {"hits": ["diff not read"], "state": "unknown"}
-    if not hits:
-        withdraw_hold(run, task, "the diff no longer hits a merge rule")
-        return None
-    same, key = covers(old, hits, patch), {"hold_for": str(tid), "hold_patch": patch}
-    answer = hold_answer(run, old) if same else None
-    if not answer and run.dry_run and not owner_question(run, **key):
-        run.emit("held", tid, None, None, f"the merge rules hold it: {hits_text(hits)}; record asks the owner", "run.py record")
-        return {"hits": hits, "state": "pending"}
-    hold = dict(old)
-    if not answer:
-        if old.get("decision") and not same:
-            withdraw_question(run, old["decision"], "the diff changed")
-        did = ask_owner(run, f"Merge #{tid} ({task['title']})? The merge rules hold it",
-                        "Rules hit:\n" + "\n".join(f"- {h}" for h in hits)
-                        + f"\n\nHead: {sha}\nSee it: git diff {target}...{sha}\nAn approval is for this diff only.",
-                        HOLD_OPTIONS, "back", **key)
-        if did != old.get("decision"):
-            hold = {"hits": hits, "patch_id": patch, "head": sha, "decision": did, "labelled": bool(old.get("labelled"))}
-    hold["state"] = {APPROVE: "approved", "back": "back"}.get(answer.choice if answer else None, "pending")
-    if (run.readonly or not run.dry_run) and hold != old:
-        run.write_meta(task, merge_hold=hold)
-        refresh_gate(run, task)
-    if hold["state"] == "approved":
-        if old.get("state") != "approved":
-            run.emit("hold-approved", tid, None, None, f"{hits_text(hits)}: approved by {answer.by}")
-        return None
-    if (tid, patch) not in run.held_told:
-        run.held_told.add((tid, patch))
-        if answer:
-            run.emit("held", tid, None, None, f"sent back by {answer.by}: {hits_text(hits)}", "run.py record")
-        else:
-            run.emit("held", tid, None, None, f"held for owner: {hits_text(hits)}",
-                     owner_only(hold["decision"], APPROVE, "back"))
-    return hold
-
-
 def sent_back(run, task):
     """The owner's answer when it sends the held change of this task back, else None."""
     answer = hold_answer(run, hold_of(task)) if run.orders().rules["enabled"] else None
@@ -9933,199 +9750,7 @@ def merged_while_sent_back(run, task):
     return True
 
 
-def sync_label(run, task):
-    """pr mode: the request carries the hold label while the task's hold blocks it. A host failure is one warning."""
-    hold, number = hold_of(task), (task.get("meta") or {}).get("pr")
-    if not run.pr_mode or run.dry_run or not number or not hold:
-        return
-    want = bool(held_hold(task))
-    if want == bool(hold.get("labelled")):
-        return
-    host = run.host()
-    try:
-        (host.add_label if want else host.remove_label)(int(number), HOLD_LABEL)
-    except codehost.HostError as exc:
-        run.emit("warn", task["id"], None, None, f"{host.label(number)}: the label {HOLD_LABEL} was not "
-                 f"{'added' if want else 'removed'}: {exc}")
-        return
-    run.write_meta(task, merge_hold={**hold, "labelled": want})
-
-
-def withdraw_hold(run, task, why):
-    """The task's change is another one now, or gone: close the question, take the label off and drop the hold."""
-    hold = hold_of(task)
-    if hold and run.readonly:
-        run.board.held = True
-    if not hold or run.dry_run:
-        return
-    if hold.get("decision"):
-        withdraw_question(run, hold["decision"], why)
-    if hold.get("labelled"):
-        run.write_meta(task, merge_hold={**hold, "state": "withdrawn"})
-        sync_label(run, task)
-    run.unset_meta(task, "merge_hold")
-    refresh_gate(run, task)
-
-
-def report_past_hold(run, task, by, landed=None):
-    """merged-past-hold: the change merged although a rule held it. `landed` is (before, after) of a merge whose head is
-    not the one run.py checked."""
-    if not run.orders().rules["enabled"]:
-        return
-    tid, hold = task["id"], hold_of(task)
-    answer = hold_answer(run, hold)
-    approved = bool(answer) and answer.choice == APPROVE
-    hits = [] if approved else list(hold.get("hits") or [])
-    if landed:
-        found, patch = merge_rule_hits(run, *landed)
-        hits = [] if approved and covers(hold, found, patch) else found
-    if not hits:
-        return
-    run.emit("merged-past-hold", tid, None, None, f"merged by {by} without an approval of that diff: {hits_text(hits)}",
-             "tell the operator")
-    if hold and not run.dry_run:
-        withdraw_question(run, hold["decision"], f"merged by {by}")
-        run.write_meta(task, merge_hold={**hold, "state": "past"})
-        sync_label(run, task)
-
-
 # `pr-merge`: the one way the pr-manager merges. It checks the permission and the merge rules, marks each member, merges.
-
-def batch_members(args):
-    found = []
-    for item in args.member or []:
-        number, sep, sha = item.partition(":")
-        if not sep or not number.isdigit() or not FULL_SHA.fullmatch(sha.lower()):
-            raise Refused(f"--member takes <request number>:<the full head SHA>, not {item!r}")
-        found.append((int(number), sha.lower()))
-    if len({n for n, _ in found}) != len(found):
-        raise Refused("--member names one request twice")
-    return found
-
-
-def task_of_request(run, number):
-    label = run.host().label(number)
-    found = [t for t in run.listing(("task",))
-             if str((t.get("meta") or {}).get("pr")) == str(number) and not (t.get("meta") or {}).get("abandoned")]
-    if not found:
-        raise Refused(f"no task in flight has {label}; record a combined request's members with --member")
-    if len(found) > 1:
-        raise Refused(f"{label} is the request of {' and '.join('#%d' % t['id'] for t in found)}: one request per task")
-    return run.show(found[0]["id"])
-
-
-def lock_members(run, stack, members):
-    """Lock the tasks of the member requests in ascending id and settle their launch marks, as `stage` does."""
-    for tid in sorted({task_of_request(run, number)["id"] for number, _ in members}):
-        stack.enter_context(task_lock(run, tid))
-        settle_locked(run, tid, fresh=True)
-
-
-def refuse_held(run, task, before, after):
-    """Refuse a change that a merge rule holds and that the owner did not approve."""
-    hits, patch = merge_rule_hits(run, before, after)
-    if not hits:
-        return
-    hold = hold_of(task)
-    answer = hold_answer(run, hold) if covers(hold, hits, patch) else None
-    if not answer or answer.choice != APPROVE:
-        raise Refused(f"#{task['id']} is held for the owner: {hits_text(hits)}; no approval is for this diff. "
-                      "run.py record shows the question")
-    run.emit("hold-approved", task["id"], None, None, f"{hits_text(hits)}: approved by {answer.by}")
-
-
-def squash_onto(run, at, sha, name):
-    """The commit that `git merge --squash <sha>` and a commit on top of `at` give, made without a checkout."""
-    out = run.git("merge-tree", "--write-tree", "--name-only", "--no-messages", at, sha, check=False)
-    tree, *paths = out.stdout.splitlines() or [""]
-    if out.returncode:
-        raise Refused(f"{name} does not merge onto the members before it: {', '.join(paths[:5]) or first_line(out.stderr)}; "
-                      "build the batch again without it")
-    return run.git("-c", "user.name=agentic-team", "-c", "user.email=agentic-team@localhost",
-                   "commit-tree", tree, "-p", at, "-m", name).stdout.strip()
-
-
-def check_members(run, p, members, batch):
-    """The tasks of the members, after the merge rules passed each member's own change. A batch must hold what merging its
-    members in the given order gives, and nothing else."""
-    host, remote = run.host(), run.config["merge"]["remote"]
-    rules, target, tasks = run.orders().rules, run.target_ref({}, p.base_branch), []
-    if batch and not commit_of(run, p.head):
-        run.git("fetch", remote, f"refs/heads/{p.head_branch}", check=False)
-    at = run.git("merge-base", target, p.head).stdout.strip() if batch else target
-    for number, sha in members:
-        task = task_of_request(run, number)
-        tid, label = task["id"], host.label(number)
-        if not unmerged(task):
-            raise Refused(f"#{tid} does not wait for its merge (phase {task_phase(task) or 'none'}, verdict "
-                          f"{(task.get('meta') or {}).get('verdict') or 'none'}); {label} is not ready")
-        if batch and (base := host.pr(number).base_branch) != p.base_branch:
-            raise Refused(f"{label} of #{tid} goes into {base}, and the batch {host.label(p.number)} into {p.base_branch}; "
-                          "build the batch again without it")
-        if not commit_of(run, sha):
-            run.git("fetch", remote, f"refs/heads/{request_branch(run, task)}", check=False)
-            if not commit_of(run, sha):
-                raise Refused(f"{sha[:7]} of #{tid} is not on {remote}/{request_branch(run, task)}")
-        pushed = task["meta"].get("pushed")
-        if sha != pushed and not (pushed and foreign_rebase_of(run, task, sha)):
-            raise Refused(f"{sha[:7]} is not the head of {label} that #{tid} was verified at, nor a rebase of it")
-        if rules["enabled"]:
-            parent = waits_for_parent(run, task, target)
-            if parent and parent not in [t["id"] for t in tasks]:
-                raise Refused(f"#{tid} waits for #{parent}: it is stacked on that change, which has not merged"
-                              + ("; name its request before this one" if batch else ""))
-            refuse_held(run, task, *change_of(run, at if parent else target, sha))
-        if batch:
-            at = squash_onto(run, at, sha, label)
-        tasks.append(task)
-    if batch and (other := diff_output(run, at, p.head, "--name-only").split("\0")[:-1]):
-        raise Refused(f"{host.label(p.number)} is not what its members give when they are merged in this order: "
-                      f"{', '.join(other[:5])}" + (f" and {len(other) - 5} more" if len(other) > 5 else "")
-                      + "; build the batch again from the pinned heads, in the order of --member, with nothing added")
-    return tasks
-
-
-def cmd_pr_merge(run, args):
-    if not run.pr_mode:
-        raise Refused("pr-merge needs [merge] mode = \"pr\"")
-    if run.orders().stop:
-        raise Refused(f"standing orders say {run.orders().stop_line!r}; merge nothing", 3)
-    orders, host, number = run.orders(), run.host(), args.number
-    head, label = args.head.lower(), host.label(number)
-    if not FULL_SHA.fullmatch(head):
-        raise Refused("--head takes the full head SHA")
-    members = batch_members(args)
-    p = host.pr(number)
-    if p.state == "MERGED" and p.head == head:
-        run.emit("pr-merged", None, None, None, f"{label} is merged already at {head[:7]}; nothing to do", "run.py record")
-        return
-    if p.state != "OPEN":
-        raise Refused(f"{label} is {p.state.lower()}, not open")
-    if p.head != head:
-        raise Refused(f"{label} is at {p.head[:7]}, not {head[:7]}: its head moved")
-    if not (orders.level != "none" or orders.pr_manager):
-        raise Refused("nothing allows this merge: the standing orders have no approved `MERGE:` line (for a pr-manager, "
-                      "`MERGE: pr-manager`)")
-    batch = bool(members)
-    members = members or [(number, head)]
-    method = args.method or run.config["merge"]["method"]
-    with contextlib.ExitStack() as stack:
-        lock_members(run, stack, members)
-        tasks = check_members(run, p, members, batch)
-        for task, (_, sha) in zip(tasks, members):
-            request_merge(run, task, sha, "pr-manager", {"number": number, "head": head} if batch else None)
-        ok, why, landed = rrules.merge_request(number, method, head, RequestShell(run, None))
-        named = " ".join(f"#{t['id']}" for t in tasks)
-        if ok:
-            run.emit("pr-merged", None, None, None, f"{label} merged ({method}) at head {head[:7]}; tasks {named}", "run.py record")
-            return
-        if landed is False:
-            for task in tasks:
-                run.unset_meta(task, "merge_requested")
-        run.emit("merge-failed", None, None, None, f"{label}: {why}" + ("" if landed is False else "; it may still merge, or "
-                 "the host cannot say"), "fix the cause (permission, protection, method, a moved head) and run it again")
-        run.exit_code = 1
-
 
 # The merge gate: a Taskgraph gate (tg gate, Taskgraph 1.19.0) on a task that waits for its merge. It says what the task
 # waits for: the request (label and URL), or the merge of a branch.
@@ -10265,162 +9890,323 @@ def finish_merged(run, task):
     open_approval(run, task)
 
 
-def cmd_close(run, args):
-    tid = args.id
-    sync_orders(run)
-    task = run.show(tid)
-    meta = task.get("meta") or {}
-    if unmerged(task):
-        return resume_close(run, task)
-    if awaiting(task) and not meta.get("abandoned"):  # merged, or closed outside git, and not done yet
-        finish_merged(run, task)
-        run.emit("closed", tid, wanted_attempt(task), None, "closed earlier; marked it done")
-        cleanup(run, task)
-        return
-    restore_lost_sessions(run, task)
-    attempt = refuse_unless_running(run, task)
-    rows, worker = worker_for(run, tid, attempt, task=task)
-    kind = verify_kind(run, task)
-    branch_line = tail_or_none(BRANCH_LINE.search(worker["body"]))
-    # A round's PASS with the same change as round_from, and no verifier verdict or --verdict, keeps round_verdict.
-    head = tail_or_none(HEAD_ANY.search(worker["body"]))
-    carried = (round_carry(run, task, head) if not args.verdict and not [r for r in verifier_rows(rows, attempt)
-                                                                        if verdict_of(r)] else None)
-    ref = args.ref or head
-    if not carried:
-        level, manual, override = choose_verdict(run, args, task, rows, attempt, ref)
-    if not ref:
-        raise Refused(f"no Head: in result #{worker['id']}; pass --ref")
-    branch, moved = branch_line or task_branch(tid), None
-    if is_sha(ref):
-        branch, new = branch_at(run, tid, attempt, worker, ref, task)
-        if new != ref:
-            moved, ref = ref, new
-    if carried and ((args.ref and commit_of(run, args.ref) != commit_of(run, str(head)))
-                    or not round_carry(run, task, ref)):
-        carried = None  # the carry covers the worker's Head only; another ref needs a verdict
-        level, manual, override = choose_verdict(run, args, task, rows, attempt, ref)
-    elif carried:
-        level, manual, override = str(meta["round_verdict"]), False, None
-    if moved:
-        run.emit("rebased", tid, attempt, None, f"same change at {ref[:7]} (verified at {moved[:7]}); verdict_ref moves")
-    passing = level in PASSING[kind]
-    if passing and is_sha(ref) and not carried and (override or not manual):
-        refuse_unjudged_tests(run, task, rows, attempt, ref)
-    if run.pr_mode and passing and is_sha(ref):  # a close that will publish: refuse before the stash, the verdict, a stop
-        refuse_bad_request_branch(run, task)
-    if not busy_rows(run, tid, "verify", attempt, rows):  # after every refusal: a verifier in the task worktree left changes
-        stash_leftovers(run, task, attempt)
-    phase = next_phase(task, ("close_waits" if is_sha(ref) else "close_merged") if passing else "close_failed")
-    if manual:
-        status = {"verify-failed": "ISSUES", "verify-blocked": "BLOCKED"}.get(level, "PASS")
-        body = f"Verdict: {level}\nRan: {args.ran or 'not stated'}\nHead: {ref}"
-        if override:
-            body = (f"Verdict: {level}\nOverrides: {override[0]} (result #{override[1]['id']} by {override[1]['author']})\n"
-                    f"Reason: {args.override_verifier}\nRan: {args.ran or 'not stated'}\nHead: {ref}")
-        earlier = [r for r in task_rows(rows, attempt, "verify") if r.get("author") == "manager"]
-        if not (earlier and earlier[-1]["status"] == status and earlier[-1]["body"] == body):
-            run.add_result(tid, "verify", attempt, "manager", status, body)
-        if override:
-            run.emit("override", tid, attempt, None,
-                     f"{override[0]} by {override[1]['author']} -> {level}; {args.override_verifier}")
-    if carried:
-        body = f"Verdict: {level}\nCarried: {meta['round_from']} ({meta.get('round')} round: {carried})\nHead: {ref}\n"
-        earlier = [r for r in task_rows(rows, attempt, "verify") if r.get("author") == "manager"]
-        if not (earlier and earlier[-1]["body"] == body):
-            run.add_result(tid, "verify", attempt, "manager", "PASS", body)
-    if passing and not carried:
-        checks_due(run, task, count=True)
-    run.write_meta(task, unset=ROUND_FIELDS if passing and in_round(task) else (), verdict=level, verdict_ref=ref, phase=phase)
-    entry = next((e for e in reversed(recorded_sessions(task)) if e.get("kind") == "task" and e.get("attempt") == attempt
-                  and e.get("id")), None)  # an adopted attempt has an entry with no id
-    if entry:  # the session run.py recorded for this attempt, and its row if claude still lists it
-        sid, row = entry["id"], next((s for s in run.sessions() if s.sid == entry["id"]), None)
-    else:  # an unrecorded row in the task folder is the current attempt's
-        own = own_sessions(run, tid, "task", attempt)
-        row = own[-1] if own else None
-        sid = row.sid if row else ""
-    if not entry and not row:
-        run.emit("tokens", tid, None, None, "no session recorded; none recorded")
-    elif not entry:
-        found = find_tokens(run, tid, sid, row.row)
-        if isinstance(found, str):
-            run.emit("tokens", tid, None, sid or None, f"{found}; none recorded")
+# ------------------------------------------------- close, holds, the local merge, pr-merge: the rules are in close_rules.py
+
+class RepoShell:
+    """What the holds and merges of close_rules ask about the repository and the owner's answers."""
+
+    def __init__(self, run):
+        self.run = run
+
+    def orders(self):
+        return self.run.orders()
+
+    def commit_of(self, ref):
+        return commit_of(self.run, ref)
+
+    def is_ancestor(self, commit, of):
+        return self.run.git("merge-base", "--is-ancestor", commit, of, check=False).returncode == 0
+
+    def read_task(self, tid):
+        return self.run.show(tid)
+
+    def request_label(self, number):
+        return self.run.host().label(number)
+
+    def change_of(self, target, sha):
+        return change_of(self.run, target, sha)
+
+    def rule_hits(self, before, after):
+        return merge_rule_hits(self.run, before, after)
+
+    def hold_answer(self, hold):
+        return hold_answer(self.run, hold)
+
+
+class CloseShell(RepoShell):
+    """What close_rules asks of the repository, claude, the code host and Taskgraph, for one task."""
+
+    def __init__(self, run, task):
+        super().__init__(run)
+        self.task = task
+
+    def rules_target(self, target_branch=None):
+        return rules_target(self.run, self.task, target_branch)
+
+    def owner_question(self, key):
+        return owner_question(self.run, **key)
+
+    def ask_owner(self, title, notes, options, default, key):
+        return ask_owner(self.run, title, notes, options, default, **key)
+
+    def withdraw_question(self, did, why):
+        withdraw_question(self.run, did, why)
+
+    def first_time_held(self, patch):
+        """True once for each diff of the task in this command."""
+        told = (self.task["id"], patch)
+        first = told not in self.run.held_told
+        self.run.held_told.add(told)
+        return first
+
+    def hold_back_writes(self):
+        self.run.board.held = True
+
+    def set_label(self, number, label, on):
+        host = self.run.host()
+        (host.add_label if on else host.remove_label)(number, label)
+
+    def refresh_gate(self):
+        refresh_gate(self.run, self.task)
+
+    def write(self, meta=None, unset=None):
+        """Set the `meta` keys and remove the `unset` keys."""
+        if unset is None:
+            self.run.set_meta(self.task, **meta)
+        elif meta is None:
+            self.run.unset_meta(self.task, *unset)
         else:
-            run.edit_meta(tid, tokens=f"{found[0]}/{found[1]}")
-            run.emit("tokens", tid, None, sid or None, "worker " + tokens_text(found))
-    else:
-        emit_tokens(run, task, attempt, sid)
-    if not passing:
-        run.emit("verdict", tid, attempt, None, f"{level}; not closed", unclosed_next(tid, level, attempt, kind, task, run))
-        post_verdict(run, task, attempt, level, ref, kind)
-        keep = verifier_seat(run, task, attempt) if level == "verify-failed" and revision_possible(run, task)[0] else None
-        drop_verifier_folders(run, task, keep=(os.path.basename(keep),) if keep else ())
-        return
-    # The task is done when its change is merged. Until then it stays in progress with phase awaiting_merge, so the
-    # tasks that depend on it do not get ready.
-    stop_live(run, task, attempt, branch)
-    drop_verifier_folders(run, task)
-    drop_ci_refs(run, task)
-    run.emit("closed", tid, attempt, None, f"{level} at {ref}; branch {branch}"
-             + (f"; the verdict of the round's verified head carries over: {carried}" if carried else ""))
-    base = no_change(run, task, ref)
-    if not is_sha(ref):
-        finish_merged(run, task)
-        cleanup(run, task)
-    elif base:
-        close_no_change(run, task, attempt, ref, base)
-    elif run.pr_mode:
-        if not task["meta"].get("pr"):
-            branch_gate(run, task, branch)  # until publish opens the request
-        published = publish(run, task, branch, ref, catch_up=True)
-        if not task["meta"].get("merged_at"):
-            check_hold(run, task, str(task["meta"].get("verdict_ref") or ref))
-            sync_label(run, task)
-        if published:
-            post_verdict(run, task, attempt, level, str(task["meta"].get("verdict_ref") or ref), kind)
-    else:
-        merge_branch(run, task, branch)
-    ready_events(run, Snapshot(run, reread=False))
+            self.run.write_meta(self.task, unset=unset, **meta)
+
+    def say(self, event, detail, next=None, attempt=None, session=None):
+        self.run.emit(event, self.task["id"], attempt, session, detail, next)
+
+    def checkout_dirty(self):
+        return bool(self.run.git("status", "--porcelain", check=False).stdout.strip())
+
+    def checkout_branch(self):
+        return self.run.git("branch", "--show-current").stdout.strip()
+
+    def checkout_head(self):
+        return self.run.git("rev-parse", "HEAD").stdout.strip()
+
+    def merge_into_checkout(self, message, source):
+        return self.run.git("merge", "--no-ff", "-m", message, source, check=False).returncode == 0
+
+    def abort_merge(self):
+        self.run.git("merge", "--abort", check=False)
+
+    def branch_gate(self, branch):
+        branch_gate(self.run, self.task, branch)
+
+    def mark_merge(self, head, by):
+        request_merge(self.run, self.task, head, by)
+
+    def mark_merged(self, by):
+        mark_merged(self.run, self.task, by)
+
+    def cleanup(self):
+        cleanup(self.run, self.task)
+
+    def decision(self, text):
+        return decision_text(text, self.task)
+
+    def results(self):
+        return self.run.results_for(self.task["id"])
+
+    def restore_sessions(self):
+        restore_lost_sessions(self.run, self.task)
+
+    def running_attempt(self):
+        return refuse_unless_running(self.run, self.task)
+
+    def worker(self, attempt):
+        return worker_for(self.run, self.task["id"], attempt, task=self.task)
+
+    def verify_kind(self, strict=True):
+        return verify_kind(self.run, self.task, strict=strict)
+
+    def round_carry(self, head):
+        return round_carry(self.run, self.task, head)
+
+    def approved_after_all(self):
+        return approved_after_all(self.run, self.task)
+
+    def verifier_reasons(self, head):
+        return verifier_reasons(self.run, self.task, head)
+
+    def unlabelled_failure(self, row):
+        return unlabelled_failure(row)
+
+    def branch_at(self, attempt, worker, ref):
+        return branch_at(self.run, self.task["id"], attempt, worker, ref, self.task)
+
+    def test_edits(self, ref):
+        return test_edits(self.run, self.task, ref)
+
+    def same_change(self, old, new):
+        return same_change(self.run, self.task, old, new)
+
+    def check_request_branch(self):
+        refuse_bad_request_branch(self.run, self.task)
+
+    def verifier_busy(self, attempt, rows):
+        return bool(busy_rows(self.run, self.task["id"], "verify", attempt, rows))
+
+    def stash_leftovers(self, attempt):
+        stash_leftovers(self.run, self.task, attempt)
+
+    def next_phase(self, event):
+        return next_phase(self.task, event)
+
+    def add_result(self, attempt, status, body):
+        self.run.add_result(self.task["id"], "verify", attempt, "manager", status, body)
+
+    def count_model_check(self):
+        checks_due(self.run, self.task, count=True)
+
+    def listed_session(self, sid):
+        return next((s for s in self.run.sessions() if s.sid == sid), None)
+
+    def worker_session(self, attempt):
+        own = own_sessions(self.run, self.task["id"], "task", attempt)
+        return own[-1] if own else None
+
+    def find_tokens(self, sid, row):
+        return find_tokens(self.run, self.task["id"], sid, row)
+
+    def record_tokens(self, value):
+        self.run.edit_meta(self.task["id"], tokens=value)
+
+    def report_tokens(self, attempt, sid):
+        emit_tokens(self.run, self.task, attempt, sid)
+
+    def unclosed_next(self, level, attempt, kind):
+        return unclosed_next(self.task["id"], level, attempt, kind, self.task, self.run)
+
+    def revision_possible(self):
+        return revision_possible(self.run, self.task)[0]
+
+    def verifier_seat(self, attempt):
+        return verifier_seat(self.run, self.task, attempt)
+
+    def post_verdict(self, attempt, level, ref, kind):
+        post_verdict(self.run, self.task, attempt, level, ref, kind)
+
+    def stop_live(self, attempt, branch):
+        stop_live(self.run, self.task, attempt, branch)
+
+    def drop_verifier_folders(self, keep=None):
+        drop_verifier_folders(self.run, self.task, keep=(os.path.basename(keep),) if keep else ())
+
+    def drop_ci_refs(self):
+        drop_ci_refs(self.run, self.task)
+
+    def adds_nothing(self, base, ref):
+        count = self.run.git("rev-list", "--count", f"{base}..{ref}", check=False)
+        return count.returncode == 0 and count.stdout.strip() == "0"
+
+    def target_ref(self):
+        return self.run.target_ref(self.task)
+
+    def finish_merged(self):
+        finish_merged(self.run, self.task)
+
+    def publish(self, branch, head):
+        return publish(self.run, self.task, branch, head, catch_up=True)
+
+    def report_ready(self):
+        ready_events(self.run, Snapshot(self.run, reread=False))
+
+
+class PrMergeShell(RepoShell):
+    """What close_rules.pr_merge asks. The locks of the members' tasks are held on `stack`."""
+
+    def __init__(self, run, stack):
+        super().__init__(run)
+        self.stack = stack
+
+    def host_merge(self, number, method, head):
+        return self.run.host().merge(number, method, head)
+
+    def read_request(self, number):
+        return self.run.host().pr(number)
+
+    def tasks(self):
+        return self.run.listing(("task",))
+
+    def lock_task(self, tid):
+        self.stack.enter_context(task_lock(self.run, tid))
+
+    def settle_launch(self, tid):
+        settle_locked(self.run, tid, fresh=True)
+
+    def base_ref(self, branch):
+        return self.run.target_ref({}, branch)
+
+    def merge_base(self, first, second):
+        return self.run.git("merge-base", first, second).stdout.strip()
+
+    def fetch_branch(self, branch):
+        self.run.git("fetch", self.run.config["merge"]["remote"], f"refs/heads/{branch}", check=False)
+
+    def request_branch(self, task):
+        return request_branch(self.run, task)
+
+    def foreign_rebase(self, task, sha):
+        return foreign_rebase_of(self.run, task, sha)
+
+    def squash(self, onto, sha, message):
+        """The commit that `git merge --squash <sha>` and a commit on top of `onto` give, made without a checkout."""
+        out = self.run.git("merge-tree", "--write-tree", "--name-only", "--no-messages", onto, sha, check=False)
+        tree, *paths = out.stdout.splitlines() or [""]
+        if out.returncode:
+            return crules.Squash(None, ", ".join(paths[:5]) or first_line(out.stderr))
+        made = self.run.git("-c", "user.name=agentic-team", "-c", "user.email=agentic-team@localhost",
+                            "commit-tree", tree, "-p", onto, "-m", message)
+        return crules.Squash(made.stdout.strip(), "")
+
+    def changed_between(self, before, after):
+        return diff_output(self.run, before, after, "--name-only").split("\0")[:-1]
+
+    def mark_merge(self, task, head, by, batch=None):
+        request_merge(self.run, task, head, by, batch)
+
+    def unmark_merge(self, task):
+        self.run.unset_meta(task, "merge_requested")
+
+    def fail(self):
+        self.run.exit_code = 1
+
+    def say(self, event, detail, next=None, task=None):
+        self.run.emit(event, task, None, None, detail, next)
+
+
+def close_context(run):
+    merge = run.config["merge"]
+    return crules.CloseContext(run.pr_mode, run.dry_run, run.readonly, merge["remote"], merge["method"], run.config["rounds"]["cap"])
+
+
+def check_hold(run, task, ref, target_branch=None):
+    return crules.check_hold(task, close_context(run), CloseShell(run, task), ref, target_branch)
+
+
+def sync_label(run, task):
+    crules.sync_label(task, close_context(run), CloseShell(run, task))
+
+
+def withdraw_hold(run, task, why):
+    crules.withdraw_hold(task, close_context(run), CloseShell(run, task), why)
+
+
+def report_past_hold(run, task, by, landed=None):
+    crules.report_past_hold(task, close_context(run), CloseShell(run, task), by, landed)
 
 
 def merge_branch(run, task, branch):
-    tid = task["id"]
-    orders, target, hint = run.orders(), "", None
-    source = branch
-    if orders.rules["enabled"]:
-        source = commit_of(run, branch) or str(task["meta"].get("verdict_ref"))  # merge the commit that was checked
-        if check_hold(run, task, source):
-            branch_gate(run, task, branch)
-            return
-    if orders.stop:
-        why = "; not merged during a pause"
-    elif not orders.merge:
-        why, hint = "", f"merge it, then run.py merged {tid} --by operator"
-    elif run.git("status", "--porcelain", check=False).stdout.strip():
-        why = "; main checkout is not clean"
-    else:
-        target, wanted = run.git("branch", "--show-current").stdout.strip(), rules_target(run, task).removeprefix("refs/heads/")
-        why = "; main checkout is detached"
-        if orders.rules["enabled"] and target and wanted not in (target, "HEAD"):  # the rules judged a merge into `wanted`
-            target, why = "", f"; main checkout is on {target}, not on {wanted}"
-    if not target:  # the merge waits
-        branch_gate(run, task, branch)
-        run.emit("ready-to-merge", tid, None, None, f"branch {branch}{why}", hint)
-        return
-    request_merge(run, task, str(task["meta"].get("verdict_ref") or ""), "manager")
-    out = run.git("merge", "--no-ff", "-m", f"Merge {branch} (task #{tid})", source, check=False)
-    if out.returncode == 0:
-        mark_merged(run, task, "manager")
-        run.emit("merged", tid, None, None,
-                 f"{branch} into {target} at {run.git('rev-parse', 'HEAD').stdout.strip()}")
-        cleanup(run, task)
-        return
-    run.git("merge", "--abort", check=False)
-    run.unset_meta(task, "merge_requested")
-    branch_gate(run, task, branch)
-    run.emit("conflict", tid, None, None, f"merging {branch} into {target} conflicted; merge aborted",
-             conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Resolve merge of {branch} into {target}", task)))
+    crules.merge_branch(task, close_context(run), CloseShell(run, task), branch)
+
+
+def cmd_close(run, args):
+    sync_orders(run)
+    task = run.show(args.id)
+    options = crules.CloseOptions(args.verdict, args.override_verifier, args.ran, args.ref)
+    crules.close(task, close_context(run), CloseShell(run, task), options)
+
+
+def cmd_pr_merge(run, args):
+    with contextlib.ExitStack() as stack:
+        crules.pr_merge(close_context(run), PrMergeShell(run, stack), args.number, args.head, args.method, args.member)
 
 
 # ------------------------------------------------- merged, stop, abandon
