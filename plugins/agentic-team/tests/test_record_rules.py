@@ -13,11 +13,13 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rule_boundaries  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
 import events  # noqa: E402
 import lifecycle  # noqa: E402
-import mailbox  # noqa: E402
+import mailrows  # noqa: E402
 import record_rules as rules  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
@@ -184,9 +186,9 @@ class LifecycleReadersTest(unittest.TestCase):
             lifecycle.next_phase(task(phase="merged"), "launch")
 
     def test_the_message_kinds_are_the_mailbox_s(self):
-        self.assertEqual(lifecycle.MESSAGE_KINDS, (mailbox.ASK, mailbox.ANSWER, mailbox.STEER, mailbox.ACK))
+        self.assertEqual((mailrows.ASK, mailrows.ANSWER, mailrows.STEER, mailrows.ACK), ("ask", "answer", "steer", "ack"))
         rows = [row(kind="ask"), row(kind="task"), row(kind="ack")]
-        self.assertEqual(lifecycle.message_rows(rows), [rows[0], rows[2]])
+        self.assertEqual(mailrows.message_rows(rows), [rows[0], rows[2]])
 
     def test_the_rows_of_a_revision(self):
         mark = row(2, kind="revise", author="manager")
@@ -288,8 +290,8 @@ class LifecycleReadersTest(unittest.TestCase):
         for meta in ({"merged_at": "t"}, {"abandoned": "died"}, {"verdict_ref": "a file"}):
             with self.subTest(meta):
                 self.assertFalse(lifecycle.unmerged(task(**{"phase": "awaiting_merge", "verdict_ref": HEAD, **meta})))
-        self.assertEqual(lifecycle.mailbox_table(task(mailbox={"1": {}})), {"1": {}})
-        self.assertEqual(lifecycle.mailbox_table(task(mailbox=[1])), {})
+        self.assertEqual(mailrows.mailbox_table(task(mailbox={"1": {}})), {"1": {}})
+        self.assertEqual(mailrows.mailbox_table(task(mailbox=[1])), {})
         self.assertEqual(lifecycle.hold_of(task(merge_hold={"a": 1})), {"a": 1})
         self.assertEqual(lifecycle.hold_of(task(merge_hold="x")), {})
         self.assertEqual(lifecycle.merge_gate(task(gates={"merge": {"label": "x"}})), {"label": "x"})
@@ -1554,33 +1556,15 @@ class BoundaryTest(unittest.TestCase):
         SCRIPTS_MADE.clear()
 
     def test_only_listed_shell_methods_print_or_decide(self):
-        with open(os.path.join(SCRIPTS, "run.py")) as fh:
-            tree = ast.parse(fh.read())
-        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-        shell = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "RecordShell")
-
-        def calls(node):
-            return [call for call in ast.walk(node) if isinstance(call, ast.Call)]
-
-        def emits(node):
-            return any(isinstance(call.func, ast.Attribute) and call.func.attr == "emit" for call in calls(node))
-
-        def named(node):
-            return {call.func.id for call in calls(node) if isinstance(call.func, ast.Name)}
-
-        def calls_a_close_rule(node):
-            return any(isinstance(c.func, ast.Attribute) and getattr(c.func.value, "id", "") == "crules" for c in calls(node))
-        printing = {name for name, node in functions.items() if emits(node) or calls_a_close_rule(node)}
-        while more := {name for name, node in functions.items() if name not in printing and named(node) & printing}:
-            printing |= more
+        shell = next(node for node in rule_boundaries.tree("run").body
+                     if isinstance(node, ast.ClassDef) and node.name == "RecordShell")
         methods_of_shell = [node for node in shell.body if isinstance(node, ast.FunctionDef)]
         for method in methods_of_shell:
             if method.name != "say":
                 refuses = any(isinstance(node, ast.Raise) for node in ast.walk(method))
-                self.assertFalse(emits(method) or refuses, f"RecordShell.{method.name} prints or refuses; a rule does that")
-        def calls_a_request_rule(node):
-            return any(isinstance(c.func, ast.Attribute) and getattr(c.func.value, "id", "") == "rrules" for c in calls(node))
-        self.assertEqual({m.name for m in methods_of_shell if named(m) & printing or calls_a_request_rule(m)}, SHELL_PRINTS)
+                self.assertFalse(rule_boundaries.emits(method) or refuses,
+                                 f"RecordShell.{method.name} prints or refuses; a rule does that")
+        self.assertEqual(rule_boundaries.printing_methods([m for m in methods_of_shell if m.name != "say"]), SHELL_PRINTS)
 
 
 # The shell methods that call a helper which prints: it is shared with other commands, or belongs to another family.

@@ -40,6 +40,10 @@ PLUGINS = os.path.dirname(os.path.dirname(HERE))
 RUN = os.path.join(os.path.dirname(HERE), "scripts", "launch.py")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
+import lifecycle  # noqa: E402
+import mailrows  # noqa: E402
+import verify_rules  # noqa: E402
+
 import config  # noqa: E402
 import host as codehost  # noqa: E402
 import launch_rules  # noqa: E402
@@ -16114,7 +16118,7 @@ class RetroTest(Base):
                "body": f"Status: ISSUES\nVerdict: verify-failed\nIssues:{issues}\n"}
         found = runner.revise_findings({"meta": {"attempt": 1}}, [{"id": 4, "kind": "task", "status": "PASS", "attempt": 1}, row])[1]
         self.assertEqual(found, [line.lstrip("- ") for line in lines])
-        steer = runner.finding_steer(row, found, 1)
+        steer = verify_rules.finding_steer(row, found, 1)
         self.assertEqual(mbx.finding_ids(steer), ["F1", "F2", "F3", "F4", "F5", "F6", "F7"])
         self.assertIn("F2: blocking[stale-ref]: NOTES.md:12 moved\n", steer)
         with open(path, "w") as fh:
@@ -16314,9 +16318,9 @@ class PremiseTest(Base):
         import mailbox as mbx
         import run as runner
         row = {"id": 7}
-        plain = runner.finding_steer(row, ["blocking: a", "blocking: b"], 1)
+        plain = verify_rules.finding_steer(row, ["blocking: a", "blocking: b"], 1)
         self.assertNotIn("P0", plain)
-        steer = runner.finding_steer(row, ["blocking: a", "blocking: b"], 1, "the cache is stale")
+        steer = verify_rules.finding_steer(row, ["blocking: a", "blocking: b"], 1, "the cache is stale")
         self.assertIn("Steer: 2 blocking findings and the premise P0, to test first of verify #7;", steer)
         self.assertIn("Kind: finding\nRevision: 1 (verify #7)\nP0: premise: the cache is stale\nF1: blocking: a\nF2: blocking: b\n", steer)
         self.assertEqual(mbx.finding_ids(steer), ["P0", "F1", "F2"])
@@ -16328,7 +16332,7 @@ class PremiseTest(Base):
         self.assertIn("missing P0", str(caught.exception))
         self.assertIn('--action "P0: <how you will test the premise>"', str(caught.exception))
         self.assertNotIn('P0: <what you will change>', str(caught.exception))
-        self.assertEqual(mbx.ack_action("Re: #9\nAction: one line per finding: P0, F1\nP0: tested on the base\nF1: fix a\n"),
+        self.assertEqual(mailrows.ack_action("Re: #9\nAction: one line per finding: P0, F1\nP0: tested on the base\nF1: fix a\n"),
                          "one line per finding: P0, F1; P0: tested on the base; F1: fix a")
         self.assertEqual(mbx.missing_findings(message, {"body": "Re: #9\nF1: a\nF2: b\n"}), ["P0"])
 

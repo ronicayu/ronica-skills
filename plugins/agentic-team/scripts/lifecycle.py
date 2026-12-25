@@ -28,7 +28,6 @@ FLIGHT = ("running", "stopped", "reported", "verifying")
 SETTLED = ("verdict_failed", "awaiting_merge", "merged", "abandoned")
 PHASES = FLIGHT + SETTLED
 CLOSED = ("awaiting_merge", "merged")  # a passing close happened; the task waits for its merge, or has it
-MESSAGE_KINDS = ("ask", "answer", "steer", "ack")  # the result kinds of the mailbox (mailbox.ASK, ANSWER, STEER, ACK)
 VERDICTS = ("artifact-verified", "test-verified", "check-only", "verify-blocked", "verify-failed")
 VERIFY_WT = re.compile(r"^verify-(\d+)-(\d+)(?:-(\d+))?$")
 CHECKPOINT_LINE = re.compile(r"(?m)^Checkpoint:\s*(.*)$")
@@ -508,18 +507,18 @@ def session_model(task, sid):
     return (found or {}).get("model") or None
 
 
-def mailbox_table(task):
-    found = (task.get("meta") or {}).get("mailbox")
-    return found if isinstance(found, dict) else {}
+def strip_comments(text):
+    return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+
+def head_of(body):
+    """The `Head:` line of a report, or None when it names no commit."""
+    return tail_or_none(HEAD_ANY.search(body))
 
 
 def files_text(lines, limit=10):
     shown = [line.strip() for line in lines[:limit]]
     return ", ".join(shown) + (f", and {len(lines) - limit} more" if len(lines) > limit else "")
-
-
-def message_rows(rows):
-    return [r for r in rows if r["kind"] in MESSAGE_KINDS]
 
 
 def revise_start(rows, attempt):

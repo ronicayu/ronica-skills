@@ -23,6 +23,7 @@ TG = os.path.join(PLUGINS, "taskgraph", "skills", "taskgraph", "scripts", "tg.py
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import mailbox  # noqa: E402
+import mailrows  # noqa: E402
 
 
 class MailboxTest(unittest.TestCase):
@@ -421,11 +422,11 @@ class MailboxTest(unittest.TestCase):
         self.assertEqual(mailbox.missing_findings(steer, {"body": "Re: #5\nF2: b\n"}), ["F1"])
         self.assertEqual(mailbox.missing_findings({"id": 6, "kind": "steer", "body": "Steer: x\nF1: a\n"}, None), [])
         rows = [steer, {"id": 8, "kind": "ack", "attempt": 1, "body": "Re: #5\nF1: a\n"}]
-        self.assertEqual(mailbox.acked_ids(rows, 1), set())
-        self.assertEqual(mailbox.ack_action("Re: #5\nAction: one line per finding: F1, F2\nF1: a\nF2: b\n"),
+        self.assertEqual(mailrows.acked_ids(rows, 1), set())
+        self.assertEqual(mailrows.ack_action("Re: #5\nAction: one line per finding: F1, F2\nF1: a\nF2: b\n"),
                          "one line per finding: F1, F2; F1: a; F2: b")
-        self.assertEqual(mailbox.ack_action("Re: #5\nAction: skip it\n"), "skip it")
-        self.assertEqual(mailbox.acked_ids(rows + [{"id": 9, "kind": "ack", "attempt": 1, "body": "Re: #5\nF1: a\nF2: b\n"}], 1), {5})
+        self.assertEqual(mailrows.ack_action("Re: #5\nAction: skip it\n"), "skip it")
+        self.assertEqual(mailrows.acked_ids(rows + [{"id": 9, "kind": "ack", "attempt": 1, "body": "Re: #5\nF1: a\nF2: b\n"}], 1), {5})
 
     def test_the_commands_need_a_readable_context_and_a_reachable_tg(self):
         none = subprocess.run([sys.executable, MAILBOX, "inbox"], capture_output=True, text=True, env=self.env)
@@ -440,12 +441,12 @@ class MailboxTest(unittest.TestCase):
 
     def test_field_helpers(self):
         body = "Question: Which?\nOptions: a, b\nDefault: a\nBlocking: no\nWhy: x\n"
-        self.assertEqual(mailbox.ask_question(body), "Which?")
+        self.assertEqual(mailrows.ask_question(body), "Which?")
         self.assertFalse(mailbox.ask_blocking(body))
         self.assertTrue(mailbox.ask_blocking("Question: q\nDefault: d\n"))
         self.assertEqual(mailbox.ref_of("Re: #41\nAnswer: x"), 41)
         self.assertIsNone(mailbox.ref_of("Answer: x"))
-        self.assertEqual(mailbox.field_text("Answer: line one\nline two\nSource: manager\n", "Answer"), "line one\nline two")
+        self.assertEqual(mailrows.field_text("Answer: line one\nline two\nSource: manager\n", "Answer"), "line one\nline two")
 
     # --- fixes 6, 7, 9, 10 of the model check
 

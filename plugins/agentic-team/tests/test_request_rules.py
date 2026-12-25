@@ -13,6 +13,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rule_boundaries  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
 import events  # noqa: E402
@@ -1061,7 +1063,7 @@ class MergeRequestTest(Case):
 
 RULE_MODULES = ("request_rules.py", "lifecycle.py")
 OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
-RUN_PY_LINES = 13202  # goes down as rules leave run.py, never up
+RUN_PY_LINES = 12499  # goes down as rules leave run.py, never up
 
 # The shell methods that still reach an unchanged helper of run.py that prints, and those whose helper decides what to
 # write or ask without printing. Both only get shorter. `say` is the one method that prints for the rules.
@@ -1082,11 +1084,9 @@ class BoundaryTest(unittest.TestCase):
                     self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{name}: {node.name} takes run")
 
     def shell(self):
-        with open(os.path.join(SCRIPTS, "run.py")) as fh:
-            tree = ast.parse(fh.read())
-        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-        shell = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "RequestShell")
-        return functions, [node for node in shell.body if isinstance(node, ast.FunctionDef)]
+        shell = next(node for node in rule_boundaries.tree("run").body
+                     if isinstance(node, ast.ClassDef) and node.name == "RequestShell")
+        return [node for node in shell.body if isinstance(node, ast.FunctionDef)]
 
     def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
         import run
@@ -1115,24 +1115,13 @@ class BoundaryTest(unittest.TestCase):
                 self.assertLessEqual(sum(1 for _ in fh), 900, name)
 
     def test_only_listed_shell_methods_print_or_decide(self):
-        functions, methods_of_shell = self.shell()
-
-        def calls(node):
-            return [call for call in ast.walk(node) if isinstance(call, ast.Call)]
-
-        def emits(node):
-            return any(isinstance(call.func, ast.Attribute) and call.func.attr == "emit" for call in calls(node))
-
-        def named(node):
-            return {call.func.id for call in calls(node) if isinstance(call.func, ast.Name)}
-        printing = {name for name, node in functions.items() if emits(node)}
-        while more := {name for name, node in functions.items() if name not in printing and named(node) & printing}:
-            printing |= more
+        methods_of_shell = self.shell()
         for method in methods_of_shell:
             if method.name not in SHELL_PRINTS | SHELL_DECIDES | {"say"}:
                 refuses = any(isinstance(node, ast.Raise) and "Refused" in ast.dump(node) for node in ast.walk(method))
-                self.assertFalse(emits(method) or refuses, f"RequestShell.{method.name} prints or refuses; a rule does that")
-        self.assertEqual({method.name for method in methods_of_shell if named(method) & printing}, SHELL_PRINTS)
+                self.assertFalse(rule_boundaries.emits(method) or refuses,
+                                 f"RequestShell.{method.name} prints or refuses; a rule does that")
+        self.assertEqual(rule_boundaries.printing_methods([m for m in methods_of_shell if m.name != "say"]), SHELL_PRINTS)
         self.assertLessEqual(SHELL_DECIDES, {method.name for method in methods_of_shell})
 
     def test_run_py_does_not_grow(self):

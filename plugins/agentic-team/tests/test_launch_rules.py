@@ -16,6 +16,8 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rule_boundaries  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
 import events  # noqa: E402
@@ -1658,11 +1660,9 @@ class BoundaryTest(unittest.TestCase):
                     self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{name}: {node.name} takes run")
 
     def shell(self):
-        with open(os.path.join(SCRIPTS, "run.py")) as fh:
-            tree = ast.parse(fh.read())
-        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-        shell = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "LaunchShell")
-        return functions, [node for node in shell.body if isinstance(node, ast.FunctionDef)]
+        shell = next(node for node in rule_boundaries.tree("run").body
+                     if isinstance(node, ast.ClassDef) and node.name == "LaunchShell")
+        return [node for node in shell.body if isinstance(node, ast.FunctionDef)]
 
     def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
         import run
@@ -1691,31 +1691,18 @@ class BoundaryTest(unittest.TestCase):
                 self.assertLessEqual(sum(1 for _ in fh), 900, name)
 
     def test_only_listed_shell_methods_print_or_decide(self):
-        functions, methods_of_shell = self.shell()
-
-        def calls(node):
-            return [call for call in ast.walk(node) if isinstance(call, ast.Call)]
-
-        def emits(node):
-            return any(isinstance(call.func, ast.Attribute) and call.func.attr == "emit" for call in calls(node))
-
-        def named(node):
-            return {call.func.id for call in calls(node) if isinstance(call.func, ast.Name)}
-
-        def records(node):
-            """A call of a rule of record, which prints."""
-            return any(isinstance(call.func, ast.Attribute) and getattr(call.func.value, "id", "") == "recrules"
-                       for call in calls(node))
-        printing = {name for name, node in functions.items() if emits(node) or records(node)}
-        while more := {name for name, node in functions.items() if name not in printing and named(node) & printing}:
-            printing |= more
+        methods_of_shell = self.shell()
         for method in methods_of_shell:
             if method.name not in SHELL_PRINTS | SHELL_DECIDES | {"say"}:
                 refuses = any(isinstance(node, ast.Raise) and "Refused" in ast.dump(node) for node in ast.walk(method))
-                self.assertFalse(emits(method) or refuses, f"LaunchShell.{method.name} prints or refuses; a rule does that")
-        self.assertEqual({method.name for method in methods_of_shell if named(method) & printing}, SHELL_PRINTS)
+                self.assertFalse(rule_boundaries.emits(method) or refuses,
+                                 f"LaunchShell.{method.name} prints or refuses; a rule does that")
+        printing = rule_boundaries.printing_methods([m for m in methods_of_shell if m.name != "say"])
+        self.assertEqual(printing - SHELL_DECIDES, SHELL_PRINTS)
         self.assertLessEqual(SHELL_DECIDES, {method.name for method in methods_of_shell})
-        self.assertEqual({method.name for method in methods_of_shell if "print" in named(method)}, SHELL_STDOUT)
+        self.assertEqual({method.name for method in methods_of_shell
+                          if any(getattr(call.func, "id", "") == "print" for call in rule_boundaries.calls(method))},
+                         SHELL_STDOUT)
 
 
 if __name__ == "__main__":

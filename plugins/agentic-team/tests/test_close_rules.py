@@ -12,6 +12,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rule_boundaries  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
 import close_rules as rules  # noqa: E402
@@ -1545,35 +1547,15 @@ class BoundaryTest(unittest.TestCase):
                 ops.read_task()
 
     def test_only_listed_shell_methods_print_or_decide(self):
-        with open(os.path.join(SCRIPTS, "run.py")) as fh:
-            tree = ast.parse(fh.read())
-        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-        classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+        classes = {node.name: node for node in rule_boundaries.tree("run").body if isinstance(node, ast.ClassDef)}
         shell_methods = [node for name in ("RepoShell", *SHELLS) for node in classes[name].body
                          if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")]
-
-        def calls(node):
-            return [call for call in ast.walk(node) if isinstance(call, ast.Call)]
-
-        def emits(node):
-            return any(isinstance(call.func, ast.Attribute) and call.func.attr == "emit" for call in calls(node))
-
-        def says(node):
-            """A call of a rule that prints."""
-            return any(isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
-                       and call.func.value.id in ("crules", "rrules", "lmarks", "lrules") and call.func.attr not in ("Squash", "foreign_rebase")
-                       for call in calls(node))
-
-        def named(node):
-            return {call.func.id for call in calls(node) if isinstance(call.func, ast.Name)}
-        printing = {name for name, node in functions.items() if emits(node) or says(node)}
-        while more := {name for name, node in functions.items() if name not in printing and named(node) & printing}:
-            printing |= more
         for method in shell_methods:
             if method.name not in SHELL_PRINTS | SHELL_DECIDES | {"say"}:
                 refuses = any(isinstance(node, ast.Raise) and "Refused" in ast.dump(node) for node in ast.walk(method))
-                self.assertFalse(emits(method) or refuses, f"{method.name} prints or refuses; a rule does that")
-        self.assertEqual({method.name for method in shell_methods if named(method) & printing} - SHELL_DECIDES, SHELL_PRINTS)
+                self.assertFalse(rule_boundaries.emits(method) or refuses, f"{method.name} prints or refuses; a rule does that")
+        printing = rule_boundaries.printing_methods([m for m in shell_methods if m.name != "say"])
+        self.assertEqual(printing - SHELL_DECIDES, SHELL_PRINTS)
         self.assertLessEqual(SHELL_DECIDES, {method.name for method in shell_methods})
 
 

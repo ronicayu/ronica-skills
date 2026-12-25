@@ -156,20 +156,22 @@ import request_rules as rrules  # noqa: E402
 import launch_marks as lmarks  # noqa: E402
 import launch_rules as lrules  # noqa: E402
 import record_rules as recrules  # noqa: E402
-from lifecycle import (ABANDON_MODES, abandon_placeholder, APPROVE, awaiting, BRANCH_LINE, carried_key,  # noqa: E402
-                       CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, CHECKPOINT_LINE, CLOSED, CLOSING,
-                       COMMIT_SHA, DECISION_CARD, files_text, FINISHED, GAP_FIX, HEAD_ANY, HEAD_LINE,
-                       held_hold, hits_text, hold_of, idle_kept, ids_text, in_round, is_instance,
-                       is_sha, is_worker_result, known_kind, latest_worker, lost_verifier,
-                       mailbox_table, MAX_ATTEMPTS, MERGE_GATE, merge_gate, message_rows, meta_arg,
-                       newest_entry, next_phase, one_line_text, OWNER, owner_only, PASSING,
-                       recorded_sessions, redo_text, Refused, retry_next, REVISE, revision_of,
-                       ROUND_FIELDS, round_next, round_redo, SESSION_LINE, session_model, stamp_of,
-                       STATUS_LINE, STATUS_VERDICT, stop_reason, stopped_next, stored_choice,
-                       stored_phase, tail_or_none, task_branch, task_phase, task_rows, tokens_text,
-                       TransitionError, turn_ended, unlabelled_next, unmerged, VERDICT_LINE, verdict_of,
-                       VERDICTS, verifier_filed, verifier_rank, verifier_rows, VERIFY_KINDS, VERIFY_WT,
-                       wanted_attempt, work_filed)
+import delivery_rules as drules  # noqa: E402
+import verify_rules as vrules  # noqa: E402
+import mailrows  # noqa: E402
+from delivery_rules import Thread  # noqa: E402
+from mailrows import mailbox_table, message_rows  # noqa: E402
+from lifecycle import (ABANDON_MODES, abandon_placeholder, APPROVE, awaiting, BRANCH_LINE, carried_key, CHECK_FAIL,  # noqa: E402
+                       CHECK_PASS, CHECK_SKIPPED, CHECKPOINT_LINE, CLOSED, CLOSING, COMMIT_SHA, DECISION_CARD,
+                       files_text, FINISHED, GAP_FIX, HEAD_ANY, HEAD_LINE, held_hold, hits_text, hold_of, idle_kept,
+                       ids_text, in_round, is_instance, is_sha, is_worker_result, known_kind, latest_worker,
+                       lost_verifier, MAX_ATTEMPTS, MERGE_GATE, merge_gate, meta_arg, newest_entry, next_phase,
+                       one_line_text, OWNER, owner_only, PASSING, recorded_sessions, redo_text, Refused, retry_next,
+                       REVISE, revision_of, ROUND_FIELDS, round_next, round_redo, SESSION_LINE, stamp_of, STATUS_LINE,
+                       STATUS_VERDICT, stop_reason, stopped_next, stored_choice, stored_phase, strip_comments,
+                       tail_or_none, task_branch, task_phase, task_rows, tokens_text, TransitionError, turn_ended,
+                       unlabelled_next, unmerged, VERDICT_LINE, verdict_of, VERDICTS, verifier_filed, verifier_rank,
+                       verifier_rows, VERIFY_KINDS, VERIFY_WT, wanted_attempt, work_filed)
 import cost_stats as cst  # noqa: E402
 import model_watch as mwatch  # noqa: E402
 import orders as ords  # noqa: E402
@@ -198,7 +200,6 @@ SANDBOX_HINT = ("claude --bg writes session data under ~/.claude. Run run.py lau
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 LOG_LINES, LOG_CHARS = 15, 2000
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
-RUN_LINE = re.compile(r"(?m)^Run:\s*(\S+)")
 SECTION_LINE = re.compile(r"^(" + SECTION_PATTERN + r"):(?:[ \t]|$)")  # the labels that start a report section at column 0 (report_summary.SECTION_LABELS)
 PRIORITY = ("Status", "Asked", "Head", "Branch", "Files", "Issues", "Findings", "Follow-ups", "Deviations", "Proof", "Evidence")  # kept first when a report is cut
 # The end of the Ran block in a Ran section: right after a blank line, outside a ``` fence, a line at column 0 (no list
@@ -420,10 +421,6 @@ def host_sh(cmd, cwd=None, input=None, env=None):
     effect()
     return subprocess.run(cmd, cwd=cwd, input=input, capture_output=True, text=True, stdin=subprocess.DEVNULL if input is None else None,
                           env={**os.environ, **(env or {})})
-
-
-def strip_comments(text):
-    return re.sub(r"<!--.*?-->", "", text, flags=re.S)
 
 
 def quote(value):
@@ -2696,7 +2693,7 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
         else:
             setup += ("\n- Base commit: none; the output is outside git. Skip the steps that need the base commit and "
                       "say so under Ran:.")
-        if ci_entry := ci_ref_for(task, attempt, ref):
+        if ci_entry := vrules.ci_ref_for(task, attempt, ref):
             setup += "\n- " + ci_ref_text(run, ci_entry)
         with open(os.path.join(PLUGIN_ROOT, "templates", f"verify-{vkind}.md")) as fh:
             method = fh.read().strip()
@@ -3069,20 +3066,6 @@ def waiting_for(run, task):
 
 # ------------------------------------------------- verify_mode, change id
 
-def verify_mode(run, task):
-    """"session" or "ci:<name>". Refuses any other value, and ci outside pr mode."""
-    value = (task.get("meta") or {}).get("verify_mode")
-    if value is None or value == "session":
-        return "session"
-    text = str(value)
-    if not (text.startswith("ci:") and text[3:].strip()):
-        raise Refused(f'#{task["id"]} verify_mode must be "session" or "ci:<workflow>" '
-                      f'(GitLab: "ci:pipeline" or "ci:<job>"), not {text}')
-    if not run.pr_mode:
-        raise Refused('verify_mode=ci needs merge.mode = "pr"; the run must be on a pushed branch')
-    return text
-
-
 def verify_kind(run, task, strict=True):
     """"code", "schema" or "design-doc": the task's verify_kind meta, else the kind that launch or adopt stored for the
     attempt, else its role's, else verify.kind from the config. The meta is read live, so the Manager can change it after a
@@ -3099,39 +3082,6 @@ def verify_kind(run, task, strict=True):
     if stored and stored.get("verify_kind") in VERIFY_KINDS:
         return stored["verify_kind"]
     return choose(run, task, strict=False, kind_strict=False).verify_kind
-
-
-def verify_base(run, task, head):
-    """(sha, how) for the verifier brief: in a round, its target commit when it is an ancestor of head, so the diff holds
-    only the task's change; else the task's base meta when it is an ancestor of head, else the merge base of head with
-    the target; (None, reason) when none exists."""
-    onto = str((task.get("meta") or {}).get("round_onto") or "") if in_round(task) else ""
-    if onto and run.git("merge-base", "--is-ancestor", onto, head, check=False).returncode == 0:
-        return commit_of(run, onto), "the round's target commit"
-    meta_base = str((task.get("meta") or {}).get("base") or "")
-    if meta_base and run.git("merge-base", "--is-ancestor", meta_base, head, check=False).returncode == 0:
-        return commit_of(run, meta_base), "the task's base meta"
-    try:
-        target = run.target_ref(task)
-    except Refused as exc:
-        return None, f"the target branch could not be fetched: {exc}"
-    out = run.git("merge-base", head, target, check=False)
-    if out.returncode == 0 and out.stdout.strip():
-        return out.stdout.strip(), f"merge base with {target}"
-    return None, f"no base meta is an ancestor of {head[:7]}, and it has no merge base with {target}"
-
-
-def verify_skill(run, ref):
-    """Where the project verify skill is: ("head", relative path) when the commit under review holds it,
-    ("root", absolute path) when only the main checkout holds it, (None, "") when neither does. A checksum
-    ref has no commit, so the checkout decides."""
-    rel = VERIFY_SKILL.replace(os.sep, "/")
-    if is_sha(ref) and run.git("cat-file", "-e", f"{ref}:{rel}", check=False).returncode == 0:
-        return "head", rel
-    path = os.path.join(run.root, VERIFY_SKILL)
-    if os.path.isfile(path):
-        return "root", path
-    return None, ""
 
 
 def change_id(run, base, tip, context=0):
@@ -3413,322 +3363,6 @@ def worker_for(run, tid, attempt, result_id=None, task=None):
     return rows, worker
 
 
-def cmd_verify(run, args):
-    tid = args.id
-    task = run.show(tid)
-    if rerun_of(run, "verify", tid, args):
-        return
-    restore_lost_sessions(run, task)
-    mode = verify_mode(run, task)
-    if mode != "session":
-        verify_kind(run, task)
-        return verify_ci(run, args, task, mode[3:])
-    attempt = refuse_unless_running(run, task)
-    phase = next_phase(task, "verify")  # before the verifier starts
-    role = verify_role(run, task)  # refused when the role of this attempt has no file or a broken one
-    refuse_unready(run, task)  # render refuses it too, but after the over verifier is stopped
-    role_size_warning(run, task, role, attempt)
-    kind = verify_kind(run, task)
-    rows, worker = worker_for(run, tid, attempt, args.result, task)
-    ref = args.ref or tail_or_none(HEAD_ANY.search(worker["body"]))
-    if not ref:
-        raise Refused(f"result #{worker['id']} has no Head: line; pass --ref")
-    earlier = verifier_rows(rows, attempt)
-    if earlier and not args.again:
-        last = earlier[-1]
-        raise Refused(f"#{tid} attempt {attempt} already has verify result #{last['id']} "
-                      f"(Verdict: {verdict_of(last) or 'none'}); run run.py close {tid}, "
-                      "or pass --again once a verify-blocked cause is fixed")
-    if not args.dry_run:  # before the over verifier is stopped
-        ignore_reports(run)
-        ignore_scratch(run)
-    verifiers = own_sessions(run, tid, "verify", attempt)
-    running = [s for s in verifiers if s.live and not (verifier_over(run, s) or turn_ended(s, rows, attempt))]
-    if running:
-        raise Refused(f"verifier {running[0].describe()} is still running")
-    if is_sha(ref):  # the verifier compares HEAD with this text, so give the full SHA
-        full = run.git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}", check=False)
-        ref = full.stdout.strip() if full.returncode == 0 else ref
-    ci = wants_ci_ref(args, task, attempt, ref)
-    if ci:
-        refuse_ci_ref(run, task, ref)
-    revision = revision_of(task)
-    resume, replaced = None, ""
-    if revision > 0 and not args.again:
-        fill_session_ids(run, task)
-        entry = newest_entry(task, "verify", attempt)
-        why = resume_reason(run, task, entry, rows) if entry else "no verifier is recorded"
-        if why is None and (entry.get("revision") or 0) < revision:
-            why = resume_seat_wait(run, task, attempt, rows, worker, entry)
-            resume = None if why else entry
-        if why:
-            replaced = f"the verifier of revision {revision - 1} cannot be resumed ({why}); a new verifier starts"
-    if resume is not None:
-        return verify_resume(run, args, task, attempt, rows, worker, ref, resume, role, ci)
-    seat, why_own = verifier_seat_choice(run, task, attempt, worker, ref, rows, replaced)  # may refuse: before any stop
-    if replaced and not args.dry_run:
-        stop_kept(run, task, attempt, "a new verifier replaces it", only=("verify",))
-    if not args.dry_run:
-        for s in [s for s in verifiers if s.live]:  # its turn is over and it filed nothing; it only holds a slot
-            record_row(run, task, s, attempt)
-            stop_session(run, s.sid, check=False)
-            run._sessions = None
-    names = {s.label for s in own_sessions(run, tid, "verify", attempt)}
-    names |= {e.get("name") for e in recorded_sessions(task) if e.get("kind") == "verify" and e.get("attempt") == attempt}
-    reuse = None
-    if os.path.isdir(run.wt_dir):
-        for entry in sorted(os.listdir(run.wt_dir)):
-            m = VERIFY_WT.match(entry)
-            if m and int(m.group(1)) == tid and int(m.group(2)) == attempt:
-                names.add(entry)
-                if seat == "own" and args.again and reuse is None and folder_reusable(run, entry, ref):
-                    reuse = entry
-    stale = run.git("branch", "--list", "--format=%(refname:short)", f"worktree-verify-{tid}-{attempt}",
-                    f"worktree-verify-{tid}-{attempt}-*", check=False).stdout.split()
-    names |= {b[len("worktree-"):] for b in stale}  # a branch left behind counts like a folder
-    k = 1
-    while f"verify-{tid}-{attempt}" + (f"-{k}" if k > 1 else "") in names:
-        k += 1
-    name = f"verify-{tid}-{attempt}" + (f"-{k}" if k > 1 else "")
-    folder = f"task-{tid}" if seat == "task" else (reuse or name)
-    tier = (stored_choice(task) or {}).get("tier") or choose(run, task, strict=False).tier
-    verifier = verifier_model(run.config, tier)  # verifier_by_tier[tier], else verifier
-    if args.model:
-        model, effort = args.model, args.effort
-    elif verifier:
-        model, effort = verifier["model"], args.effort or verifier["effort"]
-    else:
-        model = "sonnet" if str((task.get("meta") or {}).get("model") or "").startswith("opus") else "opus"
-        effort = args.effort
-    check_cap(run, getattr(args, "dry_run", False))
-    where = verify_skill(run, ref)[0] or "none"
-    if ci:
-        push_ci_ref(run, task, attempt, ref, args.dry_run)
-    vbase = verify_base(run, task, ref) if is_sha(ref) else None
-    text = render(run, task, "verify", attempt, name, ref=ref, worker=worker, role=role, seat=folder, vbase=vbase)
-    if args.dry_run:
-        print(claude_line(run, folder, name, model, effort, verifier_settings(run)), file=sys.stderr)
-        if run.json:
-            run.emit("dry-run", tid, attempt, name, text)
-        else:
-            print(text, end="")
-        return
-    for line in [why_own] if why_own else []:
-        run.emit("seat-fallback", tid, attempt, None, line)
-    suffix = "-verify" if k == 1 else f"-verify-{k}"
-    created = is_sha(ref) and folder == name
-    if created:
-        add_worktree(run, name, ref)
-    base_path = base_folder(run, folder, name, tid) if vbase and vbase[0] else None
-    try:
-        if base_path:
-            if fail := prepare_base(run, base_path, vbase[0]):
-                run.emit("base-fallback", tid, attempt, name,
-                         f"could not check the base {vbase[0][:7]} out at {base_path}: {fail}; the brief tells the verifier "
-                         "to export it with git archive, so a base-side check that calls git cannot run")
-                text = render(run, task, "verify", attempt, name, ref=ref, worker=worker, role=role, seat=folder,
-                              vbase=vbase, base_fail=fail)
-                base_path = None
-        clear_report(report_path(run, folder, name))
-        write_brief(run, f"task-{tid}-{attempt}{suffix}.md", text)
-        mark_launching(run, task, "verify", {"kind": "verify", "attempt": attempt, "name": name, "worktree": folder,
-                                             "model": model, **plugin_field(), **({"revision": revision} if revision else {})})
-        called = time.time()
-        said = start_session(run, folder, name, model, effort, text, verifier_settings(run))
-    except Exception as exc:
-        if base_path:
-            drop_base(run, base_path)
-            with contextlib.suppress(OSError):
-                os.rmdir(os.path.dirname(base_path))  # the scratch folder, when nothing else is in it
-        started_or_cleaned(run, tid, name, ref, exc, created)
-    drift = drift_warning(run, folder, ref, branch=False) if is_sha(ref) else ""
-    entry, id_note = session_entry(run, tid, "verify", attempt, name, folder, said, model, since=called)
-    if entry and revision:
-        entry["revision"] = revision
-    run.write_meta(task, unset=("launching",), phase=phase,
-                   **({"sessions": recorded_sessions(task) + [entry]} if entry else {}))
-    run.emit("verifying", tid, attempt, name,
-             f"{model} session {name} ref {ref} kind {kind} skill {where}"
-             + (f" seat {folder}" if folder != name else "") + (f"; {replaced}" if replaced else "")
-             + (f"; base worktree {base_path}" if base_path else "")
-             + (f"; {id_note}" if id_note else "") + (f"; {drift}" if drift else ""))
-
-
-def folder_reusable(run, folder, ref):
-    """True for a verifier folder that `verify --again` may reuse: clean (only disposable ignored files), at `ref`, and
-    no live session in it."""
-    path = os.path.join(run.wt_dir, folder)
-    if not is_sha(ref) or status_reason(run, path)[0]:
-        return False
-    if run.git("rev-parse", "HEAD", cwd=path, check=False).stdout.strip() != commit_of(run, ref):
-        return False
-    return not any(s.live and (s.wtname == folder or cwd_in(s.cwd, os.path.realpath(path))) for s in run.sessions())
-
-
-def verifier_seat_choice(run, task, attempt, worker, ref, rows, replaced=""):
-    """("task" or "own", why it fell back to "own" or None). The task worktree serves when [verify] seat is "task", the
-    output is a commit, the folder is clean and at the worker's Head, and the worker's turn is over; a worker that is
-    still busy is waited for ([verify] seat_wait_minutes after its report: refused, the command is run again), then the
-    verifier gets its own folder. A verifier of a revision that replaces one keeps the seat of the one it replaces, after
-    the same checks."""
-    tid = task["id"]
-    entry = newest_entry(task, "verify", attempt)
-    inherited = (entry["worktree"] == f"task-{tid}") if replaced and entry and entry.get("worktree") else None
-    if inherited is False:
-        return "own", None
-    if (inherited is None and run.config["verify"]["seat"] != "task") or not is_sha(ref):
-        return "own", None
-    wt, rel = task_worktree(run, tid), f".claude/worktrees/task-{tid}"
-    if not os.path.isdir(wt):
-        return "own", f"{rel} is gone; the verifier gets a folder of its own"
-    dirty = run.git("status", "--porcelain", cwd=wt, check=False).stdout.splitlines()
-    if dirty:
-        return "own", f"{rel} has uncommitted changes ({files_text([d[3:] for d in dirty], 5)}); the verifier gets a folder of its own"
-    head = run.git("rev-parse", "HEAD", cwd=wt, check=False).stdout.strip()
-    if head != commit_of(run, ref):
-        return "own", f"{rel} is at {head[:7]}, not the worker's Head {ref[:7]}; the verifier gets a folder of its own"
-    busy = busy_rows(run, tid, "task", attempt, rows)
-    if busy:
-        wait = run.config["verify"]["seat_wait_minutes"]
-        if minutes_since(worker.get("at")) < wait:
-            raise Refused(f"the worker's turn is not over: {busy[0].describe()} still works in {rel}; run run.py verify "
-                          f"{tid} again once it is idle (after {wait} minutes the verifier gets a folder of its own)")
-        return "own", f"the worker {busy[0].describe()} is still busy {wait} minutes after its report; the verifier gets a folder of its own"
-    return "task", None
-
-
-def entry_session(run, task, entry):
-    """The Session of a recorded entry: its `claude agents` row, else one built from the entry (no process)."""
-    row = next((s for s in run.sessions() if s.sid == entry["id"]), None)
-    if row is not None:
-        return row
-    tid = task["id"]
-    data = {"id": entry["id"], "name": entry.get("name") or "", "cwd": os.path.join(run.wt_dir, entry.get("worktree") or ""),
-            "sessionId": entry.get("sessionId"), "state": "stopped"}
-    return Session(data, run.wt_dir, {entry["id"]: (tid, entry.get("kind"), entry.get("attempt"), entry.get("worktree"),
-                                                    entry.get("name"), entry.get("revision") or 0)})
-
-
-def resume_reason(run, task, entry, rows):
-    """Why the attempt's recorded verifier cannot be resumed for a revision, else None: as kept_reason, with the keep
-    time counted from its newest row of the attempt."""
-    if not entry.get("sessionId"):
-        return f"session {entry['id']} has no full session id on file"
-    row = next((s for s in run.sessions() if s.sid == entry["id"]), None)
-    if row is not None and ((row.live and not turn_ended(row, rows, wanted_attempt(task))) or row.state in ("failed", "stopped")):
-        return f"session {row.describe()} is {'still running' if row.live else row.state}"
-    if entry["id"] in stopped_ids(run):
-        return f"session {entry['id']} was stopped"
-    folder = os.path.join(run.wt_dir, entry.get("worktree") or "")
-    if not entry.get("worktree") or not os.path.isdir(folder):
-        return f"its folder {entry.get('worktree')} is gone"
-    if not find_transcript(run, folder, entry["id"], {"sessionId": entry["sessionId"], "id": entry["id"]})[0]:
-        return f"session {entry['id']} has no transcript"
-    own = [r for r in task_rows(rows, wanted_attempt(task), "verify", history=True) if r.get("author") == entry.get("name")]
-    keep = run.config["verify"]["keep_sessions_minutes"]
-    if own and minutes_since(own[-1].get("at")) >= keep:
-        return f"its row #{own[-1]['id']} is older than {keep} minutes"
-    return None
-
-
-def resume_seat_wait(run, task, attempt, rows, worker, entry):
-    """None when the kept verifier `entry` may be resumed in its folder now. A verifier in the task worktree waits for
-    the worker's turn to end: refused until [verify] seat_wait_minutes after the worker's report, then why it cannot be
-    resumed. Its conversation is kept under that folder, so it cannot resume elsewhere; a new verifier gets a folder of
-    its own (verifier_seat_choice)."""
-    tid = task["id"]
-    if entry.get("worktree") != f"task-{tid}":
-        return None
-    busy = busy_rows(run, tid, "task", attempt, rows)
-    if not busy:
-        return None
-    wait, rel = run.config["verify"]["seat_wait_minutes"], f".claude/worktrees/task-{tid}"
-    if minutes_since(worker.get("at")) < wait:
-        raise Refused(f"the worker's turn is not over: {busy[0].describe()} still works in {rel}; run run.py verify "
-                      f"{tid} again once it is idle (after {wait} minutes a new verifier gets a folder of its own)")
-    return f"the worker {busy[0].describe()} is still busy in {rel} {wait} minutes after its report"
-
-
-def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=False):
-    """verify in a revision (#127): resume the attempt's kept verifier on the new head, with a short revision brief. With
-    seat own its folder moves to the new head first; with seat task the folder is already there, once the worker's turn
-    is over. The resume makes a new session id, recorded as the next entry of the chain."""
-    tid, revision = task["id"], revision_of(task)
-    phase = next_phase(task, "verify")
-    name, folder = entry.get("name") or entry["worktree"], entry["worktree"]
-    path, rel = os.path.join(run.wt_dir, folder), f".claude/worktrees/{folder}"
-    marks = [r for r in rows if r.get("attempt") == attempt and r["kind"] == REVISE and r.get("author") == "manager"]
-    old = mbx.field_line(marks[-1]["body"], "Head") if marks else ""
-    judged = [r for r in task_rows(rows, attempt, "verify", history=True) if r.get("author") == name and verdict_of(r)]
-    if folder == f"task-{tid}":  # resume_seat_wait found the worker's turn over
-        dirty = run.git("status", "--porcelain", cwd=path, check=False).stdout.splitlines()
-        if dirty:  # the worker's own files: never judged, and never stashed as a verifier's leftovers
-            raise Refused(f"{rel} has uncommitted changes ({files_text([d[3:] for d in dirty], 5)}); the worker commits "
-                          f"them before it reports, so resume it with run.py steer {tid}, or commit them, then run.py "
-                          f"verify {tid} again")
-        head = run.git("rev-parse", "HEAD", cwd=path, check=False).stdout.strip()
-        if is_sha(ref) and head != commit_of(run, ref):
-            raise Refused(f"{rel} is at {head[:7]}, not the worker's Head {ref[:7]}; the verifier judges the Head the "
-                          "worker reported")
-        check_cap(run, getattr(args, "dry_run", False))
-    elif is_sha(ref) and not args.dry_run:
-        why = status_reason(run, path)[0]
-        if why:
-            raise Refused(f"the verifier's folder {rel} is not clean ({why}); it cannot move to {ref[:7]}")
-        check_cap(run, getattr(args, "dry_run", False))  # before the folder moves
-        moved = run.git("checkout", "-q", "--detach", ref, cwd=path, check=False)
-        if moved.returncode != 0:
-            raise Refused(f"git checkout of {ref[:7]} in {rel} failed: {first_line(moved.stderr or moved.stdout)}", 1)
-        # the branch moves with the folder, so the folder and its branch go once this verdict is recorded
-        run.git("branch", "-f", f"worktree-{folder}", ref, check=False)
-    else:
-        check_cap(run, getattr(args, "dry_run", False))
-    if ci:
-        push_ci_ref(run, task, attempt, ref, args.dry_run)
-    text = render_revision(run, task, attempt, revision, name, folder, old, ref, worker, judged[-1] if judged else None, role)
-    kept = entry.get("model") or session_model(task, entry.get("id")) or "unknown"
-    if getattr(args, "model", None) or run.config["models"]["verifier_by_tier"]:
-        print(f"note: the resumed verifier keeps model {kept}; --model and [models.verifier_by_tier] choose the model of a "
-              f"new verifier only (run.py verify {tid} --again starts one)", file=sys.stderr)
-    chosen = verifier_model(run.config, (stored_choice(task) or {}).get("tier") or choose(run, task, strict=False).tier)
-    options = session_options(run, f"{name}-r{revision}", None if kept == "unknown" else kept,
-                              chosen["effort"] if chosen and chosen["model"] == kept else None, verifier_settings(run))
-    brief = f"task-{tid}-{attempt}-verify-r{revision}.md"
-    if args.dry_run:
-        print(f"claude --bg --resume {entry.get('sessionId')} "
-              + " ".join(shlex.quote(a) if a.startswith("{") else a for a in options) + f" <pointer to {brief}>", file=sys.stderr)
-        if run.json:
-            run.emit("dry-run", tid, attempt, name, text)
-        else:
-            print(text, end="")
-        return
-    clear_report(report_path(run, folder, name))
-    brief_path = write_brief(run, brief, text)
-    s = entry_session(run, task, entry)
-    if s.row.get("pid"):
-        stop_session(run, s.sid, check=False)
-        if not wait_for_exit(run, s):
-            raise Refused(f"the verifier {s.describe()} did not exit after claude stop; run run.py verify {tid} again", 1)
-    pointer = f"agentic-team: task {tid} attempt {attempt} revision {revision}: read {brief_path} and follow it."
-    mark_launching(run, task, "verify", {"kind": "verify", "attempt": attempt, "name": name, "worktree": folder,
-                                         "model": entry.get("model") or session_model(task, entry["id"]), **plugin_field(),
-                                         "resumed_from": s.sid, "revision": revision})
-    called = time.time()
-    out = run.claude("--bg", "--resume", entry["sessionId"], *options, pointer, check=False, cwd=path)
-    if out.returncode != 0:
-        note_failed_start(run, tid)
-        raise Refused(f"claude --resume of the verifier failed: {first_line(out.stderr.strip() or out.stdout.strip())}; "
-                      f"in a minute, run.py verify {tid} --again starts a new verifier", 1)
-    match = BACKGROUNDED.search(out.stdout)
-    new = match.group(1) if match else new_row(run, path, called, {s.sid})
-    forget_stopped(run, s.sid)
-    added = record_resumed(run, task, "verify", attempt, s, new) if new and new != s.sid else None
-    run.write_meta(task, unset=("launching",), phase=phase)
-    run.emit("verifying", tid, attempt, name,
-             f"resumed verifier {s.sid}" + (f" as {added['id']}" if added else "") + f" for revision {revision}, ref {ref}"
-             + (f" (from {old[:7]})" if is_sha(old) else "") + f" seat {folder}; brief {brief_path}")
-
-
 def render_revision(run, task, attempt, revision, name, folder, old, new, worker, findings, role):
     """The brief of a resumed verifier: the old and the new head, the diff, the worker's new report, the verifier's own
     earlier findings, and the order to recheck: the fixed findings, every VERIFY command and the code the diff touched."""
@@ -3752,7 +3386,7 @@ def render_revision(run, task, attempt, revision, name, folder, old, new, worker
              f"- Old head: `{old or 'unknown'}`. New head: `{new}`. You run in {where}. If "
              f"`git --no-optional-locks rev-parse HEAD` is not `{new}`, report BLOCKED.",
              f"- The change since your last verdict: `{diff}`." + tests_line(run, task, new),
-             *([f"- {ci_ref_text(run, ci_entry)}"] if (ci_entry := ci_ref_for(task, attempt, new)) else []),
+             *([f"- {ci_ref_text(run, ci_entry)}"] if (ci_entry := vrules.ci_ref_for(task, attempt, new)) else []),
              f"- A CI run counts only for the commit it ran on: a run of the old head, or of any commit but `{new}`, "
              "proves nothing about the new head.",
              "- Rerun every VERIFY command and every `Checks` command of the project verify skill "
@@ -3770,93 +3404,6 @@ def render_revision(run, task, attempt, revision, name, folder, old, new, worker
              "", "Then run this one command, once, with `<STATUS>` replaced:", "", "```sh",
              result_command(sys.executable, run.tg_path, run.db, run.project, tid, attempt, name, report, run.run_dir), "```"]
     return "\n".join(lines) + "\n"
-
-
-# ------------------------------------------------------------------ CI refs (#140)
-# `verify --ci-ref` pushes the worker's head to a scratch branch, <[verify] ci_ref_prefix><id>-<attempt>, never the
-# request's branch, so CI runs on a change before close; the verifier only reads the runs. The `ci_refs` meta lists what
-# was pushed; a passing close and abandon delete those branches.
-
-def ci_refs(task):
-    found = (task.get("meta") or {}).get("ci_refs")
-    return [e for e in found if isinstance(e, dict) and e.get("ref")] if isinstance(found, list) else []
-
-
-def ci_ref_for(task, attempt, head):
-    return next((e for e in reversed(ci_refs(task)) if e.get("attempt") == attempt and e.get("head") == head), None)
-
-
-def wants_ci_ref(args, task, attempt, ref):
-    """--ci-ref, or a CI ref already pushed for this attempt: a later verify of the attempt (a revision, --again) moves
-    it to the new head, so the verifier never judges the runs of an old commit."""
-    return bool(args.ci_ref or (is_sha(ref) and any(e.get("attempt") == attempt for e in ci_refs(task))))
-
-
-def refuse_ci_ref(run, task, ref):
-    if not run.pr_mode:
-        raise Refused('--ci-ref needs merge.mode = "pr": CI runs on a branch pushed to merge.remote')
-    if not is_sha(ref):
-        raise Refused(f"--ci-ref pushes a commit; the output under review is {ref}")
-    kind = verify_kind(run, task)
-    if kind != "code":
-        raise Refused(f"--ci-ref is for a code task: a CI run gives at most test-verified, which does not close a "
-                      f"{kind} task")
-
-
-def push_ci_ref(run, task, attempt, head, dry_run=False):
-    """Push `head` to the attempt's scratch branch and record it in `ci_refs`. A dry run records it only in the task
-    dict this command holds, so the brief shows it."""
-    tid, meta = task["id"], task.setdefault("meta", {})
-    name = f"{run.config['verify']['ci_ref_prefix']}{tid}-{attempt}"
-    if name in (request_branch(run, task), run.target(task)):
-        raise Refused(f"the CI ref {name} would be the request's branch or its target; change [verify] ci_ref_prefix")
-    entry = {"ref": name, "head": head, "attempt": attempt}
-    kept = [e for e in ci_refs(task) if e["ref"] != name] + [entry]
-    if dry_run:
-        meta["ci_refs"] = kept
-        return entry
-    remote = run.config["merge"]["remote"]
-    seen = run.git("ls-remote", remote, f"refs/heads/{name}", check=False)
-    if seen.returncode != 0:
-        raise Refused(f"git ls-remote {remote} failed: {first_line(seen.stderr)}", 1)
-    old = (seen.stdout.split() or [""])[0]
-    if old != head:
-        ok, why = run.host().push(head, name, old, push_cwd(run, tid, head))
-        if not ok:
-            raise Refused(f"push of {head[:7]} to {remote}/{name} failed: {why}; fix the cause, then run.py verify "
-                          f"{tid} --again --ci-ref", 1)
-    run.set_meta(task, ci_refs=kept)
-    run.emit("ci-ref", tid, attempt, None, f"{head[:7]} on {remote}/{name}" + (" (already there)" if old == head else "")
-             + "; not the request's branch; a passing close or abandon deletes it")
-    return entry
-
-
-def drop_ci_refs(run, task):
-    """Delete the scratch branches of `ci_refs` on the remote. One that cannot be deleted stays listed, with a warning."""
-    refs = ci_refs(task)
-    if not refs:
-        return
-    remote, kept, gone = run.config["merge"]["remote"], [], []
-    for entry in refs:
-        try:
-            ok, why = run.host().delete_branch(entry["ref"])
-        except codehost.HostError as exc:  # Refused too
-            ok, why = False, str(exc)
-        if not ok:
-            seen = run.git("ls-remote", remote, f"refs/heads/{entry['ref']}", check=False)
-            ok = seen.returncode == 0 and not seen.stdout.strip()  # already gone
-        if ok:
-            gone.append(entry["ref"])
-        else:
-            kept.append(entry)
-            run.emit("warn", task["id"], entry.get("attempt"), None, f"CI ref {remote}/{entry['ref']} not deleted: {why}",
-                     f"git push {remote} --delete refs/heads/{entry['ref']}")
-    if kept:
-        run.set_meta(task, ci_refs=kept)
-    else:
-        run.unset_meta(task, "ci_refs")
-    if gone:
-        run.emit("ci-ref-deleted", task["id"], wanted_attempt(task), None, ", ".join(f"{remote}/{g}" for g in gone))
 
 
 def ci_ref_text(run, entry):
@@ -3878,89 +3425,7 @@ def ci_ref_text(run, entry):
             "URL of each run you judged under `Ran:`.")
 
 
-def verify_ci(run, args, task, name):
-    """verify_mode ci:<name>: push the branch, open the request, and let the CI run on its head decide."""
-    tid = task["id"]
-    if args.ref or args.model or args.effort or args.dry_run or args.ci_ref:
-        raise Refused("verify_mode=ci runs on the branch head and starts no session; "
-                      "drop --ref/--model/--effort/--dry-run/--ci-ref")
-    attempt = refuse_unless_running(run, task)
-    rows, worker = worker_for(run, tid, attempt, args.result, task)
-    head = tail_or_none(HEAD_ANY.search(worker["body"]))
-    if not is_sha(head):
-        raise Refused(f"ci verification needs a commit on the branch; result #{worker['id']} has no Head:")
-    earlier = [r for r in task_rows(rows, attempt, "verify") if r.get("author") == "ci"]
-    if earlier and not args.again:
-        raise Refused(f"#{tid} attempt {attempt} already has verify result #{earlier[-1]['id']} "
-                      f"(Verdict: {verdict_of(earlier[-1]) or 'none'}) from CI; run run.py close {tid}, "
-                      "or pass --again to run it again")
-    branch, head = branch_at(run, tid, attempt, worker, head)
-    if not publish(run, task, branch, head, stop=True):
-        return
-    transition(run, task, "verify")
-    head, pr_branch = task["meta"]["pushed"], task["meta"]["pr_branch"]  # the full SHA
-    runs = run.host().runs(pr_branch, head, name)
-    if runs and not args.again:
-        rows = ci_evaluate(run, task, rows, attempt, name, head, pr_branch, runs)
-        if rows is not None:
-            emit_verified(run, tid, attempt, [r for r in task_rows(rows, attempt, "verify") if r.get("author") == "ci"][-1],
-                          verify_kind(run, task, strict=False), task)
-        return
-    where = f"{name} on {pr_branch} at {head[:7]}"
-    ok, why = run.host().dispatch(pr_branch, name)
-    if ok:
-        run.emit("ci-dispatched", tid, attempt, None, where, "run.py record")
-    elif why == "no manual trigger":
-        run.emit("ci-waiting", tid, attempt, None, f"no run for {head[:7]} yet; {name} has no manual trigger, "
-                 "the push or the request starts it", "run.py record")
-    else:
-        run.emit("ci-waiting", tid, attempt, None, f"no run for {head[:7]} yet; dispatch failed: {why}",
-                 f"fix it, then run.py verify {tid} --again")
-
-
-def ci_evaluate(run, task, rows, attempt, name, head, pr_branch, runs):
-    """Judge the newest CI run on `head`. None while it is pending (the event is printed). Else the
-    result rows, with a `ci` verify row filed for a finished run that has none."""
-    tid, newest = task["id"], runs[0]
-    if newest.status == "pending":
-        run.emit("ci-pending", tid, attempt, None, f"run {newest.id} {newest.raw} {newest.url}")
-        return None
-    key = f"{newest.id}/{newest.attempt}"
-    for row in task_rows(rows, attempt, "verify"):
-        if row.get("author") == "ci" and (m := RUN_LINE.search(row.get("body") or "")) and m.group(1) == key:
-            return rows
-    level, status = {"success": ("test-verified", "PASS"), "failure": ("verify-failed", "ISSUES")}.get(
-        newest.status, ("verify-blocked", "BLOCKED"))
-    run.add_result(tid, "verify", attempt, "ci", status,
-                   f"Verdict: {level}\nWorkflow: {name}\nRun: {key} {newest.url}\nHead: {head}\n"
-                   f"Branch: {run.config['merge']['remote']}/{pr_branch}\nConclusion: {newest.raw}\n")
-    return run.results_for(tid)
-
-
-def emit_verified(run, tid, attempt, row, kind, task=None):
-    level = verdict_of(row)
-    nxt = f"run run.py close {tid}"
-    problem = unlabelled_failure(row)
-    if problem:
-        nxt = unlabelled_next(tid, problem)
-    elif row["author"] == "ci" and level == "verify-failed":
-        nxt += " (records verify-failed), then " + retry_next(tid, attempt, lead="fix round: ", task=task)
-    elif row["author"] == "ci" and level == "verify-blocked":
-        nxt = f"run.py verify {tid} --again"
-    if level == "test-verified" and kind != "code":
-        nxt += f" (records test-verified; it does not close a {kind} task)"
-    run.emit("verified", tid, attempt, None, f"Verdict {level} by {row['author']} (result #{row['id']})", nxt)
-    if task is not None:
-        escalation_hint(run, task, attempt, row)
-
-
 # ------------------------------------------------------------------ messages
-
-RESUME_POLLS = 20  # reads of `claude agents` after a stop, at most, before a resume
-RESUME_WAIT = 0.5  # seconds between two of those reads
-
-DOORBELL = "agentic-team: task {tid} attempt {attempt} has message #{row} ({kind}). Run: {inbox}"
-
 
 def utc_stamp():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -3977,119 +3442,6 @@ def minutes_since(stamp):
     return (datetime.datetime.now(datetime.timezone.utc) - then).total_seconds() / 60
 
 
-def durable_ids(task, attempt):
-    """The ids of the answer and steer rows that run.py listed for an attempt, from the `mailbox_ids` meta."""
-    found = ((task.get("meta") or {}).get("mailbox_ids") or {}).get(str(attempt))
-    return {i for i in found if isinstance(i, int)} if isinstance(found, list) else set()
-
-
-class Thread:
-    """The message rows of one attempt of a task, read with the task's `mailbox` meta. An answer or a steer counts only
-    when it is by the Manager or the operator and run.py listed its id: a worker can file any row, and `tg` keeps no
-    author check."""
-
-    def __init__(self, rows, task, attempt, durable=False):
-        self.attempt, self.table = attempt, mailbox_table(task)
-        mine = [r for r in rows if r.get("attempt") == attempt]
-        # durable: the thread of an earlier attempt. Its `mailbox` entries are pruned at the next launch, so the ids that run.py
-        # listed come from `mailbox_ids`, which nothing prunes. A row that run.py never listed (a worker can file any row
-        # `--by manager`; tg keeps no author check) is never read as the Manager's, however old the attempt.
-        listed = (mbx.listed_ids(task.get("meta")) | durable_ids(task, attempt) if durable
-                  else mbx.listed_ids(task.get("meta")))
-        self.asks = [r for r in mine if r["kind"] == mbx.ASK]
-        self.answers = [r for r in mine if r["kind"] == mbx.ANSWER and r.get("author") in mbx.SENDERS and r["id"] in listed]
-        self.steers = [r for r in mine if r["kind"] == mbx.STEER and r.get("author") in mbx.SENDERS and r["id"] in listed]
-        self.sent = [r for r in mine if r in self.answers or r in self.steers]  # in the order of `tg result ls`
-        self.acks = [r for r in mine if r["kind"] == mbx.ACK]
-        self.open = mbx.open_messages(rows, task.get("meta"), attempt, listed)  # what the worker's inbox prints
-
-    def answer_of(self, ask_id):
-        """The newest answer to an ask, or None."""
-        found = [r for r in self.answers if mbx.ref_of(r["body"]) == ask_id]
-        return found[-1] if found else None
-
-    def unanswered(self):
-        return [a for a in self.asks if self.answer_of(a["id"]) is None]
-
-    def blocking(self):
-        """The asks that make the worker wait: a blocking ask stays open until the worker acks its answer (or the answer
-        is settled), not merely until an answer row exists. The worker is then not dead and not stuck."""
-        open_ids = {r["id"] for r in self.open}
-        return [a for a in self.asks if mbx.ask_blocking(a["body"])
-                and (self.answer_of(a["id"]) is None or self.answer_of(a["id"])["id"] in open_ids)]
-
-    def unacked(self):
-        """The answers and steers that no ack settles yet, oldest first."""
-        return list(self.open)
-
-    def holds(self):
-        """True while the worker waits for a message, or has one it has not acked."""
-        return bool(self.blocking() or self.unacked())
-
-
-def save_mailbox(run, task, table):
-    run.set_meta(task, mailbox=table)
-
-
-def doorbell_text(run, tid, attempt, row):
-    return DOORBELL.format(tid=tid, attempt=attempt, row=row["id"], kind=row["kind"],
-                           inbox=mailbox_command(run, tid, attempt, "inbox"))
-
-
-def recorded_entry(task, attempt):
-    """The newest `sessions` entry that run.py recorded for a task's attempt, or None."""
-    found = [e for e in recorded_sessions(task) if e.get("kind") == "task" and e.get("attempt") == attempt and e.get("id")]
-    return found[-1] if found else None
-
-
-def rowless_session(run, task, attempt):
-    """A Session built from the recorded entry, for an attempt that `claude agents` no longer lists (the job was removed;
-    its transcript stays). It reads as stopped: no process, no status. None when nothing with a full session id was
-    recorded."""
-    entry = recorded_entry(task, attempt)
-    if not entry or not entry.get("sessionId"):
-        return None
-    tid = task["id"]
-    row = {"id": entry["id"], "name": entry.get("name") or "", "cwd": task_worktree(run, tid), "sessionId": entry["sessionId"],
-           "state": "stopped"}
-    s = Session(row, run.wt_dir, {entry["id"]: (tid, "task", attempt, entry.get("worktree") or f"task-{tid}")})
-    s.rowless = True
-    return s
-
-
-def worker_session(run, tid, attempt, task=None):
-    """The session of the attempt that a message goes to: the newest live one, else the newest row (a parked or
-    stopped worker is resumed). With no row at all, the recorded session when `task` is given (see rowless_session);
-    else None."""
-    found = own_sessions(run, tid, "task", attempt)
-    if task is not None:  # the newest recorded entry last: after a revision's resume, the end of the chain
-        order = [e.get("id") for e in recorded_sessions(task)]
-        found.sort(key=lambda s: order.index(s.sid) if s.sid in order else -1)
-    live = [s for s in found if s.live]
-    return (live or found or [rowless_session(run, task, attempt) if task else None])[-1]
-
-
-def resume_id(task, s):
-    """The full session id that --resume needs: the row's sessionId, else the one run.py recorded at the launch."""
-    return s.row.get("sessionId") or next((e.get("sessionId") for e in recorded_sessions(task) if e.get("id") == s.sid), None)
-
-
-def socket_address(run, tid, attempt, s):
-    """(path, token, why): where to post a doorbell for session `s`, or why there is no address. The attempt's check-in
-    file counts only when its session id equals the row's sessionId and it is not older than the row's start: a wake
-    starts a new process with a new socket, and changes the row's start."""
-    session_id, started = s.row.get("sessionId"), s.row.get("startedAt")
-    if not session_id:
-        return None, None, "the agents row has no sessionId"
-    addr = mbx.read_addr(attempt_file(run, tid, attempt, "addr"))
-    if not addr:
-        return None, None, "no check-in file"
-    fresh = not isinstance(started, (int, float)) or addr.get("at", 0) >= started / 1000 - 1
-    if addr.get("session_id") != session_id or not addr.get("socket") or not fresh:
-        return None, None, "the check-in file is stale or for another session"
-    return addr["socket"], addr.get("token"), None
-
-
 def forget_stopped(run, sid):
     """Take a session id out of the stopped-sessions file: it was resumed, so it is not stopped any more."""
     if run.readonly:
@@ -4103,183 +3455,6 @@ def forget_stopped(run, sid):
                 fh.write("".join(f"{line}\n" for line in kept))
     except (OSError, mbx.Fail):
         pass
-
-
-def wait_for_exit(run, s):
-    """True once `claude agents` shows the session with no process. Bounded: RESUME_POLLS reads."""
-    for number in range(RESUME_POLLS):
-        if number:
-            poll_pause(RESUME_WAIT, [s.task_id])
-        row = next((r for r in run.agents() if isinstance(r, dict) and r.get("id") == s.sid), None)
-        if row is None or not row.get("pid"):
-            return True
-    return False
-
-
-def file_died(run, task, attempt, s, why):
-    """A resume that cannot continue the conversation: the worker is gone. File DIED; the open thread is carried."""
-    tid = task["id"]
-    run.add_result(tid, "task", attempt, "manager", "DIED", f"session {s.sid} {s.status}/{s.state}, no result; {why}")
-    carry_thread(run, task, attempt)
-    run.emit("died", tid, attempt, s.sid, f"filed DIED ({why})", retry_next(tid, attempt, "died", task=task))
-
-
-def working(s):
-    """True while the session's process runs a turn; `waiting` with no waitingFor still works."""
-    return bool(s.live and s.row.get("pid") and s.status in ("busy", "waiting") and not s.stuck)
-
-
-def deliver(run, task, row, interrupt=False, name=None):
-    """Hand a message row to its worker. Returns the word for the event line: "socket", "resume", "pending" (record
-    tries again), "died" or "carried". The entry's `via` in the `mailbox` meta is the whole delivery state:
-    - `pending`: post the doorbell to the socket of the attempt's check-in file (`socket`); with no address or a failed
-      post, resume a worker that is not busy (`resume`), and leave the row pending for a busy one.
-    - `socket`: a post that the worker did not ack in time. It is not posted again: the worker is resumed, once it is not
-      busy.
-    `interrupt` posts nothing and resumes at once, also a busy worker. A post that succeeds proves nothing: only the
-    worker's ack does. `name` is the session name of a revision's resume (#127)."""
-    tid, table = task["id"], mailbox_table(task)
-    entry = table.setdefault(str(row["id"]), {"kind": row["kind"], "attempt": row["attempt"], "via": "pending", "filed": utc_stamp()})
-    attempt, text = entry["attempt"], doorbell_text(run, tid, entry["attempt"], row)
-    if attempt != wanted_attempt(task) or task_rows(run.results_for(tid), attempt):
-        # the message's own attempt has ended: it is carried, and never rung into a later attempt's session
-        entry["carried"] = True
-        save_mailbox(run, task, table)
-        return "carried"
-    s = worker_session(run, tid, attempt, task)
-    if s is None:
-        run.emit("deliver-fallback", tid, attempt, None, f"#{row['id']}: no session row for attempt {attempt}; record tries again")
-        return "pending"
-    if s.state == "failed":  # a failed session is never resumed: record ends the attempt
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: session {s.sid} failed; "
-                 "record ends the attempt", f"run.py launch {tid}, or run.py abandon {tid}")
-        return "pending"
-    if s.live and s.waiting:
-        # the worker waits on a permission prompt: a post would not reach it, and a stop or resume would lose the prompt. The
-        # row stays pending; record stops a stuck worker once and files BLOCKED.
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: the worker waits on a permission prompt "
-                 f"({s.waiting}); no doorbell, no stop and no resume until it is answered", f"claude attach {s.sid}")
-        return "pending"
-
-    def settle(via, word):
-        entry.update(via=via, at=utc_stamp())
-        if via == "resume":  # a woken worker's inbox prints every open row, so one resume delivers them all
-            for other in table.values():
-                if other.get("attempt") == attempt and other.get("via") in ("pending", "socket") and not other.get("seen"):
-                    other.update(via=via, at=entry["at"])
-        save_mailbox(run, task, table)
-        return word
-
-    alive, busy = bool(s.row.get("pid")), working(s)
-    posted, why = entry.get("via") == "socket", None
-    if not posted and not interrupt and s.live and alive:
-        path, token, why = socket_address(run, tid, attempt, s)
-        if path:
-            effect()
-            ok, why = mbx.post_line(path, text, token)
-            if ok:
-                return settle("socket", "socket")
-        why = f"the socket post did not work ({why})"
-    if busy and not interrupt:
-        if why:
-            run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: {why}; the worker is busy, so record tries again")
-        return "pending"
-    if posted:
-        why = f"no ack {run.config['messaging']['pending_minutes']} minutes after the socket post"
-    if why:
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: {why}; resuming the session")
-    return resume_with(run, task, entry, row, s, text, settle, name)
-
-
-def resume_options(run, task, s, name=None):
-    """The options that a worker's resume passes: those of its launch (session_options), under `name` or its own name."""
-    entry = recorded_entry(task, wanted_attempt(task)) or {}
-    tier = (stored_choice(task) or {}).get("tier") or choose(run, task, strict=False).tier  # a --tier at launch survives
-    try:
-        chosen = resolve_model(run.config, tier)
-    except ConfigError:
-        chosen = None
-    model = entry.get("model") or (chosen or {}).get("model") or "sonnet"
-    effort = chosen.get("effort") if chosen and chosen.get("model") == model else None
-    attempt = entry.get("attempt") or wanted_attempt(task)
-    write_hooks_config(run, task["id"], attempt)
-    return session_options(run, name or entry.get("name") or s.name or f"task-{task['id']}", model, effort,
-                           worker_settings(run, task["id"], attempt))
-
-
-GONE_CONVERSATION = re.compile(r"(?i)no (such )?(conversation|session)|(conversation|session)\b[^\n]*not found")
-
-
-def resume_with(run, task, entry, row, s, text, settle, name=None):
-    """Stop the session when its process still runs, then `claude --bg --resume` it in its worktree with the doorbell
-    as the prompt. DIED is filed only when the conversation cannot be resumed (its transcript is gone, or the CLI says the
-    session or conversation is not found): any other failure, an account out of credit for one, leaves the
-    entry's `via` as it is, and record tries again."""
-    tid, attempt = task["id"], entry["attempt"]
-    session_id = resume_id(task, s)
-    wt = task_worktree(run, tid)
-    if not session_id:
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: no full session id on file to resume; "
-                 "record tries again")
-        return "pending"
-    try:
-        ignore_scratch(run)  # before the stop: a refusal leaves the process as it is
-    except Refused as exc:
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: {exc}; record tries again")
-        return "pending"
-    if s.row.get("pid"):
-        stop_session(run, s.sid, check=False)
-        if not wait_for_exit(run, s):
-            run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: the process (pid {s.row.get('pid')}) did not "
-                     "exit after claude stop; record tries again", f"run.py stop {tid}")
-            return "pending"
-    if not find_transcript(run, wt, s.sid, s.row)[0]:  # after the stop: DIED is never filed over a live process
-        file_died(run, task, attempt, s, "the conversation cannot be resumed: its transcript is gone")
-        return "died"
-    if not os.path.isdir(wt):  # a resume outside the worktree would run the worker in the main checkout
-        file_died(run, task, attempt, s, "the conversation cannot be resumed: its worktree is gone")
-        return "died"
-    effect()
-    if os.path.lexists(attempt_file(run, tid, attempt, "addr")):
-        os.remove(attempt_file(run, tid, attempt, "addr"))  # its socket is the old process's: the resume's SessionStart writes a new one
-    options = resume_options(run, task, s, name)
-    called = time.time()
-    out = run.claude("--bg", "--resume", session_id, *options, text, check=False, cwd=wt)
-    run._sessions = None
-    if out.returncode != 0:
-        said = first_line(out.stderr.strip() or out.stdout.strip())
-        if GONE_CONVERSATION.search(out.stderr + "\n" + out.stdout):  # only a conversation that cannot be resumed is dead
-            file_died(run, task, attempt, s, f"claude --resume failed: {said}")
-            return "died"
-        run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: claude --resume failed ({said}); record tries again")
-        return "pending"
-    match = BACKGROUNDED.search(out.stdout)
-    new = match.group(1) if match else new_row(run, wt, called, {s.sid})
-    if new and new != s.sid:  # a copy of the conversation, the usual case: the next entry of the chain
-        record_resumed(run, task, "task", attempt, s, new)
-        if s.live and not s.row.get("pid"):  # the CLI can start a row with no process again: end it, so one session stays
-            stop_session(run, s.sid, check=False)
-            run._sessions = None
-    else:  # the job was gone, so the conversation goes on under its own id
-        if getattr(s, "rowless", False) and not any(isinstance(r, dict) and r.get("id") == s.sid for r in run.agents()):
-            run.emit("deliver-fallback", tid, attempt, s.sid, f"#{row['id']}: resumed {s.sid}, but claude agents does not list it yet")
-        forget_stopped(run, s.sid)
-        mark_revision(run, task, s.sid)
-    run.resumed.add((tid, attempt))
-    return settle("resume", "resume")
-
-
-def mark_revision(run, task, sid):
-    """A session woken under its own id works in the task's current revision: its `sessions` entry says so, so that a
-    report of an earlier revision never ends its turn (turn_ended)."""
-    revision = revision_of(task)
-    entries = recorded_sessions(task)
-    found = [e for e in entries if e.get("id") == sid and (e.get("revision") or 0) != revision]
-    if revision and found:
-        for e in found:
-            e["revision"] = revision
-        run.set_meta(task, sessions=entries)
-        run._sessions = None
 
 
 def new_row(run, folder, since, exclude=()):
@@ -4315,35 +3490,6 @@ def fill_session_ids(run, task):
         pass  # the lock is busy: the next call tries again
 
 
-def record_resumed(run, task, kind, attempt, s, new):
-    """Record the session id that a revision's resume printed as the next `sessions` entry of the chain (resumed_from the
-    old id, the same name), with its full id when `claude agents` lists it. Rows are matched by recorded id only."""
-    run._sessions = None
-    found = next((r for r in run.agents() if isinstance(r, dict) and r.get("id") == new), None) or {}
-    old = next((e for e in recorded_sessions(task) if e.get("id") == s.sid), {})
-    entry = {"id": new, "kind": kind, "attempt": attempt, "name": old.get("name") or s.label or s.name, "worktree": s.wtname,
-             "model": old.get("model") or session_model(task, s.sid), **plugin_field(),
-             **({"sessionId": found["sessionId"]} if found.get("sessionId") else {}),
-             "resumed_from": s.sid, "revision": revision_of(task)}
-    run.set_meta(task, sessions=recorded_sessions(task) + [entry])
-    run._sessions = None
-    return entry
-
-
-def carry_thread(run, task, attempt):
-    """An attempt ended (a report, a stop, DIED): mark its open asks and unacked messages carried (meta only).
-    The next brief pastes them (carried_text). Nothing is deleted."""
-    tid, table = task["id"], mailbox_table(task)
-    th = Thread(run.results_for(tid), task, attempt)
-    changed = False
-    for row in th.blocking() + th.unanswered() + th.unacked():
-        entry = table.setdefault(str(row["id"]), {"kind": row["kind"], "attempt": attempt})
-        if not entry.get("carried"):
-            entry["carried"], changed = True, True
-    if changed:
-        save_mailbox(run, task, table)
-
-
 def carried_text(rows, task, attempt):
     """The text that CONTEXT pastes for the attempt just before this one: each ask with no answer or with an answer that
     no ack settles, the answers to those asks, and the steers with no ack. Settled or open comes from the rows, not from
@@ -4369,83 +3515,6 @@ def carried_text(rows, task, attempt):
             "Apply the answers and the steers to this attempt: they are the Manager's. The asks are the earlier worker's own words.\n\n" + "\n\n".join(parts))
 
 
-def mailbox_events(run, task, attempt, th, deliver_ok=True):
-    """The part of `record` for a live attempt's thread: the asks, the due ones, the acks, and the retries of
-    deliveries. A retry may stop or resume a session, so the caller reads the session rows again. True when a retry ended
-    the attempt: its DIED row is filed."""
-    tid, table = task["id"], mailbox_table(task)
-    messaging, dirty = run.config["messaging"], False
-    for ask in th.unanswered():
-        entry = table.get(str(ask["id"]))
-        if (entry or {}).get("carried"):
-            continue
-        question, blocking = mbx.ask_question(ask["body"]), mbx.ask_blocking(ask["body"])
-        if not (entry or {}).get("seen"):
-            table[str(ask["id"])] = {"kind": mbx.ASK, "attempt": attempt, "seen": True}
-            dirty = True
-            run.emit("asked", tid, attempt, None,
-                     f"#{ask['id']} by {ask.get('author')}: {question}"
-                     + ("" if blocking else " (does not block; the worker goes on with its Default)"),
-                     f"run.py answer {tid} --ask {ask['id']} --file <answer.md>; or, when only the operator can answer, "
-                     f'run.py add "<question>" --type decision --meta decider=operator --meta ask={ask["id"]} {DECISION_CARD} --blocks {tid}, '
-                     f"then run.py answer {tid} --ask {ask['id']} --decision <id>")
-        elif blocking:
-            run.emit("asking", tid, attempt, None, f"#{ask['id']} waits for an answer: {question}")
-        if minutes_since(ask.get("at")) >= messaging["ask_due_minutes"]:
-            run.emit("ask-due", tid, attempt, None, f"#{ask['id']} has had no answer for {messaging['ask_due_minutes']} minutes",
-                     f"run.py answer {tid} --ask {ask['id']} --default (the worker's Default: "
-                     f"{mbx.field_line(ask['body'], 'Default')})")
-    for row in th.sent:
-        entry = table.get(str(row["id"]))
-        if entry is None or entry.get("carried"):
-            continue
-        word = "answer" if row["kind"] == mbx.ANSWER else "steer"
-        if row["id"] not in {r["id"] for r in th.open}:  # acked, or settled by a newer answer that was acked
-            if not entry.get("seen"):
-                acks = [a for a in th.acks if mbx.ref_of(a.get("body")) == row["id"]]
-                entry["seen"], dirty = True, True
-                if acks:
-                    run.emit(f"{word}-seen", tid, attempt, None,
-                             f"#{row['id']} acked by {acks[-1].get('author')} (via {entry.get('via')}): "
-                             f"{mbx.ack_action(acks[-1]['body'])}")
-            continue
-        late = minutes_since(entry.get("at")) >= messaging["pending_minutes"]
-        if entry.get("via") == "resume" and late:
-            run.emit("steer-pending", tid, attempt, None, f"#{row['id']} ({row['kind']}) has no ack {messaging['pending_minutes']} "
-                     "minutes after the resume; it is not delivered again",
-                     f"run.py stop {tid} and look at the session; the message stays in the thread")
-        elif deliver_ok and (entry.get("via") == "pending" or (entry.get("via") == "socket" and late)):
-            if dirty:
-                save_mailbox(run, task, table)
-                dirty = False
-            if run.readonly:  # a delivery changes the worker's session: only `record` makes it
-                raise ReadOnlyWrite("a message waits for delivery")
-            if deliver(run, task, row) == "died":
-                return True
-            table = mailbox_table(task)
-            entry = table.get(str(row["id"])) or entry
-            since = entry.get("filed" if entry.get("via") == "pending" else "at")
-            if entry.get("via") in ("pending", "socket") and not entry.get("carried") and minutes_since(since) >= messaging["pending_minutes"]:
-                state = "is not delivered after" if entry["via"] == "pending" else "was posted and has no ack after"
-                s = worker_session(run, tid, attempt, task)
-                run.emit("steer-pending", tid, attempt, None,
-                         f"#{row['id']} ({row['kind']}) {state} {messaging['pending_minutes']} minutes",
-                         f"run.py steer {tid} --file <same text> --interrupt, to stop and resume the worker" if s and working(s)
-                         else f"run.py stop {tid} and look at the session; the message stays in the thread")
-    if dirty:
-        save_mailbox(run, task, table)
-    return False
-
-
-def refuse_ended(task, rows, attempt):
-    """Refuse a message to an attempt that has ended (a report, a stop or a DIED row is filed), or to a task that is not
-    running."""
-    tid = task["id"]
-    if task_rows(rows, attempt):
-        raise Refused(f"#{tid} attempt {attempt} has ended; write the text in the task notes (tg edit {tid} --notes ...) "
-                      "so the next brief carries it")
-
-
 def read_text(path):
     try:
         with open(path, encoding="utf-8") as fh:
@@ -4457,64 +3526,10 @@ def read_text(path):
     return text
 
 
-def unlisted_message(rows, task, attempt, kind, by, body):
-    """The row that an earlier run of the same command filed and crashed before it listed: a row of `kind` by `by` in the
-    attempt, with this body, that the `mailbox` meta does not list. Only an exact body counts, so a row that a worker filed
-    `--by manager` is adopted only when it says what the Manager is about to say."""
-    listed = mbx.listed_ids(task.get("meta"))
-    ask = mbx.ref_of(body)
-    newest = max((r["id"] for r in rows if r["kind"] == kind and r["id"] in listed and mbx.ref_of(r.get("body")) == ask), default=0)
-    found = [r for r in rows if r["kind"] == kind and r.get("attempt") == attempt and r.get("author") == by
-             and r["id"] not in listed and r["id"] > newest and (r.get("body") or "").strip() == body.strip()]
-    return found[-1] if found else None
-
-
-def file_message(run, task, attempt, kind, by, status, body, rows=None):
-    """File an answer or a steer row and list it in the task's `mailbox` meta: the worker acts only on listed ids. With the
-    task's `rows`, an answer that an earlier run filed and did not list is listed and delivered instead of filed again."""
-    row = unlisted_message(rows, task, attempt, kind, by, body) if rows is not None and kind == mbx.ANSWER else None
-    row = row or run.add_result(task["id"], kind, attempt, by, status, body)
-    table = mailbox_table(task)
-    table[str(row["id"])] = {"kind": kind, "attempt": attempt, "via": "pending", "filed": utc_stamp(), "at": utc_stamp()}
-    ids = {k: list(v) for k, v in ((task.get("meta") or {}).get("mailbox_ids") or {}).items()}
-    ids.setdefault(str(attempt), []).append(row["id"])  # kept after the prune: later briefs read the thread from these
-    run.set_meta(task, mailbox=table, mailbox_ids=ids)
-    return row
-
-
-DELIVERED = {"carried": "its attempt has ended; the next brief carries it",
-             "socket": "posted to its socket; the worker's ack proves delivery",
-             "resume": "the session was resumed with the doorbell",
-             "pending": "not delivered yet; run.py record tries again",
-             "died": "the session could not be resumed; filed DIED"}
-
-
 def verifier_seat(run, task, attempt):
     """The folder the attempt's newest verifier works in (its entry's worktree), or None."""
     entry = newest_entry(task, "verify", attempt)
     return os.path.join(run.wt_dir, entry["worktree"]) if entry and entry.get("worktree") else None
-
-
-def stash_leftovers(run, task, attempt):
-    """A verifier that ran in the task worktree changed tracked files or left untracked ones that are not ignored: put
-    them aside in one named stash, so the worker resumes in a clean tree and close and cleanup see one. A stash deletes no
-    file. Prints verifier-leftovers with the stash's name."""
-    tid = task["id"]
-    seat, wt = verifier_seat(run, task, attempt), task_worktree(run, tid)
-    if not seat or os.path.realpath(seat) != os.path.realpath(wt) or not os.path.isdir(wt):
-        return
-    changed = run.git("status", "--porcelain", cwd=wt, check=False).stdout.splitlines()
-    if not changed:
-        return
-    label = f"agentic-team: verifier leftovers #{tid} attempt {attempt} revision {revision_of(task)}"
-    out = run.git("stash", "push", "--include-untracked", "-m", label, cwd=wt, check=False)
-    if out.returncode != 0:
-        raise Refused(f"the verifier left changes in .claude/worktrees/task-{tid} ({files_text([c[3:] for c in changed], 5)}), "
-                      f"and git stash failed: {first_line(out.stderr or out.stdout)}; put them aside by hand", 1)
-    run.emit("verifier-leftovers", tid, attempt, None,
-             f"stashed {len(changed)} changed file{'s' * (len(changed) != 1)} of the verifier in task-{tid} as "
-             f"\"{label}\" ({files_text([c[3:] for c in changed], 5)}); the verify method calls such a change a verifier error",
-             f"git -C .claude/worktrees/task-{tid} stash list shows it")
 
 
 def busy_rows(run, tid, kind, attempt, rows=None):
@@ -4522,160 +3537,6 @@ def busy_rows(run, tid, kind, attempt, rows=None):
     one folder; the CLI locks no worktree). With the task's result `rows`, a turn also ends as turn_ended says."""
     return [s for s in own_sessions(run, tid, kind, attempt)
             if s.live and not (turn_ended(s, rows, attempt) if rows is not None else s.turn_over)]
-
-
-def cmd_revise(run, args):
-    """A revision (#127): file a `revise` row, move the phase verdict_failed -> running with the revision meta and no
-    verdict, file one `finding` steer that lists the blocking lines of the verifier's row as F1..Fn (#133: one row, not
-    one per line), and wake the attempt's own worker."""
-    tid = args.id
-    task = run.show(tid)
-    restore_lost_sessions(run, task)
-    orders = run.orders()
-    if orders.stop:
-        raise Refused(f"standing orders say {orders.stop_line!r}; revise nothing", 3)
-    attempt = refuse_unless_running(run, task)
-    rows = run.results_for(tid)
-    if task_phase(task, rows) != "verdict_failed":
-        raise Refused(f"#{tid} is in phase {task_phase(task, rows) or 'none'}, not verdict_failed; a revision follows a "
-                      f"verifier's verify-failed verdict that run.py close {tid} recorded")
-    ok, why = revision_possible(run, task, rows)
-    if not ok:
-        raise Refused(f"#{tid} attempt {attempt} cannot have a revision: {why}; the old path: "
-                      + retry_next(tid, attempt, lead="fix round: ", task=task))
-    verify_role(run, task)  # refused when the attempt's role file is missing or broken, as launch would be
-    refuse_unready(run, task)  # render_revision never checks: the worker would resume on a brief that lacks it
-    premise_meta = premise_gate(run, task, rows, args)
-    busy = busy_rows(run, tid, "verify", attempt, rows)
-    if busy:
-        raise Refused(f"the verifier session {busy[0].describe()} is still working in the attempt; run run.py record, and "
-                      "revise once its turn is over")
-    check_cap(run, getattr(args, "dry_run", False))
-    row, lines = revise_findings(task, rows)
-    number = revision_of(task) + 1
-    worker = newest_entry(task, "task", attempt) or {}
-    verifier = newest_entry(task, "verify", attempt) or {}
-    stash_leftovers(run, task, attempt)
-    old_report = report_path(run, f"task-{tid}", str((task.get("meta") or {}).get("session") or worker.get("name")))
-    effect()
-    if os.path.lexists(old_report):  # the revision's report must be new: record never salvages the old one as it
-        os.replace(old_report, old_report[:-len(".md")] + f".r{number - 1}.md")
-    head = tail_or_none(HEAD_ANY.search((latest_worker(rows, attempt) or {}).get("body") or "")) or "None"
-    mark = run.add_result(tid, REVISE, attempt, "manager", "OPEN",
-                          f"Revision: {number}\nFrom: verify #{row['id']}\nHead: {head}\n"
-                          f"Verifier: {verifier.get('name') or verifier.get('id')}\nWorker: {worker.get('name') or worker.get('id')}\n")
-    transition(run, task, "revise", unset=("verdict", "verdict_ref"), revision=number, **premise_meta)
-    premise = premise_meta.get("premise")
-    filed = file_message(run, task, attempt, mbx.STEER, "manager", "SENT",
-                         finding_steer(row, lines, number, None if not premise or premise.startswith(NO_PREMISE) else premise))
-    word = deliver(run, task, filed, name=f"{worker.get('name') or f'task-{tid}-{attempt}'}-r{number}")
-    run.emit("revised", tid, attempt, None,
-             f"revision {number} (row #{mark['id']}): {len(lines)} finding{'s' * (len(lines) != 1)} "
-             f"(F1-F{len(lines)} in steer #{filed['id']}) sent to {worker.get('name') or worker.get('id')}; "
-             f"{DELIVERED[word]}", None if word == "died" else "run.py record")
-
-
-def finding_steer(row, lines, number, premise=None):
-    """The body of a revision's one `finding` steer: a summary line, then each blocking line of the verifier's row as
-    `F<n>: <line>`, after a `P0: premise: <sentence>` line when the Manager wrote a premise (the worker tests it before the fixes).
-    The worker's one ack names each F<n> and P0 (mailbox.finding_ack_body)."""
-    count = f"{len(lines)} blocking finding{'s' * (len(lines) != 1)}" + (" and the premise P0, to test first" if premise else "")
-    return (f"Steer: {count} of verify #{row['id']}; fix each, and ack this steer once with one line per finding\n"
-            f"Kind: finding\nRevision: {number} (verify #{row['id']})\n"
-            + (f"P0: premise: {premise}\n" if premise else "")
-            + "".join(f"F{i}: {line}\n" for i, line in enumerate(lines, 1)))
-
-
-def decision_answer_text(run, node):
-    """The answer that `answer --decision` pastes, from the decision's rows: the chosen option with its label and note; for
-    a custom answer, the owner's text and then the Manager's plan. "" when the decision has no answer row (it was answered
-    in its notes, as before)."""
-    winner, _, replanned = decided_in_rows(decision_rows(run, node["id"]))
-    if winner is None:
-        return ""
-    f = parse_answer(winner.get("body"))
-    if f["choice"] == CUSTOM:
-        plan = parse_answer(replanned.get("body"))["plan"] if replanned else None
-        return f["custom"] + (f"\n\nPlan: {plan}" if plan else "")
-    return f"{f['choice']}" + (f": {f['label']}" if f["label"] else "") + (f"\n{f['note']}" if f["note"] else "")
-
-
-def cmd_answer(run, args):
-    tid = args.id
-    task = run.show(tid)
-    restore_lost_sessions(run, task)
-    attempt = refuse_unless_running(run, task)
-    rows = run.results_for(tid)
-    th = Thread(rows, task, attempt)
-    if args.ask is not None:
-        ask = next((r for r in rows if r["id"] == args.ask and r["kind"] == mbx.ASK), None)
-        if ask is None:
-            raise Refused(f"#{tid} has no ask #{args.ask}; run.py inbox {tid} lists them")
-    else:
-        found = th.unanswered()
-        if not found:
-            raise Refused(f"#{tid} attempt {attempt} has no open ask; run.py inbox {tid} shows its thread")
-        ask = found[-1]
-    if ask.get("attempt") != attempt:
-        raise Refused(f"ask #{ask['id']} is of attempt {ask.get('attempt')}; #{tid} is on attempt {attempt}, so that "
-                      "worker is gone. Its thread is pasted into the next brief; put the answer in the task notes "
-                      f"(tg edit {tid} --notes ...) if it still matters")
-    refuse_ended(task, rows, attempt)
-    earlier = th.answer_of(ask["id"])
-    if earlier and not args.supersede:
-        raise Refused(f"ask #{ask['id']} is already answered by #{earlier['id']}; --supersede files a new answer")
-    if args.default:
-        text, source = mbx.field_text(ask["body"], "Default"), "default"
-    elif args.decision is not None:
-        node = run.show(args.decision)
-        if node["type"] != "decision":
-            raise Refused(f"#{args.decision} is not a decision")
-        # The winning row is the answer: meta and status lag it until step 6 of `decide` has run (or been repaired).
-        winner, _, replanned = decided_in_rows(decision_rows(run, node["id"]))
-        if winner is not None and parse_answer(winner.get("body"))["choice"] == CUSTOM and replanned is None:
-            raise Refused(f"decision #{args.decision} was answered in the owner's own words and waits for your re-plan: "
-                          f"run.py decide {args.decision} --replanned --note-file <plan>, then answer the worker")
-        if winner is None and node["status"] != "done":
-            raise Refused(f"#{args.decision} is not a decision that is done; answer it first (run.py decide {args.decision} --choice <key>)")
-        if str((node.get("meta") or {}).get("ask")) != str(ask["id"]):
-            raise Refused(f"decision #{args.decision} was not made for ask #{ask['id']}: it needs --meta ask={ask['id']}")
-        text, source = decision_answer_text(run, node) or strip_comments(node.get("notes") or "").strip(), f"decision #{args.decision}"
-        if not text:
-            raise Refused(f"decision #{args.decision} has no notes; the answer goes in them")
-    else:
-        text, source = read_text(args.file), args.by
-    row = file_message(run, task, attempt, mbx.ANSWER, args.by, "ANSWERED",
-                       f"Re: #{ask['id']}\nAnswer: {text}\nSource: {source}\n", rows=rows)
-    word = deliver(run, task, row)
-    run.emit("answered", tid, attempt, None, f"#{row['id']} answers ask #{ask['id']} ({source}); {DELIVERED[word]}",
-             None if word == "died" else "run.py record shows answer-seen when the worker acks")
-
-
-def cmd_steer(run, args):
-    tid = args.id
-    if args.kind == "finding":
-        raise Refused(f"a finding steer comes only from run.py revise {tid}, which relays a verifier's blocking lines")
-    task = run.show(tid)
-    restore_lost_sessions(run, task)
-    attempt = refuse_unless_running(run, task)
-    rows = run.results_for(tid)
-    s = worker_session(run, tid, attempt, task)
-    th = Thread(rows, task, attempt)
-    verifiers = [v for v in own_sessions(run, tid, "verify") if v.live]
-    if verifiers and not (s and s.live):
-        raise Refused(f"#{tid} has a verifier session {verifiers[0].describe()}; a verifier is read only and takes no "
-                      f"steer. Stop it with run.py record, or start another with run.py verify {tid} --again")
-    gone = (f"#{tid} has no live worker in attempt {attempt}; write it in the task notes for the next brief "
-            f"(tg edit {tid} --notes ...)")
-    if task_rows(rows, attempt):  # a report is filed: the attempt is over, whatever the process shows
-        raise Refused(gone)
-    if s is None or (not s.live and not th.holds()):  # a waiting or parked worker (an open ask) still takes a steer
-        raise Refused(gone)
-    text = read_text(args.file)
-    row = file_message(run, task, attempt, mbx.STEER, args.by, "SENT", f"Steer: {text}\nKind: {args.kind}\n")
-    word = deliver(run, task, row, interrupt=args.interrupt)
-    run.emit("steered", tid, attempt, None, f"#{row['id']} {args.kind} by {args.by}; {DELIVERED[word]}",
-             None if word == "died" else "run.py record shows steer-seen when the worker acks")
 
 
 def cmd_inbox(run, args):
@@ -4690,15 +3551,15 @@ def cmd_inbox(run, args):
     for r in rows:
         entry = table.get(str(r["id"])) or {}
         body = r.get("body") or ""
-        text = {mbx.ASK: mbx.ask_question(body), mbx.ANSWER: f"re #{mbx.ref_of(body)}: {mbx.field_line(body, 'Answer')}",
-                mbx.STEER: f"{mbx.field_line(body, 'Kind')}: {mbx.field_line(body, 'Steer')}",
-                mbx.ACK: f"re #{mbx.ref_of(body)}: {mbx.ack_action(body)}"}[r["kind"]]
+        text = {mailrows.ASK: mailrows.ask_question(body), mailrows.ANSWER: f"re #{mailrows.ref_of(body)}: {mailrows.field_line(body, 'Answer')}",
+                mailrows.STEER: f"{mailrows.field_line(body, 'Kind')}: {mailrows.field_line(body, 'Steer')}",
+                mailrows.ACK: f"re #{mailrows.ref_of(body)}: {mailrows.ack_action(body)}"}[r["kind"]]
         state = ""
-        if r["kind"] in (mbx.ANSWER, mbx.STEER):
-            acked = r["id"] in mbx.acked_ids(rows, r.get("attempt"))
+        if r["kind"] in (mailrows.ANSWER, mailrows.STEER):
+            acked = r["id"] in mailrows.acked_ids(rows, r.get("attempt"))
             state = f" [{'acked' if acked else entry.get('via', 'not listed by run.py')}"
             state += (", carried" if entry.get("carried") else "") + "]"
-        elif r["kind"] == mbx.ASK:
+        elif r["kind"] == mailrows.ASK:
             state = "" if not entry.get("carried") else " [carried]"
         run.emit("message", tid, r.get("attempt"), None,
                  f"#{r['id']} {r['kind']} {r['status']} by {r.get('author')}{state}: {text}")
@@ -4848,18 +3709,6 @@ def pending_verifier(task, rows):
         return None
     newest = max(entries, key=lambda e: ((e.get("revision") or 0), verifier_rank(e.get("name") or e.get("worktree"))))
     return None if verifier_filed(rows, attempt, newest.get("name") or newest.get("worktree"), newest.get("id")) else newest
-
-
-def ci_target(run, task, rows):
-    """(request branch, pushed head, CI name) when `record` reads the CI runs of the task's pushed head: verify_mode
-    ci:<name> in pr mode, and a PASS by the current attempt's worker whose Head the pushed head starts with. Else None."""
-    meta = task.get("meta") or {}
-    mode, pushed, worker = str(meta.get("verify_mode") or ""), meta.get("pushed"), latest_worker(rows, wanted_attempt(task))
-    seen = tail_or_none(HEAD_ANY.search(worker["body"])) if worker else None
-    if (mode.startswith("ci:") and run.pr_mode and pushed and worker and worker["status"] == "PASS"
-            and is_sha(seen) and str(pushed).startswith(seen)):
-        return request_branch(run, task), pushed, mode[3:]
-    return None
 
 
 class RecordShell:
@@ -5492,7 +4341,7 @@ def prime_state(run, snap):
             line = prime_line(head, events, stop, held)
             if attempt is not None:
                 for ask in Thread(snap.rows(tid), task, attempt).unanswered():
-                    asks.append(f"#{tid} ask #{ask['id']}: {first_line(mbx.ask_question(ask.get('body') or ''))[:200]}")
+                    asks.append(f"#{tid} ask #{ask['id']}: {first_line(mailrows.ask_question(ask.get('body') or ''))[:200]}")
         except Exception as exc:  # as in prime_task: a task whose meta or rows cannot be read is one line, not the end
             events, held = [], False
             stop = f"could not be read here ({type(exc).__name__}: {first_line(str(exc))[:200]})"
@@ -7660,6 +6509,454 @@ def publish(run, task, branch, head, catch_up=False, stop=False):
     return rrules.publish(task, request_context(run), RequestShell(run, task), branch, head, catch_up=catch_up, stop=stop)
 
 
+# ------------------------------------------------------------------ verify, revise and the message thread
+
+
+def verify_mode(run, task):
+    return vrules.verify_mode(task, run.pr_mode)
+
+
+def verify_base(run, task, head):
+    return vrules.verify_base(task, VerifyShell(run, task), head)
+
+
+def verify_skill(run, ref):
+    return vrules.verify_skill(verify_context(run), VerifyShell(run, None), ref)
+
+
+def cmd_verify(run, args):
+    tid = args.id
+    task = run.show(tid)
+    if rerun_of(run, "verify", tid, args):
+        return
+    vrules.verify(task, verify_context(run), VerifyShell(run, task), args)
+
+
+def cmd_revise(run, args):
+    task = run.show(args.id)
+    vrules.revise(task, verify_context(run), VerifyShell(run, task), args)
+
+
+def cmd_answer(run, args):
+    task = run.show(args.id)
+    drules.answer(task, delivery_context(run), DeliveryShell(run, task), args)
+
+
+def cmd_steer(run, args):
+    drules.refuse_finding_steer(args.id, args.kind)
+    task = run.show(args.id)
+    drules.steer(task, delivery_context(run), DeliveryShell(run, task), args)
+
+
+def carry_thread(run, task, attempt):
+    drules.carry_thread(task, DeliveryShell(run, task), attempt)
+
+
+def mailbox_events(run, task, attempt, th, deliver_ok=True):
+    return drules.mailbox_events(task, delivery_context(run), DeliveryShell(run, task), attempt, th, deliver_ok)
+
+
+def rowless_session(run, task, attempt):
+    return drules.rowless_session(task, DeliveryShell(run, task), attempt)
+
+
+def wait_for_exit(run, s):
+    return drules.wait_for_exit(DeliveryShell(run, {"id": s.task_id}), s)
+
+
+def stash_leftovers(run, task, attempt):
+    vrules.stash_leftovers(task, VerifyShell(run, task), attempt)
+
+
+def drop_ci_refs(run, task):
+    vrules.drop_ci_refs(task, verify_context(run), VerifyShell(run, task))
+
+
+def ci_target(run, task, rows):
+    return vrules.ci_target(task, verify_context(run), VerifyShell(run, task), rows)
+
+
+def ci_evaluate(run, task, rows, attempt, name, head, pr_branch, runs):
+    return vrules.ci_evaluate(task, verify_context(run), VerifyShell(run, task), rows, attempt, name, head, pr_branch, runs)
+
+
+def emit_verified(run, tid, attempt, row, kind, task):
+    vrules.emit_verified(task, verify_context(run), VerifyShell(run, task), attempt, row, kind)
+
+
+def delivery_context(run):
+    messaging = run.config["messaging"]
+    return drules.DeliveryContext(pending_minutes=messaging["pending_minutes"], ask_due_minutes=messaging["ask_due_minutes"],
+                                  **decision_readers())
+
+
+def decision_readers():
+    return {"decision_card": DECISION_CARD, "custom": CUSTOM, "strip_comments": strip_comments, "parse_answer": parse_answer,
+            "decided_in_rows": decided_in_rows}
+
+
+def verify_context(run):
+    verify, merge = run.config["verify"], run.config["merge"]
+    return vrules.VerifyContext(
+        pr_mode=run.pr_mode, json=run.json, remote=merge["remote"], ci_ref_prefix=verify["ci_ref_prefix"], seat=verify["seat"],
+        seat_wait_minutes=verify["seat_wait_minutes"], keep_sessions_minutes=verify["keep_sessions_minutes"],
+        verifier_by_tier=bool(run.config["models"]["verifier_by_tier"]), skill=VERIFY_SKILL,
+        skill_name=VERIFY_SKILL.replace(os.sep, "/"), verify_worktree=VERIFY_WT, no_premise=NO_PREMISE,
+        unlabelled_failure=unlabelled_failure, unlabelled_next=unlabelled_next, verdict_of=verdict_of)
+
+
+class DeliveryShell(RequestShell):
+    """What delivery_rules asks of the sessions, the files of the run and Taskgraph, for one task."""
+
+    def rows(self):
+        return self.run.results_for(self.task["id"])
+
+    def refuse_unless_running(self):
+        return refuse_unless_running(self.run, self.task)
+
+    def sessions_of(self, kind, attempt=None):
+        return own_sessions(self.run, self.task["id"], kind, attempt)
+
+    def session(self, row, tie):
+        return Session({**row, "cwd": os.path.join(self.run.wt_dir, row["cwd"])}, self.run.wt_dir, {row["id"]: tie})
+
+    def worktree(self):
+        return self._worktree()
+
+    def has_worktree(self):
+        return os.path.isdir(self._worktree())
+
+    def has_transcript(self, s):
+        return bool(find_transcript(self.run, self._worktree(), s.sid, s.row)[0])
+
+    def agent_row(self, sid):
+        return next((r for r in self.run.agents() if isinstance(r, dict) and r.get("id") == sid), None)
+
+    def read_address(self, attempt):
+        return mbx.read_addr(attempt_file(self.run, self.task["id"], attempt, "addr"))
+
+    def inbox_command(self, attempt):
+        return mailbox_command(self.run, self.task["id"], attempt, "inbox")
+
+    def minutes_since(self, stamp):
+        return minutes_since(stamp)
+
+    def now(self):
+        return utc_stamp()
+
+    def clock(self):
+        return time.time()
+
+    def tier_choice(self):
+        return choose(self.run, self.task, strict=False).tier
+
+    def tier_model(self, tier):
+        try:
+            return resolve_model(self.run.config, tier)
+        except ConfigError:
+            return None
+
+    def worker_options(self, name, model, effort, attempt):
+        write_hooks_config(self.run, self.task["id"], attempt)
+        return session_options(self.run, name, model, effort, worker_settings(self.run, self.task["id"], attempt))
+
+    def plugin_field(self):
+        return plugin_field()
+
+    def new_row(self, folder, since, exclude):
+        return new_row(self.run, os.path.join(self.run.wt_dir, folder), since, exclude)
+
+    def retry_next(self, attempt, mode=None, lead=""):
+        return retry_next(self.task["id"], attempt, mode, lead=lead, task=self.task)
+
+    def read_text(self, path):
+        return read_text(path)
+
+    def show(self, node):
+        return self.run.show(node)
+
+    def decision_rows(self, node):
+        return decision_rows(self.run, node)
+
+    def add_row(self, kind, attempt, by, status, body):
+        return self.run.add_result(self.task["id"], kind, attempt, by, status, body)
+
+    def post(self, path, text, token):
+        effect()
+        return mbx.post_line(path, text, token)
+
+    def resume(self, session_id, options, prompt, cwd):
+        out = self.run.claude("--bg", "--resume", session_id, *options, prompt, check=False,
+                              cwd=os.path.join(self.run.wt_dir, cwd))
+        match = BACKGROUNDED.search(out.stdout)
+        return drules.Resumed(out.returncode == 0, out.stdout, out.stderr, match.group(1) if match else None)
+
+    def say(self, event, detail, next=None, attempt=None, session=None):
+        self.run.emit(event, self.task["id"], attempt, session, detail, next)
+
+    def restore_sessions(self):
+        restore_lost_sessions(self.run, self.task)
+
+    def check_can_deliver(self):
+        if self.run.readonly:
+            raise ReadOnlyWrite("a message waits for delivery")
+
+    def ignore_scratch(self):
+        ignore_scratch(self.run)
+
+    def stop_session(self, sid):
+        stop_session(self.run, sid, check=False)
+
+    def wait(self, seconds):
+        poll_pause(seconds, [self.task["id"]])
+
+    def clear_address(self, attempt):
+        effect()
+        path = attempt_file(self.run, self.task["id"], attempt, "addr")
+        if os.path.lexists(path):
+            os.remove(path)
+
+    def forget_sessions(self):
+        self.run._sessions = None
+
+    def forget_stopped(self, sid):
+        forget_stopped(self.run, sid)
+
+    def note_resumed(self, attempt):
+        self.run.resumed.add((self.task["id"], attempt))
+
+
+class VerifyShell(DeliveryShell):
+    """What verify_rules asks of the repository, the code host, the sessions and Taskgraph, for one task."""
+
+    def _folder(self, folder):
+        return os.path.join(self.run.wt_dir, folder)
+
+    def _git_in(self, folder, *args):
+        return self.run.git(*args, cwd=self._folder(folder), check=False)
+
+    def verify_kind(self, strict=True):
+        return verify_kind(self.run, self.task, strict=strict)
+
+    def verify_role(self):
+        return verify_role(self.run, self.task)
+
+    def worker_for(self, attempt, result):
+        return worker_for(self.run, self.task["id"], attempt, result, self.task)
+
+    def next_phase(self, event):
+        return next_phase(self.task, event)
+
+    def sessions(self):
+        return self.run.sessions()
+
+    def verifier_over(self, s):
+        return verifier_over(self.run, s)
+
+    def busy_rows(self, kind, attempt, rows):
+        return busy_rows(self.run, self.task["id"], kind, attempt, rows)
+
+    def stopped_ids(self):
+        return stopped_ids(self.run)
+
+    def has_folder(self, folder):
+        return os.path.isdir(self._folder(folder))
+
+    def is_task_folder(self, folder):
+        wt = self._worktree()
+        return os.path.realpath(self._folder(folder)) == os.path.realpath(wt) and os.path.isdir(wt)
+
+    def has_task_worktree(self):
+        return os.path.isdir(self._worktree())
+
+    def has_transcript_of(self, folder, entry):
+        row = {"sessionId": entry["sessionId"], "id": entry["id"]}
+        return bool(find_transcript(self.run, self._folder(folder), entry["id"], row)[0])
+
+    def works_in(self, s, folder):
+        return cwd_in(s.cwd, os.path.realpath(self._folder(folder)))
+
+    def worktree_folders(self):
+        return sorted(os.listdir(self.run.wt_dir)) if os.path.isdir(self.run.wt_dir) else []
+
+    def verifier_branches(self, attempt):
+        stem = f"worktree-verify-{self.task['id']}-{attempt}"
+        return self.run.git("branch", "--list", "--format=%(refname:short)", stem, f"{stem}-*", check=False).stdout.split()
+
+    def dirty_reason(self, folder):
+        return status_reason(self.run, self._folder(folder))[0]
+
+    def changed_files(self, folder):
+        return self._git_in(folder, "status", "--porcelain").stdout.splitlines()
+
+    def head_in(self, folder):
+        return self._git_in(folder, "rev-parse", "HEAD").stdout.strip()
+
+    def full_sha_of(self, ref):
+        out = self.run.git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}", check=False)
+        return out.stdout.strip() if out.returncode == 0 else None
+
+    def is_ancestor(self, commit, head):
+        return self.run.git("merge-base", "--is-ancestor", commit, head, check=False).returncode == 0
+
+    def target_ref(self):
+        return self.run.target_ref(self.task)
+
+    def merge_base(self, head, ref):
+        out = self.run.git("merge-base", head, ref, check=False)
+        return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
+
+    def commit_has(self, ref, path):
+        return self.run.git("cat-file", "-e", f"{ref}:{path}", check=False).returncode == 0
+
+    def main_checkout_file(self, path):
+        found = os.path.join(self.run.root, path)
+        return found if os.path.isfile(found) else None
+
+    def branch_at(self, attempt, worker, head):
+        return branch_at(self.run, self.task["id"], attempt, worker, head)
+
+    def runs(self, branch, head, name):
+        return self.run.host().runs(branch, head, name)
+
+    def verifier_model(self, tier):
+        return verifier_model(self.run.config, tier)
+
+    def revision_possible(self, rows):
+        return revision_possible(self.run, self.task, rows)
+
+    def revise_findings(self, rows):
+        return revise_findings(self.task, rows)
+
+    def premise_gate(self, rows, args):
+        return premise_gate(self.run, self.task, rows, args)
+
+    def command_line(self, folder, name, model, effort):
+        return claude_line(self.run, folder, name, model, effort, verifier_settings(self.run))
+
+    def resume_options(self, name, model, effort):
+        return session_options(self.run, name, model, effort, verifier_settings(self.run))
+
+    def render_verify(self, attempt, name, ref, worker, role, seat, vbase, base_fail=None):
+        return render(self.run, self.task, "verify", attempt, name, ref=ref, worker=worker, role=role, seat=seat,
+                      vbase=vbase, base_fail=base_fail)
+
+    def render_revision(self, attempt, revision, name, folder, old, new, worker, findings, role):
+        return render_revision(self.run, self.task, attempt, revision, name, folder, old, new, worker, findings, role)
+
+    def base_folder(self, folder, name):
+        return base_folder(self.run, folder, name, self.task["id"])
+
+    def drift_warning(self, folder, ref):
+        return drift_warning(self.run, folder, ref, branch=False)
+
+    def session_entry(self, attempt, name, folder, said, model, since):
+        return session_entry(self.run, self.task["id"], "verify", attempt, name, folder, said, model, since=since)
+
+    def wait_for_exit(self, s):
+        return drules.wait_for_exit(self, s)
+
+    def publish(self, branch, head):
+        return publish(self.run, self.task, branch, head, stop=True)
+
+    def push_commit(self, head, name, expect):
+        return self.run.host().push(head, name, expect, push_cwd(self.run, self.task["id"], head))
+
+    def delete_branch(self, name):
+        return self.run.host().delete_branch(name)
+
+    def dispatch(self, branch, name):
+        return self.run.host().dispatch(branch, name)
+
+    def checkout(self, folder, ref):
+        out = self._git_in(folder, "checkout", "-q", "--detach", ref)
+        return out.returncode == 0, first_line(out.stderr or out.stdout)
+
+    def stash(self, label):
+        out = self.run.git("stash", "push", "--include-untracked", "-m", label, cwd=self._worktree(), check=False)
+        return out.returncode == 0, first_line(out.stderr or out.stdout)
+
+    def prepare_base(self, path, sha):
+        return prepare_base(self.run, path, sha)
+
+    def write_brief(self, name, text):
+        return write_brief(self.run, name, text)
+
+    def start_session(self, folder, name, model, effort, text):
+        return start_session(self.run, folder, name, model, effort, text, verifier_settings(self.run))
+
+    def record_resumed(self, attempt, s, new):
+        return drules.record_resumed(self.task, self, "verify", attempt, s, new)
+
+    def file_message(self, attempt, kind, by, status, body):
+        return drules.file_message(self.task, self, attempt, kind, by, status, body)
+
+    def deliver(self, row, name):
+        return drules.deliver(self.task, delivery_context(self.run), self, row, name=name)
+
+    def transition(self, event, unset=(), **meta):
+        transition(self.run, self.task, event, unset=unset, **meta)
+
+    def fill_session_ids(self):
+        fill_session_ids(self.run, self.task)
+
+    def refuse_unready(self):
+        refuse_unready(self.run, self.task)
+
+    def role_size_warning(self, role, attempt):
+        role_size_warning(self.run, self.task, role, attempt)
+
+    def escalation_hint(self, attempt, row):
+        escalation_hint(self.run, self.task, attempt, row)
+
+    def check_cap(self, dry_run):
+        check_cap(self.run, dry_run)
+
+    def ignore_reports(self):
+        ignore_reports(self.run)
+
+    def stop_verifiers(self, attempt, why):
+        stop_kept(self.run, self.task, attempt, why, only=("verify",))
+
+    def record_row(self, s, attempt):
+        record_row(self.run, self.task, s, attempt)
+
+    def note_failed_start(self):
+        note_failed_start(self.run, self.task["id"])
+
+    def add_worktree(self, name, ref):
+        add_worktree(self.run, name, ref)
+
+    def move_branch(self, branch, ref):
+        self.run.git("branch", "-f", branch, ref, check=False)
+
+    def drop_base(self, path):
+        drop_base(self.run, path)
+        with contextlib.suppress(OSError):
+            os.rmdir(os.path.dirname(path))  # the scratch folder, when nothing else is in it
+
+    def clear_report(self, folder, name):
+        clear_report(report_path(self.run, folder, name))
+
+    def archive_report(self, name, number):
+        old = report_path(self.run, f"task-{self.task['id']}", name)
+        effect()
+        if os.path.lexists(old):
+            os.replace(old, old[:-len(".md")] + f".r{number}.md")
+
+    def mark_launching(self, entry):
+        mark_launching(self.run, self.task, "verify", entry)
+
+    def started_or_cleaned(self, name, ref, exc, created):
+        started_or_cleaned(self.run, self.task["id"], name, ref, exc, created)
+
+    def error_line(self, text):
+        print(text, file=sys.stderr)
+
+    def put(self, text):
+        print(text, end="")
+
+
 def in_target(run, task, sha=None, by_tree=False):
     """(True, how) when the task's commit is in its target branch, else (False, why). First merged_into: the
     commit, or one with the same patch, is in the fetched target. Else `git merge-tree --write-tree <target> <commit>`:
@@ -8103,7 +7400,7 @@ def measure_cost(run, task, outcome):
             "role": stored.get("role") or meta.get("role"), "verify_kind": known_kind(node) or run.config["verify"]["kind"],
             "worker_model": models["worker"], "verifier_model": models["verifier"], "attempts": wanted_attempt(node) or 1, "attempt_causes": later or None,
             "revisions": sum(1 for r in rows if r["kind"] == REVISE and r.get("author") == "manager"),
-            "asks": sum(1 for r in rows if r["kind"] == mbx.ASK),
+            "asks": sum(1 for r in rows if r["kind"] == mailrows.ASK),
             "tokens": {**parts, "by_model": by_model, **({"by_cause": by_cause} if later else {}),
                        **({} if complete else {"partial": True})} if parts else None}
     return {k: v for k, v in cost.items() if v is not None}, entries

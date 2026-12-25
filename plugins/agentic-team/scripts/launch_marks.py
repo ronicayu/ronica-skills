@@ -5,7 +5,8 @@ import datetime
 import math
 from typing import Any, ContextManager, Protocol
 
-from lifecycle import Refused, mailbox_table, meta_arg, recorded_sessions, task_branch, wanted_attempt
+from lifecycle import Refused, meta_arg, recorded_sessions, task_branch, wanted_attempt
+from mailrows import ACK, ASK, mailbox_table
 
 SETTLE_EVENTS = {"launch": "launched", "round": "round-started", "verify": "verifying"}  # the event each one prints
 LAUNCHING_FRESH_SECONDS = 60  # a launch mark this young with no session row may still be starting
@@ -38,7 +39,7 @@ def entry_rows(entry, ops: SettleOps):
     """The ids of the result rows that the session of a `sessions` entry has filed for its attempt. A resumed verifier
     keeps its name, so the mark holds the ids it had before: only a newer one says that the start happened. Ids, not
     times, so that no clock is compared with the store's."""
-    kinds = ("verify",) if entry["kind"] == "verify" else ("task", "ask", "ack")
+    kinds = ("verify",) if entry["kind"] == "verify" else ("task", ASK, ACK)
     return [r["id"] for r in ops.results()
             if r.get("attempt") == entry["attempt"] and r["kind"] in kinds and r.get("author") == entry["name"]]
 

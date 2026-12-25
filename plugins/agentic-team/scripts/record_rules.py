@@ -10,10 +10,11 @@ from typing import Any, NamedTuple, Protocol
 from lifecycle import (BRANCH_LINE, DECISION_CARD, FLIGHT, GAP_FIX, HEAD_ANY, MODEL_LINE, OWNER, PHASES, PROMPT_HINT, ROUND_FIELDS,
                        SESSION_LINE, STATUS_LINE, WORKTREE_LINE, awaiting, cancel_next, carried_key, conflict_next, derive_phase,
                        hits_text, hold_of, ids_text, in_round, is_instance, is_sha, is_worker_result, latest_worker, lost_verifier,
-                       mailbox_table, merge_gate, merged_by_of, message_rows, newest_entry, one_line_text, parse_report,
+                       merge_gate, merged_by_of, newest_entry, one_line_text, parse_report,
                        pinned_hint, recorded_sessions, retry_next, revise_start, revision_of, session_model, stop_reason,
                        stopped_next, stored_phase, stuck_hint, tail_or_none, task_branch, task_phase, task_rows, unmerged,
                        verdict_of, verifier_rows, wanted_attempt, work_filed)
+from mailrows import STEER, mailbox_table, message_rows
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,7 @@ class RecordContext:
 
 
 class Thread(Protocol):
-    """The message rows of one attempt (run.Thread)."""
+    """The message rows of one attempt (delivery_rules.Thread)."""
     def blocking(self) -> list: ...
     def unanswered(self) -> list: ...
     def unacked(self) -> list: ...
@@ -274,7 +275,7 @@ def follow_thread(task, ops, attempt, rows, mine):
     alive_somewhere = bool(mine) or bool(ghost and ops.has_worktree() and ops.has_transcript(ghost))  # no worktree: nowhere to resume it
     holds = alive_somewhere and not prompt and not failed and (bool(thread.blocking()) or any(
         (table.get(str(r["id"])) or {}).get("via") in ("pending", "socket") for r in thread.unacked()))
-    return Waiting(mine, holds, failed, tuple(r for r in thread.unacked() if r["kind"] == "steer"))
+    return Waiting(mine, holds, failed, tuple(r for r in thread.unacked() if r["kind"] == STEER))
 
 
 def watch_verifiers(task, context, ops, attempt, rows, running):
