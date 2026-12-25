@@ -18,11 +18,13 @@ Let each sentence lead to the next. To shorten, drop a whole point and write the
 
 Never invent a number, date, owner or cause, or commit the author to an action the source doesn't give. Leave a missing fact out and name it in your reply. Use a placeholder such as [date] only where the reader can't decide or act without it. When you edit, change what gets in the reader's way and leave the rest in the author's voice.
 
-Test: compare every fact with the source.
+Test: compared with the source, the one thing is still there and every fact matches.
 
 ## Pyramid
 
 Put the answer at the top and its support below. Each level answers the question that the one above raises, and nothing else.
+
+Test: after each point, ask "why?" or "how?"; the level below answers.
 
 ## MECE
 
