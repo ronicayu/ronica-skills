@@ -50,11 +50,13 @@ All three accepted versions got at least one serious finding from each reviewer.
 
 For two of the faults, the accepted version draws the same finding. The run on A6 also reports, as MINOR, that the Live page is not explained, and it asks, as STOP, what the reader used to wait for. So the hits on A3 and A5 show that the reader notices the question, and not that it can tell these versions from the one that passed.
 
-The faults of B2, C1 and C2 do separate. The checker does not report the single file as lost from B3, and the cold reader does not report the ask as missing from the opening of C3.
+The fault of B1 separates only in part. B3 no longer mentions the extra tools, but the run on it still asks whether a tool is needed: "The text does not say how to export, whether I or Claude does it, or whether a tool is needed." It marks this STOP. In B1 the words of the text raised the question, and in B3 the reader raised it without them.
+
+The faults of B2, C1 and C2 do separate. The checker does not report the single file as lost from B3, and the cold reader does not report the ask as missing from the opening of C3. N1 and N2 have no accepted version to compare with.
 
 Some of the false alarms are true statements. The checker is right that the status in A6 can be older than a few seconds, and that somebody who opens the page after a pause still waits. It is also right that B3 leaves out the tools. The operator accepted both texts all the same.
 
-**What this changed in the skill.** The section *Act on what they find* in `references/reviewers.md` now tells the writer to expect more findings than they should act on. It asks what raised the question. The operator objected to a word or a detail that was in the text. Most of the cold reader's findings on B3 and C3 ask for things the text never mentions, and adding those would bring back the text that tells everything. The same section tells the writer to take a MINOR finding seriously when a detail in the text raised it, because 8 of the 9 runs on A3, A5 and B1 marked the operator's own complaint as MINOR. This advice was written after the runs and has not been tested.
+**What this changed in the skill.** The section *Act on what they find* in `references/reviewers.md` now tells the writer to expect more findings than they should act on. It asks what raised the question. The operator objected to a word or a detail that was in the text. Most of the cold reader's findings on B3 and C3 ask for things the text never mentions, and adding those would bring back the text that tells everything. The same section tells the writer to take a MINOR finding seriously when a detail in the text raised it, because 8 of the 9 runs on A3, A5 and B1 marked the operator's own complaint as MINOR. This advice was written after the runs and has not been tested. The same holds for the instructions on a text with two readers and on using a diff as the source.
 
 ## Limits
 

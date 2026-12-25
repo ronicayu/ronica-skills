@@ -6,7 +6,7 @@ Contents: [Why a pyramid](#why-a-pyramid) · [The three rules](#the-three-rules)
 
 ## Why a pyramid
 
-A reader can hold only a few ideas at once, and will look for a structure whether or not the writer supplied one. Given an unsorted list, the reader invents an order, usually the wrong one.
+A reader can hold only a few ideas at once. Given an unsorted list, they invent an order, usually the wrong one.
 
 So a document presents a single governing thought at the top, supported by a small group of ideas beneath it, each supported in turn. The reader gets the answer first and then, only if they want it, the reasoning.
 
@@ -71,7 +71,7 @@ MECE stands for Mutually Exclusive, Collectively Exhaustive. Pass 1 of `SKILL.md
 - **Split on one criterion.** "Retail, corporate and overseas customers" mixes type with place, so an overseas retail customer fits twice. Pick one criterion, and use the other at the level below. To test, place a real case: if it fits two items, the criterion is mixed or a boundary is undefined.
 - **Treat "Other" as a signal.** A small, named remainder is honest. A large one means the split is wrong.
 
-MECE applies in full to a structural split. In time order it means no step missing, repeated or nested in another. A deductive chain is tested only for a missing premise. An inductive group of reasons need not list every reason, but the reasons must not overlap and must be enough to carry the claim. If a group covers only part of the whole, say which part: "the two largest causes, 80% of incidents". A list of examples must read as examples ("such as"). Do not drop items to reach a group size.
+MECE applies in full to a structural split. In time order it means no step missing, repeated or nested in another. A deductive chain is tested only for a missing premise. An inductive group of reasons need not list every reason, but the reasons must not overlap and must be enough to carry the claim. If a group covers only part of the whole, say which part: "the two largest causes, 80% of incidents". A list of examples must read as examples ("such as"), and a stated count is a promise: "the three causes" says that there are no others. Do not drop items to reach a group size.
 
 ## Summarize the message, not the category
 
@@ -87,7 +87,7 @@ The test is whether someone who read only the headings could reconstruct the arg
 
 ## Showing the structure
 
-In a document with headings, the headings mirror the pyramid levels, and parallel levels get parallel grammatical form. Number items for sequence and dependency, and use plain bullets for unordered sets. Announce a count ("three reasons") only when the reader will want to keep track of it. A section that closes by restating itself is tell 8.
+In a document with headings, the headings mirror the pyramid levels, and parallel levels get parallel grammatical form. Number items for sequence and dependency, and use plain bullets for unordered sets. Announce a count ("three reasons") only when the reader will want to keep track of it. Close a long section on what it changes for the next one; a close that only restates the section is tell 8.
 
 ## Worked example: an executive decision
 
@@ -105,4 +105,4 @@ In a document with headings, the headings mirror the pyramid levels, and paralle
 >
 > **Approval by [date] leaves enough time to finish.** The work takes [duration]. The owner will confirm the plan by [date] and report progress every month until it is live.
 
-Each section answers one question the executive will ask: why now, why not another way, and what happens after a yes. Together they leave no question open and none answered twice. The workshops are gone, because they were how the writer found out and not what the reader needs. The budget, the dates and the duration were not in the original, so they stand as placeholders and the writer asks for them. The ask, the monthly report and the judgement on each option were added for this example; in real use they come from the author.
+Each section answers one question the executive will ask: why now, why not another way, and what happens after a yes. The budget, the dates and the duration were not in the original, so they stand as placeholders and the writer asks for them. The ask, the link between the manual process and the API, the owner's plan and report, and the judgement on each option were added for this example; in real use they come from the author.

@@ -1,6 +1,6 @@
 # Technical docs
 
-Extra rules for technical text: product and developer documentation (tutorials, how-tos, reference, explanation), READMEs, design documents, RFCs, PR descriptions, commit messages, and issues. Technical readers are still readers. Except in procedure steps and warnings, their text is connected prose like any other, with the core meaning first and the form that `SKILL.md` picks for the reader.
+Extra rules for technical text: product and developer documentation (tutorials, how-tos, reference, explanation), READMEs, design documents, RFCs, PR descriptions, commit messages, and issues. Except in procedure steps and warnings, their text is connected prose like any other, with the core meaning first and the form that `SKILL.md` picks for the reader.
 
 Contents: [Pick the mode first](#pick-the-mode-first-diátaxis) · [Sentences to the reader](#sentences-to-the-reader-google-developer-style) · [Procedure steps and warnings](#procedure-steps-and-warnings-ste) · [No double readings](#no-double-readings-global-english) · [The codebase is the word list](#the-codebase-is-the-word-list) · [PRs, commits, and issues](#prs-commits-and-issues) · [Worked example](#worked-example)
 
@@ -14,7 +14,7 @@ One document has one mode. Ask whether the content informs action or understandi
 
 **How-to: action, for work.** Solve a problem a person has, not an operation the machine can do. Assume the reader is competent, give action only, and link to the background. Allow forks: "If you want x, do y." Name the guide by its task: "How to rotate an API key", not "API key rotation".
 
-**Reference: understanding, for work.** Describe and do nothing else. State facts, options, limits, and errors without hedging, mirror the structure of the thing described, and put each fact where the reader expects it. Generate the text from the code where you can.
+**Reference: understanding, for work.** Describe completely, and do nothing else. State facts, options, limits, and errors without hedging, mirror the structure of the thing described, and put each fact where the reader expects it. Generate the text from the code where you can.
 
 **Explanation: understanding, for learning.** Cover one bounded topic, anchored on a real why question, that a reader can read away from the product. Give the reasons, constraints and alternatives behind it, and the decisions or history only as far as they answer that question. Of the four modes, only explanation allows opinion, so say what you make of the trade-offs. Be specific: "a column rename fails the build", not "schema changes can cause issues".
 
@@ -28,11 +28,11 @@ Do not mix modes. Split the document and link the parts instead.
 - Say who does what: "the compiler checks the file", not "the file is checked". The passive is fine when the actor is unknown or does not matter.
 - Write instructions as commands: "Click **Submit**." Put the condition before the instruction: "To delete the document, click **Delete**."
 - Put the common case first and the exceptions after it.
-- Sound like a knowledgeable friend, which includes contractions. Use no buzzwords. Never write "simply", "easy", or "quickly" in a procedure. If the task were simple, the reader would not be reading.
-- Do not pre-announce ("we will soon support...").
+- Sound like a knowledgeable friend, which includes contractions. Use no buzzwords. Never write "please", "simply", "easy", or "quickly" in a procedure. If the task were simple, the reader would not be reading.
+- Do not pre-announce ("we will soon support..."), and do not start consecutive sentences with the same phrase.
 - Make link text say where the link goes, never "click here". Prefer one sentence of context on the page over a link off it.
 - In a tutorial, how-to, or reference page, a task heading is a bare verb phrase in sentence case ("Create an instance") and a concept heading is a noun phrase. These forms win over message headings there. Use one h1 per page and skip no heading levels.
-- Use a numbered list for a sequence and a bulleted list for other parallel items. Keep reasoning in prose.
+- Use a numbered list for a sequence and a bulleted list for other parallel items. Introduce a list with a full sentence, and keep reasoning in prose.
 - Put code in code font and UI elements in bold. Use serial commas. Say up front that a list is partial, and do not write "etc.".
 
 ## Procedure steps and warnings (STE)
@@ -46,7 +46,7 @@ Someone who follows a step has their hands on the system and reads one line at a
 - Use one word per action, and give each word one meaning. Write "start" every time, not "start" in one place and "initiate" in another.
 - Keep "the" and "a". "Remove backup file" reads two ways.
 
-Do not carry these rules into the text around the steps. An introduction written this way reads as a list of facts.
+Do not carry these rules into the text around the steps.
 
 ## No double readings (Global English)
 
@@ -56,7 +56,7 @@ Do not carry these rules into the text around the steps. An introduction written
 - Do not drop verbs. "Phase 1 moves the converters and Phase 2 the runtime" leaves Phase 2 without a verb.
 - Keep the small words that show structure, such as "that" in "Ensure that the switch is off", and repeat the article when a series could be misread: "the client and the host".
 - Say which parts "and" or "or" joins when a sentence can group two ways. "Both...and", "either...or", and "if...then" remove the doubt.
-- Do not write "(s)", "and/or", or a slash for "or". Avoid idioms and Latin abbreviations, which many readers of English as a second language do not know.
+- Do not write "(s)", "and/or", or a slash for "or". Avoid idioms, metaphors and Latin abbreviations, which many readers of English as a second language do not know.
 
 ## The codebase is the word list
 

@@ -6,7 +6,9 @@ The writer cannot see what a text leaves out, because the writer already knows i
 
 Start each reviewer as a new subagent, not as a fork, because a fork has read your reasoning. Send the prompt below with its blanks filled in and nothing else: no account of what you changed, what you worry about, or what the text is meant to say. In the reader line, say who they are, what they already know and why they are reading, but never explain the text there. If the line has to explain a term, the text has to explain it too.
 
-The meaning checker needs a source. For a rewrite that is the original. For a new text it is the material you wrote from, including what the user told you. When that is too long to paste, name the files under SOURCE and change the line about tools, so that the reviewer may read those files and nothing else.
+When a text has two readers, name the main one, and give the cold reader only the part written for them. For a PR, that is the title and the opening, read by someone who wants to know what changed for them. The meaning checker always gets the whole text.
+
+The meaning checker needs a source. For a rewrite that is the original, with any facts the user has added. For a new text it is the material you wrote from, including what the user told you. For a PR it is the reason for the change, the test results and what to watch after release, followed by the diff, which shows none of these. When the source is too long to paste, save it to files, name them under SOURCE, and change the line about tools, so that the reviewer may read those files and nothing else.
 
 ### The cold reader
 

@@ -11,18 +11,18 @@ Good prose reads as if someone who knows the subject were telling it to one read
 
 Before you draft or rewrite anything, name who will read it, and state the core meaning in one sentence: what that reader must still have when everything else is forgotten. Include whatever changes what they would do, such as a limit, a cost, or a step that stays with them. How the thing works belongs in it only when the rest follows from that. Show the user both in your reply, outside the text itself, or put them in the brief block of a document.
 
-Then write the passage again from that sentence, the way you would explain it to this reader, with the old wording out of sight. Cutting words out of the old sentences is not a rewrite, because what remains keeps the old order and loses the words that held it together. Go back to the original afterwards to check the facts, and hold every later cut against the core meaning. If a cut removes part of it, the cut is wrong, however well the shorter text reads.
+Then write the passage again from that sentence, the way you would explain it to this reader, with the old wording out of sight. Cutting words out of the old sentences is not a rewrite, because what remains keeps the old order and loses the words that held it together. Check the facts against the original afterwards, and hold every later cut against the core meaning. If a cut removes part of it, the cut is wrong.
 
 Here is a README paragraph written this way. Its core meaning was that all the diagrams of a design come from one file, so a change is made in one place, and that they have to be exported again afterwards.
 
 > All the diagrams of a design can come from one file. Change a part there, export again, and every diagram that shows it is up to date. To set this up, ask Claude to "keep the order system diagrams as one model."
 
-The tools it needs belong in the setup section, where someone who decides to use it will look.
+The tools it needs belong in the setup section.
 
 ## Pick a mode before touching anything
 
 - **Review**: the user wants feedback, comments or a critique. Report findings and leave the text alone.
-- **Rewrite**: the user wants it edited, tightened, fixed or simplified. Change the text, then say what changed, what you left out, and why. If they ask only to proofread, or the text is theirs and reads well, correct the faults and leave the rest standing. If the fix would move or delete sections, stop first, report that, and offer a rebuild through `references/drafting.md` from the outline gate.
+- **Rewrite**: the user wants it edited, tightened, shortened or simplified. Write it again from the core meaning, then say what changed, what you left out, and why. Only when they ask to proofread, or to fix spelling or grammar, do you correct the faults and leave the rest standing. If the fix would move or delete sections, stop first, report that, and offer a rebuild through `references/drafting.md` from the outline gate.
 - **Draft**: the user is writing something new. See Draft mode.
 
 If the request is ambiguous, ask when the text is long. Otherwise review text the user wrote and rewrite text you wrote.
@@ -40,11 +40,11 @@ A file that opens with a `DRAFT BRIEF` block is a draft in progress. Read `refer
 
 ## Pick the form from the reader
 
-What the reader is doing while they read decides the form.
+What the reader is doing while they read decides the form, not the meeting the text goes to: a design sent to a review is evaluated there, not approved.
 
 **Someone who wants to understand** reads a PR description, a README or an explanation. Give them a few connected sentences that open with what is true or possible now. How it used to be stays out unless they need it, and how it is built stays out unless that is the core meaning. Such a text usually needs no headings. In a PR, test lists and internals go below the opening, where a code reviewer will look for them.
 
-**Someone who decides or answers for the result**, such as an executive, asks three things: What is this about, So what does it mean for us, and Then what happens. The first paragraph holds the ask or the decision, its date, and the consequence of not acting. When nothing is needed from them, it says so, along with the result, what it means for them, and what happens next. Each later section answers one question this reader will ask, such as why now or why not another way. Together the sections answer all of those questions without overlapping, each with a message heading (in a short text, a bold first sentence) and only its strongest evidence. Ask the user for money, dates and owners that are missing, or show them as [placeholders] and list them in your reply. Never invent one, and never drop one silently. `references/pyramid-principle.md` ends with a model.
+**Someone who decides or answers for the result**, such as an executive, asks three things: What is this about, So what does it mean for us, and Then what happens. The first paragraph holds the ask or the decision, its date, and the consequence of not acting. When nothing is needed from them, it says so, along with the result, what it means for them, and what happens next. Each later section answers one question this reader will ask, such as why by that date, why not another way, or what doing nothing costs. Together the sections answer all of those questions without overlapping, each with a message heading (in a short text, a bold first sentence) and only its strongest evidence. Ask the user for money, dates and owners that are missing, or show them as [placeholders] and list them in your reply. Never invent one, and never drop one silently. `references/pyramid-principle.md` ends with a model.
 
 **Someone who works with the text** needs a shape that fits the work. To implement or look something up, they need every limit and edge case, so there you explain a detail and do not drop it. To audit, they need to trace each requirement to its evidence and see what is not yet proven. To find their way, they need a map before any detail. To evaluate a design, they need the problem, the ranked goals and trade-offs, the options and then the design, so that they can reach the conclusion themselves; `references/pyramid-principle.md` gives this exception to answer-first.
 
@@ -52,39 +52,37 @@ When one document serves two kinds of reader, write the body for the main one an
 
 ## Explain a detail or leave it out
 
-Each number, name, limit or condition makes the reader ask what it is and why it matters to them. If a sentence can answer that, answer it on the spot. If not, leave the detail out, and when the reader does need it, put it where they will look for it, such as a reference page or an appendix. A half-explained detail is worse than a missing one, because the reader stops to wonder about it.
+Each number, name, limit or condition makes the reader ask what it is and why it matters to them. If a sentence can answer that, answer it on the spot. If not, leave the detail out, and when the reader does need it, put it where they will look for it, such as a reference page or an appendix.
 
 ## The passes
 
-The passes find faults in a text that already says the right thing. Work from the largest fault to the smallest. When a fix leaves a sentence clipped, write the passage again instead of trimming further.
+Work from the largest fault to the smallest. When a fix leaves a sentence clipped, write the passage again instead of trimming further.
 
 ### 0. Read it whole
 
-Read the entire piece before you change a word. If you cannot say in one sentence what question the text answers, that is the first and biggest finding.
+Read the entire piece, and name its reader, before you change or judge a word. If you cannot say in one sentence what question the text answers, that is the first and biggest finding.
 
-Set a length from the reader's job. A text far over it usually holds more than one document. In a template, flag the sections that do not fit the subject instead of padding them. For documentation, a design document, a README, a PR, a commit or an issue, read `references/technical-docs.md` now.
+Set a length from the reader's job. A text far over it, or one that needs a reading guide, usually holds more than one document. In a template, flag the sections that do not fit the subject instead of padding them. For documentation, a design document, a README, a PR, a commit or an issue, read `references/technical-docs.md` now.
 
 ### 1. Structure
 
-The opening gives the answer: the recommendation, the finding or the main claim. Each section then answers the question its parent raises and nothing else. Items in a group are the same kind of thing, do not overlap, and leave no gap in what they claim to cover (MECE: mutually exclusive, collectively exhaustive). They follow an order you chose, by time, structure or degree, which is almost never the order in which you found things out.
+The opening gives the answer: the recommendation, the finding or the main claim. Each section then answers the question its parent raises and nothing else. Items in a group are the same kind of thing, do not overlap, and leave no gap in what they claim to cover (MECE: mutually exclusive, collectively exhaustive). They follow an order you chose, by time, structure or degree, which is almost never the order of discovery.
 
-Where a text has headings, each states a message in about eight words, so that the headings alone carry the argument. "Background" names a category and says nothing.
+Where a text has headings, each states a message in about eight words, so that the headings alone carry the argument.
 
-If every support is true, the main claim must follow. Ask what could still make it false.
+If every support is true, the main claim must follow. Ask what could still make it false. For depth, read `references/pyramid-principle.md`.
 
-The body states what is true now, with no trace of review rounds, earlier wording, or which draft or agent an idea came from. A changelog, a commit message, a decision log and the history section of an ADR are exempt, because they record change.
-
-In review mode, say plainly that the structure needs reshaping before you give line notes.
+The body states what is true now, with no trace of review rounds, earlier wording, or which draft or agent an idea came from. A changelog, release notes, a commit message, a decision log and the history section of an ADR are exempt, because they record change.
 
 ### 2. Load: what the reader has to hold
 
-Define a thing before you use it, and write out a domain abbreviation the first time: *Full Term (ABBR)*. Give each thing one name and keep it, because a synonym reads as a second thing. State each fact once. Where a summary or a table repeats the body, check that counts, statuses and scopes agree, since copies drift apart.
+Define a thing before you use it, and write out a domain abbreviation the first time: *Full Term (ABBR)*. Give each thing one name and keep it, because a synonym reads as a second thing. State each fact once. Where a summary or a table repeats the body, check that counts, statuses and scopes agree.
 
-A section should make sense without the sections after it. Where it depends on one, give the result and then the pointer: "Rollback is ruled out; section 5 gives the test that failed." Keep requirement and ticket IDs in tables, because a sentence full of them cannot be read without a lookup. An argument holds at most five ideas in a group; steps and reference lists run as long as they need. In a longer document, an idea that the rest builds on gets one concrete case where it first appears, or a note that no real case exists.
+A section should make sense without the sections after it. Where it depends on one, give the result and then the pointer: "Rollback is ruled out; section 5 gives the test that failed." Keep requirement and ticket IDs in tables, and at most one in a sentence, so that it can be read without a lookup. An argument holds at most five ideas in a group; steps and reference lists run as long as they need. In a longer document, an idea that the rest builds on gets one concrete case where it first appears, or a note that no real case exists.
 
 ### 3. Claims: what the reader has to trust
 
-In a document that argues, a claim the conclusion rests on names its source in the same sentence: a document, a person, a measurement. Say whether a number is measured, estimated or assumed, and as of when. Mark what is uncertain, with what would settle it: "Unverified: no one has run the rollback end to end." Keep what is decided apart from what is proposed. Where a claim lacks support, name the gap and do not fill it.
+In a document that argues, a claim the conclusion rests on names its source in the same sentence: a document, a person, a measurement. A number says whether it is measured, estimated or assumed, and as of when. For a reader who decides, both keep only the short basis they need, such as "since launch", and the rest goes in your reply or an annex. Mark what is uncertain, with what would settle it: "Unverified: no one has run the rollback end to end." Keep what is decided apart from what is proposed. Where a claim lacks support, name the gap and do not fill it.
 
 ### 4. Paragraphs
 
@@ -100,7 +98,7 @@ Run this last, and always on text you drafted. In the *Tells of machine-drafted 
 
 ## Before handover: two reviewers who did not write it
 
-Before you hand over anything you drafted or rewrote, except a very casual message, give it to two fresh reviewers with the prompts in `references/reviewers.md`. The **cold reader** gets only the text and who it is for, and reports every question, unknown word and stumble. The **meaning checker** gets the original or the sources together with the text, and reports lost core meaning, false or overstated claims, and invented facts. That file also covers how to act on their findings, and what to do when you cannot start a subagent.
+Give anything you drafted or rewrote, except a very casual message, to two fresh reviewers with the prompts in `references/reviewers.md`. The **cold reader** gets only the text and who it is for, and reports every question, unknown word and stumble. The **meaning checker** gets the original or the sources together with the text, and reports lost core meaning, false or overstated claims, and invented facts. It also says how to act on findings, and what to do without subagents.
 
 ## Reporting a review
 
@@ -110,7 +108,7 @@ Every finding quotes the text, names the problem in one line, and gives the repl
 > The opening delays the point, and *prior to* means *before*.
 > → "The migration must finish before Wave 2."
 
-Order findings by what they cost the reader. Name a recurring pattern once, with a count. If the draft is good, say so.
+Order findings by what they cost the reader, structure first, and lead with the two or three that help most. Name a recurring pattern once, with a count. If the draft is good, say so.
 
 ## Restraint
 

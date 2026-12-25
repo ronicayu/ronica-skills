@@ -4,7 +4,7 @@ The gated process for a new document: purpose and audience, sources, outline, co
 
 ## Running the stages
 
-- Stages 1 to 3 are a conversation. Ask one question at a time and give your recommended answer with it. A user corrects a wrong recommendation faster than they write an answer from nothing.
+- Stages 1 to 3 are a conversation. Ask one question at a time and give your recommended answer with it.
 - Read the repo instead of asking when the repo can answer.
 - Compress stages 1 and 2 into one confirmation when the request already gives purpose, audience and sources. Read them back, ask what is missing, move on. Never compress the approval in stage 3.
 - Keep state in the target file, not the conversation. The brief block holds the stage 1 and 2 results and a `Draft stage:` line. After compaction, read the file and resume from `Draft stage:`.
@@ -12,7 +12,7 @@ The gated process for a new document: purpose and audience, sources, outline, co
 
 ## Stage 1: Purpose and audience
 
-This stage is about the reader and the outcome, not the document. Settle these and write them into the brief block.
+Settle these and write them into the brief block.
 
 - **The core meaning.** One sentence that this reader must still have when everything else is forgotten, as `SKILL.md` describes it. If the sources change it in stage 2, change the line. The governing thought in stage 3 states it as a claim.
 - **The question.** The one question the document answers, as one sentence ending in a question mark. If you cannot get one, you have a topic, not a document.
@@ -92,8 +92,6 @@ Heading length follows pass 1 of `SKILL.md`. Where house style forbids section n
 <!-- msg: the reassuring support, which earns the "can" in the governing thought.
      src: migration-plan.md, Wave 1 sequencing. -->
 ```
-
-The skeleton shows the argument before any prose exists. The first two supports earn the *once* in the governing thought, the third earns the *can*, and the gaps are on the page.
 
 ### Interview the user on the structure
 

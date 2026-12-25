@@ -47,7 +47,7 @@ Contents: [Flow](#flow) · [Clarity and precision](#clarity-and-precision) · [C
 
 **Half comparisons.** *Faster*, *more reliable* and *better* need a second term the reader knows.
 
-**Numbers that do not compare.** Numbers the reader must compare share a unit, a precision and a base, and sit next to each other. Round to what the decision needs, and when the comparison is the point, state it. A figure that follows by arithmetic from the stated ones is not an invented figure; any other new number is. Three or more numbers compared on two or more attributes go in a table.
+**Numbers that do not compare.** Numbers the reader must compare share a unit, a precision and a base, and sit next to each other. A percentage keeps one base throughout the text. Round to what the decision needs, and when the comparison is the point, state it. A figure that follows by arithmetic from the stated ones is not an invented figure; any other new number is. Three or more numbers compared on two or more attributes go in a table.
 
 > "Latency rose from 1,247 ms last quarter to 3.9 s after the change, affecting 18% of the 2,140 requests."
 > → "After the change, latency rose from 1.2 s to 3.9 s, more than three times last quarter's figure. The rise affected 385 of 2,140 requests (18%)."
@@ -89,7 +89,7 @@ Concision removes what gives the reader nothing. It never removes the words that
 > "The migration, which the platform team scheduled after the vendor's audit closed and the second-wave budget was approved, starts on 3 November."
 > → "The migration starts on 3 November. The platform team scheduled it after the vendor's audit closed and the second-wave budget was approved."
 
-**Front-loaded openings.** A long clause before the subject delays the point: *Given the constraints described above, and in light of the timeline, the team will…*
+**Front-loaded openings.** A long clause before the subject delays the point: *Given the constraints described above, and in light of the timeline, the team will…* Start with *The team will…*
 
 **Passive voice.** The passive hides who acts, and in a design or a plan that is usually the point.
 
@@ -116,7 +116,7 @@ The passive is right when the actor is unknown or does not matter: *the record i
 
 ## Tells of machine-drafted prose
 
-None of these is a grammatical error, which is why the earlier passes leave them standing. A human notices them within two paragraphs, concludes that nobody wrote this, and discounts the rest. When a passage shows several, write it again from the core meaning, because removing them one by one does not make it read well.
+A human notices these within two paragraphs, concludes that nobody wrote this, and discounts the rest. When a passage shows several, write it again from the core meaning, because removing them one by one does not make it read well.
 
 The numbers are stable IDs. Other skills cite them as *writing-editor tell N*. A removed tell leaves a gap, and a new tell takes the next free number. Numbers 6, 11, 13 to 18, 26 and 27 are retired.
 
@@ -144,7 +144,7 @@ The numbers are stable IDs. Other skills cite them as *writing-editor tell N*. A
 > "The query layer keeps SQL close at hand and easy to read."
 > → "`.toSQL()` returns the exact string sent to the database."
 
-**5. Clipped prose.** Dropped articles, verbless fragments, arrows, private abbreviations, and rows of short flat statements with nothing between them. It looks efficient, and the reader has to rebuild the sentences.
+**5. Clipped prose.** Dropped articles, verbless fragments, arrows, private abbreviations, and rows of short flat statements with nothing between them.
 
 > "Parser rejects bad date → exit 2, no write."
 > → "If a date is wrong, the parser rejects the file, exits with code 2, and writes nothing."
