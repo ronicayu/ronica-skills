@@ -20,7 +20,7 @@ CAPS = {
     "templates/roles/architect.md": 627,  # 602 words at merge
     "templates/roles/product-manager.md": 488,  # 463 words at merge
     "templates/roles/rebase.md": 436,  # 411 words at merge
-    "templates/roles/software-engineer.md": 570,  # 545 words at merge
+    "templates/roles/software-engineer.md": 647,  # 545 words at merge; +77 for the test level (0.55.1)
     "templates/roles/ux-designer.md": 493,  # 468 words at merge
 }
 

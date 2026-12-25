@@ -45,9 +45,11 @@ Do not write:
 
 ## Tests
 
-- Test behaviour through the public interface. Do not mock your own private
-  functions or assert on call order or internal state: a refactor of
-  internals must not break the test.
+- Test behaviour through the public interface of the module that owns it, at
+  the lowest level that can show it. The entry point of the whole system is
+  the right place only for a flow. Do not mock your own private functions or
+  assert on call order or internal state: a refactor of internals must not
+  break the test.
 - Self-contained: a test does not read repository documents or the text of
   source files, does not depend on git history, does not import from another
   test module, and does not depend on the order or leftovers of other tests.
