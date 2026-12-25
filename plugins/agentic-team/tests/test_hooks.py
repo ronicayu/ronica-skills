@@ -989,6 +989,21 @@ class Compact(unittest.TestCase):
                          ["steer #31:\nF1: the tax is added twice\nF2: no zero test"])
         self.assertEqual(compact.finding_lines(os.path.join(self.dir, "missing.json")), [])
 
+    def test_the_hook_as_a_process_of_its_own_finds_the_modules_that_the_mailbox_imports(self):
+        rows = [{"id": 31, "kind": "steer", "author": "manager", "attempt": 2, "body": "Steer: 1 finding\nKind: finding\nF1: the tax is added twice\n"}]
+        tg = os.path.join(self.dir, "tg.py")
+        with open(tg, "w") as fh:
+            fh.write("import json, sys\nsys.stdout.write(json.dumps(%r if 'result' in sys.argv else {'meta': %r}))\n"
+                     % (rows, {"mailbox": {"31": {"kind": "steer"}}}))
+        ctx = os.path.join(self.dir, "ctx.json")
+        with open(ctx, "w") as fh:
+            json.dump({"python": sys.executable, "tg": tg, "db": "x", "project": "p", "task": 7, "attempt": 2, "by": "w"}, fh)
+        code = ("import importlib.util, sys\nspec = importlib.util.spec_from_file_location('compact', sys.argv[1])\n"
+                "hook = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(hook)\nprint(hook.finding_lines(sys.argv[2]))\n")
+        done = subprocess.run([sys.executable, "-S", "-c", code, os.path.join(HOOKS, "compact.py"), ctx], capture_output=True, text=True,
+                              cwd=self.dir, env={"PATH": os.environ.get("PATH", "")})
+        self.assertEqual(done.stdout.strip(), repr(["steer #31:\nF1: the tax is added twice"]), done.stderr)
+
     def test_the_premise_line_of_a_finding_steer_is_pinned_with_the_findings(self):
         rows = [{"id": 31, "kind": "steer", "author": "manager", "attempt": 2,
                  "body": "Steer: 1 finding and P0\nKind: finding\nP0: premise: the cache is stale\nF1: the tax is added twice\n"}]
