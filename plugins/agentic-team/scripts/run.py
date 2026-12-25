@@ -8376,112 +8376,6 @@ def restore_head(run, wt, head):
     return run.git("rev-parse", "HEAD", cwd=wt, check=False).stdout.strip() == head
 
 
-def publish(run, task, branch, head, catch_up=False, stop=False):
-    """Push `head`, the tip of local `branch`, to <remote>/<pr_branch> and make sure a request exists.
-    With catch_up (from close) it then reads the request: rebase when behind, merge when clean. With `stop` (verify_ci,
-    which does not stop the sessions as close does) a kept worker is stopped when a stale base needs the rebase.
-    Returns False when the push was refused."""
-    tid, meta = task["id"], task.setdefault("meta", {})
-    attempt = wanted_attempt(task) or 1
-    host, remote = run.host(), run.config["merge"]["remote"]
-    refuse_bad_request_branch(run, task)
-    head = run.git("rev-parse", "--verify", f"{head}^{{commit}}").stdout.strip()
-    head = restack(run, task, branch, head, then=f"run.py verify {tid}" if stop else None, stop=stop)
-    pr_branch, pushed, pushed_now = request_branch(run, task), meta.get("pushed"), False
-    if not pushed and not meta.get("pr"):
-        merged, how = in_target(run, task, head, by_tree=True)
-        if merged:
-            then = (f"run.py merged {tid} --by operator records it" if awaiting(task) else
-                    f"run.py close {tid} --verdict <verdict> --ran <what you ran>, then run.py merged {tid} --by operator "
-                    f"records it")
-            raise Refused(f"{run.target(task)} already holds the change of {head[:7]} ({how}): merged by hand, landed "
-                          f"another way, or the diff is empty; {then}")
-    if not pushed:
-        ok, why = host.push(f"refs/heads/{branch}", pr_branch, "", push_cwd(run, tid, head))
-        if not ok:
-            seen = run.git("ls-remote", remote, f"refs/heads/{pr_branch}", check=False).stdout.split()
-            if not seen:
-                raise Refused(f"push of {branch} to {remote}/{pr_branch} failed: {why}; a pre-push hook, credentials "
-                              f"or a protected branch can stop a push; fix the cause, then run.py close {tid}", 1)
-            if seen[0] != head:
-                raise Refused(f"remote branch {remote}/{pr_branch} is at {seen[0][:7]}, not ours; delete or rename it on the "
-                              f"host, then run.py close {tid}; or fetch it and run.py adopt {tid} --branch <b> --head <sha>")
-            run.emit("pushed", tid, attempt, None, f"{head[:7]} is already on {remote}/{pr_branch}", "run.py record")
-        run.set_meta(task, pushed=head, pr_branch=pr_branch)
-    elif pushed != head:
-        if not rebase_checked(run, task, branch, head, pushed):
-            return False
-        ok, why = host.push(f"refs/heads/{branch}", pr_branch, pushed, push_cwd(run, tid, head))
-        if not ok:
-            seen = run.git("ls-remote", remote, f"refs/heads/{pr_branch}", check=False)
-            if seen.returncode != 0:
-                raise Refused(f"ls-remote of {remote} failed: {first_line(seen.stderr)}; the push was refused: {why}", 1)
-            if not seen.stdout.split():
-                raise Refused(f"remote branch {remote}/{pr_branch} is gone (the host may delete it after a merge or a close); "
-                              f"unset the pr, pr_branch and pushed meta of #{tid} to publish again")
-            result = rrules.push_over_foreign(task, request_context(run), RequestShell(run, task), branch, head, pushed, why)
-            if not result:
-                return False
-            pushed_now = result == "pushed"  # "already": the host may show the head, but this close still reads the request
-        else:
-            rrules.pin_head(task, RequestShell(run, task), head)
-            run.emit("pushed", tid, attempt, None, f"{head[:7]} to {remote}/{pr_branch}", "run.py record")
-            pushed_now = True
-    target, number = run.target(task), meta.get("pr")
-    if not number:
-        found = host.find_pr(pr_branch)
-        request = found if found and found.state == "OPEN" else host.create_pr(
-            pr_branch, target, f"{task['title']} (task #{tid})", request_body(run, task, head),
-            draft=run.config["merge"]["draft"])
-        number = request.number
-        run.set_meta(task, pr=number, pr_branch=pr_branch)
-        run.emit("published", tid, attempt, None, f"{host.label(number)} {request.url}; head {head[:7]} on "
-                 f"{remote}/{pr_branch}, base {target}")
-        request_gate(run, task, number, request.url)
-    if catch_up and not pushed_now:  # right after a push the host may still show the old head
-        p = host.pr(int(number))
-        if landed_in_batch(run, task, p):
-            pr_status(run, None, task, p)
-            return True
-        if p.state != "MERGED":
-            request_gate(run, task, number, p.url)
-        if p.state == "OPEN" and p.head != meta["pushed"] and meta.get("host_rebase") == meta["pushed"]:
-            rrules.take_host_head(task, request_context(run), RequestShell(run, task), branch, p.head, p)  # a host rebase that finished after the last close
-        elif p.state == "OPEN" and p.merge_state == "BEHIND" and p.head == meta["pushed"]:
-            if run.config["merge"]["catch_up"] == "host":
-                rrules.host_catch_up(task, request_context(run), RequestShell(run, task), branch, head, p)
-            else:
-                rrules.rebase_branch(task, request_context(run), RequestShell(run, task), branch, head, p)
-        else:
-            pr_status(run, None, task, p)
-    else:
-        request_gate(run, task, number)
-    return True
-
-
-def rebase_checked(run, task, branch, head, pushed):
-    """False, with a line that says why, when `head` is a rebase of the pushed head onto a newer target (a rebase
-    round's result, a rebase by hand) and [merge] after_rebase fails on it, or cannot run. Nothing is pushed then."""
-    if not run.config["merge"]["after_rebase"]:
-        return True
-    ref = run.target_ref(task)
-    if (run.git("merge-base", head, ref, check=False).stdout.strip()
-            == run.git("merge-base", pushed, ref, check=False).stdout.strip()):
-        return True
-    tid, attempt = task["id"], wanted_attempt(task) or 1
-    state, bad = check_head(run, task, head)
-    if state == CHECK_PASS:
-        return True
-    if state == CHECK_SKIPPED:
-        run.emit("pr-rebased", tid, attempt, None, f"{head[:7]} is a rebase of {pushed[:7]}; not pushed, not checked: {bad}",
-                 f"fix the cause, then run.py close {tid}")
-    else:
-        run.emit("conflict", tid, attempt, None, f"after_rebase failed on {head[:7]}, a rebase of {pushed[:7]}: {bad}; "
-                 f"nothing is pushed, pushed stays {pushed[:7]}",
-                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Fix {branch} so that after_rebase passes", task)))
-    return False
-
-
 def after_rebase_check(run, cwd):
     """(state, why) of [merge] after_rebase run in `cwd`: CHECK_PASS when it is not set or exits 0, CHECK_FAIL with the
     exit code and the last lines of its output, CHECK_SKIPPED when it ran too long (its process group is killed)."""
@@ -8725,6 +8619,33 @@ class RequestShell:
         found = seen.stdout.split()
         return rrules.RemoteHead(seen.returncode == 0, found[0] if found else "", first_line(seen.stderr))
 
+    def check_request_branch(self):
+        refuse_bad_request_branch(self.run, self.task)
+
+    def full_sha(self, commit):
+        return self.run.git("rev-parse", "--verify", f"{commit}^{{commit}}").stdout.strip()
+
+    def target_holds(self, head):
+        return in_target(self.run, self.task, head, by_tree=True)
+
+    def awaiting(self):
+        return awaiting(self.task)
+
+    def same_fork(self, head, pushed):
+        ref = self.run.target_ref(self.task)
+        return (self.run.git("merge-base", head, ref, check=False).stdout.strip()
+                == self.run.git("merge-base", pushed, ref, check=False).stdout.strip())
+
+    def find_request(self, branch):
+        return self.run.host().find_pr(branch)
+
+    def open_request(self, branch, target, title, head):
+        return self.run.host().create_pr(branch, target, title, request_body(self.run, self.task, head),
+                                         draft=self.run.config["merge"]["draft"])
+
+    def gate(self, number, url=None):
+        request_gate(self.run, self.task, number, url)
+
     def host_rebase(self, number):
         return self.run.host().update_branch(number)
 
@@ -8752,11 +8673,16 @@ class RequestShell:
 
 def request_context(run):
     merge = run.config["merge"]
-    return rrules.RequestContext(run.host().label, merge["remote"], merge["method"], merge["catch_up"], run.config["rounds"]["cap"])
+    return rrules.RequestContext(run.host().label, merge["remote"], merge["method"], merge["catch_up"], run.config["rounds"]["cap"],
+                                 merge["after_rebase"])
 
 
 def restack(run, task, branch, head, then=None, stop=False):
     return rrules.restack(task, RequestShell(run, task), branch, head, then=then, stop=stop)
+
+
+def publish(run, task, branch, head, catch_up=False, stop=False):
+    return rrules.publish(task, request_context(run), RequestShell(run, task), branch, head, catch_up=catch_up, stop=stop)
 
 
 def pr_status(run, snap, task, p):

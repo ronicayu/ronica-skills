@@ -19,8 +19,9 @@ import request_rules as rules  # noqa: E402
 HEAD, OTHER = "a" * 40, "b" * 40
 BASE, NEW = "c" * 40, "d" * 40
 ACTS = ("say", "mark_merge", "unset", "mark_merged", "cleanup", "set_meta", "stop_workers", "remember_check",
-        "write_meta", "wait", "undo_rebase")
-CHANGES = ("rebase_own", "restore_head", "push", "host_rebase", "rebase_on_target")  # acts with a result: recorded like an act, answered like an ask
+        "write_meta", "wait", "undo_rebase",
+        "check_request_branch", "gate")
+CHANGES = ("rebase_own", "restore_head", "push", "host_rebase", "rebase_on_target", "open_request")  # acts with a result: recorded like an act, answered like an ask
 
 
 def methods(protocol):
@@ -46,6 +47,9 @@ class Script:
             if name in ACTS or name in CHANGES:
                 self.acts.append((name, *args, *([kw] if kw else [])))
             if name in ACTS:
+                if isinstance(self.answers.get(name), BaseException):
+                    self.asked.append(name)
+                    raise self.answers[name]
                 if self.task:
                     self.write(name, args, kw)
                 return None
@@ -80,8 +84,8 @@ def task(pushed=HEAD, status="in_progress", **meta):
     return {"id": 1, "status": status, "meta": {"attempt": 1, **({"pushed": pushed} if pushed else {}), **meta}}
 
 
-def context(method="squash", catch_up="host", cap=2):
-    return rules.RequestContext(lambda number: f"PR #{number}", "origin", method, catch_up, cap)
+def context(method="squash", catch_up="host", cap=2, after_rebase="make check"):
+    return rules.RequestContext(lambda number: f"PR #{number}", "origin", method, catch_up, cap, after_rebase)
 
 
 REDO = 'to redo it, run.py abandon 1 <died|tool-error|stuck|failed|scope-wrong|superseded|operator> --why "<one line>", then run.py launch 1 --attempt 2'
@@ -571,6 +575,163 @@ class HostCatchUpTest(Case):
              "run.py record later; then run.py close 1", ATTEMPT)])
 
 
+class RebaseCheckedTest(Case):
+    def checked(self, ctx=None, **answers):
+        return self.check(rules.rebase_checked, task(), ctx or context(), BRANCH, NEW, HEAD, **answers)
+
+    def test_a_head_needs_no_check_without_a_command_on_the_same_fork_or_when_it_passes(self):
+        self.assertEqual(self.checked(context(after_rebase="")), (True, []))
+        self.assertEqual(self.checked(same_fork=True), (True, []))
+        self.assertEqual(self.checked(same_fork=False, check_commit=("pass", "")), (True, []))
+
+    def test_a_rebase_that_does_not_pass_the_check_is_not_pushed(self):
+        self.assertEqual(self.checked(same_fork=False, check_commit=("could not check", "slow")), (False, [
+            ("say", "pr-rebased", "ddddddd is a rebase of aaaaaaa; not pushed, not checked: slow",
+             "fix the cause, then run.py close 1", ATTEMPT)]))
+        self.assertEqual(self.checked(same_fork=False, check_commit=("fail", "exit 1"), decision=lambda text: f"<{text}>"), (False, [
+            ("say", "conflict", "after_rebase failed on ddddddd, a rebase of aaaaaaa: exit 1; nothing is pushed, pushed stays aaaaaaa",
+             "run.py round 1 rebase (a new attempt on the same request), or <Fix worktree-task-1 so that after_rebase passes>",
+             ATTEMPT)]))
+
+
+URL = "https://host/7"
+TITLE = "Make it (task #1)"
+
+
+class PublishTest(Case):
+    """`head` is NEW; the request branch is task-1; the target is main."""
+
+    def answers(self, **answers):
+        return {"full_sha": NEW, "stale_base": None, "request_branch": "task-1", "target": "main", **answers}
+
+    def publish(self, t, catch_up=False, ctx=None, **answers):
+        return self.check(rules.publish, {**t, "title": "Make it"}, ctx or context(after_rebase=""), BRANCH, "HEAD", catch_up,
+                          **self.answers(**answers))
+
+    def refused(self, t, **answers):
+        return self.refusal(rules.publish, {**t, "title": "Make it"}, context(after_rebase=""), BRANCH, "HEAD",
+                            **{key: value for key, value in self.answers(**answers).items() if key != "target" or "awaiting" in answers})
+
+    def test_the_first_publish_pushes_opens_the_request_and_gates_it(self):
+        t = task(pushed=None)
+        result, acts = self.publish(t, target_holds=(False, ""), push=(True, ""), find_request=None, open_request=pr(head=NEW))
+        self.assertTrue(result)
+        self.assertEqual(acts, [
+            ("check_request_branch",), ("push", BRANCH, "task-1", "", NEW), ("set_meta", {"pushed": NEW, "pr_branch": "task-1"}),
+            ("open_request", "task-1", "main", TITLE, NEW), ("set_meta", {"pr": 7, "pr_branch": "task-1"}),
+            ("say", "published", f"PR #7 {URL}; head ddddddd on origin/task-1, base main", ATTEMPT),
+            ("gate", 7, URL), ("gate", 7)])
+
+    def test_an_open_request_of_the_branch_is_used_and_a_closed_one_is_not(self):
+        for found, opened in ((pr(number=3), 0), (pr(state="CLOSED", number=3), 1)):
+            answers = {"open_request": pr()} if opened else {}
+            _, acts = self.publish(task(pushed=None), target_holds=(False, ""), push=(True, ""), find_request=found, **answers)
+            self.assertEqual(sum(act[0] == "open_request" for act in acts), opened)
+
+    def test_a_change_that_the_target_holds_is_not_published(self):
+        for awaits, then in ((True, "run.py merged 1 --by operator records it"),
+                             (False, "run.py close 1 --verdict <verdict> --ran <what you ran>, then run.py merged 1 --by operator records it")):
+            said, code, acts = self.refused(task(pushed=None), target_holds=(True, "squashed"), awaiting=awaits)
+            self.assertEqual(said, "main already holds the change of ddddddd (squashed): merged by hand, landed another way, or the "
+                             f"diff is empty; {then}")
+            self.assertEqual((code, acts), (2, [("check_request_branch",)]))
+
+    def test_a_first_push_that_fails(self):
+        push = {"target_holds": (False, ""), "push": (False, "hook")}
+        said, code, _ = self.refused(task(pushed=None), **push, remote_head=remote(""))
+        self.assertEqual((said, code), ("push of worktree-task-1 to origin/task-1 failed: hook; a pre-push hook, credentials or a "
+                                        "protected branch can stop a push; fix the cause, then run.py close 1", 1))
+        said, code, _ = self.refused(task(pushed=None), **push, remote_head=remote(OTHER))
+        self.assertEqual((said, code), ("remote branch origin/task-1 is at bbbbbbb, not ours; delete or rename it on the host, then "
+                                        "run.py close 1; or fetch it and run.py adopt 1 --branch <b> --head <sha>", 2))
+        _, acts = self.publish(task(pushed=None, pr=None), **push, remote_head=remote(NEW), find_request=pr())
+        self.assertEqual(acts[2], ("say", "pushed", "ddddddd is already on origin/task-1", "run.py record", ATTEMPT))
+        self.assertEqual(acts[3], ("set_meta", {"pushed": NEW, "pr_branch": "task-1"}))
+
+    def test_a_new_head_is_pushed_under_the_lease_and_the_request_is_not_read(self):
+        _, acts = self.publish(task(pr=7), True, push=(True, ""))
+        self.assertEqual(acts, [
+            ("check_request_branch",), ("push", BRANCH, "task-1", HEAD, NEW), ("write_meta", (), {"pushed": NEW}),
+            ("say", "pushed", "ddddddd to origin/task-1", "run.py record", ATTEMPT), ("gate", 7)])
+
+    def test_a_request_of_a_task_that_was_not_pushed_is_not_looked_for_in_the_target(self):
+        _, acts = self.publish(task(pushed=None, pr=7), push=(True, ""))
+        self.assertEqual([act[0] for act in acts], ["check_request_branch", "push", "set_meta", "gate"])
+
+    def test_a_head_that_fails_after_rebase_is_not_pushed(self):
+        ops = Script(full_sha=NEW, stale_base=None, request_branch="task-1", same_fork=False, check_commit=("fail", "x"), decision="D")
+        self.assertFalse(rules.publish(task(), context(), ops, BRANCH, "HEAD"))
+        self.assertEqual([act[0] for act in ops.acts], ["check_request_branch", "say"])
+
+    def test_a_refused_push_of_a_new_head(self):
+        said, code, _ = self.refused(task(), push=(False, "stale info"), remote_head=remote("", read=False, error="no route"))
+        self.assertEqual((said, code), ("ls-remote of origin failed: no route; the push was refused: stale info", 1))
+        said, code, _ = self.refused(task(), push=(False, "stale info"), remote_head=remote(""))
+        self.assertEqual((said, code), ("remote branch origin/task-1 is gone (the host may delete it after a merge or a close); "
+                                        "unset the pr, pr_branch and pushed meta of #1 to publish again", 2))
+
+    def test_a_push_over_a_foreign_branch_that_stops_publishes_nothing(self):
+        ops = Script(full_sha=NEW, stale_base=None, request_branch="task-1", push=(False, "no"), remote_head=remote(OTHER),
+                     foreign_rebase=False)
+        self.assertFalse(rules.publish(task(), context(after_rebase=""), ops, BRANCH, "HEAD"))
+        self.assertEqual([act[1] for act in ops.acts if act[0] == "say"], ["push-refused"])
+
+    def test_a_remote_that_already_holds_the_new_head_still_reads_the_request(self):
+        result, acts = self.publish(task(pr=7), True, push=(False, "no"), remote_head=remote(NEW), read_request=pr(state="MERGED", head=NEW),
+                                    landed_in_batch=None, landed=None)
+        self.assertEqual([act[0] for act in acts], ["check_request_branch", "push", "write_meta", "say", "mark_merged", "say", "cleanup"])
+
+    def test_a_push_over_a_foreign_rebase_does_not_read_the_request(self):
+        remotes = remote(OTHER)
+        pushes = iter([(False, "no"), (True, "")])
+        _, acts = self.publish(task(pr=7), True, push=lambda *args: next(pushes), remote_head=remotes, foreign_rebase=True,
+                               same_change=(False, "different diff"))
+        self.assertEqual([act[0] for act in acts], ["check_request_branch", "push", "push", "write_meta", "say", "gate"])
+
+    def test_the_restack_runs_first_and_a_kept_worker_is_stopped_only_with_stop(self):
+        for stop, then, stops in ((False, "run.py close 1", []), (True, "run.py verify 1", ["stop_workers"])):
+            ops = Script(full_sha=HEAD, request_branch="task-1", **STACKED, rebase_blocker="session live")
+            with self.assertRaises(lifecycle.Refused) as caught:
+                rules.publish(task(), context(), ops, BRANCH, "HEAD", stop=stop)
+            self.assertTrue(str(caught.exception).endswith(f", then {then}"), caught.exception)
+            self.assertEqual([act[0] for act in ops.acts], ["check_request_branch", *stops])
+
+    def read(self, p, t=None, ctx=None, **answers):
+        """The acts after the request is read on a close that pushed nothing; NEW is the pushed head."""
+        t = t or task(pushed=NEW, pr=7)
+        _, acts = self.publish(t, True, ctx, read_request=p, **{"landed_in_batch": None, **answers})
+        self.assertEqual(acts[0], ("check_request_branch",))
+        return acts[1:]
+
+    def test_a_clean_request_is_gated_and_then_judged(self):
+        acts = self.read(pr(head=NEW), orders=orders(stop=True))
+        self.assertEqual(acts, [("gate", 7, URL), ("say", "ready-to-merge", "PR #7 is clean; not merged during a pause")])
+
+    def test_a_member_of_a_merged_batch_gets_no_gate(self):
+        acts = self.read(pr(head=NEW), landed_in_batch=pr(state="MERGED", number=9))
+        self.assertEqual([act[0] for act in acts], ["mark_merged", "say", "cleanup"])
+
+    def test_a_merged_request_gets_no_gate(self):
+        acts = self.read(pr(state="MERGED", head=NEW), landed=None)
+        self.assertEqual([act[0] for act in acts], ["mark_merged", "say", "cleanup"])
+
+    def test_a_head_that_the_host_rebased_since_the_last_close_is_taken(self):
+        t = task(pushed=NEW, pr=7, host_rebase=NEW)
+        acts = self.read(pr(head=OTHER), t, fetch_new_head="no route")
+        self.assertEqual([act[:2] for act in acts], [("gate", 7), ("say", "pr-rebased")])
+
+    def test_a_behind_request_is_caught_up_as_configured(self):
+        behind = pr(merge_state="BEHIND", head=NEW)
+        self.assertEqual(self.read(behind, host_rebase=("current", ""))[1:3],
+                         [("set_meta", {"host_rebase": NEW}), ("host_rebase", 7)])
+        acts = self.read(behind, ctx=context(catch_up="local", after_rebase=""), rebase_blocker="session live")
+        self.assertEqual([act[:2] for act in acts], [("gate", 7), ("say", "pr-behind")])
+
+    def test_a_behind_state_at_another_head_or_on_a_closed_request_is_only_judged(self):
+        self.assertEqual(self.read(pr(merge_state="BEHIND", head=OTHER), foreign_rebase=False)[1][1], "pr-changed")
+        self.assertEqual(self.read(pr(state="CLOSED", merge_state="BEHIND", head=NEW), decision="D")[1][1], "pr-closed")
+
+
 class MergeRequestTest(unittest.TestCase):
     def merge(self, **answers):
         ops = Script(**answers)
@@ -600,7 +761,7 @@ class MergeRequestTest(unittest.TestCase):
 
 RULE_MODULES = ("request_rules.py", "lifecycle.py")
 OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
-RUN_PY_LINES = 14820  # goes down as rules leave run.py, never up
+RUN_PY_LINES = 14746  # goes down as rules leave run.py, never up
 
 
 class BoundaryTest(unittest.TestCase):
