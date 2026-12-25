@@ -389,12 +389,9 @@ def repository_template():
     return _TEMPLATE
 
 
-def tg_main(argv, env, cwd, stdin):
-    """(exit code, stdout, stderr) of tg with `argv`, from tgcli.main in this process, under `env` and in `cwd`. The caller holds
-    _SWAP: os.environ, the working folder and the standard streams belong to every thread."""
-    if os.path.dirname(TG) not in sys.path:
-        sys.path.insert(0, os.path.dirname(TG))
-    import tgcli
+def main_here(call, env, cwd, stdin, argv=None):
+    """(exit code, stdout, stderr) of `call()`, the main of a program, in this process: under `env`, in `cwd`, with `argv` as sys.argv.
+    The caller holds _SWAP: os.environ, the working folder and the standard streams belong to every thread."""
     out, err, before, code, opened, connect = io.StringIO(), io.StringIO(), os.getcwd(), 0, [], sqlite3.connect
 
     def recorded(*args, **kw):
@@ -402,11 +399,11 @@ def tg_main(argv, env, cwd, stdin):
         return opened[-1]
 
     with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
-            unittest.mock.patch.object(sqlite3, "connect", recorded), \
+            unittest.mock.patch.object(sqlite3, "connect", recorded), unittest.mock.patch.object(sys, "argv", argv or sys.argv), \
             unittest.mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode("utf-8")), encoding="utf-8")):
         os.chdir(cwd)
         try:
-            code = tgcli.main(list(argv)) or 0
+            code = call() or 0
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
             if isinstance(e.code, str):
@@ -421,21 +418,53 @@ def tg_main(argv, env, cwd, stdin):
     return code, out.getvalue(), err.getvalue()
 
 
-class TgInThisProcess:
-    """The `subprocess` that run.py sees while a test runs it in this process: a call of the real tg.py goes to tgcli.main here, and
-    every other call starts its process. run.py itself is unchanged: on its own it starts tg as a process."""
+def tg_main(argv, env, cwd, stdin):
+    """(exit code, stdout, stderr) of tg with `argv`, from tgcli.main in this process."""
+    if os.path.dirname(TG) not in sys.path:
+        sys.path.insert(0, os.path.dirname(TG))
+    import tgcli
+    return main_here(lambda: tgcli.main(list(argv)), env, cwd, stdin)
+
+
+@functools.lru_cache(maxsize=None)
+def fake_code(text):
+    return compile(text, "<fake>", "exec")
+
+
+def fake_of(cmd, env):
+    """(path, text) of the fake that `cmd` names on the PATH of `env`, when it is one of this file's fakes unchanged; else None."""
+    if cmd[0] not in ("claude", "gh", "glab", "docker"):
+        return None
+    path = shutil.which(cmd[0], path=env.get("PATH", ""))
+    if not path:
+        return None
+    with open(path, errors="replace") as fh:
+        text = fh.read(len(FAKE_CLAUDE) + 1)
+    return (path, text) if text in (FAKE_CLAUDE, FAKE_HOST, FAKE_DOCKER) else None
+
+
+class ProgramsInThisProcess:
+    """The `subprocess` that run.py sees while a test runs it in this process: a call of the real tg.py goes to tgcli.main here,
+    a call of one of this file's fakes runs the fake's text here, and every other call starts its process. run.py itself is
+    unchanged: on its own it starts each of them as a process."""
 
     def __getattr__(self, name):
         return getattr(subprocess, name)
 
     @staticmethod
     def run(cmd, *args, **kw):
-        cmd = list(cmd) if isinstance(cmd, (list, tuple)) else cmd
-        plain = not args and set(kw) <= {"cwd", "input", "capture_output", "text", "env"} and kw.get("capture_output") and kw.get("text")
-        if not (plain and isinstance(cmd, list) and cmd[:2] == [sys.executable, TG]):
+        plain = (not args and isinstance(cmd, (list, tuple)) and set(kw) <= {"cwd", "input", "capture_output", "text", "env", "stdin"}
+                 and kw.get("capture_output") and kw.get("text") and kw.get("stdin") in (None, subprocess.DEVNULL))
+        if not plain:
             return subprocess.run(cmd, *args, **kw)
-        code, out, err = tg_main(cmd[2:], kw.get("env") or dict(os.environ), kw.get("cwd") or os.getcwd(), kw.get("input"))
-        return subprocess.CompletedProcess(cmd, code, out, err)
+        cmd, env, cwd = list(cmd), kw.get("env") or dict(os.environ), kw.get("cwd") or os.getcwd()
+        if cmd[:2] == [sys.executable, TG]:
+            return subprocess.CompletedProcess(cmd, *tg_main(cmd[2:], env, cwd, kw.get("input")))
+        if fake := fake_of(cmd, env):
+            path, text = fake
+            scope = {"__name__": "__main__", "__file__": path}
+            return subprocess.CompletedProcess(cmd, *main_here(lambda: exec(fake_code(text), scope), env, cwd, kw.get("input"), [path, *cmd[1:]]))
+        return subprocess.run(cmd, **kw)
 
 
 def run_in_process(argv, env, cwd, transitions):
@@ -457,7 +486,7 @@ def run_in_process(argv, env, cwd, transitions):
     out, err, before, code = io.StringIO(), io.StringIO(), os.getcwd(), 0
     with _SWAP, unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(run, "next_phase", logged), \
             unittest.mock.patch.object(run, "ACTIVE_BOARD", None), unittest.mock.patch.object(sys, "argv", ["run.py", *argv]), \
-            unittest.mock.patch.object(run, "subprocess", TgInThisProcess()), \
+            unittest.mock.patch.object(run, "subprocess", ProgramsInThisProcess()), \
             unittest.mock.patch.object(sys, "stdin", io.StringIO("")), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         os.chdir(cwd)
         try:
