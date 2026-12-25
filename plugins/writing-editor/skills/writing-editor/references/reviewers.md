@@ -1,12 +1,12 @@
 # Two reviewers before handover
 
-The writer cannot see what a text leaves out, because the writer already knows it. So two reviewers who did not write the text check it, each with one job. The cold reader finds what a first-time reader would stumble on. The meaning checker finds what the text lost, bent or made up on the way from its source.
+The writer cannot see what a text leaves out, because the writer already knows it. So two reviewers who did not write the text check it, each with one job. The replacement lines in a review do not need them; a whole text does.
 
 ## Run them
 
 Start each reviewer as a new subagent, not as a fork, because a fork has read your reasoning. Send the prompt below with its blanks filled in and nothing else: no account of what you changed, what you worry about, or what the text is meant to say. In the reader line, say who they are, what they already know and why they are reading, but never explain the text there. If the line has to explain a term, the text has to explain it too.
 
-The meaning checker needs a source. For a rewrite that is the original. For a new text it is the material you wrote from, including what the user told you.
+The meaning checker needs a source. For a rewrite that is the original. For a new text it is the material you wrote from, including what the user told you. When that is too long to paste, name the files under SOURCE and change the line about tools, so that the reviewer may read those files and nothing else.
 
 ### The cold reader
 
@@ -55,12 +55,12 @@ TEXT:
 
 ## Act on what they find
 
-Take the meaning checker first. Put back core meaning that was lost, correct what is wrong, and remove what was invented or ask the user for its source. Then go through the cold reader's findings. A question the text does not answer at once means the detail behind it is cut, or the passage is written again so that the answer is there. A MINOR finding is a judgement call, and answering every one of them would bring back the text that tells everything.
+Take the meaning checker first. Compare each LOST finding with the core meaning you wrote down. Put it back if it belongs there; if not, make sure the reader can find it elsewhere, and leave it out. Correct what is wrong, and remove what was invented or ask the user for its source. Then go through the cold reader's findings, and expect more than you should act on, because it reports questions even about good texts. Look at what raised each one. If a word or detail in the text did, cut that detail, or write the passage again so that the answer is there, even when the finding says MINOR. If the reader asks about something the text never mentions, change nothing unless it belongs to the core meaning or to what this reader must decide. Answering everything would bring back the text that tells everything.
 
-Write the passage again from the core meaning; do not patch in a clause for each finding. If the new version changes more than a word or two, give it to two new reviewers once more. After that second round, hand the text over and tell the user what is still open.
+Write the passage again from the core meaning; do not patch in a clause for each finding. If more than a word or two changed, give it to two new reviewers once more, then hand it over and tell the user what is still open.
 
-A reviewer can be wrong. When you leave a STOP, LOST, WRONG or INVENTED finding unfixed, tell the user which one and why.
+When you leave a STOP, LOST, WRONG or INVENTED finding unfixed, tell the user which one and why.
 
 ## When you cannot start a subagent
 
-If you can run a command, run each prompt as a separate headless session from an empty folder, for example with `claude -p`. If you cannot do that either, do both jobs yourself, one after the other. Read the finished text one sentence at a time and write down the answers the prompts ask for before you change anything. Then tell the user that nobody but the writer has checked the text, because reading your own work this way misses more.
+If you can run a command, run each prompt as a separate headless session from an empty folder, for example with `claude -p`. If you cannot do that either, do both jobs yourself, one after the other, and write down the answers the prompts ask for before you change anything. Then tell the user that only the writer has checked the text, because that misses more.

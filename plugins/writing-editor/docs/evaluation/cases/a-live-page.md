@@ -1,6 +1,6 @@
 # Case A: the opening of a pull request
 
-The paragraph about the Live page in the description of [pull request #232](https://github.com/ronicayu/ronica-skills/pull/232). The operator corrected six versions of it in turn.
+The description of [pull request #232](https://github.com/ronicayu/ronica-skills/pull/232) explains a change to the Live page in its section Design. Six rewrites of that paragraph were shown to the operator in turn. None of them is in the pull request.
 
 **Core meaning.** The Live page no longer makes you wait, and the price is that the status may be slightly old.
 

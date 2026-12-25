@@ -8,7 +8,7 @@ Contents: [Why a pyramid](#why-a-pyramid) · [The three rules](#the-three-rules)
 
 A reader can hold only a few ideas at once, and will look for a structure whether or not the writer supplied one. Given an unsorted list, the reader invents an order, usually the wrong one.
 
-So a document presents a single governing thought at the top, supported by a small group of ideas beneath it, each supported in turn. The reader gets the answer first and then, only if they want it, the reasoning. Sorting the ideas before writing is also how the writer discovers whether the argument holds.
+So a document presents a single governing thought at the top, supported by a small group of ideas beneath it, each supported in turn. The reader gets the answer first and then, only if they want it, the reasoning.
 
 ## The three rules
 
@@ -82,7 +82,6 @@ The most common structural failure is a heading or lead sentence that names a co
 | The company has three problems | Margin, attrition, and lead time are all worsening quarter on quarter |
 | Considerations | Two constraints rule out an in-place upgrade |
 | Next steps | Nothing can start until the data owner is named |
-| Findings from the review | The rollback plan has never been tested end to end |
 
 The test is whether someone who read only the headings could reconstruct the argument.
 
@@ -106,4 +105,4 @@ In a document with headings, the headings mirror the pyramid levels, and paralle
 >
 > **Approval by [date] leaves enough time to finish.** The work takes [duration]. The owner will confirm the plan by [date] and report progress every month until it is live.
 
-Each section answers one question the executive will ask: why now, why not another way, and what happens after a yes. Together they leave no question open and none answered twice. The workshops are gone, because they were how the writer found out and not what the reader needs. The budget, the dates and the duration were not in the original, so they stand as placeholders and the writer asks for them. The ask itself and the monthly report were added for this example; in real use they come from the author.
+Each section answers one question the executive will ask: why now, why not another way, and what happens after a yes. Together they leave no question open and none answered twice. The workshops are gone, because they were how the writer found out and not what the reader needs. The budget, the dates and the duration were not in the original, so they stand as placeholders and the writer asks for them. The ask, the monthly report and the judgement on each option were added for this example; in real use they come from the author.

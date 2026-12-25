@@ -1,6 +1,6 @@
 # Line-Editing Checklist
 
-The sentence-and-word pass, once the structure is sound and the text says the right thing. Each entry names a fault and its fix. When a fix breaks the link to the next sentence, write both sentences again.
+The sentence-and-word pass, once the structure is sound and the text says the right thing. Each entry names a fault and its fix. Some of the examples use a fact that the faulty line left out; when you do not have that fact, ask for it. When a fix breaks the link to the next sentence, write both sentences again.
 
 Contents: [Flow](#flow) · [Clarity and precision](#clarity-and-precision) · [Concision](#concision) · [Sentence structure](#sentence-structure) · [Language quality](#language-quality) · [Audience awareness](#audience-awareness) · [Tells of machine-drafted prose](#tells-of-machine-drafted-prose) · [Swap table](#swap-table)
 
@@ -60,7 +60,7 @@ Concision removes what gives the reader nothing. It never removes the words that
 
 **Throat-clearing.** Openings that delay the sentence: *It should be noted that*, *It is important to understand that*, *As mentioned previously*, *Needless to say*, *In terms of*, *The fact that*, *What we found was that*, *It's worth noting*, *Notably*, *That said*, *Ultimately*, *At its core*. Start with the subject.
 
-**Redundancy.** *Advance planning*, *end result*, *completely eliminate*, *currently ongoing*, *each and every*, *first and foremost*. One word survives.
+**Redundancy.** *Advance planning*, *end result*, *each and every*. One word survives.
 
 **Buried lead.** A key idea surrounded by qualifications, provenance and asides gets missed. Move it to the front of its paragraph and drop what the reader did not ask for.
 
@@ -102,7 +102,7 @@ The passive is right when the actor is unknown or does not matter: *the record i
 
 **Jargon and long words.** Terms the audience shares are precise and belong. Terms borrowed to sound expert do not, and neither do long words that mean the same as a short one; see the [swap table](#swap-table).
 
-**Buzzwords and clichés.** *Leverage*, *holistic*, *robust*, *seamless*, *best-in-class*, *going forward*, *low-hanging fruit*, *move the needle*. Most are claims without evidence: *robust* and *seamless* need a number or a mechanism. Self-praise (*comprehensive*, *rigorous*, *best practice*) is a claim about the work that the work should make for itself.
+**Buzzwords and clichés.** *Leverage*, *holistic*, *robust*, *seamless*, *going forward*, *move the needle*. Most are claims without evidence: *robust* and *seamless* need a number or a mechanism. Self-praise (*comprehensive*, *rigorous*, *best practice*) is a claim about the work that the work should make for itself.
 
 **Tense.** Standing behaviour is in the present (*the service retries*), completed events in the past, planned work in the future or a modal. Drifting between them makes a plan read as a report.
 
@@ -112,13 +112,13 @@ The passive is right when the actor is unknown or does not matter: *the record i
 
 **Assumed agreement.** Writing that treats a contested position as settled loses a reader who does not share it. State the position, give the reason, and let the reader follow.
 
-**Respect.** Do not explain what the audience knows, and do not skip what they do not. Where a reader's decision or work is criticised, address the substance and not the person.
+**Respect.** Do not explain what the audience knows. Where their work is criticised, address the substance and not the person.
 
 ## Tells of machine-drafted prose
 
-None of these is a grammatical error, which is why the earlier passes leave them standing. A human notices them within two paragraphs, concludes that nobody wrote this, and discounts the rest. Removing them one by one does not make a text read well. When a passage shows several, write it again from the core meaning.
+None of these is a grammatical error, which is why the earlier passes leave them standing. A human notices them within two paragraphs, concludes that nobody wrote this, and discounts the rest. When a passage shows several, write it again from the core meaning, because removing them one by one does not make it read well.
 
-The numbers are stable IDs. Other skills cite them as *writing-editor tell N*. A removed tell leaves a gap, and a new tell takes the next free number. Numbers 6, 11, 13 to 18, 26 and 27 are retired; other entries here and in `SKILL.md` cover them.
+The numbers are stable IDs. Other skills cite them as *writing-editor tell N*. A removed tell leaves a gap, and a new tell takes the next free number. Numbers 6, 11, 13 to 18, 26 and 27 are retired.
 
 ### The five most common, with examples
 
@@ -161,7 +161,7 @@ The numbers are stable IDs. Other skills cite them as *writing-editor tell N*. A
 
 **12. Sweeping frames.** *In today's rapidly evolving landscape*, *As organizations increasingly…*, and closings about journeys and unlocking. Cut to the specific claim.
 
-**19. Machine vocabulary.** *Delve*, *tapestry*, *pivotal*, *underscore*, *testament*, *intricate*, *crucial*, *vibrant*, *interplay*, *Additionally* to open a sentence. Use the plain word.
+**19. Machine vocabulary.** *Delve*, *tapestry*, *pivotal*, *underscore*, *testament*, *crucial*, *interplay*. Use the plain word.
 
 **20. Abstract metaphor nouns.** *Substrate*, *surface* (as in "API surface"), *primitive*, *harness*, *vector*, *wedge*, *locus*, *scaffolding*, *north star*, *flywheel*. They sound technical and name nothing. Use the real name of the thing.
 
@@ -188,9 +188,7 @@ The numbers are stable IDs. Other skills cite them as *writing-editor tell N*. A
 | approximately | about |
 | methodology | method |
 | functionality | features, *or what it does* |
-| in the event that | if |
 | prior to, in advance of | before |
 | in order to | to |
 | due to the fact that | because |
 | a significant proportion of | most, *or the number* |
-| has the ability to, is able to | can |
