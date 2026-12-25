@@ -19,7 +19,7 @@ Settle these and write them into the brief block.
 - **The readers.** Real roles. "Stakeholders" is not an audience. What they already know decides what you leave out.
 - **The change.** What differs after reading: a decision, an approval, a belief, an action. "Informed" is not enough; say what they can do with it. If nothing is needed from them, write that down, and the opening will say so.
 - **What the reader is doing.** Record the form that *Pick the form from the reader* in `SKILL.md` gives. For a reader who decides, ask for the money, the dates and the owner now.
-- **Technical?** If pass 0 of `SKILL.md` sends you to `technical-docs.md`, read it now. For a tutorial, how-to or reference page, its heading forms and shape override message headings.
+- **Technical?** If pass 0 of `SKILL.md` sends you to `technical-docs.md`, read it now. For a tutorial, how-to or reference page, its shape overrides the pyramid.
 - **Scanning or following.** Someone who looks things up scans, and needs lists and frequent headings. Everyone else follows, and needs paragraphs whose sentences connect. Name the sections that will be scanned; all others are written to be followed.
 - **Constraints and house style.** Format, deadline, a `CLAUDE.md`, a style guide, a document template or the convention of neighbouring documents. These override every default here. Do not copy the last document's structure by habit, because it answered another reader's question.
 - **Size.** Agree a target length now, from the reader's job (pass 0 of `SKILL.md`). It sets heading depth: two pages supports two levels and three or four sections.
@@ -69,9 +69,9 @@ Build the pyramid, write it into the target file as a skeleton, then interview t
 
 ### Write the skeleton
 
-Write it in the real target file, not a separate outline. Each heading states a message. Under it goes one HTML comment with `msg:` (one point, the intent) and `src:`. A comment under the H1 names the opening, the group type and the ordering. If a heading and its message differ, the heading is wrong. No prose goes below a heading while `Draft stage` is `OUTLINE — not approved`; when you want to draft, make the outline more specific instead. Stage 4 turns each message into the section's first sentence, so the approved structure is the one that ships.
+Write it in the real target file, not a separate outline. Each heading takes the form that pass 1 of `SKILL.md` gives for this reader. Under it goes one HTML comment with `msg:` (one point, the intent) and `src:`. A comment under the H1 names the opening, the group type and the ordering. If a message heading and its `msg:` differ, the heading is wrong. No prose goes below a heading while `Draft stage` is `OUTLINE — not approved`; when you want to draft, make the outline more specific instead. Stage 4 turns each message into the section's first sentence, so the approved structure is the one that ships.
 
-Heading length follows pass 1 of `SKILL.md`. Where house style forbids section numbers, the heading is the only way to cite a section, so it must fit in a sentence.
+Where house style forbids section numbers, the heading is the only way to cite a section, so it must fit in a sentence.
 
 ```markdown
 # Wave 1 can cut over in October, once two gates close
@@ -101,7 +101,7 @@ Scope it to the outline, not implementation or wording. Work down the tree, one 
 2. Is each group the same kind of thing? Reasons mixed with risks mixed with steps mean the thinking is not done.
 3. Is each group MECE: no overlap, and no gap in what it claims to cover?
 4. Does each section answer a question raised above it, and does every question this reader will ask have a section?
-5. Read the headings alone. Do they carry the argument? Does any name a category?
+5. Read the headings alone. Do message headings carry the argument, or does one only name a category? Do the others name what this reader will look for?
 6. Would a reader who stops after the introduction have the answer and the ask?
 7. Which supports rest on gaps, and can the document still make its claim with them marked?
 8. What did the user leave out because it was inconvenient? Ask directly.
@@ -116,9 +116,9 @@ Write section by section in document order, setting `Draft stage: DRAFTING <sect
 
 - **Open each section with its skeleton message,** as a sentence. Where the heading already says it, the first sentence adds to the heading. If expanding it needs a fact you lack, stop and ask.
 - **Delete each `<!-- msg: -->` comment as you expand it.**
-- **Write each section from its message, as you would explain it to this reader.** Each detail is explained on the spot or left out, as `SKILL.md` says.
+- **Write each section from its message, as you would explain it to this reader.** Each detail is one they need at that point, as `SKILL.md` says.
 - **Name the answer the reader will have thought of.** Where an obvious alternative exists, say why it loses, or the reader keeps arguing for it.
-- **A list shows a count, and prose shows a relation.** Use a list when the items are parallel and their number is the point, and prose when the point is how they differ.
+- **A list shows an order or a count, and prose shows a relation.** Use a list for steps, or when the items are parallel and their number is the point, and prose when the point is how they differ.
 - **Use a diagram** where it carries the content better than prose, in the house format.
 
 Set `Draft stage: DRAFT COMPLETE`. Then run passes 2 to 6 of `SKILL.md` on the draft. Check that no outline comment remains, that the target length held or you can say why it moved, and that the body carries no trace of the outline rounds. Delete the brief block, and keep its core meaning and reader lines for your reply. Then send the text to the two reviewers in `reviewers.md`, with the sources from stage 2 for the meaning checker.

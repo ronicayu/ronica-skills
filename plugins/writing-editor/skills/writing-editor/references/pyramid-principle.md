@@ -28,13 +28,13 @@ Pass 1 of `SKILL.md` states the rule. To test a group against it:
 - **Split on one criterion.** "Retail, corporate and overseas customers" mixes type with place, so use one here and the other at the level below. Then place a real case: if it fits two items, the criterion is mixed or a boundary is undefined.
 - **Treat "Other" as a signal.** A small, named remainder is honest. A large one means the split is wrong.
 
-A group ordered by structure must be fully MECE. In a group ordered by time, no step is missing, repeated or nested in another. A deductive chain is tested only for a missing premise. An inductive group need not list every reason, but its reasons must not overlap and must be enough to carry the claim.
+A group ordered by structure must be fully MECE. In a group ordered by time, no step is missing, repeated or nested in another. A deductive chain is tested only for a missing premise. An inductive group of reasons need not list every reason, but its reasons must not overlap and must be enough to carry the claim.
 
 If a group covers only part of the whole, say which part: "the two largest causes, 80% of incidents". Examples must read as examples ("such as"). A stated count is a promise: "the three causes" says that there are no others. Do not drop items to reach a group size.
 
 ## Message headings
 
-A heading or a lead sentence states its message. "The company has three problems" is an **intellectually blank assertion**; write "Margin, attrition and lead time are all worsening quarter on quarter". A category label is just as empty: "Considerations" becomes "Two constraints rule out an in-place upgrade". The test is whether someone who read only the headings could reconstruct the argument.
+Pass 1 of `SKILL.md` says which readers get them. A message heading, like a lead sentence, says what is true. "The company has three problems" is an **intellectually blank assertion**; write "Margin, attrition and lead time are all worsening quarter on quarter". A category label is just as empty: "Considerations" becomes "Two constraints rule out an in-place upgrade". The test is whether someone who read only the headings could reconstruct the argument.
 
 Headings mirror the levels of the pyramid, and parallel levels get parallel grammatical form. Number items for sequence and dependency, and use plain bullets for unordered sets. Announce a count ("three reasons") only when the reader will want to keep track of it. Close a long section on what it changes for the next one; a close that only restates the section is tell 8.
 

@@ -175,7 +175,7 @@ The numbers are stable IDs. Other skills cite them as *writing-editor tell N*. A
 
 **25. False ranges.** "From X to Y" where X and Y sit on no real scale. List the items.
 
-**28. Commentary on the text.** *Why this matters*, *Key takeaways*, *What this means for you*. A label tells the reader how to read. Put the consequence into the sentence that carries the fact, and leave the label out.
+**28. Commentary on the text.** *Why this matters*, *Key takeaways*, *What this means for you*. A label tells the reader how to read. Put the consequence into the sentence that carries the fact, and leave the label out. A heading that names a topic, such as *Limits*, is not a tell.
 
 ## Swap table
 

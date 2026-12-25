@@ -22,7 +22,7 @@ The tools it needs belong in the setup section.
 ## Pick a mode before touching anything
 
 - **Review**: the user wants feedback, comments or a critique. Report findings and leave the text alone.
-- **Rewrite**: the user wants it edited, tightened, shortened or simplified. Write it again from the core meaning, then say what changed, what you left out, and why. Only when they ask to proofread, or to fix spelling or grammar, do you correct the faults and leave the rest standing. If the fix would move or delete sections, stop first, report that, and offer a rebuild through `references/drafting.md` from the outline gate.
+- **Rewrite**: the user wants it edited, tightened, shortened or simplified. Write it again from the core meaning, then say what changed, what you left out, and why. Only when they ask to proofread, or to fix spelling or grammar, do you correct the faults and leave the rest standing. If the fix would move or delete sections of a document, stop first, report that, and offer a rebuild through `references/drafting.md` from the outline gate.
 - **Draft**: the user is writing something new. See Draft mode.
 
 If the request is ambiguous, ask when the text is long. Otherwise review text the user wrote and rewrite text you wrote.
@@ -42,17 +42,17 @@ A file that opens with a `DRAFT BRIEF` block is a draft in progress. Read `refer
 
 What the reader is doing while they read decides the form, not the meeting the text goes to: a design sent to a review is evaluated there, not approved.
 
-**Someone who wants to understand** reads a PR description, a README or an explanation. Give them a few connected sentences that open with what is true or possible now. How it used to be stays out unless they need it, and how it is built stays out unless that is the core meaning. Such a text usually needs no headings. In a PR, test lists and internals go below the opening, where a code reviewer will look for them.
+**Someone who wants to understand** reads a README, an explanation or the opening of a PR description. Give them a few connected sentences that open with what is true or possible now. How it used to be stays out unless they need it, and how it is built stays out unless that is the core meaning. Such a text usually needs no headings.
 
 **Someone who decides or answers for the result**, such as an executive, asks three things: What is this about, So what does it mean for us, and Then what happens. The first paragraph holds the ask or the decision, its date, and the consequence of not acting. When nothing is needed from them, it says so, along with the result, what it means for them, and what happens next. Each later section answers one question this reader will ask, such as why by that date, why not another way, or what doing nothing costs. Together the sections answer all of those questions without overlapping, each with a message heading (in a short text, a bold first sentence) and only its strongest evidence. Ask the user for money, dates and owners that are missing, or show them as [placeholders] and list them in your reply. Never invent one, and never drop one silently. `references/pyramid-principle.md` ends with a model.
 
-**Someone who works with the text** needs a shape that fits the work. To implement or look something up, they need every limit and edge case, so there you explain a detail and do not drop it. To audit, they need to trace each requirement to its evidence and see what is not yet proven. To find their way, they need a map before any detail. To evaluate a design, they need the problem, the ranked goals and trade-offs, the options and then the design, so that they can reach the conclusion themselves; `references/pyramid-principle.md` gives this exception to answer-first.
+**Someone who works with the text** needs a shape that fits the work. To carry out a task, they need numbered steps, as `references/technical-docs.md` describes. To implement or look something up, they need every limit and edge case. To audit, they need to trace each requirement to its evidence and see what is not yet proven. To find their way, they need a map before any detail. To evaluate a design, they need the problem, the ranked goals and trade-offs, the options and then the design, so that they can reach the conclusion themselves; `references/pyramid-principle.md` gives this exception to answer-first.
 
 When one document serves two kinds of reader, write the body for the main one and give the other a section of their own.
 
-## Explain a detail or leave it out
+## Ask whether the reader needs a detail here
 
-Each number, name, limit or condition makes the reader ask what it is and why it matters to them. If a sentence can answer that, answer it on the spot. If not, leave the detail out, and when the reader does need it, put it where they will look for it, such as a reference page or an appendix.
+Before you explain a number, name, limit or condition, ask whether this reader needs it at this point. If not, leave it out or move it to where they will use it, however well you could explain it. A detail that stays makes the reader ask what it is and why it matters to them, so answer that on the spot.
 
 ## The passes
 
@@ -68,7 +68,7 @@ Set a length from the reader's job. A text far over it, or one that needs a read
 
 The opening gives the answer: the recommendation, the finding or the main claim. Each section then answers the question its parent raises and nothing else. Items in a group are the same kind of thing, do not overlap, and leave no gap in what they claim to cover (MECE: mutually exclusive, collectively exhaustive). They follow an order you chose, which is almost never the order of discovery: by time, structure or degree or, in a deductive chain, with the premises before the conclusion.
 
-Where a text has headings, each states a message in about eight words, so that the headings alone carry the argument.
+Where a text has headings, their form follows what the reader does. For someone who decides, or who is led through an argument (a report, a proposal, a design document, an explanation), each states a message in about eight words, so that the headings alone carry the argument. For a technical reader who uses, looks up or checks something (other documentation, a README, a PR description, an issue), each names the task or the topic, such as "Export the diagrams", "Limits" or "Tests".
 
 If every support is true, the main claim must follow. Ask what could still make it false. For depth, read `references/pyramid-principle.md`.
 

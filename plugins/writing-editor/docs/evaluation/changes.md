@@ -39,13 +39,15 @@ The tables compare 2.5.1 with 2.7.0 file by file. A rule that is only worded mor
 | Which entry replaced each retired tell | checklist | Room. The retired numbers are still listed. |
 | A table needs two or more comparable columns | `SKILL.md` | Room. |
 | State facts plainly, and never write "should be done" | technical docs | Room. Commands for instructions and "say who does what" cover it. |
-| Text in parentheses is a full unit or its own sentence | technical docs | It turned short asides into separate sentences. An aside that needs explaining is a detail to explain or leave out. |
+| Text in parentheses is a full unit or its own sentence | technical docs | It turned short asides into separate sentences. An aside that needs explaining is a detail, and the rule for details covers it. |
 | Never use "this" or "which" to point at a whole clause | technical docs | "Which" often carries the link between two ideas. The checklist still asks for a noun after "this". |
 | Do not trade clarity for word count | technical docs | The checklist now says it for all text: concision never removes the words that connect ideas. |
 | No colloquialisms | technical docs | It worked against sounding like a knowledgeable friend. Idioms and metaphors are still out. |
 | A named pattern is fine once the text defines it | technical docs | Room. Pass 2 allows any defined term. |
-| A PR body is read in under a minute | technical docs | It pushed towards cutting. The opening is short by its form, and the part for the code reviewer takes the length it needs. |
-| Every heading of a PR or an issue states its conclusion | technical docs | Pass 1 says it for any text with headings. |
+| A PR body is read in under a minute | technical docs | It pushed towards cutting. The opening is short by its form, and below it stands only what an engineer needs to use or review the change. |
+| Every heading of a PR or an issue states its conclusion | technical docs | A PR description with such headings did not read to the operator as written for technical people. They accepted one whose headings name the task or the topic, and that is now the rule here. |
+| Include the command that regenerates a count | technical docs | The PR description that the operator accepted gives its test counts without one. A count must still be true at the commit that lands it. |
+| The worked example of the cache settings | technical docs | The accepted PR description replaces it. The faults it showed have their own examples in the same file and in the checklist. |
 | Issues, PRs and commits use simple tenses and the active voice | technical docs | "Say who does what" and the checklist cover the voice. The tense rule made the prose stiff. |
 | An explanation's title tolerates "About..." in front; reference is dry and has no persuasion or opinion; examples of mixed modes | technical docs | Room. "Describe completely, and do nothing else" and "do not mix modes" remain. |
 | This file wins over the checklist for technical text, and does not apply to other prose | technical docs | The rules that differed now hold only for steps and warnings, so there is little left to rank. |
@@ -70,6 +72,7 @@ The tables compare 2.5.1 with 2.7.0 file by file. A rule that is only worded mor
 | Give one instruction per sentence, word limits, no contractions, no semicolons, one word per action | Procedure steps and warnings only | There a misread line does damage. Elsewhere the rules clip the text. |
 | Anything you drafted gets a rewrite pass before you hand it over | The two reviewers check it, and you write it again when they find a fault | A second look by the writer misses what the writer already knows. |
 | Edit, tighten and simplify change the text | With "shorten", they mean writing the passage again from the core meaning. Only proofreading, or fixing spelling or grammar, corrects the faults and leaves the rest | Trimming the old sentences is what made the text clipped. |
+| Stop before a rewrite that would move or delete sections, and offer a rebuild from the outline | For documents only | A PR description has no outline to approve, and its tour of the files should go without asking. |
 | Check a document against its template, and never fill a section with placeholders | Flag the sections that do not fit instead of padding them | Room, and placeholders for missing money, dates and owners are now wanted. |
 | One name per concept, in the document and its neighbours | In the text | Room. *House style* still brings in the convention of neighbouring documents. |
 | *Current final state* names agent actions, corrections, prior counts, and the run or input an idea came from | Review rounds, earlier wording, and which draft or agent an idea came from | Shorter list of the same kind of thing. |
@@ -77,14 +80,14 @@ The tables compare 2.5.1 with 2.7.0 file by file. A rule that is only worded mor
 | Point to a fact instead of restating it; compare summaries, tables, glossaries and logs with the body | State each fact once; compare summaries and tables with the body | Room. |
 | Say that a good draft is good, and give only what would still help; name a pattern with examples and a count | Say that it is good; name a pattern with a count | Room. |
 | Groups stay at five or fewer | Ideas in an argument; steps and reference lists run as long as they need | A limit on steps splits a procedure for no reason. |
-| Test each inline detail: does it answer a question or open one? | A rule of its own: explain the detail on the spot, leave it out, or put it where the reader will look | It is the operator's most frequent complaint, so it applies before the passes and not as one check in pass 2. |
+| Test each inline detail: does it answer a question or open one? | A rule of its own: ask first whether this reader needs the detail at this point. If not, it goes or moves; if so, it is explained on the spot | It is the operator's most frequent complaint, so it applies before the passes and not as one check in pass 2. The operator also rejected a passage in which every detail was explained, because the reader did not need them there. |
 | "See section 5" alone leaves an open question | The example shows the result followed by the pointer | Room. |
 | Ask what makes the governing thought false: a missing support, an unstated assumption or an overreach | Ask what could still make it false | Room. |
 | The ideas in a group are ordered by time, structure or degree | Those three for an inductive group, and premises before the conclusion for a deductive one | The deductive order was missing, although the skill allows deductive groups. |
-| Message headings for every section | Only where a text has headings; a short explanation usually has none | Headings broke a few connected sentences into parts. |
+| Message headings for every section | For a reader who decides or who is led through an argument, a design document included. Other technical text names the task or the topic, and a short explanation usually has no headings | A technical reader who uses, looks up or checks something searches the headings for a task or a topic. In a short explanation, headings broke a few connected sentences into parts. |
 | The outline gate for everything except a very casual message | Emails and documents. A PR description, commit message, issue or README paragraph has no outline to approve | Such a text carries one message, and the core meaning states it. |
 | PR descriptions and commit messages are exempt from *Current final state* | A PR description is no longer exempt, and its opening says what is true now. A commit message still is, but it names what it replaces only when the reason depends on it | The operator does not want to read first how it used to be. |
-| Load-bearing claims show their source; numbers carry a basis | Documents that argue. For a reader who decides, only the short basis they need, with the rest in the reply or an annex | In a short explanation, the basis of a number is one more detail to explain or leave out. The memo the operator accepted says "since launch" and no more. |
+| Load-bearing claims show their source; numbers carry a basis | Documents that argue. For a reader who decides, only the short basis they need, with the rest in the reply or an annex | In a short explanation, the basis of a number is one more detail that the reader may not need. The memo the operator accepted says "since launch" and no more. |
 | One concrete case for each idea the reader must carry | Longer documents | In a few sentences it adds a detail the reader did not ask for. |
 | Write the real symbol, file or flag name | Where the reader has to find or type it | Symbol names in an opening are internals. |
 | Introduce a group by its count | Only when the reader will want to keep track of the count | It announced lists where prose was enough. |
@@ -99,13 +102,13 @@ The tables compare 2.5.1 with 2.7.0 file by file. A rule that is only worded mor
 | Tell 5, over-compression | Also covers rows of short flat statements | That is the form in which the operator met it most. |
 | Keep "the" and "a"; give each word one meaning; avoid "-ing" forms, in all technical text | Procedure steps and warnings. Tell 5 still covers dropped articles everywhere | They belong to Simplified Technical English, which now holds only there. |
 | No slashes at all | No "and/or", "(s)" or slash for "or" | Other slashes, as in a path, do no harm. |
-| Bare verb phrases for task headings and noun phrases for concept headings, in all technical text | In tutorials, how-tos and reference pages | Elsewhere they conflict with message headings. |
+| Bare verb phrases for task headings and noun phrases for concept headings, in all technical text | Wherever pass 1 asks for the name of the task or the topic. A topic is usually a noun phrase | Elsewhere they conflict with message headings. The accepted PR description also has the topic heading "Why DOT". |
 | Never write "please" in an instruction | In a procedure | An instruction outside a procedure is rare in technical text. |
 | A requirement says "must", and an action item is a command, in issues, PRs and commits | In issues | A PR and a commit describe a change and seldom demand one. |
 | Link logs, SHA lists and metric tables; every count and tree claim is true | Logs, metric tables and counts | Shortened. |
 | Tutorials promise early and frequent results and stay concrete; how-tos leave out completeness for its own sake | One short paragraph for each mode | Room. |
 | Scanning or following decided for each section, with a heading every few points | Following is the default, and only the sections that will be scanned are named | Scannable text is the fragmented text the operator rejected. |
-| A list for parallel items, prose for a relation, and one idea per line where the reader scans | The first two | One idea per line is the clipped form. |
+| A list for parallel items, prose for a relation, and one idea per line where the reader scans | The first two, and a list also for steps | One idea per line is the clipped form. |
 | Name the obvious alternative and dispose of it first | Say why it loses, in any place | For a reader who decides, the ask comes first. |
 | Context, decisions and history in an explanation | Only as far as they answer its question | History comes in only when the reader needs it. |
 | Every section opens with its message as the first sentence | Where the heading already says the message, the first sentence adds to it | It caused tell 3, the heading echo. |
@@ -131,7 +134,7 @@ Pull request #96 is open and proposes version 2.6.0 of the same skill. These ide
 - **Tell 29, the add-on explanation.** A claim that goes further than the fact is what the meaning checker reports. The rest of the tell would work against explaining a detail on the spot. The number stays free for #96.
 - **The audit that names each sentence's job.** It is another check of the text sentence by sentence by the person who wrote it, and the two reviewers replace it.
 - **Write every limit forward, with a date.** The version of case A that the operator passed states its limit plainly: "The status may be a few seconds old."
-- **State each limit once, after the claim, and move one that changes nothing to an appendix.** The rules to state each fact once and to explain a detail or leave it out cover most of it. The place of a caveat and the care with a user's own caveats are left to #96.
+- **State each limit once, after the claim, and move one that changes nothing to an appendix.** The rules to state each fact once and to ask whether the reader needs a detail cover most of it. The place of a caveat and the care with a user's own caveats are left to #96.
 - **Disagreement shows who said what, with the figures side by side.** It is a good rule for a report that weighs sources. None of the operator's cases has sources that disagree, and the skill had no room for it. It can come back with #96.
 - **The subject divides the body, the way practitioners divide the work.** The form now comes from the reader's questions, and for a reader who decides the two would conflict. Reference still mirrors the thing it describes. The rule to ask before reordering an author's sequence went with it.
 - **Do not open on one striking example.** The opening gives the answer, and the core meaning is written before it, so an example cannot take its place.
