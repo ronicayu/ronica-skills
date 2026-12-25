@@ -1,0 +1,36 @@
+# Task 1, attempt 1, revision 2: verify again
+
+The task session fixed your blocking findings in the same attempt. Judge the new head.
+
+- Old head: `unknown`. New head: `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`. You run in your folder `.claude/worktrees/verify-1-1`, which run.py moved to the new head. If `git --no-optional-locks rev-parse HEAD` is not `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, report BLOCKED.
+- The change since your last verdict: `(no commit range: compare the output again)`.
+- A CI run counts only for the commit it ran on: a run of the old head, or of any commit but `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, proves nothing about the new head.
+- Rerun every VERIFY command and every `Checks` command of the project verify skill (`.claude/skills/verify/SKILL.md`: lint, type check, tests) at the new head. Then check that each of your findings below is fixed, and check the code that the diff above touched. Do not run the rest of the method again: a line that the diff does not touch keeps your earlier result.
+- Your rules from the first brief stand: read only, scratch files only where it said.
+
+## ACCEPTANCE
+
+- done
+
+## VERIFY
+
+make test
+
+### The worker's new report (result #3, PASS, attempt 1)
+
+Asked: #4
+Deviations: worker deviation
+Remarks: worker remark
+[cut: the full report is result #3; print it with `"/py" "/tg.py" --db "/tasks.db" --project demo result ls 1 --kind task --attempt 1`]
+
+## REPORT
+
+Write a new, complete report with the Write tool to `/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md`, in the format of your first brief, with a `Verdict:` line and a `Summary:` line after `Status:` (Write the `Summary:` line in English.). Check it with:
+
+`"/py" "/plugin/launch.py" check-report "/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md" --verifier`
+
+Then run this one command, once, with `<STATUS>` replaced:
+
+```sh
+"/py" "/plugin/mailbox.py" file-verify --tg "/tg.py" --db "/tasks.db" --project demo --task 1 --attempt 1 --by verify-1-1 --status <STATUS> --body-file "/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md" --run-dir "/run"
+```

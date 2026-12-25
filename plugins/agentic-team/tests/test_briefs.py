@@ -979,6 +979,207 @@ class CarriedReportTest(unittest.TestCase):
         self.assertIn("data-correctness risk", blocking)
 
 
+def labels(mark, ran=1):
+    """A report with a line under every label that a brief carries or drops."""
+    return (f"Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nAsked: #4\nRevision: 1\nBranch: worktree-task-1\nHead: {HEAD}\n"
+            + "Ran:\n" + "- `make`\n" * ran + f"Evidence:\n- {mark} evidence\nFiles: src/{mark}.py\nProof: /p/{mark}\n"
+            f"Issues: blocking: {mark} issue\nFindings:\n- {mark} finding\nFollow-ups: {mark} follow-up\n"
+            f"Deviations: {mark} deviation\nRemarks: {mark} remark\nCheckpoint: {mark} checkpoint\n")
+
+
+def padded(mark):
+    """`labels` behind a section that no cap leaves room for."""
+    return "Worktree: /w\n" + f"  {mark} filler line\n" * 40 + labels(mark)
+
+
+# Each placeholder of the brief template under its name: the whole briefs hold what the code writes, not the template.
+SLOTS = "".join(f"[{name}]\n{{{{{name}}}}}\n" for name in dict.fromkeys(briefs.PLACEHOLDER.findall(TEMPLATE)))
+
+
+def golden_briefs():
+    """{file name: text} of whole briefs, which between them reach every fixed sentence of the brief modules."""
+    record = {"workflow": "feature", "stages": [{"id": "spec"}, {"id": "build"}]}
+    notes = "Why: reason.\n# heading\n- [ ] one\nExit test: two"
+    stage = {**task(notes, stage="build", workflow_notes="one\ntwo", risk="high", scope="src/x.py"), "parent": 9}
+    dependencies = (briefs.Dependency(7, "Base", "done", False, report=row(7, labels("base"))),
+                    briefs.Dependency(8, "Which API?", "done", True, "REST."), briefs.Dependency(9, "Empty", "open", True),
+                    briefs.Dependency(10, "Silent", "done", False))
+    orders = "1. [all] Always, because. (operator, 2026-12-01)\n\n2. [design-doc] Documents, because. (operator, 2026-12-01)"
+    adjacent = (("lower-ratchet", "lower only"), ("own-lint", "lint only"))
+    everything = dict(
+        template=SLOTS, task=stage, forbidden=("no lockfile", "send nothing"), orders=orders, adjacent=adjacent, timezone="SGT",
+        role=role("vars", "Task {{TASK_ID}} {{TASK_TITLE}} {{PROJECT}}.", "Review {{TASK_ID}}.", ("a:one", "b:two")))
+    meta = dict(round="rebase", round_from=HEAD, round_onto=ONTO, round_verdict="test-verified")
+    values = role("round", "{{ROUND_KIND}} {{ROUND_FROM}} {{ROUND_ONTO}} {{ROUND_REBASE}} {{ROUND_OLD_BASE}} "
+                  "{{ROUND_OVERLAP}} {{ROUND_VERDICT}}", None)
+    ci = briefs.CiRun("ci-1-1", HEAD, False, "origin")
+    judged = row(4, labels("judged"), kind="verify")
+    def work(**changes):
+        return brief(**{"template": SLOTS, **changes})
+
+    def judge(**changes):
+        return verify_brief(**{"template": SLOTS, "method": "METHOD", **changes})
+
+    out = {
+        "worker-full": work(**everything, tier="judgement", grant="ship docs", always_pause=("money", "data"), revisions=True,
+                             require_ran=("reuse:",), checks=("make lint", "make test"), premise="the cache.",
+                             advisor_mode="builtin", premise_fresh=True, workflow=briefs.Workflow(record, (
+                                 ("spec", 3, "did it", "a.md", "f" * 40),)), previous=row(1, labels("previous")),
+                             judged=judged, open_thread="### Open thread\n\ntext", dependencies=dependencies),
+        "worker-retry": work(retry=True, attempt=2, asks=0, verify_kind="design-doc", own_base="", external_users=True,
+                              task=task("Why: x.\n- [ ] one", estimate="soon"), summary_lang="zh"),
+        "worker-round": work(task=task(**meta), rounding=True, attempt=2, retry=True, role=values, round_old_base=OLD,
+                              round_overlap=("a", "b"), previous=row(1, labels("previous")), judged=judged, base=HEAD),
+        "worker-cut": work(previous=row(1, padded("previous")), judged=row(4, padded("judged"), kind="verify"),
+                            dependencies=tuple(briefs.Dependency(n, f"Base {n}", "done", False, report=row(n, padded(f"d{n}")))
+                                               for n in (7, 8)),
+                            carried_report_bytes=250, carried_total_bytes=1500),
+        "verify-task": judge(**everything, in_task=True, scratch="/run/scratch/verify-1-1", ci=ci, skill_where="head",
+                                    skill_place="SKILL.md", edited_tests=("t/a.py", "t/b.py"), proof_required=False,
+                                    worker=row(1, labels("worker"))),
+        "verify-export": judge(base_fail="no room", ci=dataclasses.replace(ci, gitlab=True), skill_where="root",
+                                      skill_place="/repo/SKILL.md", external_users=True),
+        "verify-own": judge(worker=row(1, padded("worker")), carried_report_bytes=200),
+        "verify-no-base": judge(base_sha=None, base_how="no merge base"),
+        "verify-no-git": judge(ref="sums.txt abc", base_sha=None),
+    }
+    revision = RevisionTest()
+    out["revision"] = revision.text(worker=row(3, labels("worker")), findings=row(2, labels("findings"), kind="verify"),
+                                    ci=ci, edited_tests=("t/a.py",))
+    out["revision-own-folder"] = revision.text(folder="verify-1-1", findings=None, old="", revision=2,
+                                               worker=row(3, padded("worker")), carried_report_bytes=200)
+    return out
+
+
+class GoldenTest(unittest.TestCase):
+    """Whole briefs, byte for byte. After a deliberate change of wording, run this file with UPDATE_GOLDEN=1 and read the diff."""
+
+    def test_whole_briefs(self):
+        folder = os.path.join(HERE, "golden_briefs")
+        texts = golden_briefs()
+        if os.environ.get("UPDATE_GOLDEN"):
+            os.makedirs(folder, exist_ok=True)
+            for name, text in texts.items():
+                with open(os.path.join(folder, f"{name}.txt"), "w") as fh:
+                    fh.write(text)
+        self.assertEqual(sorted(os.listdir(folder)), sorted(f"{name}.txt" for name in texts))
+        for name, text in texts.items():
+            with self.subTest(name), open(os.path.join(folder, f"{name}.txt")) as fh:
+                self.assertEqual(text, fh.read())
+
+
+class EdgeTest(unittest.TestCase):
+    def test_a_path_in_a_command_is_quoted_for_the_shell(self):
+        self.assertEqual(briefs.quote('a "b" $c `d` \\e'), '"a \\"b\\" \\$c \\`d\\` \\\\e"')
+
+    def test_missing_notes_role_text_and_advice_add_nothing(self):
+        self.assertEqual(section(brief(task=task(None)), "GOAL"), "Sweep domains.")
+        self.assertEqual(briefs.fill("", {}), "")
+        self.assertEqual(briefs.fill(None, {}), "")
+        self.assertEqual(brief(advisor_mode="builtin"), brief())
+        self.assertIn(f'--body-file "{REPORT}"\n```', verify_brief(run_dir=""))
+
+    def test_no_line_of_a_brief_ends_in_blanks(self):
+        self.assertEqual(section(brief(forbidden=("one  \t", "two")), "FORBIDDEN"), "- one\n- two")
+
+    def test_a_revision_lists_each_acceptance_line(self):
+        changed = RevisionTest().text(task=task("Why: x.\n- [ ] one\n- [ ] two"))
+        self.assertIn("## ACCEPTANCE\n\n- one\n- two\n\n## VERIFY\n\nmake test\n\n", changed)
+        bare = {**task(), "meta": {"scope": "src/"}}
+        self.assertIn("## VERIFY\n\n\n\n", RevisionTest().text(task=bare))
+
+    def test_the_sections_that_no_cap_cuts_in_each_carried_report(self):
+        def kept(text, head):
+            block = text.split(head, 1)[1].split("[cut:")[0]
+            return [line.split(":")[0] for line in block.splitlines() if re.match(r"[A-Z][\w -]*:", line)]
+
+        report, judged = row(1, labels("x")), row(4, labels("y"), kind="verify")
+        tiny = dict(carried_report_bytes=1, carried_total_bytes=100_000)
+        text = brief(previous=report, judged=judged, **tiny)
+        self.assertEqual(kept(text, "### Previous attempt"), ["Issues", "Findings", "Checkpoint"])
+        self.assertEqual(kept(text, "### Verifier report"), ["Status", "Verdict", "Issues", "Findings"])
+        meta = dict(round="rebase", round_from=HEAD, round_onto=ONTO)
+        text = brief(task=task(**meta), rounding=True, previous=report, judged=judged, **tiny)
+        self.assertEqual(kept(text, "### The verified attempt"), ["Deviations", "Remarks"])  # an unknown label stays with its section
+        self.assertEqual(kept(text, "### Verifier report"), ["Status", "Verdict"])
+        self.assertEqual(kept(verify_brief(worker=report, **tiny), "### Worker report"), ["Deviations", "Remarks"])
+        text = RevisionTest().text(worker=report, findings=judged, **tiny)
+        self.assertEqual(kept(text, "### The worker's new report"), ["Deviations", "Remarks"])
+        self.assertEqual(kept(text, "### Your findings"), ["Status", "Verdict", "Issues", "Findings"])
+
+
+class CarriedEdgeTest(unittest.TestCase):
+    def test_each_section_of_priority_is_kept_before_the_others(self):
+        other = "Checkpoint: " + "c" * 30 + "\n"  # a label with no priority, and earlier in the report
+        for label in ("Status", "Asked", "Head", "Branch", "Files", "Issues", "Findings", "Follow-ups", "Deviations", "Proof",
+                      "Evidence"):
+            with self.subTest(label):
+                out = brief_reports.carried_body(f"{other}{label}: value\n", ("[cut]", "[full]"), 52)
+                self.assertEqual(out, f"{label}: value\n[cut]")
+
+    def test_no_body_and_blank_lines_around_a_cut(self):
+        self.assertEqual(brief_reports.carried_body(None, ("[cut]", "[full]"), 100), "")
+        body = "Status: PASS\n\nWorktree: " + "w" * 80
+        self.assertEqual(brief_reports.carried_body(body, ("[cut]", "[full]"), 30), "Status: PASS\n[cut]")
+        body = "w" * 80 + "\nStatus: PASS"
+        self.assertEqual(brief_reports.carried_body("\n" + body, ("[cut]", "[full]"), 40), "Status: PASS\n[cut]")
+
+    def test_a_result_is_described_with_its_attempt_if_it_has_one(self):
+        self.assertEqual(brief_reports.describe_result({"id": 3, "status": "PASS", "attempt": None}), "result #3, PASS")
+
+    def test_reports_that_do_not_fit_are_listed_one_on_a_line(self):
+        def part(number, rank, attempt=None):
+            return {"head": f"### {number}", "row": {**row(number, "Status: PASS\n" + "x" * 400), "attempt": attempt},
+                    "task": number, "rank": rank, "keep": (), "only": None, "always": True, "label": f"Upstream #{number}"}
+
+        shown = brief_reports.fit_carried([part(1, 1), part(2, 2, 3)], 1000, 10, "TG")
+        self.assertEqual(shown, ["### Reports not shown\n\nThe carried reports reach `brief.carried_total_bytes` (10 bytes). "
+                                 "Print one with `TG result ls <task id> --kind task --attempt <attempt>`:\n\n"
+                                 "- Upstream #1: result #1, PASS\n- Upstream #2: result #2, PASS, attempt 3"])
+
+    def test_a_report_takes_the_room_that_is_left_or_is_left_out(self):
+        def part(rank, body):
+            return {"head": "### h", "row": row(5, body), "task": 5, "rank": rank, "keep": (), "only": None, "always": True,
+                    "label": "Upstream #5"}
+
+        body = "Status: PASS\n" + "line\n" * 100
+        whole = brief_reports.fit_carried([part(1, body)], 1000, 1000, "TG")[0]
+        self.assertIn("[full report", whole)
+        cut = brief_reports.fit_carried([part(1, body)], 1000, 400, "TG")[0]
+        self.assertTrue(cut.startswith("### h\n\nStatus: PASS\n") and "[cut:" in cut, cut)
+        self.assertLessEqual(len(cut), 400)
+        for total in (300, 10):
+            self.assertIn("### Reports not shown", brief_reports.fit_carried([part(1, body)], 1000, total, "TG")[0])
+        first = brief_reports.fit_carried([part(0, body)], 1000, 10, "TG")[0]
+        self.assertIn("[full report", first)
+        nothing = brief_reports.fit_carried([part(0, "x" * 400)], 10, 1000, "TG")[0]
+        self.assertEqual(nothing, "### h\n\n" + brief_reports.result_pointer("TG", 5, row(5))[1])
+
+    def test_a_short_report_that_fits_the_room_left_is_shown(self):
+        part = {"head": "### h", "row": row(5, "Status: PASS"), "task": 5, "rank": 1, "keep": (), "only": None, "always": True,
+                "label": "Upstream #5"}
+        self.assertEqual(brief_reports.fit_carried([part], 1000, 200, "TG"),
+                         ["### h\n\nStatus: PASS\n" + brief_reports.result_pointer("TG", 5, row(5))[2]])
+
+    def test_the_paths_that_a_scope_lets_the_task_write(self):
+        for stop in (";", "；", "不改", "不要改", " do not ", " never ", " not: "):
+            with self.subTest(stop):
+                self.assertEqual(brief_reports.write_paths(f"a/b.py{stop}c/d.py"), {"a/b.py"})
+        self.assertEqual(brief_reports.write_paths(",./src/, docs/x.md. .github/ and / web/"),
+                         {"src", "docs/x.md", ".github", "web"})
+        self.assertEqual(brief_reports.write_paths("x.swift, y.py, word, z.other"), {"x.swift", "y.py"})
+        self.assertEqual(brief_reports.write_paths(None), set())
+        self.assertEqual(brief_reports.scope_files(None), set())
+
+    def test_the_files_of_a_report_share_the_scope_by_path_not_by_prefix(self):
+        for files, scope, wanted in (("src/api/x.py", "src/api/", True), ("src/api/", "src/api/x.py", True),
+                                     ("srcx/a.py", "src/", False), ("src/a", "src/ab", False), ("src/ab", "src/a", False),
+                                     ("a.py\nFiles: src/b.py", "src/b.py", True)):
+            with self.subTest(files=files, scope=scope):
+                self.assertEqual(brief_reports.shares_scope(f"Files: {files}\n", scope), wanted)
+        self.assertFalse(brief_reports.shares_scope(None, "x/"))
+
+
 class BoundaryTest(unittest.TestCase):
     def test_the_brief_modules_reach_nothing_outside_and_take_no_run(self):
         outside = {"run", "board", "subprocess", "os", "socket", "shutil", "config", "mailbox"}
