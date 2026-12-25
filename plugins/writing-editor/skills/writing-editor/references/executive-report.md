@@ -2,7 +2,7 @@
 
 ## Reader
 
-An executive who hasn't followed the work and reads this between two meetings. They want to know what to decide or support, or what a result means.
+A busy executive who hasn't followed the work. They decide, give support, or learn what a result means.
 
 ## First, work out the argument
 
@@ -11,26 +11,28 @@ From the sources, answer:
 1. **What is the reader's question?**
 2. **What is the complete answer?** If they need an order, place every item. If the choice depends on something, say what you recommend in each case, and until it is known. With nothing to decide, it is the result and what it means.
 3. **Which reasons carry that answer?** If they fall short, change the answer.
-4. **What would a sensible reader choose instead?** Take the strongest rival and, where possible, doing nothing. Say why each loses, and what the reader accepts by turning it down.
+4. **What would a sensible reader choose instead?** Take the strongest rival and, where possible, doing nothing. Say why each loses, and what turning it down costs.
 5. **What do the sources leave open?** Could it change the answer?
 
 ## Then build the page from it
 
-The report is a [Pyramid](principles.md#pyramid): what, so what, then what. It fits on one page, about 500 words, unless the user asks otherwise. Drop whole points that wouldn't change this reader's answer; keep the complete answer, the strongest rival and any unknown that could change it.
+The report is a [Pyramid](principles.md#pyramid): what, so what, then what. It fits on one page, about 500 words, unless the user asks otherwise. Drop points that wouldn't change this reader's answer; keep the strongest rival.
 
-**The opening gives the complete answer,** its main reasons in a sentence or two, and any unknown that could change it. If you need a decision or support from this reader, say so, with the date and what happens without it, if known.
+**The opening gives the complete answer with every condition and fallback,** its main reasons in a sentence or two, and any unknown that could change it. If you need a decision, money or support, ask for it here: how much, how long, and what happens without it, if known.
 
-**Each section makes one point of the argument,** in the opening's order. The heading states it as a full sentence, then come the evidence and what it means for the reader. Answer a rival beside the reason that defeats it. Use at most five sections, [MECE](principles.md#mece). Write reasons as paragraphs, not lists.
+**Each section makes one point of the argument,** in the opening's order, and never changes the recommendation or adds a condition. The heading states the point as a full sentence, then come the evidence and what it means for the reader. Answer a rival beside the reason that defeats it. Use at most five sections, [MECE](principles.md#mece). Write reasons as paragraphs, not lists.
 
-**An unknown is a fact about the case, not a task.** State it beside the point it affects. Don't tell the reader, or anyone the sources don't name, to settle it. If you think a step is right, recommend or offer it yourself.
+**An unknown is a fact about the case, not a task for anyone.** State it beside the point it affects. Word your own steps as "I recommend" or "I can".
 
-**What comes next is for this reader, in their own role.** It goes last, unless the opening covers it.
+**Deadlines and time limits come from the sources, set for that step.** Say what other dates are for. Where the sources set none, name the event, not a time, that ends a commitment or triggers your fallback.
+
+**What comes next,** if the opening hasn't said it, is for this reader in their own role.
 
 ## Check
 
-- Do the opening and headings alone give the whole argument?
+- Do the opening and headings alone give the argument?
 - Which question would they still ask?
-- Is every request from the sources, or your recommendation?
+- Is every request sourced or yours?
 
 ## Example: before
 
