@@ -126,6 +126,7 @@ import argparse
 import contextlib
 import datetime
 import fnmatch
+import functools
 import glob
 import hashlib
 import json
@@ -144,6 +145,7 @@ import tomllib
 import types
 import unicodedata
 import urllib.parse
+from dataclasses import dataclass
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERIFY_SKILL = os.path.join(".claude", "skills", "verify", "SKILL.md")
@@ -1536,8 +1538,7 @@ def premise_now(task, rows):
     return text if int_meta(meta, "premise_for") == newest else None
 
 
-def premise_line(task, rows):
-    text = premise_now(task, rows)
+def premise_line(text):
     if not text:
         return ""
     return (f"\n- PREMISE: Test this premise before any fix: {text} Make the one observation that would come out differently if "
@@ -1545,17 +1546,15 @@ def premise_line(task, rows):
             "If it is false, do not fix on it: report ISSUES with the evidence.")
 
 
-def advisor_line(run, task, rows):
+def advisor_line(mode, premise_fresh, risk):
     """The ADVISOR line of a worker brief in builtin mode, and only there: at point 1, the fix round that follows a premise-hint
     (the premise, or its `--no-premise`, was written for the newest failing row), and at point 3, a `risk=high` task."""
-    if advisor_mode(run) != "builtin":
+    if mode != "builtin":
         return ""
-    meta = task.get("meta") or {}
-    newest = max((f[0] for f in failure_rows(rows)), default=0)
     ask = []
-    if str(meta.get("premise") or "").strip() and newest and int_meta(meta, "premise_for") == newest:
+    if premise_fresh:
         ask.append("before your first change")
-    if meta.get("risk") == "high":
+    if risk == "high":
         ask.append("on the plan, the rehearsal and the rollback before the irreversible step")
     if not ask:
         return ""
@@ -2166,15 +2165,14 @@ TIER_NOTES = {
 }
 
 
-def tier_note(role_text, tier, rounding=False, config=None):
+def tier_note(role_text, tier, rounding=False, override_model=""):
     """The ROLE section of a worker brief with the judgement note after the role text; none in a round. The note goes to
-    the judgement tier, and to a [models.overrides] key whose model is Opus or Fable (the expensive readers)."""
+    the judgement tier, and to a [models.overrides] key whose model (`override_model`) is Opus or Fable (the expensive
+    readers)."""
     note = TIER_NOTES.get(tier)
-    if note is None and config is not None and any(k.strip().lower() == str(tier).strip().lower()
-                                                   for k in config["models"]["overrides"]):
-        model = str(resolve_model(config, tier).get("model") or "").lower()
-        if "opus" in model or "fable" in model:
-            note = TIER_NOTES["judgement"]
+    model = override_model.lower()
+    if note is None and ("opus" in model or "fable" in model):
+        note = TIER_NOTES["judgement"]
     if rounding or not note:
         return role_text
     return note if role_text == "None." else f"{role_text}\n\n{note}"
@@ -2809,9 +2807,8 @@ def worker_settings(run, tid, attempt):
     return json.dumps(settings, separators=(",", ":"))
 
 
-def tests_line(run, task, head):
+def tests_line(edited):
     """The verifier's question about each test file of test_edits."""
-    edited = test_edits(run, task, head)
     if not edited:
         return ""
     return (f"\n- Existing tests and test configuration that this change edits: {', '.join(f'`{path}`' for path in edited)}. For each, "
@@ -2823,10 +2820,9 @@ def fenced(body, lang="sh"):
     return f"```{lang}\n{body}\n```"
 
 
-def mailbox_section(run, tid, attempt, session, cap, revisions=False):
-    """The MAILBOX section of a worker's brief."""
-    inbox, ack = mailbox_command(run, tid, attempt, "inbox"), mailbox_command(run, tid, attempt, "ack")
-    ask_file = os.path.join(run.wt_dir, f"task-{tid}", REPORT_DIR, f"ask-{session}.md")
+def mailbox_section(command, tid, attempt, ask_file, cap, revisions=False):
+    """The MAILBOX section of a worker's brief. `command` is the attempt's mailbox.py call without its words."""
+    inbox, ack = f"{command} inbox", f"{command} ack"
     lines = ["You talk to the Manager only through the commands below. Each one reads or writes Taskgraph rows and "
              "nothing else.", "",
              "Inbox. It prints the messages that wait for you, and only those. Run it after each commit and before you "
@@ -2834,7 +2830,7 @@ def mailbox_section(run, tid, attempt, session, cap, revisions=False):
              "Ack. File one for each message that you act on, with one line that says what you will do:", "",
              fenced(f'{ack} <id> --action "<one line>"'), ""]
     if cap:
-        ask = mailbox_command(run, tid, attempt, "ask", "--file", quote(ask_file))
+        ask = f"{command} ask --file {quote(ask_file)}"
         lines += [f"Ask. You may ask the Manager at most {cap} question{'s' * (cap != 1)} in this attempt, and only "
                   "about what evidence cannot settle and this brief does not settle (load `principles:decision-forks` "
                   "with the Skill tool first). Write the question with the Write tool to the file below, as the lines `Question:`, "
@@ -2880,31 +2876,30 @@ def mailbox_section(run, tid, attempt, session, cap, revisions=False):
 SUMMARY_LANGUAGES = {"en": "English", "zh": "Chinese"}  # [report] summary_lang: the language of the Summary: line
 
 
-def summary_language(run):
-    return f"Write the `Summary:` line in {SUMMARY_LANGUAGES[run.config['report']['summary_lang']]}."
+def summary_language(lang):
+    return f"Write the `Summary:` line in {SUMMARY_LANGUAGES[lang]}."
 
 
-def result_command(py, tg, db, project, task_id, attempt, session, report, run_dir=None):
+def result_command(py, mailbox_script, tg, db, project, task_id, attempt, session, report, run_dir=None):
     """The command the verifier runs last. It fills in only the status; the body comes from the report file. It
     files the `tg result add` row with the report's summary (mailbox.py file-verify)."""
-    return (f"{quote(py)} {quote(mailbox_script())} file-verify --tg {quote(tg)} --db {quote(db)} "
+    return (f"{quote(py)} {quote(mailbox_script)} file-verify --tg {quote(tg)} --db {quote(db)} "
             f"--project {shlex.quote(project)} --task {task_id} --attempt {attempt} --by {shlex.quote(session)} "
             f"--status <STATUS> --body-file {quote(report)}" + (f" --run-dir {quote(run_dir)}" if run_dir else ""))
 
 
-def adjacent_text(config):
-    """The kinds of change outside SCOPE that the project allows, one line each; "" when [scope] adjacent is empty."""
-    return "; ".join(f"`{kind}`: {ADJACENT_KINDS[kind]}" for kind in config["scope"]["adjacent"])
+def adjacent_text(adjacent):
+    """The kinds of change outside SCOPE that the project allows, (kind, meaning) each; "" when there are none."""
+    return "; ".join(f"`{kind}`: {meaning}" for kind, meaning in adjacent)
 
 
 OVERLAP_MAX = 30  # files of a round's overlap that its role text names
 
 
-def round_values(run, task):
-    """The {{ROUND_*}} values of a task in a round, for its role text; {} outside a round. OLD_BASE is where the verified
-    change forked from the target, OVERLAP the files that both the change and the target changed since then."""
-    if not in_round(task):
-        return {}
+def gather_round(run, task):
+    """(OLD_BASE, OVERLAP, the stale stacked base) of a task in a round: where the verified change forked from the
+    target, the files that both the change and the target changed since then, and the base that has merged ("" when
+    none has)."""
     meta = task["meta"]
     start, onto = str(meta["round_from"]), str(meta.get("round_onto") or "")
     old = run.git("merge-base", start, onto, check=False).stdout.strip() if onto else ""
@@ -2912,10 +2907,16 @@ def round_values(run, task):
     if old:
         theirs = set(run.git("diff", "--name-only", old, onto, check=False).stdout.splitlines())
         files = [f for f in run.git("diff", "--name-only", old, start, check=False).stdout.splitlines() if f and f in theirs]
+    stale = stale_base(run, task, start) if onto else None  # a stacked base that merged: replay the own commits only
+    return old, tuple(files), stale[0] if stale else ""
+
+
+def round_values(meta, old, files, stale):
+    """The {{ROUND_*}} values of a task in a round, for its role text, from what gather_round read."""
+    start, onto = str(meta["round_from"]), str(meta.get("round_onto") or "")
     shown = ", ".join(f"`{f}`" for f in files[:OVERLAP_MAX]) + (
         f", and {len(files) - OVERLAP_MAX} more" if len(files) > OVERLAP_MAX else "")
-    stale = stale_base(run, task, start) if onto else None  # a stacked base that merged: replay the own commits only
-    rebase = f"git rebase --onto {onto} {stale[0]}" if stale else f"git rebase {onto or 'unknown'}"
+    rebase = f"git rebase --onto {onto} {stale}" if stale else f"git rebase {onto or 'unknown'}"
     return {"ROUND_KIND": str(meta.get("round") or ""), "ROUND_FROM": start, "ROUND_ONTO": onto or "unknown",
             "ROUND_REBASE": rebase,
             "ROUND_OLD_BASE": old or "unknown", "ROUND_OVERLAP": shown or "none",
@@ -2987,6 +2988,162 @@ def refuse_unready(run, task):
         raise Refused(f"task {task['id']} is not scoped; fix it in Taskgraph, then rerun:\n  " + "\n  ".join(missing))
 
 
+@dataclass(frozen=True)
+class CiRun:
+    """The scratch branch that CI runs the head under review on."""
+    ref: str
+    head: str
+    gitlab: bool
+    remote: str
+
+
+@dataclass(frozen=True)
+class Workflow:
+    """Where a stage task stands: the workflow record of its parent and, for each upstream stage that reported,
+    (stage, task id, Summary, Files, Head)."""
+    record: dict
+    upstream: tuple
+
+
+@dataclass(frozen=True)
+class Dependency:
+    """A dependency of a task: a decision (its notes) or a task with its newest worker report row, if any."""
+    id: int
+    title: str
+    status: str
+    decision: bool
+    notes: str = ""
+    report: dict | None = None
+
+
+@dataclass(frozen=True)
+class WorkerFacts:
+    """What only a worker brief holds."""
+    ctx_file: str
+    mailbox: str  # the attempt's mailbox.py call, without its words
+    ask_file: str
+    asks: int
+    revisions: bool
+    require_ran: tuple
+    checks: tuple
+    check_timeout: int
+    premise: str | None
+    own_base: str
+    target: str
+    proof_dir: str
+    workflow: Workflow | None
+    advisor_mode: str
+    premise_fresh: bool
+    base: str
+    retry: bool
+    previous: dict | None  # the report that this attempt starts from
+    judged: dict | None  # the verifier's row on that report
+    open_thread: str
+    dependencies: tuple
+    tier: str
+    override_model: str
+    grant: str
+    always_pause: tuple
+
+
+@dataclass(frozen=True)
+class VerifierFacts:
+    """What only a verifier brief holds."""
+    ref: str
+    worker: dict
+    in_task: bool
+    scratch: str
+    scratch_archive: str
+    run_dir: str
+    base_sha: str | None
+    base_how: str
+    base_fail: str | None
+    ci: CiRun | None
+    method: str
+    skill_where: str | None
+    skill_place: str
+    proof_required: bool
+    edited_tests: tuple
+
+
+@dataclass(frozen=True)
+class BriefFacts:
+    """Everything that a brief is written from. `verifier` is None in a worker brief, `worker` in a verifier brief."""
+    task: dict
+    attempt: int
+    session: str
+    project: str
+    python: str
+    tg_path: str
+    db: str
+    check_script: str
+    mailbox_script: str
+    template: str
+    report_file: str
+    timezone: str
+    forbidden: tuple
+    orders: str
+    role: object
+    verify_kind: str
+    carried_report_bytes: int
+    carried_total_bytes: int
+    adjacent: tuple
+    summary_lang: str
+    external_users: bool
+    rounding: bool
+    round_old_base: str = ""
+    round_overlap: tuple = ()
+    round_stale_base: str = ""
+    worker: WorkerFacts | None = None
+    verifier: VerifierFacts | None = None
+
+
+def gather_workflow(run, task):
+    """The Workflow of a stage task; None for any other task."""
+    meta = task.get("meta") or {}
+    parent = task.get("parent")
+    if not meta.get("stage") or parent is None:
+        return None
+    record = (run.show(parent).get("meta") or {}).get("workflow_record")
+    if not isinstance(record, dict):
+        return None
+    upstream = []
+    for dep in task.get("depends_on") or []:
+        node = run.show(dep["id"])
+        if (node.get("meta") or {}).get("stage") is None or node.get("parent") != parent:
+            continue
+        found = [r for r in run.results_for(dep["id"]) if is_worker_result(r)]
+        if not found:
+            continue
+        body = found[-1].get("body") or ""
+        upstream.append((node["meta"]["stage"], dep["id"], short_field(body, "Summary"), short_field(body, "Files"),
+                         short_field(body, "Head")))
+    return Workflow(record, tuple(upstream))
+
+
+def gather_dependencies(run, task):
+    found = []
+    for dep in task.get("depends_on") or []:
+        node = run.show(dep["id"])
+        if node["type"] == "decision":
+            found.append(Dependency(dep["id"], dep["title"], dep["status"], True, node.get("notes") or ""))
+            continue
+        rows = [r for r in run.results_for(dep["id"]) if is_worker_result(r)]
+        found.append(Dependency(dep["id"], dep["title"], dep["status"], False, report=rows[-1] if rows else None))
+    return tuple(found)
+
+
+def gather_ci(run, task, attempt, head):
+    entry = ci_ref_for(task, attempt, head)
+    if not entry:
+        return None
+    return CiRun(entry["ref"], entry["head"], run.host_class()[0].name == "gitlab", run.config["merge"]["remote"])
+
+
+def adjacent_kinds(config):
+    return tuple((kind, ADJACENT_KINDS[kind]) for kind in config["scope"]["adjacent"])
+
+
 def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, retry=False, cap=0, role=None, seat=None,
            tier=None, vbase=None, base_fail=None):
     """The brief text. Taskgraph is the only source of task content. `role` is the task's role, or the round kind's role
@@ -2996,272 +3153,415 @@ def render(run, task, kind, attempt, session, ref=None, worker=None, base=None, 
     of a worker attempt that launch has chosen; without it, the tier that the task names. A verifier brief takes the base as
     `vbase` ((sha, how) from verify_base; computed when None) and, in `base_fail`, why run.py could not check the base out
     (the brief then tells the verifier to export it)."""
+    return brief_text(gather_brief(run, task, kind, attempt, session, ref, worker, base, retry, cap, role, seat, tier, vbase,
+                                   base_fail))
+
+
+def gather_brief(run, task, kind, attempt, session, ref, worker, base, retry, cap, role, seat, tier, vbase, base_fail):
+    """The BriefFacts of one brief: every read of the config, git, files and Taskgraph that it needs, and the refusals."""
     tid = task["id"]
     meta = task.get("meta") or {}
-    tg_cmd = f"{quote(sys.executable)} {quote(run.tg_path)} --db {quote(run.db)} --project {shlex.quote(run.project)}"
     refuse_unready(run, task)
+    config = run.config
+    forbidden = tuple(item for item in config["constraints"]["forbidden"] if item.strip())
+    orders = run.orders()
+    in_task = kind == "verify" and seat == f"task-{tid}"
+    report = report_path(run, (seat or session) if kind == "verify" else f"task-{tid}", session)
+    scratch = os.path.join(run.run_dir, "scratch", session) if in_task else SCRATCH_DIR
+    rounding = in_round(task)
+    worker_rows = run.results_for(tid) if kind != "verify" else []
+    require_ran, checks, premise, own_base, target = [], [], None, "", ""
+    if kind != "verify":
+        if not rounding:
+            require_ran = config["report"]["require_ran"].get(verify_kind(run, task, strict=False), [])
+            checks = report_checks(config, verify_kind(run, task, strict=False))
+            premise = premise_now(task, worker_rows)
+        if own_base := task_own_base(run, task, base):
+            target = check_target(run, task)
+    round_facts = gather_round(run, task) if rounding else ("", (), "")
+    vkind = verify_kind(run, task, strict=False)
+    workflow = gather_workflow(run, task) if kind != "verify" else None
+    edited = tuple(test_edits(run, task, ref)) if kind == "verify" else ()
+    builder = functools.partial(
+        BriefFacts, task=task, attempt=attempt, session=session, project=run.project, python=sys.executable,
+        tg_path=run.tg_path, db=run.db, check_script=os.path.join(PLUGIN_ROOT, "scripts", "launch.py"),
+        mailbox_script=mailbox_script(), report_file=report,
+        timezone=config["sessions"]["timezone_label"] or config["sessions"]["timezone"], forbidden=forbidden,
+        orders=orders.text, role=role, verify_kind=vkind,
+        carried_report_bytes=config["brief"]["carried_report_bytes"],
+        carried_total_bytes=config["brief"]["carried_total_bytes"], adjacent=adjacent_kinds(config),
+        summary_lang=config["report"]["summary_lang"], external_users=bool(config["compat"]["external_users"]),
+        rounding=rounding, round_old_base=round_facts[0], round_overlap=round_facts[1], round_stale_base=round_facts[2])
+    if kind == "verify":
+        vkind = verify_kind(run, task)
+        base_sha, how = None, ""
+        if is_sha(ref):
+            base_sha, how = vbase or verify_base(run, task, ref)
+        ci = gather_ci(run, task, attempt, ref)
+        with open(os.path.join(PLUGIN_ROOT, "templates", f"verify-{vkind}.md")) as fh:
+            method = fh.read().strip()
+        where, place = verify_skill(run, ref)
+        verifier = VerifierFacts(
+            ref=ref, worker=worker, in_task=in_task, scratch=scratch,
+            scratch_archive=os.path.join(run.run_dir, "archive", "scratch", session), run_dir=run.run_dir, base_sha=base_sha,
+            base_how=how, base_fail=base_fail, ci=ci, method=method, skill_where=where, skill_place=place,
+            proof_required=proof_required(run, tid, attempt), edited_tests=edited)
+        return builder(template=brief_template(), verifier=verifier)
+    rows = worker_rows
+    previous = verified_report(rows, task) if rounding else latest_worker(rows)
+    judged = verifier_rows(rows, previous.get("attempt"), history=True) if previous else []
+    open_thread = carried_text(rows, task, attempt)
+    dependencies = gather_dependencies(run, task)
+    tier = tier or (stored_choice(task) or {}).get("tier") or choose(run, task, strict=False).tier
+    override = ""
+    if any(k.strip().lower() == str(tier).strip().lower() for k in config["models"]["overrides"]):
+        override = str(resolve_model(config, tier).get("model") or "")
+    mode = advisor_mode(run)
+    newest = max((f[0] for f in failure_rows(rows)), default=0)
+    worker_facts = WorkerFacts(
+        ctx_file=attempt_file(run, tid, attempt, "ctx.json"), mailbox=mailbox_command(run, tid, attempt),
+        ask_file=os.path.join(run.wt_dir, f"task-{tid}", REPORT_DIR, f"ask-{session}.md"), asks=cap,
+        revisions=revision_cap(run, task) > 0, require_ran=tuple(require_ran), checks=tuple(checks),
+        check_timeout=config["report"]["check_timeout_seconds"], premise=premise, own_base=own_base, target=target,
+        proof_dir=proof_folder(run, tid, attempt), workflow=workflow, advisor_mode=mode,
+        premise_fresh=bool(str(meta.get("premise") or "").strip() and newest and int_meta(meta, "premise_for") == newest),
+        base=base, retry=retry, previous=previous, judged=judged[-1] if judged else None, open_thread=open_thread,
+        dependencies=dependencies, tier=tier, override_model=override, grant=config["autonomy"]["grant"],
+        always_pause=tuple(config["autonomy"]["always_pause"]))
+    return builder(template=brief_template(), worker=worker_facts)
+
+
+def brief_template():
+    path = os.path.join(PLUGIN_ROOT, "templates", "task-brief.md")
+    with open(path) as fh:
+        template = fh.read()
+    assert "{{RESULT_COMMAND}}" in template, f"{path} has no RESULT_COMMAND; the worker could not report"
+    return template
+
+
+def tg_command(facts):
+    return f"{quote(facts.python)} {quote(facts.tg_path)} --db {quote(facts.db)} --project {shlex.quote(facts.project)}"
+
+
+def check_command(facts, acceptance):
+    """The check-report command of a brief."""
+    worker = facts.worker
+    args = ""
+    if worker:
+        args = f" --mailbox {quote(worker.ctx_file)} --acceptance {len(acceptance)}"
+        for prefix in worker.require_ran:
+            args += f" --require-ran {quote(prefix)}"
+        for command in worker.checks:
+            args += f" --check={quote(command)}"
+        if worker.premise:
+            args += f" --require-ran {quote('premise:')}"
+        if worker.checks:
+            args += f" --check-timeout {worker.check_timeout}"
+        if worker.own_base:
+            args += f" --base {worker.own_base}"
+            if worker.target:
+                args += f" --target {quote(worker.target)}"
+        if not facts.rounding:
+            args += f" --proof-dir {quote(worker.proof_dir)}" + (" --proof" if facts.verify_kind == "code" else "")
+    else:
+        args = " --verifier"
+    return f"{quote(facts.python)} {quote(facts.check_script)} check-report {quote(facts.report_file)}{args}"
+
+
+def check_note(facts):
+    """What the check-report command refuses, for the REPORT section."""
+    worker = facts.worker
+    if not worker:
+        return " It also names an `ISSUES` report with an `Issues:` line that does not start with `blocking:`."
+    note = ""
+    if worker.checks:
+        limit = worker.check_timeout
+        wait = len(worker.checks) * limit + CHECK_WAIT_MARGIN
+        note = (f" The report checks can run long. Run this command with a Bash timeout of at least {wait} "
+                f"seconds (the sum of the check timeouts, {len(worker.checks) * limit}, plus {CHECK_WAIT_MARGIN} "
+                "seconds of margin), or in the background and watch it with Monitor"
+                + ("; Bash allows 600 seconds in the foreground at most, so use the background here" if wait > 600 else "")
+                + ". It also refuses a `PASS` while the worktree has uncommitted changes, before the checks "
+                "run (commit first) and after them (a check left files behind).")
+    return (" It also names a steer of the Manager that you have not acked, a `PASS` report with fewer "
+            "`Evidence:` lines than ACCEPTANCE lines, "
+            + ("" if facts.rounding else "a `PASS` report of a code task with no valid `Proof:` line, ")
+            + "a path in backticks under `Files:`, `Proof:`, `Evidence:` or "
+            "`Ran:` that does not exist in your worktree, a `PASS` report whose `Files:` leaves out a file "
+            "that your commits changed, a `PASS` report with no `Ran:` line for a prefix that the project "
+            "requires, a `PASS` report while one of the project's report checks fails, and an `ISSUES` or `BLOCKED` "
+            "report with no `Asked:` line (the ask ids it relied on, or `none: <one-line reason>`)." + note)
+
+
+def workflow_context(task, workflow):
+    """The CONTEXT lines of a stage task: its place in the workflow, what each upstream stage reported (its Summary, the
+    Files that name its documents, its Head), and the workflow's notes for the stage. "" for any other task."""
+    if workflow is None:
+        return ""
+    meta, record = task.get("meta") or {}, workflow.record
+    ids = [e["id"] for e in record.get("stages") or []]
+    place = f" ({ids.index(meta['stage']) + 1} of {len(ids)})" if meta["stage"] in ids else ""
+    text = f"- Workflow: {record.get('workflow')} #{task['parent']}, stage {meta['stage']}{place}"
+    for stage, dep, summary, files, head in workflow.upstream:
+        bits = [summary, f"Files: {files}" if files else "", f"Head {head[:7]}" if head else ""]
+        if any(bits):
+            text += f"\n- Upstream {stage} #{dep}: " + "; ".join(b for b in bits if b)
+    if meta.get("workflow_notes"):
+        text += "\n- Workflow notes: " + str(meta["workflow_notes"]).replace("\n", "\n  ")
+    return "\n" + text
+
+
+def ci_ref_text(ci):
+    """The verifier's instructions for the CI runs on a scratch branch."""
+    ref, head = ci.ref, ci.head
+    if ci.gitlab:  # UNVERIFIED: glab flags from its documentation, untested
+        find, wait, log = (f"glab ci list --ref {ref}", f"glab ci status --branch {ref} --live", "glab ci trace <job id>")
+    else:
+        find = f"gh run list --branch {ref} --commit {head} --json databaseId,workflowName,status,conclusion,url"
+        wait, log = "gh run watch <run id> --exit-status", "gh run view <run id> --log-failed"
+    return (f"CI ref: run.py pushed the head `{head}` to the scratch branch `{ref}` on "
+            f"`{ci.remote}`, not to the request's branch, so CI runs on it as on any push. Find the "
+            f"runs of that commit with `{find}`, wait for each with `{wait}`, and read a failed job with `{log}`. A run "
+            "can take a few minutes to show up: list again every 30 seconds for at least 5 minutes before you decide "
+            "that there is none. A watch can outlast the 10-minute limit of one Bash call: run it in the background, "
+            "or run it again until the run has finished. Push, re-run, cancel and dispatch nothing. Judge the runs: a green run that exercises the changed workflow or job "
+            "is `test-verified`; a red run is `verify-failed`, with a `blocking:` line for each failed job; no run of "
+            "that commit on that branch, or no run that exercises the change, is `check-only` with the reason. Put the "
+            "URL of each run you judged under `Ran:`.")
+
+
+def verifier_setup(facts):
+    """The SETUP lines of a verifier brief: the output under review, its base commit and the CI runs."""
+    v, tid = facts.verifier, facts.task["id"]
+    ref, scratch = v.ref, v.scratch
+    setup = (f"Output under review: {ref}. You run in the task worktree `.claude/worktrees/task-{tid}`, at `{ref}`, "
+             "while the task session that made the change is idle there and waits for your verdict. Read only: do not "
+             "edit, check out, reset, stash, commit or delete anything, and run every git command as `git "
+             "--no-optional-locks ...`, so that you leave no index lock for the worker. If "
+             f"`git --no-optional-locks rev-parse HEAD` is not `{ref}`, report BLOCKED."
+             if is_sha(ref) and v.in_task else
+             f"Output under review: {ref}. Your worktree is already at `{ref}`. Do not check out another "
+             f"commit. If `git rev-parse HEAD` is not `{ref}`, report BLOCKED."
+             if is_sha(ref) else
+             f"Output under review: {ref}. If it is a list of checksums, the output is outside git: compare "
+             "the files against the checksums and check nothing out.")
+    if is_sha(ref):
+        if v.base_sha:
+            setup += ("\n- " + f"Base commit: {v.base_sha} ({v.base_how}). Head commit: {ref}. The change under review is "
+                      f"`git diff {v.base_sha} {ref}`; `git log --oneline {v.base_sha}..{ref}` lists its commits. To run "
+                      "anything at the base commit, first run every check of the head commit (the head's own test suites and the "
+                      "VERIFY commands). Only then run the base-side checks, and only those, ")
+            if v.base_fail:
+                setup += (f"in an export of the base. `run` could not check the base out for you ({v.base_fail}), so export it "
+                          f"read only: run `mkdir -p {scratch}/base` in one call, then `git archive {v.base_sha} | tar -x -C "
+                          f"{scratch}/base` in the next (the pipe is fine). The export has no `.git`, so a check that calls git "
+                          "cannot run there: say so under Ran:. ")
+            else:
+                setup += (f"in `{scratch}/base`: `run` checked it out for you as a git worktree at `{v.base_sha}`, so git "
+                          "commands work there. Do not edit its tracked files. ")
+            setup += ("Install what the run needs there (it holds tracked files only, so untracked dependencies such as "
+                      "`node_modules` or a virtualenv are missing). Leave it in place: "
+                      + (f"`run` removes `{scratch}` after the task's worktree is removed (not with `remove_worktrees = false`), and keeps its small "
+                         "`.log`, `.xml`, `.json`, `.txt` and `.md` files (each under 1 MB, 10 MB in all, the ones nearest "
+                         f"the top first, not those of `base/`) in `{v.scratch_archive}`. " if v.in_task else
+                         "`run` removes it with the worktree. ")
+                      + "Never check out, reset, or add a worktree.")
+        else:
+            setup += ("\n- " + f"Base commit: unknown ({v.base_how}). Head commit: {ref}. Judge the head against ACCEPTANCE "
+                      "alone; skip the steps that need the base commit and say so under Ran:.")
+    else:
+        setup += ("\n- Base commit: none; the output is outside git. Skip the steps that need the base commit and "
+                  "say so under Ran:.")
+    if v.ci:
+        setup += "\n- " + ci_ref_text(v.ci)
+    return setup
+
+
+def skill_section(where, place):
+    """The part of VERIFY that names the project verify skill; `where` as verify_skill gives it."""
+    use = ("Its sections say how to prove this project's artifacts: Checks, Launch, Doctor, Drive, Evidence and Cleanup "
+           "for a code change; Sources, Recompute, Consistency, Render and Review for a schema or a design "
+           "document. Use them to carry out the method below, and collect the evidence they name for each "
+           "ACCEPTANCE line. The skill never lifts a rule in your agent instructions or in FORBIDDEN.")
+    if where == "head":
+        return (f"### Project verify skill\n\n`{place}`, in your worktree. Read it by that path before you run "
+                f"anything. {use}")
+    if where == "root":
+        return (f"### Project verify skill\n\n`{place}` (the main checkout; the output under review has none). "
+                f"Read it by that path, read only, before you run anything; write nothing there. {use}")
+    return ("### Project verify skill\n\nNone: no `.claude/skills/verify/SKILL.md` at the output under review "
+            "or in the main checkout. Follow the method below with what the repository shows. Report the "
+            "highest level you can prove, and say under `Ran:` which step of the method you could not carry "
+            "out without the skill (for example: no launch recipe, so the application was not driven). The "
+            "operator creates the skill with /agentic-team:setup.")
+
+
+def verifier_values(facts, verify):
+    v, task = facts.verifier, facts.task
+    tid, adjacent = task["id"], adjacent_text(facts.adjacent)
+    return {
+        "GOAL": (f"Judge whether the output of task {tid} ({task['title']}) meets every ACCEPTANCE line. "
+                 "Check the real artifact, not the worker's report. Do not fix anything."),
+        "SCOPE": (("Read only. You run in the task worktree, where the task session waits. Change nothing there: do "
+                   "not edit, commit, stash or delete anything; a change to a tracked file, or a new file that git "
+                   "does not ignore, is your error, and run.py puts it aside before the task session resumes. You "
+                   f"may write only your report file, which REPORT names, and new files and folders in `{v.scratch}/` "
+                   "(outside the repository, so the task's test runner never collects them); delete nothing there "
+                   "either.") if v.in_task else
+                  ("Read only. You run in your own worktree. Change nothing: do not edit, commit, or delete "
+                  f"anything. You may write only your report file, which REPORT names, and new files and folders in {SCRATCH_DIR}/; "
+                  "delete nothing there either.")),
+        "SETUP": verifier_setup(facts),
+        "CHECKPOINT": "None",
+        "UPSTREAM": "\n\n".join(fit_carried(
+            [{"head": f"### Worker report ({describe_result(v.worker)})", "row": v.worker, "task": tid, "rank": 0,
+              "keep": ("Deviations",), "only": None, "always": True, "label": ""}],
+            facts.carried_report_bytes, facts.carried_total_bytes, tg_command(facts))),
+        "VERIFY": verify + "\n\n" + skill_section(v.skill_where, v.skill_place) + "\n\n" + v.method + "\n\n" + VERIFIER_FINDINGS + (
+            f"\n\n### Adjacent changes\n\nThe project allows these changes outside SCOPE, nothing more: "
+            f"{adjacent}. Check that each `adjacent: <kind>: <path>` line under the worker's "
+            "`Deviations:` is of an allowed kind and the change does only that. Any other change outside SCOPE "
+            "is a blocking issue." if adjacent else "")
+        + ("" if v.proof_required else
+           "\n\n### Proof\n\nThe worker's brief did not require `Proof:`; a missing one is not a finding. A `Proof:` line "
+           "that is present is checked as the method says.")
+        + blast_radius_text(task),
+        "AUTONOMY": "- None. You judge the output; you decide nothing.",
+        "REPORT_NOTE": ("Add a `Verdict:` line after `Status:`: artifact-verified, test-verified, check-only, "
+                        "verify-blocked, or verify-failed. Add a `Summary:` line after `Verdict:`: whether the behaviour "
+                        "change is confirmed, and for verify-failed the main problem, in plain words (1-3 lines, no "
+                        "statistics). " + summary_language(facts.summary_lang)),
+    }
+
+
+def upstream_parts(facts):
+    """The parts of UPSTREAM in a worker brief, for fit_carried: the report this attempt starts from and the verifier's
+    on it, the open thread, and the dependencies."""
+    worker, task, tid = facts.worker, facts.task, facts.task["id"]
+    meta = task.get("meta") or {}
+    previous, judged, parts = worker.previous, worker.judged, []
+    if previous and facts.rounding:
+        parts.append({"head": f"### The verified attempt ({describe_result(previous)})\n\nThis change passed with verdict "
+                              f"{meta.get('round_verdict')} at `{meta['round_from']}`. Keep it as it is.",
+                      "row": previous, "task": tid, "rank": 0, "keep": ("Deviations",), "only": None, "always": True,
+                      "label": ""})
+        if judged:
+            parts.append({"head": f"### Verifier report on the verified attempt ({describe_result(judged)})",
+                          "row": judged, "task": tid, "rank": 0, "keep": ("Status", "Verdict"),
+                          "only": VERIFIER_FIELDS, "always": True, "label": ""})
+    elif previous:
+        parts.append({"head": f"### Previous attempt ({describe_result(previous)})\n\nStart from this report. Fix what "
+                              "it lists; do not redo what passed.", "row": previous, "task": tid, "rank": 0,
+                      "keep": ("Issues", "Findings", "Checkpoint"), "only": None, "always": True, "label": ""})
+        if judged:  # a verify-failed verdict on a PASS: the worker's report says nothing is wrong, the verifier's says what
+            parts.append({"head": f"### Verifier report on the previous attempt ({describe_result(judged)})\n\n"
+                                  "The verifier's findings on that attempt. Fix each blocking one.",
+                          "row": judged, "task": tid, "rank": 0,
+                          "keep": ("Status", "Verdict", "Issues", "Findings"), "only": VERIFIER_FIELDS,
+                          "always": True, "label": ""})
+    if worker.open_thread:
+        parts.append(worker.open_thread)
+    for dep in worker.dependencies:
+        if dep.decision:
+            parts.append(f"### Decision #{dep.id}: {dep.title} ({dep.status})\n\n"
+                         f"{strip_comments(dep.notes).strip() or 'No notes on file.'}")
+            continue
+        head = f"### Upstream #{dep.id}: {dep.title} ({dep.status})"
+        if not dep.report:
+            parts.append(f"{head}\n\nNo report on file.")
+            continue
+        parts.append({"head": f"{head}\n\n{describe_result(dep.report)}", "row": dep.report, "task": dep.id,
+                      "rank": 1 if shares_scope(dep.report["body"], meta["scope"]) else 2, "keep": (),
+                      "only": UPSTREAM_FIELDS, "always": True, "label": f"Upstream #{dep.id}: {dep.title}"})
+    return parts
+
+
+def worker_values(facts, verify, role_text, why):
+    worker, task, rounding, attempt = facts.worker, facts.task, facts.rounding, facts.attempt
+    tid, meta, base = task["id"], task.get("meta") or {}, worker.base
+    adjacent = adjacent_text(facts.adjacent)
+    checkpoint = "None"
+    if worker.previous and (m := CHECKPOINT_LINE.search(worker.previous["body"])):
+        checkpoint = m.group(1).strip() or "None"
+    round_goal = (f"This attempt is a `{meta.get('round')}` round: the change passed at `{meta['round_from']}`; ROLE says "
+                  "what this round does to it. The task text below says what the change is for. Any branch, base, target "
+                  "or commit it names comes from an earlier attempt and does not apply: ROLE's commits win.\n\n"
+                  if rounding else "")
+    round_setup = (f"Attempt {attempt}, a `{meta.get('round')}` round. Your worktree is at `{base}` on branch "
+                   f"`{task_branch(tid)}`: the head that passed. If `git rev-parse HEAD` is not `{base}`, report BLOCKED and "
+                   "change nothing. ROLE names the one command that moves the branch in this round; run it as ROLE says, "
+                   "and nothing else that moves the branch. Do not push." if rounding else None)
+    return {
+        "GOAL": f"{round_goal}{task['title']}. {why}",
+        "SCOPE": (str(meta["scope"]).strip() + (
+            f"\n\nAlso allowed outside SCOPE, nothing more: {adjacent}. List each such change under "
+            "`Deviations:` as `adjacent: <kind>: <path>`." if adjacent else "")),
+        "SETUP": round_setup or (f"Attempt {attempt}. Your worktree is at `{base}` on branch `{task_branch(tid)}`. It holds the "
+                  "commits of the earlier attempts of this task. Read the previous report under UPSTREAM and build "
+                  "on it; do not redo what passed. Do not reset the worktree or check out another commit. If "
+                  f"`git rev-parse HEAD` is not `{base}`, report BLOCKED and change nothing."
+                  if worker.retry else
+                  f"Base commit: {base}. Your worktree is already at the base commit `{base}`, on branch "
+                  f"`{task_branch(tid)}`. Do not reset it or check out another commit. If "
+                  f"`git rev-parse HEAD` is not `{base}`, report BLOCKED and change nothing."),
+        "CHECKPOINT": checkpoint,
+        "UPSTREAM": "\n\n".join(fit_carried(upstream_parts(facts), facts.carried_report_bytes, facts.carried_total_bytes,
+                                             tg_command(facts))),
+        "ROLE": tier_note(role_text, worker.tier, rounding, worker.override_model),
+        "VERIFY": verify + self_review_text(facts.verify_kind, rounding),
+        "AUTONOMY": (f"- Standing grant: {worker.grant or 'None. Report product decisions as BLOCKED.'}\n"
+                     f"- Always pause for: {'; '.join(worker.always_pause) or 'None'}"),
+        "REPORT_NOTE": ("Add a `Summary:` line after `Status:` (after `Revision:` in a revision's report): 1-3 lines "
+                        "that say what behaviour changed, as a user or developer would notice it, ideally as before "
+                        "-> now; for `ISSUES` or `BLOCKED`, what is wrong, in plain words. No statistics, no file "
+                        "lists. The issue comment shows it above the full report. " + summary_language(facts.summary_lang)
+                        + ("" if rounding else f" Put the files for `Proof:` in `{worker.proof_dir}` and write their absolute path.")),
+    }
+
+
+def brief_text(facts):
+    """The brief text of a worker or a verifier."""
+    task, worker, verifier = facts.task, facts.worker, facts.verifier
+    tid, meta = task["id"], task.get("meta") or {}
     why, acceptance = parse_notes(task.get("notes"))
     try:
         timebox = f"{float(meta['estimate']) * 2:g} hours (twice the {meta['estimate']}-hour estimate)"
     except (KeyError, TypeError, ValueError):
         timebox = f"{DEFAULT_TIMEBOX_HOURS} hours (no estimate set)"
-    config = run.config
-    forbidden = [f"- {item}" for item in config["constraints"]["forbidden"] if item.strip()]
-    orders = run.orders()
-    in_task = kind == "verify" and seat == f"task-{tid}"
-    report = report_path(run, (seat or session) if kind == "verify" else f"task-{tid}", session)
-    scratch = os.path.join(run.run_dir, "scratch", session) if in_task else SCRATCH_DIR
-    worker_rows = run.results_for(tid) if kind != "verify" else []
-    worker_args = (f" --mailbox {quote(attempt_file(run, tid, attempt, 'ctx.json'))} --acceptance {len(acceptance)}"
-                   if kind != "verify" else "")
-    verifier_arg = " --verifier" if kind == "verify" else ""
-    checks_note = ""
-    proof_dir = proof_folder(run, tid, attempt)
-    if kind != "verify":
-        for prefix in ([] if in_round(task) else config["report"]["require_ran"].get(verify_kind(run, task, strict=False), [])):
-            worker_args += f" --require-ran {quote(prefix)}"
-        checks = [] if in_round(task) else report_checks(config, verify_kind(run, task, strict=False))
-        for command in checks:
-            worker_args += f" --check={quote(command)}"
-        if premise_now(task, worker_rows) and not in_round(task):
-            worker_args += f" --require-ran {quote('premise:')}"
-        if checks:
-            limit = config['report']['check_timeout_seconds']
-            worker_args += f" --check-timeout {limit}"
-            wait = len(checks) * limit + CHECK_WAIT_MARGIN
-            checks_note = (f" The report checks can run long. Run this command with a Bash timeout of at least {wait} "
-                           f"seconds (the sum of the check timeouts, {len(checks) * limit}, plus {CHECK_WAIT_MARGIN} "
-                           "seconds of margin), or in the background and watch it with Monitor"
-                           + ("; Bash allows 600 seconds in the foreground at most, so use the background here" if wait > 600 else "")
-                           + ". It also refuses a `PASS` while the worktree has uncommitted changes, before the checks "
-                           "run (commit first) and after them (a check left files behind).")
-        if own_base := task_own_base(run, task, base):
-            worker_args += f" --base {own_base}"
-            if target := check_target(run, task):
-                worker_args += f" --target {quote(target)}"
-        if not in_round(task):
-            worker_args += f" --proof-dir {quote(proof_dir)}" + (" --proof" if verify_kind(run, task, strict=False) == "code" else "")
+    variables = {"TASK_ID": str(tid), "TASK_TITLE": task["title"], "PROJECT": facts.project}
+    if facts.rounding:
+        variables.update(round_values(meta, facts.round_old_base, facts.round_overlap, facts.round_stale_base))
+    verify = str(meta["verify"]).strip()
+    role_text = role_section(facts.role, "verify" if verifier else "task", variables)
     values = {
         "TASK_ID": str(tid),
         "TASK_TITLE": task["title"],
-        "PROJECT": run.project,
-        "TIMEZONE": config["sessions"]["timezone_label"] or config["sessions"]["timezone"],
-        "TASKGRAPH_COMMAND": tg_cmd,
+        "PROJECT": facts.project,
+        "TIMEZONE": facts.timezone,
+        "TASKGRAPH_COMMAND": tg_command(facts),
         "ACCEPTANCE": "\n".join(f"- {item}" for item in acceptance),
-        "VERIFY": str(meta["verify"]).strip(),
+        "VERIFY": verify,
         "TIMEBOX": timebox,
-        "FORBIDDEN": "\n".join(forbidden) or "None beyond the worker rules.",
-        "ROLE": role_section(role, kind, {"TASK_ID": str(tid), "TASK_TITLE": task["title"], "PROJECT": run.project,
-                                          **round_values(run, task)}),
-        "STANDING_ORDERS": brief_orders(orders.text, verify_kind(run, task, strict=False), meta.get("scope"), role),
-        "REPORT_FILE": report,
-        "CHECK_COMMAND": (f"{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'launch.py'))} "
-                          f"check-report {quote(report)}{worker_args}{verifier_arg}"),
-        "CHECK_NOTE": (" It also names a steer of the Manager that you have not acked, a `PASS` report with fewer "
-                       "`Evidence:` lines than ACCEPTANCE lines, "
-                       + ("" if in_round(task) else "a `PASS` report of a code task with no valid `Proof:` line, ")
-                       + "a path in backticks under `Files:`, `Proof:`, `Evidence:` or "
-                       "`Ran:` that does not exist in your worktree, a `PASS` report whose `Files:` leaves out a file "
-                       "that your commits changed, a `PASS` report with no `Ran:` line for a prefix that the project "
-                       "requires, a `PASS` report while one of the project's report checks fails, and an `ISSUES` or `BLOCKED` "
-                       "report with no `Asked:` line (the ask ids it relied on, or `none: <one-line reason>`)." + checks_note
-                       if kind != "verify" else
-                       " It also names an `ISSUES` report with an `Issues:` line that does not start with `blocking:`."),
-        "RESULT_COMMAND": (result_command(sys.executable, run.tg_path, run.db, run.project, tid, attempt, session,
-                                          report, run.run_dir) if kind == "verify" else
+        "FORBIDDEN": "\n".join(f"- {item}" for item in facts.forbidden) or "None beyond the worker rules.",
+        "ROLE": role_text,
+        "STANDING_ORDERS": brief_orders(facts.orders, facts.verify_kind, meta.get("scope"), facts.role),
+        "REPORT_FILE": facts.report_file,
+        "CHECK_COMMAND": check_command(facts, acceptance),
+        "CHECK_NOTE": check_note(facts),
+        "RESULT_COMMAND": (result_command(facts.python, facts.mailbox_script, facts.tg_path, facts.db, facts.project, tid,
+                                          facts.attempt, facts.session, facts.report_file, verifier.run_dir) if verifier else
                            # the same `tg result add`, behind a check that no steer of the attempt is unacked
-                           mailbox_command(run, tid, attempt, "report", "--status", "<STATUS>", "--body-file", quote(report))),
-        "WORKFLOW": workflow_context(run, task) if kind != "verify" else "",
-        "COMPAT": (compat_line(run) if verify_kind(run, task, strict=False) == "code" else "")
-        + (tests_line(run, task, ref) if kind == "verify" else ""),
-        "PREMISE": premise_line(task, worker_rows) if kind != "verify" and not in_round(task) else "",
-        "ADVISOR": advisor_line(run, task, worker_rows) if kind != "verify" else "",
-        "MAILBOX": ("None. You file no question and take no message: judge the output and report." if kind == "verify"
-                    else mailbox_section(run, tid, attempt, session, cap, revision_cap(run, task) > 0)),
+                           f"{worker.mailbox} report --status <STATUS> --body-file {quote(facts.report_file)}"),
+        "WORKFLOW": workflow_context(task, worker.workflow) if worker else "",
+        "COMPAT": (compat_line(facts.external_users) if facts.verify_kind == "code" else "")
+        + (tests_line(verifier.edited_tests) if verifier else ""),
+        "PREMISE": premise_line(worker.premise) if worker and not facts.rounding else "",
+        "ADVISOR": advisor_line(worker.advisor_mode, worker.premise_fresh, meta.get("risk")) if worker else "",
+        "MAILBOX": ("None. You file no question and take no message: judge the output and report." if verifier
+                    else mailbox_section(worker.mailbox, tid, facts.attempt, worker.ask_file, worker.asks, worker.revisions)),
     }
-    if kind == "verify":
-        vkind = verify_kind(run, task)
-        setup = (f"Output under review: {ref}. You run in the task worktree `.claude/worktrees/task-{tid}`, at `{ref}`, "
-                 "while the task session that made the change is idle there and waits for your verdict. Read only: do not "
-                 "edit, check out, reset, stash, commit or delete anything, and run every git command as `git "
-                 "--no-optional-locks ...`, so that you leave no index lock for the worker. If "
-                 f"`git --no-optional-locks rev-parse HEAD` is not `{ref}`, report BLOCKED."
-                 if is_sha(ref) and in_task else
-                 f"Output under review: {ref}. Your worktree is already at `{ref}`. Do not check out another "
-                 f"commit. If `git rev-parse HEAD` is not `{ref}`, report BLOCKED."
-                 if is_sha(ref) else
-                 f"Output under review: {ref}. If it is a list of checksums, the output is outside git: compare "
-                 "the files against the checksums and check nothing out.")
-        if is_sha(ref):
-            base_sha, how = vbase or verify_base(run, task, ref)
-            if base_sha:
-                setup += ("\n- " + f"Base commit: {base_sha} ({how}). Head commit: {ref}. The change under review is "
-                          f"`git diff {base_sha} {ref}`; `git log --oneline {base_sha}..{ref}` lists its commits. To run "
-                          "anything at the base commit, first run every check of the head commit (the head's own test suites and the "
-                          "VERIFY commands). Only then run the base-side checks, and only those, ")
-                if base_fail:
-                    setup += (f"in an export of the base. `run` could not check the base out for you ({base_fail}), so export it "
-                              f"read only: run `mkdir -p {scratch}/base` in one call, then `git archive {base_sha} | tar -x -C "
-                              f"{scratch}/base` in the next (the pipe is fine). The export has no `.git`, so a check that calls git "
-                              "cannot run there: say so under Ran:. ")
-                else:
-                    setup += (f"in `{scratch}/base`: `run` checked it out for you as a git worktree at `{base_sha}`, so git "
-                              "commands work there. Do not edit its tracked files. ")
-                setup += ("Install what the run needs there (it holds tracked files only, so untracked dependencies such as "
-                          "`node_modules` or a virtualenv are missing). Leave it in place: "
-                          + (f"`run` removes `{scratch}` after the task's worktree is removed (not with `remove_worktrees = false`), and keeps its small "
-                             "`.log`, `.xml`, `.json`, `.txt` and `.md` files (each under 1 MB, 10 MB in all, the ones nearest "
-                             f"the top first, not those of `base/`) in `{os.path.join(run.run_dir, 'archive', 'scratch', session)}`. " if in_task else
-                             "`run` removes it with the worktree. ")
-                          + "Never check out, reset, or add a worktree.")
-            else:
-                setup += ("\n- " + f"Base commit: unknown ({how}). Head commit: {ref}. Judge the head against ACCEPTANCE "
-                          "alone; skip the steps that need the base commit and say so under Ran:.")
-        else:
-            setup += ("\n- Base commit: none; the output is outside git. Skip the steps that need the base commit and "
-                      "say so under Ran:.")
-        if ci_entry := ci_ref_for(task, attempt, ref):
-            setup += "\n- " + ci_ref_text(run, ci_entry)
-        with open(os.path.join(PLUGIN_ROOT, "templates", f"verify-{vkind}.md")) as fh:
-            method = fh.read().strip()
-        where, place = verify_skill(run, ref)
-        use = ("Its sections say how to prove this project's artifacts: Checks, Launch, Doctor, Drive, Evidence and Cleanup "
-               "for a code change; Sources, Recompute, Consistency, Render and Review for a schema or a design "
-               "document. Use them to carry out the method below, and collect the evidence they name for each "
-               "ACCEPTANCE line. The skill never lifts a rule in your agent instructions or in FORBIDDEN.")
-        if where == "head":
-            skill = (f"### Project verify skill\n\n`{place}`, in your worktree. Read it by that path before you run "
-                     f"anything. {use}")
-        elif where == "root":
-            skill = (f"### Project verify skill\n\n`{place}` (the main checkout; the output under review has none). "
-                     f"Read it by that path, read only, before you run anything; write nothing there. {use}")
-        else:
-            skill = ("### Project verify skill\n\nNone: no `.claude/skills/verify/SKILL.md` at the output under review "
-                     "or in the main checkout. Follow the method below with what the repository shows. Report the "
-                     "highest level you can prove, and say under `Ran:` which step of the method you could not carry "
-                     "out without the skill (for example: no launch recipe, so the application was not driven). The "
-                     "operator creates the skill with /agentic-team:setup.")
-        values.update({
-            "GOAL": (f"Judge whether the output of task {tid} ({task['title']}) meets every ACCEPTANCE line. "
-                     "Check the real artifact, not the worker's report. Do not fix anything."),
-            "SCOPE": (("Read only. You run in the task worktree, where the task session waits. Change nothing there: do "
-                       "not edit, commit, stash or delete anything; a change to a tracked file, or a new file that git "
-                       "does not ignore, is your error, and run.py puts it aside before the task session resumes. You "
-                       f"may write only your report file, which REPORT names, and new files and folders in `{scratch}/` "
-                       "(outside the repository, so the task's test runner never collects them); delete nothing there "
-                       "either.") if in_task else
-                      ("Read only. You run in your own worktree. Change nothing: do not edit, commit, or delete "
-                      f"anything. You may write only your report file, which REPORT names, and new files and folders in {SCRATCH_DIR}/; "
-                      "delete nothing there either.")),
-            "SETUP": setup,
-            "CHECKPOINT": "None",
-            "UPSTREAM": "\n\n".join(fit_carried(
-                [{"head": f"### Worker report ({describe_result(worker)})", "row": worker, "task": tid, "rank": 0,
-                  "keep": ("Deviations",), "only": None, "always": True, "label": ""}],
-                config["brief"]["carried_report_bytes"], config["brief"]["carried_total_bytes"], tg_cmd)),
-            "VERIFY": values["VERIFY"] + "\n\n" + skill + "\n\n" + method + "\n\n" + VERIFIER_FINDINGS + (
-                f"\n\n### Adjacent changes\n\nThe project allows these changes outside SCOPE, nothing more: "
-                f"{adjacent_text(config)}. Check that each `adjacent: <kind>: <path>` line under the worker's "
-                "`Deviations:` is of an allowed kind and the change does only that. Any other change outside SCOPE "
-                "is a blocking issue." if adjacent_text(config) else "")
-            + ("" if proof_required(run, tid, attempt) else
-               "\n\n### Proof\n\nThe worker's brief did not require `Proof:`; a missing one is not a finding. A `Proof:` line "
-               "that is present is checked as the method says.")
-            + blast_radius_text(task),
-            "AUTONOMY": "- None. You judge the output; you decide nothing.",
-            "REPORT_NOTE": ("Add a `Verdict:` line after `Status:`: artifact-verified, test-verified, check-only, "
-                            "verify-blocked, or verify-failed. Add a `Summary:` line after `Verdict:`: whether the behaviour "
-                            "change is confirmed, and for verify-failed the main problem, in plain words (1-3 lines, no "
-                            "statistics). " + summary_language(run)),
-        })
-    else:
-        rows = worker_rows
-        rounding = in_round(task)
-        previous = verified_report(rows, task) if rounding else latest_worker(rows)
-        upstream, checkpoint = [], "None"
-        if previous and rounding:
-            if m := CHECKPOINT_LINE.search(previous["body"]):
-                checkpoint = m.group(1).strip() or "None"
-            upstream.append({"head": f"### The verified attempt ({describe_result(previous)})\n\nThis change passed with verdict "
-                                     f"{meta.get('round_verdict')} at `{meta['round_from']}`. Keep it as it is.",
-                             "row": previous, "task": tid, "rank": 0, "keep": ("Deviations",), "only": None, "always": True,
-                             "label": ""})
-            judged = verifier_rows(rows, previous.get("attempt"), history=True)
-            if judged:
-                upstream.append({"head": f"### Verifier report on the verified attempt ({describe_result(judged[-1])})",
-                                 "row": judged[-1], "task": tid, "rank": 0, "keep": ("Status", "Verdict"),
-                                 "only": VERIFIER_FIELDS, "always": True, "label": ""})
-        elif previous:
-            if m := CHECKPOINT_LINE.search(previous["body"]):
-                checkpoint = m.group(1).strip() or "None"
-            upstream.append({"head": f"### Previous attempt ({describe_result(previous)})\n\nStart from this report. Fix what "
-                                     "it lists; do not redo what passed.", "row": previous, "task": tid, "rank": 0,
-                             "keep": ("Issues", "Findings", "Checkpoint"), "only": None, "always": True, "label": ""})
-            judged = verifier_rows(rows, previous.get("attempt"), history=True)
-            if judged:  # a verify-failed verdict on a PASS: the worker's report says nothing is wrong, the verifier's says what
-                upstream.append({"head": f"### Verifier report on the previous attempt ({describe_result(judged[-1])})\n\n"
-                                         "The verifier's findings on that attempt. Fix each blocking one.",
-                                 "row": judged[-1], "task": tid, "rank": 0,
-                                 "keep": ("Status", "Verdict", "Issues", "Findings"), "only": VERIFIER_FIELDS,
-                                 "always": True, "label": ""})
-        carried = carried_text(rows, task, attempt)
-        if carried:
-            upstream.append(carried)
-        for dep in task.get("depends_on") or []:
-            node = run.show(dep["id"])
-            if node["type"] == "decision":
-                upstream.append(f"### Decision #{dep['id']}: {dep['title']} ({dep['status']})\n\n"
-                                f"{strip_comments(node.get('notes') or '').strip() or 'No notes on file.'}")
-                continue
-            found = [r for r in run.results_for(dep["id"]) if is_worker_result(r)]
-            head = f"### Upstream #{dep['id']}: {dep['title']} ({dep['status']})"
-            if not found:
-                upstream.append(f"{head}\n\nNo report on file.")
-                continue
-            upstream.append({"head": f"{head}\n\n{describe_result(found[-1])}", "row": found[-1], "task": dep["id"],
-                             "rank": 1 if shares_scope(found[-1]["body"], meta["scope"]) else 2, "keep": (),
-                             "only": UPSTREAM_FIELDS, "always": True, "label": f"Upstream #{dep['id']}: {dep['title']}"})
-        upstream = fit_carried(upstream, config["brief"]["carried_report_bytes"], config["brief"]["carried_total_bytes"], tg_cmd)
-        autonomy = config["autonomy"]
-        round_goal = (f"This attempt is a `{meta.get('round')}` round: the change passed at `{meta['round_from']}`; ROLE says "
-                      "what this round does to it. The task text below says what the change is for. Any branch, base, target "
-                      "or commit it names comes from an earlier attempt and does not apply: ROLE's commits win.\n\n"
-                      if rounding else "")
-        round_setup = (f"Attempt {attempt}, a `{meta.get('round')}` round. Your worktree is at `{base}` on branch "
-                       f"`{task_branch(tid)}`: the head that passed. If `git rev-parse HEAD` is not `{base}`, report BLOCKED and "
-                       "change nothing. ROLE names the one command that moves the branch in this round; run it as ROLE says, "
-                       "and nothing else that moves the branch. Do not push." if rounding else None)
-        values.update({
-            "GOAL": f"{round_goal}{task['title']}. {why}",
-            "SCOPE": (str(meta["scope"]).strip() + (
-                f"\n\nAlso allowed outside SCOPE, nothing more: {adjacent_text(config)}. List each such change under "
-                "`Deviations:` as `adjacent: <kind>: <path>`." if adjacent_text(config) else "")),
-            "SETUP": round_setup or (f"Attempt {attempt}. Your worktree is at `{base}` on branch `{task_branch(tid)}`. It holds the "
-                      "commits of the earlier attempts of this task. Read the previous report under UPSTREAM and build "
-                      "on it; do not redo what passed. Do not reset the worktree or check out another commit. If "
-                      f"`git rev-parse HEAD` is not `{base}`, report BLOCKED and change nothing."
-                      if retry else
-                      f"Base commit: {base}. Your worktree is already at the base commit `{base}`, on branch "
-                      f"`{task_branch(tid)}`. Do not reset it or check out another commit. If "
-                      f"`git rev-parse HEAD` is not `{base}`, report BLOCKED and change nothing."),
-            "CHECKPOINT": checkpoint,
-            "UPSTREAM": "\n\n".join(upstream),
-            "ROLE": tier_note(values["ROLE"], tier or (stored_choice(task) or {}).get("tier") or choose(run, task, strict=False).tier,
-                              rounding, run.config),
-            "VERIFY": values["VERIFY"] + self_review_text(verify_kind(run, task, strict=False), rounding),
-            "AUTONOMY": (f"- Standing grant: {autonomy['grant'] or 'None. Report product decisions as BLOCKED.'}\n"
-                         f"- Always pause for: {'; '.join(autonomy['always_pause']) or 'None'}"),
-            "REPORT_NOTE": ("Add a `Summary:` line after `Status:` (after `Revision:` in a revision's report): 1-3 lines "
-                            "that say what behaviour changed, as a user or developer would notice it, ideally as before "
-                            "-> now; for `ISSUES` or `BLOCKED`, what is wrong, in plain words. No statistics, no file "
-                            "lists. The issue comment shows it above the full report. " + summary_language(run)
-                            + ("" if in_round(task) else f" Put the files for `Proof:` in `{proof_dir}` and write their absolute path.")),
-        })
-    path = os.path.join(PLUGIN_ROOT, "templates", "task-brief.md")
-    with open(path) as fh:
-        template = fh.read()
-    assert "{{RESULT_COMMAND}}" in template, f"{path} has no RESULT_COMMAND; the worker could not report"
-    text = re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: values.get(m.group(1), m.group(0)), template)
+    values.update(verifier_values(facts, verify) if verifier else worker_values(facts, verify, role_text, why))
+    text = re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: values.get(m.group(1), m.group(0)), facts.template)
     return re.sub(r"[ \t]+(?=\n)", "", re.sub(r"\n{3,}", "\n\n", text))
 
 
@@ -4675,21 +4975,61 @@ def verify_resume(run, args, task, attempt, rows, worker, ref, entry, role, ci=F
              + (f" (from {old[:7]})" if is_sha(old) else "") + f" seat {folder}; brief {brief_path}")
 
 
+@dataclass(frozen=True)
+class RevisionFacts:
+    """Everything that the brief of a resumed verifier is written from."""
+    task: dict
+    attempt: int
+    revision: int
+    name: str
+    folder: str
+    old: str
+    new: str
+    worker: dict
+    findings: dict | None
+    project: str
+    python: str
+    tg_path: str
+    db: str
+    run_dir: str
+    check_script: str
+    mailbox_script: str
+    report_file: str
+    carried_report_bytes: int
+    carried_total_bytes: int
+    edited_tests: tuple
+    ci: CiRun | None
+    summary_lang: str
+
+
 def render_revision(run, task, attempt, revision, name, folder, old, new, worker, findings, role):
     """The brief of a resumed verifier: the old and the new head, the diff, the worker's new report, the verifier's own
     earlier findings, and the order to recheck: the fixed findings, every VERIFY command and the code the diff touched."""
+    report = report_path(run, folder, name)
+    edited = tuple(test_edits(run, task, new))
+    return revision_text(RevisionFacts(
+        task=task, attempt=attempt, revision=revision, name=name, folder=folder, old=old, new=new, worker=worker,
+        findings=findings, project=run.project, python=sys.executable, tg_path=run.tg_path, db=run.db, run_dir=run.run_dir,
+        check_script=os.path.join(PLUGIN_ROOT, "scripts", "launch.py"), mailbox_script=mailbox_script(), report_file=report,
+        carried_report_bytes=run.config["brief"]["carried_report_bytes"],
+        carried_total_bytes=run.config["brief"]["carried_total_bytes"], edited_tests=edited,
+        ci=gather_ci(run, task, attempt, new), summary_lang=run.config["report"]["summary_lang"]))
+
+
+def revision_text(facts):
+    task, worker, findings = facts.task, facts.worker, facts.findings
+    attempt, revision, folder, old, new = facts.attempt, facts.revision, facts.folder, facts.old, facts.new
     tid = task["id"]
     meta = task.get("meta") or {}
     why, acceptance = parse_notes(task.get("notes"))
-    report = report_path(run, folder, name)
-    tg_cmd = f"{quote(sys.executable)} {quote(run.tg_path)} --db {quote(run.db)} --project {shlex.quote(run.project)}"
+    report = facts.report_file
     carried = fit_carried(
         [{"head": f"### The worker's new report ({describe_result(worker)})", "row": worker, "task": tid, "rank": 0,
           "keep": ("Deviations",), "only": None, "always": True, "label": ""}]
         + ([{"head": f"### Your findings on revision {revision - 1} ({describe_result(findings)})", "row": findings,
              "task": tid, "rank": 0, "keep": ("Status", "Verdict", "Issues", "Findings"), "only": VERIFIER_FIELDS,
              "always": True, "label": ""}] if findings else []),
-        run.config["brief"]["carried_report_bytes"], run.config["brief"]["carried_total_bytes"], tg_cmd)
+        facts.carried_report_bytes, facts.carried_total_bytes, tg_command(facts))
     diff = f"git --no-optional-locks diff {old} {new}" if is_sha(old) and is_sha(new) else "(no commit range: compare the output again)"
     where = ("the task worktree; it is read only, as before" if folder == f"task-{tid}" else
              f"your folder `.claude/worktrees/{folder}`, which run.py moved to the new head")
@@ -4697,8 +5037,8 @@ def render_revision(run, task, attempt, revision, name, folder, old, new, worker
              f"The task session fixed your blocking findings in the same attempt. Judge the new head.", "",
              f"- Old head: `{old or 'unknown'}`. New head: `{new}`. You run in {where}. If "
              f"`git --no-optional-locks rev-parse HEAD` is not `{new}`, report BLOCKED.",
-             f"- The change since your last verdict: `{diff}`." + tests_line(run, task, new),
-             *([f"- {ci_ref_text(run, ci_entry)}"] if (ci_entry := ci_ref_for(task, attempt, new)) else []),
+             f"- The change since your last verdict: `{diff}`." + tests_line(facts.edited_tests),
+             *([f"- {ci_ref_text(facts.ci)}"] if facts.ci else []),
              f"- A CI run counts only for the commit it ran on: a run of the old head, or of any commit but `{new}`, "
              "proves nothing about the new head.",
              "- Rerun every VERIFY command and every `Checks` command of the project verify skill "
@@ -4711,10 +5051,11 @@ def render_revision(run, task, attempt, revision, name, folder, old, new, worker
              "\n\n".join(carried), "",
              "## REPORT", "",
              f"Write a new, complete report with the Write tool to `{report}`, in the format of your first brief, with "
-             "a `Verdict:` line and a `Summary:` line after `Status:` (" + summary_language(run) + "). Check it with:", "",
-             f"`{quote(sys.executable)} {quote(os.path.join(PLUGIN_ROOT, 'scripts', 'launch.py'))} check-report {quote(report)} --verifier`",
+             "a `Verdict:` line and a `Summary:` line after `Status:` (" + summary_language(facts.summary_lang) + "). Check it with:", "",
+             f"`{quote(facts.python)} {quote(facts.check_script)} check-report {quote(report)} --verifier`",
              "", "Then run this one command, once, with `<STATUS>` replaced:", "", "```sh",
-             result_command(sys.executable, run.tg_path, run.db, run.project, tid, attempt, name, report, run.run_dir), "```"]
+             result_command(facts.python, facts.mailbox_script, facts.tg_path, facts.db, facts.project, tid, attempt, facts.name,
+                            report, facts.run_dir), "```"]
     return "\n".join(lines) + "\n"
 
 
@@ -4803,25 +5144,6 @@ def drop_ci_refs(run, task):
         run.unset_meta(task, "ci_refs")
     if gone:
         run.emit("ci-ref-deleted", task["id"], wanted_attempt(task), None, ", ".join(f"{remote}/{g}" for g in gone))
-
-
-def ci_ref_text(run, entry):
-    """The verifier's instructions for the CI runs on a scratch branch."""
-    ref, head = entry["ref"], entry["head"]
-    if run.host_class()[0].name == "gitlab":  # UNVERIFIED: glab flags from its documentation, untested
-        find, wait, log = (f"glab ci list --ref {ref}", f"glab ci status --branch {ref} --live", "glab ci trace <job id>")
-    else:
-        find = f"gh run list --branch {ref} --commit {head} --json databaseId,workflowName,status,conclusion,url"
-        wait, log = "gh run watch <run id> --exit-status", "gh run view <run id> --log-failed"
-    return (f"CI ref: run.py pushed the head `{head}` to the scratch branch `{ref}` on "
-            f"`{run.config['merge']['remote']}`, not to the request's branch, so CI runs on it as on any push. Find the "
-            f"runs of that commit with `{find}`, wait for each with `{wait}`, and read a failed job with `{log}`. A run "
-            "can take a few minutes to show up: list again every 30 seconds for at least 5 minutes before you decide "
-            "that there is none. A watch can outlast the 10-minute limit of one Bash call: run it in the background, "
-            "or run it again until the run has finished. Push, re-run, cancel and dispatch nothing. Judge the runs: a green run that exercises the changed workflow or job "
-            "is `test-verified`; a red run is `verify-failed`, with a `blocking:` line for each failed job; no run of "
-            "that commit on that branch, or no run that exercises the change, is `check-only` with the reason. Put the "
-            "URL of each run you judged under `Ran:`.")
 
 
 def verify_ci(run, args, task, name):
@@ -11460,38 +11782,6 @@ def short_field(body, name, limit=200):
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def workflow_context(run, task):
-    """The CONTEXT lines of a stage task: its place in the workflow, what each upstream stage reported (its Summary, the
-    Files that name its documents, its Head), and the workflow's notes for the stage. "" for any other task."""
-    meta = task.get("meta") or {}
-    parent = task.get("parent")
-    if not meta.get("stage") or parent is None:
-        return ""
-    record = (run.show(parent).get("meta") or {}).get("workflow_record")
-    if not isinstance(record, dict):
-        return ""
-    ids = [e["id"] for e in record.get("stages") or []]
-    place = f" ({ids.index(meta['stage']) + 1} of {len(ids)})" if meta["stage"] in ids else ""
-    text = f"- Workflow: {record.get('workflow')} #{parent}, stage {meta['stage']}{place}"
-    for dep in task.get("depends_on") or []:
-        node = run.show(dep["id"])
-        if (node.get("meta") or {}).get("stage") is None or node.get("parent") != parent:
-            continue
-        found = [r for r in run.results_for(dep["id"]) if is_worker_result(r)]
-        if not found:
-            continue
-        body = found[-1].get("body") or ""
-        bits = [short_field(body, "Summary"), f"Files: {short_field(body, 'Files')}" if short_field(body, "Files") else "",
-                f"Head {short_field(body, 'Head')[:7]}" if short_field(body, "Head") else ""]
-        if any(bits):
-            text += f"\n- Upstream {node['meta']['stage']} #{dep['id']}: " + "; ".join(b for b in bits if b)
-    if meta.get("workflow_notes"):
-        text += "\n- Workflow notes: " + str(meta["workflow_notes"]).replace("\n", "\n  ")
-    return "\n" + text
-
-
-# ------------------------------------------------------------ approval decisions
-
 def hours_from_now(hours):
     return datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)
 
@@ -12924,9 +13214,9 @@ COMPAT_TEXT = {False: "no external users: apply principles:no-compat-layers ever
                      "principles:no-compat-layers"}
 
 
-def compat_line(run):
+def compat_line(external_users):
     """The COMPAT line of a code brief, from `[compat] external_users`."""
-    return (f"\n- COMPAT: {COMPAT_TEXT[bool(run.config['compat']['external_users'])]} "
+    return (f"\n- COMPAT: {COMPAT_TEXT[external_users]} "
             "(load `principles:no-compat-layers` with the Skill tool)")
 
 
