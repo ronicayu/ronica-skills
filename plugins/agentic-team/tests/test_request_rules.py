@@ -936,6 +936,11 @@ RULE_MODULES = ("request_rules.py", "lifecycle.py")
 OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
 RUN_PY_LINES = 14746  # goes down as rules leave run.py, never up
 
+# The shell methods that still reach an unchanged helper of run.py that prints, and those whose helper decides what to
+# write or ask without printing. Both only get shorter. `say` is the one method that prints for the rules.
+SHELL_PRINTS = {"cleanup", "hold", "mark_merged", "stale_base", "stop_workers"}
+SHELL_DECIDES = {"gate", "landed", "landed_in_batch"}
+
 
 class BoundaryTest(unittest.TestCase):
     def test_a_rule_module_imports_nothing_that_reaches_outside_and_takes_no_run(self):
@@ -949,10 +954,59 @@ class BoundaryTest(unittest.TestCase):
                 if isinstance(node, ast.FunctionDef):
                     self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{name}: {node.name} takes run")
 
-    def test_the_shell_and_the_script_have_the_methods_of_the_protocol(self):
+    def shell(self):
+        with open(os.path.join(SCRIPTS, "run.py")) as fh:
+            tree = ast.parse(fh.read())
+        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+        shell = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "RequestShell")
+        return functions, [node for node in shell.body if isinstance(node, ast.FunctionDef)]
+
+    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
         import run
-        wanted = methods(rules.RequestOps)
-        self.assertEqual(set(wanted), {name for name, value in vars(run.RequestShell).items() if callable(value) and not name.startswith("_")})
+        shell = {name: value for name, value in vars(run.RequestShell).items() if callable(value) and not name.startswith("_")}
+        self.assertEqual(set(shell), set(OPS))
+
+        def parameters(function):
+            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
+        for name in OPS:
+            with self.subTest(name):
+                self.assertEqual(parameters(shell[name]), parameters(OPS[name]))
+
+    def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
+        ops = Script(task(), **{name: None for name in OPS})
+        self.assertTrue(all(callable(getattr(ops, name)) for name in OPS))
+        with self.assertRaises(AttributeError):
+            ops.fetch
+        with self.assertRaises(AssertionError):
+            Script(task(), fetch=None)
+        with self.assertRaises(TypeError):
+            ops.read_request()
+
+    def test_no_rule_module_is_long(self):
+        for name in RULE_MODULES:
+            with open(os.path.join(SCRIPTS, name)) as fh:
+                self.assertLessEqual(sum(1 for _ in fh), 900, name)
+
+    def test_only_listed_shell_methods_print_or_decide(self):
+        functions, methods_of_shell = self.shell()
+
+        def calls(node):
+            return [call for call in ast.walk(node) if isinstance(call, ast.Call)]
+
+        def emits(node):
+            return any(isinstance(call.func, ast.Attribute) and call.func.attr == "emit" for call in calls(node))
+
+        def named(node):
+            return {call.func.id for call in calls(node) if isinstance(call.func, ast.Name)}
+        printing = {name for name, node in functions.items() if emits(node)}
+        while more := {name for name, node in functions.items() if name not in printing and named(node) & printing}:
+            printing |= more
+        for method in methods_of_shell:
+            if method.name not in SHELL_PRINTS | SHELL_DECIDES | {"say"}:
+                refuses = any(isinstance(node, ast.Raise) and "Refused" in ast.dump(node) for node in ast.walk(method))
+                self.assertFalse(emits(method) or refuses, f"RequestShell.{method.name} prints or refuses; a rule does that")
+        self.assertEqual({method.name for method in methods_of_shell if named(method) & printing}, SHELL_PRINTS)
+        self.assertLessEqual(SHELL_DECIDES, {method.name for method in methods_of_shell})
 
     def test_run_py_does_not_grow(self):
         with open(os.path.join(SCRIPTS, "run.py")) as fh:
