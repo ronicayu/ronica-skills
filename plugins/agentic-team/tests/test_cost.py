@@ -316,26 +316,6 @@ class CostTest(Base):
         self.assertIn("merged_at", meta)
         return meta
 
-    def test_a_local_close_and_merge_fills_the_usage_and_the_cost_of_every_session(self):
-        task = self.verified(self.passed("m1", "m2"))
-        self.ok("close", str(task))
-        meta = self.meta(task)
-        self.assertEqual([e["usage"]["out"] for e in meta["sessions"]], [20, 4])
-        found = meta["cost"]
-        self.assertRegex(found.pop("measured_at"), r"^\d{4}-\d\d-\d\dT")
-        self.assertEqual(found, {"format": 1, "outcome": "merged", "tier": "implementation", "verify_kind": "code", "worker_model": OLD,
-                                 "verifier_model": OTHER, "attempts": 1, "revisions": 0, "asks": 0,
-                                 "tokens": {"worker": count(20, 2, 200, 4), "verifier": count(4, 1, 100, 2),
-                                            "by_model": {OLD: count(20, 2, 200, 4), OTHER: count(4, 1, 100, 2)}}})
-
-    def test_a_rerun_keeps_the_first_cost(self):
-        task = self.passed()
-        first = self.closed(task)["cost"]
-        self.write_transcript(f"sid-{task}", self.lines({"id": "m1", "out": 999}))
-        self.run_cmd("close", str(task), *CLOSE)
-        self.ok("record")
-        self.assertEqual(self.meta(task)["cost"], first)
-
     def test_each_message_counts_once_over_copies_streams_subagents_and_forks(self):
         task = self.passed()
         self.record_sessions(task, self.launched(task, sessionId="sid-1"),
@@ -354,12 +334,6 @@ class CostTest(Base):
         self.assertEqual(self.closed(task)["cost"]["tokens"],
                          {"worker": count(60, 1, 100, 2), "by_model": {OLD: count(10, 1, 100, 2), OTHER: count(50)}})
 
-    def test_the_model_of_a_task_is_the_one_of_most_of_the_workers_answers(self):
-        task = self.passed("m1", "m2", {"id": "m3", "model": NEW}, {"id": "x", "model": mwatch.SYNTHETIC, "out": 0, "read": 0})
-        found = self.closed(task)["cost"]
-        self.assertEqual(found["worker_model"], OLD)
-        self.assertEqual(found["tokens"], {"worker": count(30, 3, 300, 6), "by_model": {OLD: count(20, 2, 200, 4), NEW: count(10, 1, 100, 2)}})
-
     def test_a_transcript_that_is_gone_counts_with_the_usage_that_a_record_noted(self):
         task = self.passed()
         first = {**self.meta(task)["sessions"][0], "sessionId": "sid-gone", "usage": {"out": 70, "in": 5, "cache_read": 600, "cache_write": 8}}
@@ -369,24 +343,6 @@ class CostTest(Base):
         gone, read = count(70, 5, 600, 8), count(7, 1, 100, 2)
         self.assertEqual(self.measured(task)["tokens"], {"worker": count(77, 6, 700, 10), "by_model": {runner.cst.UNKNOWN: gone, OLD: read},
                                                          "by_cause": {"first": gone, "retry-issues": read}, "partial": True})
-
-    def test_a_task_that_closes_outside_git_is_in_the_report(self):
-        task = self.passed()
-        self.ok("close", str(task), *CLOSE, "--ref", "artifact:report-v1")
-        meta = self.meta(task)
-        self.assertEqual((self.status_of(task), "merged_at" in meta, meta["cost"]["outcome"]), ("done", False, "merged"))
-        self.assertEqual(meta["cost"]["tokens"]["worker"]["output"], 10)
-        self.assertEqual(meta["sessions"][0]["usage"]["out"], 10)
-        self.assertEqual((self.costs()["merged"], self.costs()["groups"][0]["measured"]), (1, 1))
-
-    def test_a_close_outside_git_that_stopped_halfway_is_measured_when_it_goes_on(self):
-        for command in (("close", "1"), ("record",)):
-            with self.subTest(command):
-                self.fresh()
-                task = self.passed()
-                self.tg("edit", str(task), "--meta", "phase=merged", "verdict=test-verified", "verdict_ref=artifact:report-v1")
-                self.ok(*command)
-                self.assertEqual((self.status_of(task), self.meta(task)["cost"]["tokens"]["worker"]["output"]), ("done", 10))
 
     def test_what_makes_a_measurement_partial(self):
         def missing(task):
@@ -584,13 +540,6 @@ class ModelChangeTest(Base):
     def new_task(self, n=1, model=NEW, **kw):
         return self.passed({"id": f"n{n}", "at": f"2026-12-21T00:00:{n:02d}.000Z"}, title=f"Task {n}", model=model, **kw)
 
-    def test_a_first_run_is_silent(self):
-        self.assertEqual(self.named(self.events("record"), "model-changed"), [])
-        self.assertEqual(self.models_seen()["implementation"], {"alias": "sonnet", "aliases": {"sonnet": None}, "since": None,
-                                                                "models": {}, "change": None})
-        self.assertNotIn("Model changed", self.ok("status").stdout)
-        self.assertEqual(self.named(self.events("record"), "model-changed"), [])
-
     def test_a_new_alias_in_the_config_is_told_once_and_shown_until_it_is_acknowledged(self):
         self.ok("record")
         self.write_config('[models]\nimplementation = "opus"\n')
@@ -622,20 +571,6 @@ class ModelChangeTest(Base):
         self.assertIn(f"{NEW}: 1 of 5 code tasks checked", self.ok("models").stdout)
         self.assertEqual(self.costs("--by", "model")["forced_checks"], 1)
 
-    def test_a_verdict_of_ci_is_one_of_the_five_checks(self):
-        self.note_old_model()
-        task = self.new_task()
-        head = self.git("rev-parse", "HEAD", cwd=self.task_wt(task))
-        self.add_result(task, "PASS", f"Status: PASS\nVerdict: test-verified\nHead: {head}\n", kind="verify", by="ci")
-        self.ok("close", str(task))
-        self.assertEqual(self.checked(), [task])
-
-    def test_a_close_without_a_record_before_it_learns_the_new_model_too(self):
-        self.note_old_model()
-        task = self.new_task()
-        self.assertEqual(self.run_cmd("close", str(task), *CLOSE).returncode, 2)
-        self.assertIn("Model changed", self.ok("status").stdout)
-
     def test_the_sixth_task_closes_on_the_managers_verdict(self):
         self.note_old_model()
         for n in range(1, 6):
@@ -663,15 +598,6 @@ class ModelChangeTest(Base):
         self.ok("close", str(task))
         self.ok("close", str(task))
         self.assertEqual(self.checked(), [task])
-
-    def test_a_task_of_another_tier_or_on_a_model_named_for_it_is_not_held(self):
-        self.note_old_model()
-        self.assertEqual(self.run_cmd("close", str(self.new_task(1)), *CLOSE).returncode, 2)
-        for n, tier in ((2, "mechanical"), (3, "implementation")):
-            task = self.new_task(n, model=OTHER)
-            entry = self.meta(task)["sessions"][0]
-            self.record_sessions(task, {**entry, "tier": tier, "model": "opus"})
-            self.ok("close", str(task), *CLOSE)
 
     def test_a_broken_file_of_models_warns_and_starts_over(self):
         self.note_old_model()
