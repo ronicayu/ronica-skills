@@ -97,7 +97,7 @@ run `npm install -g pele` once, then
 | `scripts/mailbox.py` | The worker's mailbox commands (`ask`, `inbox`, `ack`, and the `checkin` and `hook` commands that the `--settings` hooks run) and the row helpers that `run.py` shares |
 | `scripts/host.py` | The code host seam: GitHub through `gh`, GitLab through `glab` |
 | `scripts/run.py` | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports |
-| `scripts/launch.py` | Starts `run.py` as an imported module, so that Python uses its cached bytecode. The `run` wrapper and the commands in a brief start it |
+| `scripts/launch.py` | Starts `run.py` as an imported module, so that Python uses its cached bytecode. The `run` wrapper and the `check-report` command in a brief start it |
 | `scripts/orders.py` | The standing-orders format as pure functions: the parse of a scoped line, the filter that a brief applies, and the checks of `config.py check` |
 | `scripts/cost_stats.py` | The figures of `run.py cost` as pure functions: groups, median, percentile, shares |
 | `scripts/model_watch.py` | Which model serves each tier, as pure functions: what counts as a change, and the tasks a verifier must check after one |

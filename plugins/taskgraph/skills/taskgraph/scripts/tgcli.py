@@ -43,7 +43,12 @@ CHANGE_BUCKETS = {
     "slipped": "Slipped", "pulled_in": "Pulled in", "rescoped": "Re-scoped", "gated": "Gated", "dropped": "Dropped", "removed": "Removed",
 }
 VENDOR = Path(__file__).parent / "vendor"
-DEFAULT_GRAPH = Path.home() / ".taskgraph" / "graph.html"
+
+
+def default_graph():
+    return Path.home() / ".taskgraph" / "graph.html"
+
+
 SUMMARY_MAX = 2000
 RESULT_COLUMNS = ("id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary", "key")
 
@@ -2369,7 +2374,6 @@ def cmd_serve(store, conn, args):
         print("warning: tg serve runs on Python %d.%d: the Live and Plan views work, but answering decisions needs Python 3.11 or later, "
               "so every card is read-only" % python_version(), file=sys.stderr)
     base = f"http://127.0.0.1:{args.port}/"
-    ThreadingHTTPServer.daemon_threads = True
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, StoreThread(store), args))
     except OSError:
@@ -3259,7 +3263,7 @@ def build_parser():
     p.add_argument("--children", action="store_true")
 
     p = command("graph")
-    p.add_argument("--out", default=str(DEFAULT_GRAPH))
+    p.add_argument("--out", default=str(default_graph()))
     p.add_argument("--all-projects", action="store_true")
     p.add_argument("--no-open", action="store_true")
     p.add_argument("--live", action="store_true", help="a page that polls ./version and ./data.json (served by the Taskgraph app or tg serve)")

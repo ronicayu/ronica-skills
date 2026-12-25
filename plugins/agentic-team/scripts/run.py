@@ -159,7 +159,7 @@ import mailbox as mbx  # noqa: E402  (the plugin's own scripts/mailbox.py, found
 import board as brd  # noqa: E402
 import transcript_tail  # noqa: E402
 from events import EVENTS  # noqa: E402
-from config import (ADJACENT_KINDS, DISPOSABLE_DEFAULT, SCHEMA, TIERS, ConfigError, load, problems as config_problems,  # noqa: E402
+from config import (ADJACENT_KINDS, DISPOSABLE_DEFAULT, SCHEMA, TIERS, ConfigError, load, plain_checkout, problems as config_problems,  # noqa: E402
                     manager_version, resolve_model, taskgraph_file, taskgraph_lists, taskgraph_store, verifier_model)
 from report_summary import SECTION_PATTERN, sections as report_parse, summary_problem, summarize  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
@@ -547,9 +547,10 @@ class Run:
         self.events = []
         self.dry_run = bool(getattr(args, "dry_run", False))
         self.readonly = False  # `prime` sets it (read_only): record's steps run with every write held back
-        top = sh(["git", "-C", self.root, "rev-parse", "--show-toplevel"])
-        if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(self.root):
-            raise Refused(f"{self.root} is not a repository root; run from the repository root")
+        if not plain_checkout(self.root):
+            top = sh(["git", "-C", self.root, "rev-parse", "--show-toplevel"])
+            if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(self.root):
+                raise Refused(f"{self.root} is not a repository root; run from the repository root")
         try:
             self.tg_path = self.find_tg(args.tg)
         except Refused:

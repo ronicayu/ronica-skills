@@ -8,6 +8,7 @@ logs every call and answers from files the test writes. Nothing here starts a
 real Claude session or reaches a real code host.
 """
 
+import atexit
 import contextlib
 import datetime
 import functools
@@ -365,13 +366,36 @@ OPERATOR_DECISION = ["--option", "A=Keep it", "--option", "B=Drop it", "--recomm
 POLL_SCALE = 0.02  # the share of each pause between polls that the tests keep
 
 
+_TEMPLATE = None
+
+
+def repository_template():
+    """(a repository with one empty commit on main, an empty bare repository) for a test to copy. Every test starts from the same
+    two, and seven git processes for each test cost more than the copy. Made once in a process, removed when it ends."""
+    global _TEMPLATE
+    if _TEMPLATE is None:
+        folder = tempfile.mkdtemp(prefix="agentic-team-template-")
+        atexit.register(shutil.rmtree, folder, ignore_errors=True)
+        repo, origin = os.path.join(folder, "repo"), os.path.join(folder, "origin.git")
+        for argv in (["init", "-q", "-b", "main", repo], ["-C", repo, "config", "user.name", "t"],
+                     ["-C", repo, "config", "user.email", "t@example.com"], ["-C", repo, "config", "commit.gpgsign", "false"],
+                     ["-C", repo, "commit", "-q", "--allow-empty", "-m", "base"], ["init", "-q", "--bare", "-b", "main", origin]):
+            subprocess.run(["git", *argv], check=True, capture_output=True)
+        for hooks in (os.path.join(repo, ".git", "hooks"), os.path.join(origin, "hooks")):
+            for sample in os.listdir(hooks):  # git's sample hooks: no test runs one
+                os.remove(os.path.join(hooks, sample))
+        _TEMPLATE = (repo, origin)
+    return _TEMPLATE
+
+
 _TG_LOCK = threading.Lock()
 
 
 def tg_in_process(argv, env, stdin=None):
     """(exit code, stdout, stderr) of tg with `argv`, run in this process under `env`. One call at a time: it swaps os.environ and the
     standard streams, which every thread shares."""
-    sys.path.insert(0, os.path.dirname(TG)) if os.path.dirname(TG) not in sys.path else None
+    if os.path.dirname(TG) not in sys.path:
+        sys.path.insert(0, os.path.dirname(TG))
     import tgcli
     out, err = io.StringIO(), io.StringIO()
     with _TG_LOCK, unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode("utf-8")), encoding="utf-8")), \
@@ -397,15 +421,14 @@ class Base(unittest.TestCase):
         self.logs = os.path.join(self.dir, "logs")
         for path in (self.root, self.home, self.bin, self.logs):
             os.makedirs(path)
-        self.git("init", "-q", "-b", "main")
-        for key, value in (("user.name", "t"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
-            self.git("config", key, value)
-        self.git("commit", "-q", "--allow-empty", "-m", "base")
+        repo, origin = repository_template()
+        self.origin = os.path.join(self.dir, "origin.git")
+        shutil.copytree(os.path.join(repo, ".git"), os.path.join(self.root, ".git"))
+        shutil.copytree(origin, self.origin)
+        with open(os.path.join(self.root, ".git", "config"), "a") as fh:  # what `git remote add origin` writes
+            fh.write(f'[remote "origin"]\n\turl = {self.origin}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
             fh.write(".claude/worktrees/\n.agentic-team/\n.agentic-team.toml\n")
-        self.origin = os.path.join(self.dir, "origin.git")
-        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True)
-        self.git("remote", "add", "origin", self.origin)
         for name, text in (("claude", FAKE_CLAUDE), ("gh", FAKE_HOST), ("glab", FAKE_HOST), ("docker", FAKE_DOCKER)):
             fake = os.path.join(self.bin, name)
             with open(fake, "w") as fh:

@@ -22,7 +22,7 @@ Do these steps in order; the entries below give the details. A running Manager w
 No upgrade steps.
 
 - **`run.py` starts from cached bytecode.** The `run` wrapper and the `check-report` command in a brief now start `scripts/launch.py`, which imports `run.py` as a module. Python compiles a script that it is given by path on every start, and `run.py` is large: one start took about 150 ms, and takes about 85 ms now. `python run.py` still works.
-- **The tests use less CPU.** The Taskgraph calls with which a test arranges and reads its state run inside the test process. With the faster start of `run.py` and of `tg` (taskgraph 1.30.1), the suite's CPU time fell from 4,797 s to 3,629 s on one machine (2,044 tests, one run each). Its wall-clock time did not change.
+- **The tests use less CPU.** The Taskgraph calls with which a test arranges and reads its state run inside the test process. With the faster start of `tg` (taskgraph 1.30.1), the suite's CPU time fell from 4,797 s to 3,629 s on one machine (2,044 tests, one run each). Its wall-clock time did not change.
 
 ## 0.55.3
 
