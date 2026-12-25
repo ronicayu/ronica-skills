@@ -167,7 +167,7 @@ def run_section():
         ("Abandon reasons", ", ".join(f"`{v}`" for v in run.ABANDON_MODES)),
         ("Round kinds", ", ".join(f"`{v}`" for v in sorted(run.ROUND_KINDS))),
         ("Dependency check verdicts", ", ".join(f"`{v}`" for v in run.DEPCHECK_VERDICTS)),
-        ("Phases", ", ".join(f"`{v}`" for v in run.PHASES)),
+        ("Phases", ", ".join(f"`{v}`" for v in lifecycle.PHASES)),
         ("Verify kinds", ", ".join(f"`{v}`" for v in config.VERIFY_KINDS)),
         ("Model tiers", ", ".join(f"`{v}`" for v in config.TIERS)),
         ("Notification events", ", ".join(f"`{v}`" for v in config.NOTIFY_EVENTS)

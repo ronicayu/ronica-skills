@@ -173,7 +173,7 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "whose stored phase is one of the first four (an older `run.py` closed it after a newer `record` wrote the "
       "phase) is derived again from those fields, as if it had none. When the stored phase and those fields disagree "
       "on anything else, `record` prints `phase-mismatch` and leaves the task alone until you fix the meta. Every "
-      "change goes through the table `TRANSITIONS` in `run.py`; an event with no row for the task's phase stops the "
+      "change goes through the table `TRANSITIONS` in `lifecycle.py`; an event with no row for the task's phase stops the "
       "command with an internal error, except in `record`, which prints `transition-error` for that task, goes on "
       "with the others, and exits 1.")),
     (("gates", "merge"), "`close`, `record`, `merged`, `abandon`",

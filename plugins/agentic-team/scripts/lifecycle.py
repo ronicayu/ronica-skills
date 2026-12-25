@@ -1,6 +1,7 @@
 """What a task's stored state means, the texts of the next steps that follow from it, and how a command refuses. Nothing
 here reaches outside its arguments."""
 
+import datetime
 import json
 import re
 
@@ -27,19 +28,100 @@ FLIGHT = ("running", "stopped", "reported", "verifying")
 SETTLED = ("verdict_failed", "awaiting_merge", "merged", "abandoned")
 PHASES = FLIGHT + SETTLED
 CLOSED = ("awaiting_merge", "merged")  # a passing close happened; the task waits for its merge, or has it
-
+MESSAGE_KINDS = ("ask", "answer", "steer", "ack")  # the result kinds of the mailbox (mailbox.ASK, ANSWER, STEER, ACK)
 VERDICTS = ("artifact-verified", "test-verified", "check-only", "verify-blocked", "verify-failed")
-STATUS_VERDICT = {"ISSUES": "verify-failed", "BLOCKED": "verify-blocked"}  # the only verdict each such Status allows
-FINISHED = ("done", "dropped")  # the stored statuses of a task that no longer waits for work
-APPROVE = "approve"  # the one implicit option of an approval decision
-OWNER = "owner"  # the author of the verify row that holds what the owner sent back
-ROUND_FIELDS = ("round", "round_from", "round_verdict", "round_onto")  # a round's meta; `rounds` counts them and stays
-FULL_SHA = re.compile(r"[0-9a-f]{40}")
+VERIFY_WT = re.compile(r"^verify-(\d+)-(\d+)(?:-(\d+))?$")
+CHECKPOINT_LINE = re.compile(r"(?m)^Checkpoint:\s*(.*)$")
 HEAD_ANY = re.compile(r"(?m)^Head:\s*(.*?)\s*$")
 BRANCH_LINE = re.compile(r"(?m)^Branch:\s*(.*?)\s*$")
 WORKTREE_LINE = re.compile(r"(?m)^Worktree:\s*(.*?)\s*$")
+SESSION_LINE = re.compile(r"(?m)^Session:\s*(.*?)\s*$")
 VERDICT_LINE = re.compile(r"(?m)^Verdict:\s*(\S+)\s*$")
 STATUS_LINE = re.compile(r"(?m)^Status:\s*(PASS|ISSUES|BLOCKED)\s*$")
+MODEL_LINE = re.compile(r"(?m)^Model:\s*(.*?)\s*$")
+OWNER = "owner"  # the author of the verify row that holds what the owner sent back
+STATUS_VERDICT = {"ISSUES": "verify-failed", "BLOCKED": "verify-blocked"}  # the only verdict each such Status allows
+OPEN = (None,) + FLIGHT + ("verdict_failed",)  # an attempt that no passing close settled; None is a task with no phase
+ROUND = FLIGHT + ("verdict_failed",)  # the phases of a round (#119): an attempt on a closed task that no passing close settled
+ROUND_FIELDS = ("round", "round_from", "round_verdict", "round_onto")  # a round's meta; `rounds` counts them and stays
+
+# The phase changes only through TRANSITIONS: (phase, event) -> phase. None is a task with no phase yet (not launched,
+# or from before 0.19.0); a stored value that is not a phase reads as None, as in task_phase. A command sends the event
+# that names what it did:
+#   launch           launch starts an attempt, or records the start an earlier launch left
+#   adopt            adopt files a branch done outside run.py as the attempt's result
+#   worker_reported  record files the result from the worker's report (salvage)
+#   stopped          stop, or record stopping a stuck session
+#   died             record files DIED
+#   verify           verify starts a verifier, or a CI verify pushes the branch
+#   close_failed     close records a verdict that does not close the task
+#   close_waits      close records a passing verdict on a commit: the task waits for its merge
+#   close_merged     close records a passing verdict on output outside git: nothing to merge
+#   merged           a merge is recorded (mark_merged), or a recorded one is finished (finish_merged); record also
+#                    records the merge of a round's request from a round phase (record_round)
+#   abandon          abandon drops the task
+#   round            round starts a new attempt of a task that waits for its merge, on the same request (#119)
+#   round_cancel     round --cancel ends a round: the task waits again at its verified head
+#   revise           revise relays a verifier's blocking findings to the attempt's own worker: a revision (#127)
+#   escalated        `stage escalate` stops a reported or verifying attempt for a design stage that goes in front of it (W4)
+# record sends seen_<phase> when the fields and rows say <phase> (settle_phase): for a task with no phase (the
+# backfill), for an in-flight phase the rows moved on, and for awaiting_merge with a merged_at.
+# model/phase-edges.json holds the edges of model/Lifecycle.tla; test_run.py checks that this table has the same ones,
+# apart from model/phase-edges-exclusions.json.
+TRANSITIONS: dict[tuple[str | None, str], str] = {
+    **{(p, "launch"): "running" for p in OPEN + ("abandoned",)},
+    **{(p, "adopt"): "reported" for p in OPEN},
+    ("running", "worker_reported"): "reported",  # settle_phase moved the phase to the rows, which have no task row
+    **{(p, "stopped"): "stopped" for p in OPEN},
+    ("reported", "escalated"): "stopped",  # a verdict_failed attempt keeps its phase: derive_phase reads the verdict first
+    ("verifying", "escalated"): "stopped",
+    ("running", "died"): "stopped",  # as worker_reported
+    **{(p, "verify"): "verifying" for p in OPEN},
+    **{(p, "close_failed"): "verdict_failed" for p in OPEN},
+    **{(p, "close_waits"): "awaiting_merge" for p in OPEN},
+    ("awaiting_merge", "send_back"): "verdict_failed",  # the owner sent a held change back
+    **{(p, "close_merged"): "merged" for p in OPEN},
+    **{(p, "merged"): "merged" for p in (None, "awaiting_merge", "merged") + ROUND},
+    **{(p, "abandon"): "abandoned" for p in OPEN + ("awaiting_merge", "abandoned")},
+    **{(None, f"seen_{p}"): p for p in PHASES},
+    # The rows move on without a phase write by a session's own row: the worker's report (also one filed after its stop),
+    # a verify row filed with no run.py verify, or the DIED of a resume that failed (file_died, before any task row); and
+    # by a hand edit of the attempt meta, which leaves a stopped task with no row of its new attempt. Rows are never
+    # removed, and every command that files a Manager row or starts an attempt writes the phase itself.
+    ("running", "seen_reported"): "reported",
+    ("running", "seen_verifying"): "verifying",
+    ("running", "seen_stopped"): "stopped",
+    ("stopped", "seen_running"): "running",
+    ("stopped", "seen_reported"): "reported",
+    ("stopped", "seen_verifying"): "verifying",
+    ("reported", "seen_verifying"): "verifying",
+    ("awaiting_merge", "seen_merged"): "merged",
+    ("awaiting_merge", "round"): "running",
+    **{(p, "round_cancel"): "awaiting_merge" for p in ROUND},
+    ("verdict_failed", "revise"): "running",  # #127: a revision of the same attempt, by the same sessions
+}
+DECISION_CARD = ('--option A="<label>" --option B="<label>" --recommend <key> --default <key|hold> '
+                 '--long-term "<key>, because <reason>" --due-at <time> --context-file <file>')  # the fields that `add` asks of an operator decision
+GAP_FIX = ("the rows of a result kind in `results.local` stay in the machine's Taskgraph cache. Run run.py on the machine "
+           "that ran `revise`, and take `revise` out of `results.local` in .taskgraph.toml "
+           "(see docs/github-backend.md, When the local cache is lost)")
+# The merge gate: a Taskgraph gate (tg gate, Taskgraph 1.19.0) on a task that waits for its merge. It says what the task
+# waits for: the request (label and URL), or the merge of a branch.
+MERGE_GATE = "merge"
+PROMPT_HINT = ("The session asked permission for a step it could not do alone; the BLOCKED row shows its last output "
+               "(claude logs {sid} if the row has none). Remove the need for it: add a standing order, narrow the "
+               "brief or SCOPE, keep the step for the Manager's integration list, or set verify_mode=ci:<workflow> "
+               "when the check needs the runner. Then {cmd}.")
+NO_PROMPT_HINT = ("The session showed state blocked with no permission prompt recorded, so no tool step was refused; "
+                  "its last output in the BLOCKED row shows what it was doing (for example a CLI update check or a login "
+                  "that stalled). Fix that on this machine if it repeats; the next attempt continues from its commits. "
+                  "Then {cmd}.")
+PINNED_HINT = (" The session ran on the pinned model id {model}; a pinned id can drop auto mode to manual prompts. "
+               "Use an alias such as sonnet.")
+
+FINISHED = ("done", "dropped")  # the stored statuses of a task that no longer waits for work
+APPROVE = "approve"  # the one implicit option of an approval decision
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 class Refused(HostError):
@@ -228,6 +310,54 @@ def tail_or_none(match):
     return None if value in ("", "None") else value
 
 
+def revision_rows(rows, attempt, revision):
+    """The rows of `attempt` filed in its revision `revision` (0: before the first `revise` row), or None when the
+    attempt has no such revision."""
+    mine = [r for r in rows if r.get("attempt") == attempt]
+    marks = [i for i, r in enumerate(mine) if r["kind"] == REVISE and r.get("author") == "manager"]
+    if revision > len(marks):
+        return None
+    start = marks[revision - 1] + 1 if revision else 0
+    end = marks[revision] if revision < len(marks) else len(mine)
+    return mine[start:end]
+
+
+def turn_ended(s, rows, attempt):
+    """Session.turn_over, or a live idle row that waits on nothing once the session's work is filed: a resumed `--bg`
+    session that ended its turn reads idle/working (#137). The work counts in the session's own revision, and after the
+    row's startedAt when it has one: a worker report for a recorded worker, a verify row under its name for a verifier
+    (a verifier row tied by folder only: in the current revision). An idle/working row with nothing filed may have said
+    it will check back, so its turn is not over."""
+    if s.turn_over:
+        return True
+    if not (s.live and s.status == "idle" and not s.stuck):
+        return False
+    if s.kind == "task" and not s.recorded:  # tied by folder only: no report is known to be its own
+        return False
+    attempt = s.attempt or attempt
+    mine = revision_rows(rows, attempt, s.revision) if s.recorded else current_rows(rows, attempt)
+    started = s.row.get("startedAt")
+    mine = [r for r in mine or [] if not isinstance(started, (int, float)) or filed_since(r, started / 1000)]
+    if s.kind == "task":
+        return any(is_worker_result(r) for r in mine)
+    return any(r["kind"] == "verify" and r.get("author") == s.label for r in mine)
+
+
+def filed_since(row, moment):
+    """True when the row was filed at or after `moment` (seconds; the row's time has whole seconds), or has no time."""
+    try:
+        at = datetime.datetime.fromisoformat(str(row.get("at")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return True
+    return at + 1 > moment
+
+
+def idle_kept(s, rows, attempt):
+    """A live row whose turn ended only by its filed work (turn_ended, not Session.turn_over), with a process: kept idle
+    for a revision like a row with state done and a pid (kept_rows)."""
+    return s.live and not s.turn_over and bool(s.row.get("pid")) and turn_ended(s, rows, attempt)
+
+
 def latest_worker(rows, attempt=None):
     found = [r for r in (rows if attempt is None else current_rows(rows, attempt)) if is_worker_result(r)]
     return found[-1] if found else None
@@ -315,6 +445,69 @@ def owner_only(did, *choices):
     return f"wait for the owner; only when they said {' or '.join(choices)} for #{did}: run.py decide {did} --choice <their word>"
 
 
+def retry_next(tid, attempt, mode=None, lead="", before="", task=None):
+    """The next step that retries task `tid` after `attempt`. Below MAX_ATTEMPTS it is `lead`, `before`, then
+    run.py launch. From MAX_ATTEMPTS on, refuse_past_cap refuses that launch, so the step is abandon with `mode`,
+    or `before` and the launch with the --attempt override. Every next: hint that retries a task uses it, except
+    the hint after a pause (stopped_next): refuse_past_cap lets a pause pass the cap. A round (`task` in_round) is never
+    retried by launch: its step is `before`, then round --cancel."""
+    if task is not None and in_round(task):
+        return cancel_next(task, before)
+    if attempt < MAX_ATTEMPTS:
+        return f"{lead}{before}run.py launch {tid}"
+    return (f"run.py abandon {tid} {mode or abandon_placeholder()} --why \"<one line>\" (the cap is {MAX_ATTEMPTS} attempts), "
+            f"or {before}run.py launch {tid} --attempt {attempt + 1} to override")
+
+
+def stopped_next(tid, attempt, row, before="", task=None):
+    """The next step after the STOPPED row `row`. A pause does not use an attempt; any other stop does. A round that
+    stopped, for a pause too, is cancelled: launch refuses a task in a round."""
+    if stop_reason(row) == "pause" and not (task is not None and in_round(task)):
+        return f"{before}run.py launch {tid} after the pause"
+    if stop_reason(row) == "escalated":  # the launch waits for the stage that the escalation added, and uses no attempt
+        return f"{before}run.py launch {tid} once the stage that the escalation added is merged and approved"
+    if stop_reason(row) == "close" and task is not None and (task.get("meta") or {}).get("verdict") == "verify-failed":
+        return f"{before}run.py record"  # a held change sent back: the verdict is what moves the task on, not the stop
+    return retry_next(tid, attempt, before=before, task=task)
+
+
+def work_filed(rows, attempt, s):
+    """True when the attempt's results hold the work of session `s`: a task row that is not STOPPED for a worker,
+    a verify row that covers it (verifier_filed) for a verifier. Stopping such a session loses nothing, even
+    when it waits on a prompt: the prompt is for a step after its result."""
+    if s.kind == "verify":
+        return verifier_filed(rows, attempt, s.label, s.sid)
+    return any(r["status"] != "STOPPED" for r in task_rows(rows, attempt))
+
+
+class TransitionError(RuntimeError):
+    """A command sent an event that the table has no row for in the task's phase: a bug in run.py."""
+
+
+def next_phase(task, event):
+    """The phase `event` moves the task to. Every phase that run.py writes comes from here."""
+    key = (stored_phase(task), event)
+    if key not in TRANSITIONS:
+        raise TransitionError(f"internal error: #{task['id']} has no transition for event {event} from phase {key[0]}")
+    return TRANSITIONS[key]
+
+
+def newest_entry(task, kind, attempt):
+    """The newest `sessions` entry of a kind for an attempt that has an id: after a resume, the end of the chain."""
+    found = [e for e in recorded_sessions(task) if e.get("kind") == kind and e.get("attempt") == attempt and e.get("id")]
+    return found[-1] if found else None
+
+
+def ids_text(ids):
+    return " ".join(f"#{i}" for i in ids) or "none"
+
+
+def session_model(task, sid):
+    """The model recorded for session `sid` in the task's `sessions` meta, or None."""
+    found = next((e for e in recorded_sessions(task) if e.get("id") == sid), None)
+    return (found or {}).get("model") or None
+
+
 def mailbox_table(task):
     found = (task.get("meta") or {}).get("mailbox")
     return found if isinstance(found, dict) else {}
@@ -325,6 +518,104 @@ def files_text(lines, limit=10):
     return ", ".join(shown) + (f", and {len(lines) - limit} more" if len(lines) > limit else "")
 
 
+def message_rows(rows):
+    return [r for r in rows if r["kind"] in MESSAGE_KINDS]
+
+
+def revise_start(rows, attempt):
+    """When the attempt's newest `revise` row was filed (an aware datetime), or None: a report from before it is of an
+    earlier revision."""
+    marks = [r for r in rows if r.get("attempt") == attempt and r["kind"] == REVISE and r.get("author") == "manager"]
+    return stamp_of(marks[-1].get("at")) if marks else None
+
+
+def verifier_rank(name):
+    """The k of a verifier name verify-<id>-<attempt>[-<k>]: a later verifier of an attempt has a higher k."""
+    m = VERIFY_WT.match(name or "")
+    return int(m.group(3) or 1) if m else 0
+
+
+def verifier_filed(rows, attempt, name, sid):
+    """True when the verify results of the attempt's current revision cover this verifier session. These rows count: one
+    it filed (--by its session name), one a person filed under another name, one run.py filed when it stopped the session
+    (its Session: line), and a verdict by the Manager. A row of another verifier does not count."""
+    for r in task_rows(rows, attempt, "verify"):
+        author = r.get("author") or ""
+        if author == "manager":
+            if verdict_of(r) or tail_or_none(SESSION_LINE.search(r.get("body") or "")) == sid:
+                return True
+        elif author == name or not VERIFY_WT.match(author):
+            return True
+    return False
+
+
+def lost_verifier(verifiers, rows, attempt, revision=0):
+    """The newest verifier session of the attempt's current revision when the results do not cover it, else None. A
+    verifier of an earlier revision judged that revision; it waits to be resumed."""
+    verifiers = [s for s in verifiers if s.revision >= revision]
+    if not verifiers:
+        return None
+    newest = max(verifiers, key=lambda s: (s.revision, verifier_rank(s.label)))
+    return None if verifier_filed(rows, attempt, newest.label, newest.sid) else newest
+
+
+def carried_key(task, attempt):
+    """The result key of the carried verdict row of a round: one row per attempt and round, however often the command runs."""
+    return f"carried:{attempt}:{round_count(task)}"
+
+
+def stamp_of(text):
+    """An ISO time (with Z or an offset) as an aware datetime, or None."""
+    try:
+        moment = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
+
+
+def merge_gate(task):
+    gates = (task.get("meta") or {}).get("gates")
+    gate = gates.get(MERGE_GATE) if isinstance(gates, dict) else None
+    return gate if isinstance(gate, dict) else None
+
+
 def is_instance(task):
     meta = task.get("meta") or {}
     return "workflow" in meta and "stage" not in meta
+
+
+def one_line_text(text):
+    return " ".join(str(text).split())
+
+
+def parse_report(text, tid, verifier=False):
+    """(status, report) for the last complete report in a text, else None. A report starts at a line `Task: <id>`
+    and needs a Status line and a Checkpoint line; a verifier's report also needs a Verdict line with a known level.
+    That line keeps out the worker report that a verifier's brief quotes."""
+    lines = text.splitlines()
+    marks = [i for i, line in enumerate(lines) if line.strip() == f"Task: {tid}"]
+    if not marks:
+        return None
+    rest = lines[marks[-1]:]
+    ends = [i for i, line in enumerate(rest) if line.startswith("Checkpoint:")]
+    report = "\n".join(rest[:ends[0] + 1] if ends else rest).strip() + "\n"
+    status = STATUS_LINE.search(report)
+    if not status or not CHECKPOINT_LINE.search(report):
+        return None
+    if verifier and verdict_of({"body": report}) not in VERDICTS:
+        return None
+    return status.group(1), report
+
+
+def pinned_model(model):
+    """True for a full model id such as claude-haiku-4-5-20251001; an alias (sonnet, opus[1m]) or None is not."""
+    return str(model).startswith("claude-")
+
+
+def pinned_hint(model):
+    return PINNED_HINT.format(model=model) if pinned_model(model) else ""
+
+
+def stuck_hint(session, cmd):
+    """The next step for a stuck session: a permission prompt (waitingFor set) or a blocked state with none."""
+    return (PROMPT_HINT if session.waiting else NO_PROMPT_HINT).format(sid=session.sid, cmd=cmd)

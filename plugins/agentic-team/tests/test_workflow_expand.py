@@ -21,6 +21,7 @@ RUN = os.path.join(PLUGIN, "scripts", "launch.py")
 TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
+import record_rules  # noqa: E402
 import run as runner  # noqa: E402
 import workflows as wfl  # noqa: E402
 
@@ -272,9 +273,9 @@ class LinksTest(Base):
     def test_record_leaves_the_instance_out_of_the_unmanaged_list(self):
         events = []
         task = {"id": 5, "meta": {"workflow": "feature"}, "status": "in_progress"}
-        runner.record_in_progress(None, None, task, events)
+        record_rules.record_in_progress(task, None, None, events)
         self.assertEqual(events, [])
-        runner.record_in_progress(None, None, {"id": 6, "meta": {}, "status": "in_progress"}, events)
+        record_rules.record_in_progress({"id": 6, "meta": {}, "status": "in_progress"}, None, None, events)
         self.assertEqual(events, [6])  # a task that run.py did not start is listed; an instance is not
 
 

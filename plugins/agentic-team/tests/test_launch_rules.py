@@ -1701,7 +1701,12 @@ class BoundaryTest(unittest.TestCase):
 
         def named(node):
             return {call.func.id for call in calls(node) if isinstance(call.func, ast.Name)}
-        printing = {name for name, node in functions.items() if emits(node)}
+
+        def records(node):
+            """A call of a rule of record, which prints."""
+            return any(isinstance(call.func, ast.Attribute) and getattr(call.func.value, "id", "") == "recrules"
+                       for call in calls(node))
+        printing = {name for name, node in functions.items() if emits(node) or records(node)}
         while more := {name for name, node in functions.items() if name not in printing and named(node) & printing}:
             printing |= more
         for method in methods_of_shell:

@@ -103,6 +103,8 @@ run `npm install -g pele` once, then
 | `scripts/launch_rules.py` | The rules of `launch` and `round`: their gates, the worktree mode, the start of a worker and what it records. A rule reaches everything through its `ops` argument, so its tests start no process |
 | `scripts/launch_marks.py` | The `launching` mark: what a start writes before `claude --bg`, what records the start, and what a mark that was left behind settles to. Reached through `ops` in the same way |
 | `scripts/lifecycle.py` | What a task's stored and derived phase mean, the readers of its rows and meta that the phase needs, the texts of the next steps and the refusal of a command, as functions of their arguments |
+| `scripts/record_rules.py` | The rules of `run.py record`: what the state of a task's sessions, rows and branch gives (salvage, stop, the next step), when a round's request is done, and what a closed task waits for. A rule reaches sessions, git, the host, Taskgraph and the output only through its `ops` argument |
+| `scripts/lifecycle.py` | What a task's stored and derived phase mean, the phase table, the readers of its rows, sessions and report text that the rules need, the texts of the next steps and the refusal of a command, as functions of their arguments |
 | `scripts/orders.py` | The standing-orders format as pure functions: the parse of a scoped line, the filter that a brief applies, and the checks of `config.py check` |
 | `scripts/cost_stats.py` | The figures of `run.py cost` as pure functions: groups, median, percentile, shares |
 | `scripts/model_watch.py` | Which model serves each tier, as pure functions: what counts as a change, and the tasks a verifier must check after one |
