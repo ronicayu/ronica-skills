@@ -1,0 +1,273 @@
+"""The rules for a task's request (scripts/request_rules.py), with scripted answers in place of git, the code host and
+Taskgraph: no test here starts a process.
+Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
+
+import ast
+import os
+import sys
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+sys.path.insert(0, SCRIPTS)
+
+import host as codehost  # noqa: E402
+import request_rules as rules  # noqa: E402
+
+HEAD, OTHER = "a" * 40, "b" * 40
+ACTS = ("say", "mark_merge", "unset", "mark_merged", "cleanup", "accept_foreign")
+
+
+def methods(protocol):
+    return {name for cls in protocol.__mro__ for name, value in vars(cls).items() if callable(value) and not name.startswith("_")}
+
+
+class Script:
+    """The `ops` of a rule test. An ask gives its prepared answer (an exception is raised, a function is called); an act is
+    recorded in `acts` as (name, arguments...). A method the rule should not reach has no answer, and asking it fails."""
+
+    def __init__(self, **answers):
+        unknown = set(answers) - methods(rules.RequestOps)
+        assert not unknown, f"not a method of RequestOps: {unknown}"
+        self.answers, self.asked, self.acts = answers, [], []
+
+    def __getattr__(self, name):
+        if name not in methods(rules.RequestOps):
+            raise AttributeError(name)
+
+        def call(*args, **kw):
+            if name in ACTS:
+                self.acts.append((name, *args, *([kw] if kw else [])))
+                return None
+            if name not in self.answers:
+                raise AssertionError(f"the rule asked {name}{args}, which this case does not expect")
+            self.asked.append(name)
+            answer = self.answers[name]
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer(*args, **kw) if callable(answer) else answer
+        return call
+
+    def unused(self):
+        return set(self.answers) - set(self.asked)
+
+
+def orders(level="any", stop=False, enabled=False, pr_manager=False):
+    return types.SimpleNamespace(level=level, merge=level == "any", stop=stop, pr_manager=pr_manager, rules={"enabled": enabled})
+
+
+def pr(state="OPEN", merge_state="CLEAN", head=HEAD, number=7, raw_state=None, merge_commit=None, base="main"):
+    return codehost.PR(number, f"https://host/{number}", state, head, "task-1", base, None, merge_commit, merge_state, raw_state or merge_state.lower())
+
+
+def task(pushed=HEAD, status="in_progress", **meta):
+    return {"id": 1, "status": status, "meta": {"attempt": 1, **({"pushed": pushed} if pushed else {}), **meta}}
+
+
+def context(method="squash", catch_up="host", cap=2):
+    return rules.RequestContext(lambda number: f"PR #{number}", "origin", method, catch_up, cap)
+
+
+REDO = 'to redo it, run.py abandon 1 <died|tool-error|stuck|failed|scope-wrong|superseded|operator> --why "<one line>", then run.py launch 1 --attempt 2'
+
+
+class OnRequestTest(unittest.TestCase):
+    def acts(self, t, p, ctx=None, **answers):
+        """The acts of on_request for the task `t` and the request `p`; every prepared answer must be asked for."""
+        given = set(answers)
+        ops = Script(**{"landed_in_batch": None, "orders": orders(), **answers})
+        rules.on_request(t, p, ctx or context(), ops)
+        self.assertEqual(ops.unused() & given, set())
+        return ops.acts
+
+    def one(self, *args, **kw):
+        acts = self.acts(*args, **kw)
+        self.assertEqual(len(acts), 1, acts)
+        return acts[0]
+
+    def test_an_open_request_with_no_pushed_head_is_not_merged(self):
+        self.assertEqual(self.one(task(pushed=None), pr()),
+                         ("say", "pr-unpinned", "PR #7 is open but no pushed head is recorded for #1; nothing is merged",
+                          "run.py close 1 (pushes the branch and records the head)"))
+
+    def test_a_merged_request_is_recorded_for_the_operator_and_cleaned_up(self):
+        acts = self.acts(task(), pr(state="MERGED", merge_commit="c0ffee1"), landed=None)
+        self.assertEqual(acts, [("mark_merged", "operator", {"landed": None, "pushed": HEAD}),
+                                ("say", "merged", "PR #7 merged at c0ffee1; recorded merged_by=operator"), ("cleanup",)])
+
+    def test_a_merged_request_names_who_asked_for_the_merge_and_what_landed(self):
+        t = task(merge_requested={"head": OTHER, "by": "pr-manager"})
+        acts = self.acts(t, pr(state="MERGED", head=OTHER), landed=("f00", OTHER))
+        self.assertEqual(acts[0], ("mark_merged", "pr-manager", {"landed": ("f00", OTHER), "pushed": OTHER}))
+        self.assertEqual(acts[1], ("say", "merged", "PR #7 merged at unknown commit; recorded merged_by=pr-manager"))
+
+    def test_a_member_that_landed_in_a_batch_is_merged_without_a_look_at_its_own_state(self):
+        batch = pr(state="MERGED", number=9, merge_commit="d00d")
+        t = task(merge_requested={"head": HEAD, "by": "pr-manager", "batch": {"number": 9, "head": OTHER}})
+        self.assertEqual(self.acts(t, pr(state="CLOSED"), landed_in_batch=batch),
+                         [("mark_merged", "pr-manager", {"pushed": HEAD}),
+                          ("say", "merged", "PR #7 merged in the batch PR #9 at d00d; recorded merged_by=pr-manager"), ("cleanup",)])
+
+    def test_a_closed_request_asks_for_a_decision_or_a_redo(self):
+        said = self.one(task(), pr(state="CLOSED"), decision=lambda text: f"<add {text}>")
+        self.assertEqual(said, ("say", "pr-closed", "PR #7 closed without a merge",
+                                f"reopen it on the host and run.py record, or <add PR #7 for #1 was closed: redo or drop?>; {REDO}"))
+
+    def test_a_done_task_cannot_be_redone(self):
+        said = self.one(task(status="done"), pr(state="CLOSED"), decision="D")
+        self.assertTrue(said[3].endswith("; #1 is done (closed by 0.18.0), so a fix is a new task"), said)
+
+    def test_a_head_that_the_host_rebased_waits_for_close(self):
+        said = self.one(task(host_rebase=HEAD), pr(head=OTHER))
+        self.assertEqual(said, ("say", "pr-rebased", "PR #7 head is bbbbbbb: the host rebased aaaaaaa; not checked yet",
+                                "run.py close 1 (checks that the change is the same and records the new head)"))
+
+    def test_a_rebase_by_someone_else_with_the_same_change_is_taken(self):
+        self.assertEqual(self.one(task(), pr(head=OTHER), foreign_rebase=True), ("accept_foreign", OTHER))
+
+    def test_a_head_that_changed_is_left_to_the_operator(self):
+        said = self.one(task(), pr(head=OTHER), foreign_rebase=False)
+        self.assertEqual(said, ("say", "pr-changed", "PR #7 head is bbbbbbb, not the pushed aaaaaaa; not merged by run.py",
+                                "the operator decides: reset the branch to aaaaaaa and push, or merge by hand and run.py merged 1 --by operator"))
+
+    def test_each_state_that_cannot_merge_yet_says_its_next_step(self):
+        for state, raw, event, detail, step in (
+                ("UNKNOWN", "unstable", "pr-pending", "PR #7 state unstable", "run.py record later"),
+                ("DRAFT", "draft", "pr-draft", "PR #7 is a draft", "mark it ready on the host"),
+                ("BEHIND", "behind", "pr-behind", "PR #7 is behind main", "run.py close 1 (asks the host to rebase it)")):
+            with self.subTest(state):
+                self.assertEqual(self.one(task(), pr(merge_state=state, raw_state=raw)), ("say", event, detail, step))
+
+    def test_a_behind_request_with_local_catch_up_names_the_rebase(self):
+        said = self.one(task(), pr(merge_state="BEHIND"), context(catch_up="local"))
+        self.assertEqual(said[3], "run.py close 1 (rebases onto origin/main and pushes again)")
+
+    def test_a_conflict_offers_a_round_below_the_cap_and_the_override_from_it(self):
+        below = self.one(task(), pr(merge_state="DIRTY"), decision=lambda text: f"<add {text}>")
+        self.assertEqual(below, ("say", "conflict", "PR #7 conflicts with main",
+                                 "run.py round 1 rebase (a new attempt on the same request), or <add Resolve PR #7 conflicts with main>"))
+        at = self.one(task(rounds=2), pr(merge_state="DIRTY"), decision="D")
+        self.assertEqual(at[3], "D; or run.py round 1 rebase --attempt 2 to override the cap of 2 rounds")
+
+    def test_a_blocked_request_names_the_blockers(self):
+        said = self.one(task(), pr(merge_state="BLOCKED", raw_state="blocked"), blockers=lambda number: f"1 fail of {number}")
+        self.assertEqual(said, ("say", "pr-blocked", "PR #7 blocked; 1 fail of 7", f"run.py record later; if a required check failed, {REDO}"))
+
+    def test_a_clean_request_is_not_merged_during_a_pause(self):
+        self.assertEqual(self.one(task(), pr(), orders=orders(stop=True)), ("say", "ready-to-merge", "PR #7 is clean; not merged during a pause"))
+
+    def test_a_clean_request_that_the_orders_do_not_merge_says_who_does(self):
+        for given, step in ((orders(level="none"), "merge it on the host, then run.py record"),
+                            (orders(level="pr-manager"), "the pr-manager merges it (run.py pr-merge)"),
+                            (orders(level="none", pr_manager=True), "the pr-manager merges it (run.py pr-merge)")):
+            self.assertEqual(self.one(task(), pr(), orders=given), ("say", "ready-to-merge", "PR #7 is clean", step))
+
+    def test_a_clean_request_is_marked_then_merged_then_recorded(self):
+        acts = self.acts(task(), pr(), orders=orders(), host_merge=lambda number, method, head: (True, ""),
+                         read_request=pr(state="MERGED", merge_commit="c0ffee1"))
+        self.assertEqual(acts, [("mark_merge", HEAD, "manager"), ("mark_merged", "manager"),
+                                ("say", "merged", "PR #7 merged (squash) at c0ffee1"), ("cleanup",)])
+
+    def test_the_merge_names_the_pushed_head_and_the_configured_method(self):
+        calls = []
+        self.acts(task(), pr(), context(method="rebase"), orders=orders(), read_request=pr(state="MERGED"),
+                  host_merge=lambda *args: calls.append(args) or (True, ""))
+        self.assertEqual(calls, [(7, "rebase", HEAD)])
+
+    def test_a_refused_merge_takes_the_mark_off(self):
+        acts = self.acts(task(), pr(), orders=orders(), host_merge=(False, "not mergeable"), read_request=pr())
+        self.assertEqual(acts, [("mark_merge", HEAD, "manager"), ("unset", "merge_requested"),
+                                ("say", "merge-failed", "PR #7: not mergeable", "fix the cause (permission, protection, method) and run.py record")])
+
+    def test_a_merge_whose_outcome_is_unknown_keeps_the_mark(self):
+        acts = self.acts(task(), pr(), orders=orders(), host_merge=(False, "connection reset by peer"), read_request=pr())
+        self.assertEqual([act[0] for act in acts], ["mark_merge", "say"])
+        self.assertEqual(acts[1][1:3], ("merge-failed", "PR #7: connection reset by peer"))
+
+    def test_a_merge_that_the_pr_manager_asked_for_keeps_its_mark_when_refused(self):
+        t = task(merge_requested={"head": HEAD, "by": "pr-manager"})
+        acts = self.acts(t, pr(), orders=orders(), host_merge=(False, "not mergeable"), read_request=pr())
+        self.assertEqual([act[0] for act in acts], ["say"])
+
+    def test_a_hold_is_looked_up_only_for_an_open_request_at_the_pushed_head_with_the_rules_on(self):
+        holds = []
+
+        def hold(pushed, target):
+            holds.append((pushed, target))
+            return {"hits": ["migrations"]}
+        self.assertEqual(self.acts(task(), pr(), orders=orders(enabled=True), hold=hold), [])  # held: no merge, no line of its own
+        self.assertEqual(holds, [(HEAD, "main")])
+        self.acts(task(), pr(merge_state="DRAFT"), orders=orders(enabled=True), hold=None)  # asked for every merge state
+        for t, p in ((task(), pr(state="MERGED")), (task(), pr(head=OTHER)), (task(pushed=None), pr())):
+            self.assertNotIn("hold", self.asked(t, p))
+        self.assertEqual([act[0] for act in self.acts(task(), pr(), orders=orders(enabled=False), host_merge=(True, ""), read_request=pr(state="MERGED"))],
+                         ["mark_merge", "mark_merged", "say", "cleanup"])  # rules off: no hold is asked
+
+    def asked(self, t, p):
+        ops = Script(landed_in_batch=None, landed=None, foreign_rebase=False, orders=orders(enabled=True), hold=None)
+        rules.on_request(t, p, context(), ops)
+        return ops.asked
+
+    def test_no_hold_lets_a_clean_request_merge_with_the_rules_on(self):
+        acts = self.acts(task(), pr(), orders=orders(enabled=True), hold=None, host_merge=(True, ""), read_request=pr(state="MERGED"))
+        self.assertEqual(acts[0], ("mark_merge", HEAD, "manager"))
+
+
+class MergeRequestTest(unittest.TestCase):
+    def merge(self, **answers):
+        ops = Script(**answers)
+        return rules.merge_request(7, "squash", HEAD, ops)
+
+    def test_a_merge_that_the_host_accepts(self):
+        self.assertEqual(self.merge(host_merge=(True, "")), (True, "", True))
+
+    def test_a_failed_call_that_merged_after_all_is_our_merge(self):
+        for failure in ((False, "HTTP 502"), codehost.HostError("timed out")):
+            self.assertEqual(self.merge(host_merge=failure, read_request=pr(state="MERGED")), (True, "", True))
+
+    def test_a_request_merged_at_another_head_is_not_our_merge(self):
+        self.assertEqual(self.merge(host_merge=(False, "HTTP 502"), read_request=pr(state="MERGED", head=OTHER)), (False, "HTTP 502", False))
+
+    def test_a_refusal_or_a_closed_request_will_not_land(self):
+        self.assertEqual(self.merge(host_merge=(False, "not mergeable"), read_request=pr()), (False, "not mergeable", False))
+        self.assertEqual(self.merge(host_merge=(False, "HTTP 502"), read_request=pr(state="CLOSED")), (False, "HTTP 502", False))
+
+    def test_an_unclear_failure_on_an_open_request_may_still_land(self):
+        self.assertEqual(self.merge(host_merge=(False, "HTTP 502"), read_request=pr()), (False, "HTTP 502", None))
+        self.assertEqual(self.merge(host_merge=codehost.HostError("reset"), read_request=pr()), (False, "reset", None))
+
+    def test_a_request_that_cannot_be_read_again_may_still_land(self):
+        self.assertEqual(self.merge(host_merge=(False, "HTTP 502"), read_request=codehost.HostError("down")), (False, "HTTP 502", None))
+
+
+RULE_MODULES = ("request_rules.py", "lifecycle.py")
+OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
+RUN_PY_LINES = 15010  # goes down as rules leave run.py, never up
+
+
+class BoundaryTest(unittest.TestCase):
+    def test_a_rule_module_imports_nothing_that_reaches_outside_and_takes_no_run(self):
+        for name in RULE_MODULES:
+            with open(os.path.join(SCRIPTS, name)) as fh:
+                tree = ast.parse(fh.read())
+            for node in ast.walk(tree):
+                names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                         else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+                self.assertFalse({n.split(".")[0] for n in names} & OUTSIDE, f"{name} imports {names}")
+                if isinstance(node, ast.FunctionDef):
+                    self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{name}: {node.name} takes run")
+
+    def test_the_shell_and_the_script_have_the_methods_of_the_protocol(self):
+        import run
+        wanted = methods(rules.RequestOps)
+        self.assertEqual(wanted, {name for name, value in vars(run.RequestShell).items() if callable(value) and not name.startswith("_")})
+        self.assertLessEqual(set(ACTS), wanted)
+
+    def test_run_py_does_not_grow(self):
+        with open(os.path.join(SCRIPTS, "run.py")) as fh:
+            self.assertLessEqual(sum(1 for _ in fh), RUN_PY_LINES)
+
+
+if __name__ == "__main__":
+    unittest.main()

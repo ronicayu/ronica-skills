@@ -152,6 +152,10 @@ import host as codehost  # noqa: E402
 import workflows as wfl  # noqa: E402
 import workflow_stats as wst  # noqa: E402
 import merge_rules as mrules  # noqa: E402
+import request_rules as rrules  # noqa: E402
+from lifecycle import (ABANDON_HINT, ABANDON_MODES, abandon_placeholder, conflict_next, merged_by_of, redo_text, round_count,  # noqa: E402, F401
+                       round_next, wanted_attempt)
+from request_rules import MERGE_REFUSED  # noqa: E402, F401
 import cost_stats as cst  # noqa: E402
 import model_watch as mwatch  # noqa: E402
 import orders as ords  # noqa: E402
@@ -172,8 +176,6 @@ VERDICTS = ("artifact-verified", "test-verified", "check-only", "verify-blocked"
 CLOSING = ("artifact-verified", "test-verified")
 VERIFY_KINDS = ("code", "schema", "design-doc")
 PASSING = {"code": CLOSING, "schema": ("artifact-verified",), "design-doc": ("artifact-verified",)}
-ABANDON_HINT = "<{}>"  # the placeholder of an abandon hint, filled with the reason codes below
-ABANDON_MODES = ("died", "tool-error", "stuck", "failed", "scope-wrong", "superseded", "operator")  # why a task is dropped; --why adds the words
 CANCELLED = "cancelled"  # the reason `stage cancel` abandons with; a command line does not take it, so no hint offers it
 TASK_WT = re.compile(r"^task-(\d+)$")
 VERIFY_WT = re.compile(r"^verify-(\d+)-(\d+)(?:-(\d+))?$")
@@ -1055,14 +1057,6 @@ def live_count(run):
     return sum(1 for s in run.sessions() if s.kind and s.live and not s.ghost and not (s.status == "idle" and kept(s)))
 
 
-def wanted_attempt(task):
-    value = (task.get("meta") or {}).get("attempt")
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def restore_lost_sessions(run, task):
     """Rebuild the `sessions` meta of a task in progress that lost it with this machine's Taskgraph cache
     (restore_sessions); one that cannot be rebuilt safely is refused with the reason."""
@@ -1239,10 +1233,6 @@ def cancel_next(task, before=""):
 def round_redo(task):
     """A round's way to try again, as launch is a task's: cancel the round, then start a new one."""
     return cancel_next(task) + f", then run.py round {task['id']} {task['meta'].get('round')} for a new round"
-
-
-def abandon_placeholder():
-    return ABANDON_HINT.format("|".join(ABANDON_MODES))
 
 
 def retry_next(tid, attempt, mode=None, lead="", before="", task=None):
@@ -4314,7 +4304,7 @@ def refuse_closed(run, task):
     tid = task["id"]
     if task_phase(task) == "merged":
         raise Refused(f"#{tid} is merged and not yet done; run.py record finishes it")
-    rounds = round_next(run, task)
+    rounds = round_next(task, run.config["rounds"]["cap"])
     raise Refused(f"#{tid} is closed and waits for the merge of its change; run.py record follows the merge, "
                   f"run.py merged {tid} --by operator records one done by hand, run.py abandon {tid} {abandon_placeholder()} --why \"<one line>\" drops it; "
                   + (f"on a conflict: {rounds}; " if rounds else "") + redo_text(task))
@@ -6398,7 +6388,7 @@ def record_closed(run, snap, task):
             clash, _, why = conflicts_with_target(run, task, sha)
             if clash:
                 run.emit("conflict", tid, None, None, f"branch {branch} at {sha[:7]}: {why}",
-                         conflict_next(run, task, decision_text(f"Resolve merge of {branch} into {target_name(run, task)}", task, snap)))
+                         conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Resolve merge of {branch} into {target_name(run, task)}", task, snap)))
                 return
             if run.orders().rules["enabled"]:
                 if check_hold(run, task, commit_of(run, branch) or sha):
@@ -8547,7 +8537,7 @@ def rebase_checked(run, task, branch, head, pushed):
     else:
         run.emit("conflict", tid, attempt, None, f"after_rebase failed on {head[:7]}, a rebase of {pushed[:7]}: {bad}; "
                  f"nothing is pushed, pushed stays {pushed[:7]}",
-                 conflict_next(run, task, decision_text(f"Fix {branch} so that after_rebase passes", task)))
+                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Fix {branch} so that after_rebase passes", task)))
     return False
 
 
@@ -8593,7 +8583,7 @@ def host_catch_up(run, task, branch, head, p):
     if kind == "conflict":
         run.unset_meta(task, "host_rebase")
         run.emit("conflict", tid, attempt, None, f"the host could not rebase {label} onto {target}: {why}",
-                 conflict_next(run, task, decision_text(f"Rebase {branch} onto {target} for {label}", task)))
+                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
         return
     if kind == "current":
         run.unset_meta(task, "host_rebase")
@@ -8616,7 +8606,7 @@ def host_catch_up(run, task, branch, head, p):
         if error:
             run.unset_meta(task, "host_rebase")
             run.emit("conflict", tid, attempt, None, f"the host could not rebase {label} onto {target}: {error}",
-                     conflict_next(run, task, decision_text(f"Rebase {branch} onto {target} for {label}", task)))
+                     conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
             return
     run.emit("pr-pending", tid, attempt, None,
              f"{label}: the host has not finished the rebase after {(CATCH_UP_POLLS - 1) * CATCH_UP_WAIT} seconds",
@@ -8771,7 +8761,7 @@ def take_host_head(run, task, branch, new, p):
         run.emit("conflict", tid, attempt, None,
                  f"the host rebased {label} onto {target} at {new[:7]}, and after_rebase failed: {bad}; "
                  f"pushed stays {old[:7]}, so run.py does not merge it",
-                 conflict_next(run, task, decision_text(f"Rebase {branch} onto {target} for {label}", task)))
+                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
         return
     move_head(run, task, branch, new)
     run.emit("rebased", tid, attempt, None, f"onto {target} at {new[:7]} on the host; same change as {old[:7]}",
@@ -8805,7 +8795,7 @@ def accept_foreign(run, task, branch, new):
         run.emit("conflict", tid, attempt, None,
                  f"{label} was rebased by someone else onto {target} at {new[:7]}, and after_rebase failed: {bad}; "
                  f"pushed stays {old[:7]}, so run.py does not merge it",
-                 conflict_next(run, task, decision_text(f"Rebase {branch} onto {target} for {label}", task)))
+                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
         return ""
     move_head(run, task, branch, new)
     run.emit("rebased", tid, attempt, None,
@@ -8863,7 +8853,7 @@ def rebase_branch(run, task, branch, head, p):
     if run.git("rebase", run.target_ref(task), cwd=wt, check=False).returncode != 0:
         run.git("rebase", "--abort", cwd=wt, check=False)
         run.emit("conflict", tid, attempt, None, f"rebasing {branch} onto {remote}/{target} conflicted; rebase aborted",
-                 conflict_next(run, task, decision_text(f"Rebase {branch} onto {target} for {label}", task)))
+                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
         return
     new = run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
     same, reason = same_change(run, task, head, new)
@@ -8883,7 +8873,7 @@ def rebase_branch(run, task, branch, head, p):
         run.git("reset", "--keep", head, cwd=wt)
         run.emit("conflict", tid, attempt, None,
                  f"after_rebase failed after rebasing {branch} onto {remote}/{target}: {bad}; restored {head[:7]}",
-                 conflict_next(run, task, decision_text(f"Rebase {branch} onto {target} for {label}", task)))
+                 conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Rebase {branch} onto {target} for {label}", task)))
         return
     run.set_meta(task, verdict_ref=new)
     run.emit("rebased", tid, attempt, None, f"onto {remote}/{target} at {new[:7]}; same change as {head[:7]}")
@@ -8895,119 +8885,71 @@ def rebase_branch(run, task, branch, head, p):
     run.emit("pushed", tid, attempt, None, f"{new[:7]} to {remote}/{meta['pr_branch']}")
 
 
-def redo_text(task):
-    """How to make a new attempt of a closed task that waits for its merge: abandon, then launch the next attempt, which
-    works on the same branch and pushes to the same request. A task that an older run.py marked done cannot be
-    abandoned; its fix is a new task."""
-    tid = task["id"]
-    if task["status"] == "done":
-        return f"#{tid} is done (closed by 0.18.0), so a fix is a new task"
-    return f"to redo it, run.py abandon {tid} {abandon_placeholder()} --why \"<one line>\", then run.py launch {tid} --attempt {(wanted_attempt(task) or 1) + 1}"
+class RequestShell:
+    """What request_rules asks of the repository, the code host and Taskgraph, for one task."""
+
+    def __init__(self, run, task, snap=None):
+        self.run, self.task, self.snap = run, task, snap
+
+    def host_merge(self, number, method, head):
+        return self.run.host().merge(number, method, head)
+
+    def read_request(self, number):
+        return self.run.host().pr(number)
+
+    def orders(self):
+        return self.run.orders()
+
+    def landed_in_batch(self, p):
+        return landed_in_batch(self.run, self.task, p)
+
+    def landed(self, p):
+        return landed_of(self.run, self.task, p)
+
+    def hold(self, pushed, target):
+        run, task = self.run, self.task
+        if not commit_of(run, pushed) and not run.dry_run:
+            run.git("fetch", run.config["merge"]["remote"], f"refs/heads/{request_branch(run, task)}", check=False)
+        held = check_hold(run, task, pushed, target)
+        sync_label(run, task)
+        post_held(run, task)
+        return held
+
+    def foreign_rebase(self, new):
+        return foreign_rebase_of(self.run, self.task, new)
+
+    def accept_foreign(self, new):
+        accept_foreign(self.run, self.task, task_branch(self.task["id"]), new)
+
+    def blockers(self, number):
+        return self.run.host().blockers(number)
+
+    def decision(self, text):
+        return decision_text(text, self.task, self.snap)
+
+    def say(self, event, detail, next=None):
+        self.run.emit(event, self.task["id"], None, None, detail, next)
+
+    def mark_merge(self, head, by):
+        request_merge(self.run, self.task, head, by)
+
+    def unset(self, key):
+        self.run.unset_meta(self.task, key)
+
+    def mark_merged(self, by, pushed=None, landed=None):
+        mark_merged(self.run, self.task, by, landed=landed, **({"pushed": pushed} if pushed is not None else {}))
+
+    def cleanup(self):
+        cleanup(self.run, self.task)
+
+
+def request_context(run):
+    merge = run.config["merge"]
+    return rrules.RequestContext(run.host().label, merge["remote"], merge["method"], merge["catch_up"], run.config["rounds"]["cap"])
 
 
 def pr_status(run, snap, task, p):
-    """Print what the request's state means for a closed task, and merge it when it is clean and allowed."""
-    tid, meta = task["id"], task["meta"]
-    host = run.host()
-    label, target, pushed = host.label(p.number), p.base_branch, meta.get("pushed")
-    held = None
-    if batch := landed_in_batch(run, task, p):
-        by = merged_by_of(task, p.head)
-        mark_merged(run, task, by, pushed=p.head)
-        run.emit("merged", tid, None, None, f"{label} merged in the batch {host.label(batch.number)} at "
-                 f"{batch.merge_commit or 'unknown commit'}; recorded merged_by={by}")
-        cleanup(run, task)
-        return
-    if p.state == "OPEN" and pushed and p.head == pushed and run.orders().rules["enabled"]:
-        if not commit_of(run, str(pushed)) and not run.dry_run:
-            run.git("fetch", run.config["merge"]["remote"], f"refs/heads/{request_branch(run, task)}", check=False)
-        held = check_hold(run, task, str(pushed), target)
-        sync_label(run, task)
-        post_held(run, task)
-    if p.state == "OPEN" and not pushed:
-        run.emit("pr-unpinned", tid, None, None, f"{label} is open but no pushed head is recorded for #{tid}; nothing is merged",
-                 f"run.py close {tid} (pushes the branch and records the head)")
-    elif p.state == "MERGED":
-        by = merged_by_of(task, p.head)
-        mark_merged(run, task, by, landed=landed_of(run, task, p), pushed=p.head)
-        run.emit("merged", tid, None, None, f"{label} merged at {p.merge_commit or 'unknown commit'}; recorded merged_by={by}")
-        cleanup(run, task)
-    elif p.state == "CLOSED":
-        run.emit("pr-closed", tid, None, None, f"{label} closed without a merge",
-                 f"reopen it on the host and run.py record, or " + decision_text(f"{label} for #{tid} was closed: redo or drop?", task, snap)
-                 + f"; {redo_text(task)}")
-    elif p.head != pushed and meta.get("host_rebase") == pushed:
-        run.emit("pr-rebased", tid, None, None, f"{label} head is {p.head[:7]}: the host rebased {pushed[:7]}; not checked yet",
-                 f"run.py close {tid} (checks that the change is the same and records the new head)")
-    elif p.head != pushed and foreign_rebase_of(run, task, p.head):
-        accept_foreign(run, task, task_branch(tid), p.head)
-    elif p.head != pushed:
-        run.emit("pr-changed", tid, None, None, f"{label} head is {p.head[:7]}, not the pushed {pushed[:7]}; not merged by run.py",
-                 f"the operator decides: reset the branch to {pushed[:7]} and push, or merge by hand and run.py merged {tid} --by operator")
-    elif p.merge_state == "UNKNOWN":
-        run.emit("pr-pending", tid, None, None, f"{label} state {p.raw_state}", "run.py record later")
-    elif p.merge_state == "DRAFT":
-        run.emit("pr-draft", tid, None, None, f"{label} is a draft", "mark it ready on the host")
-    elif p.merge_state == "DIRTY":
-        run.emit("conflict", tid, None, None, f"{label} conflicts with {target}",
-                 conflict_next(run, task, decision_text(f"Resolve {label} conflicts with {target}", task, snap)))
-    elif p.merge_state == "BEHIND":
-        how = ("asks the host to rebase it" if run.config["merge"]["catch_up"] == "host"
-               else f"rebases onto {run.config['merge']['remote']}/{target} and pushes again")
-        run.emit("pr-behind", tid, None, None, f"{label} is behind {target}", f"run.py close {tid} ({how})")
-    elif p.merge_state == "BLOCKED":
-        run.emit("pr-blocked", tid, None, None, f"{label} {p.raw_state}; {host.blockers(p.number)}",
-                 f"run.py record later; if a required check failed, {redo_text(task)}")
-    else:  # CLEAN
-        orders, method = run.orders(), run.config["merge"]["method"]
-        if held:
-            return
-        if orders.stop:
-            run.emit("ready-to-merge", tid, None, None, f"{label} is clean; not merged during a pause")
-        elif not orders.merge:
-            run.emit("ready-to-merge", tid, None, None, f"{label} is clean",
-                     "the pr-manager merges it (run.py pr-merge)" if orders.level == "pr-manager" or orders.pr_manager
-                     else "merge it on the host, then run.py record")
-        else:
-            theirs = merged_by_of(task, str(pushed)) == "pr-manager"  # pr-merge asked for it and could not tell what came of it
-            if not theirs:
-                request_merge(run, task, str(pushed), "manager")
-            ok, why, landed = try_merge(run, host, p.number, method, str(pushed))
-            if ok:
-                mark_merged(run, task, "manager")
-                done = host.pr(p.number)
-                run.emit("merged", tid, None, None, f"{label} merged ({method}) at {done.merge_commit or 'unknown commit'}")
-                cleanup(run, task)
-            else:
-                if landed is False and not theirs:  # else the mark stays for the record that sees the merge
-                    run.unset_meta(task, "merge_requested")
-                run.emit("merge-failed", tid, None, None, f"{label}: {why}",
-                         "fix the cause (permission, protection, method) and run.py record")
-
-
-# What a host says when it refuses a merge. Anything else, as a dropped connection or a 5xx, leaves open whether the
-# merge will still happen. A network error names the URL: its port (":443"), its "/graphql" and a request number are no answer.
-MERGE_REFUSED = re.compile(r"(?<!/)\bgraphql: (?!something went wrong)|not mergeable|cannot be merged|not allowed|protected|required|"
-                           r"permission|forbidden|unauthorized|branch was modified|(?:\bhttp|:) 4(?!08)\d\d\b", re.I)
-
-
-def try_merge(run, host, number, method, head):
-    """(merged, why, landed) of a merge on the code host. A call that failed on this side may still have merged, so the
-    request is read again: merged at `head` is our merge. landed False: the host refused, or the request is closed, so
-    our merge will not happen; None: it may still land, or the request cannot be read."""
-    try:
-        ok, why = host.merge(number, method, head)
-    except codehost.HostError as exc:
-        ok, why = False, str(exc)
-    if ok:
-        return True, "", True
-    try:
-        after = host.pr(number)
-    except codehost.HostError:
-        return False, why, None
-    if after.state == "MERGED" and after.head == head:
-        return True, "", True
-    return False, why, False if after.state != "OPEN" or MERGE_REFUSED.search(why or "") else None
+    rrules.on_request(task, p, request_context(run), RequestShell(run, task, snap))
 
 
 def in_target(run, task, sha=None, by_tree=False):
@@ -9043,13 +8985,6 @@ def in_target(run, task, sha=None, by_tree=False):
 # ROUND_KINDS says whether a kind applies now and gives its target commit (round_onto); nothing else here knows a kind.
 # round_from is the verified head and round_verdict its verdict: a cancel, a carry at close, and a merge of that head
 # during the round restore them.
-
-def round_count(task):
-    try:
-        return int((task.get("meta") or {}).get("rounds") or 0)
-    except (TypeError, ValueError):
-        return 0
-
 
 def target_name(run, task):
     """The name of the branch the task merges into: run.target in pr mode; in local mode the target meta, merge.base, else
@@ -9093,24 +9028,6 @@ def rebase_round(run, task, head, p=None):
 
 
 ROUND_KINDS = {"rebase": rebase_round}
-
-
-def round_next(run, task):
-    """The rebase round that start_round lets through for a conflict, or None: from [rounds] cap on a round needs
-    the --attempt override."""
-    tid, cap = task["id"], run.config["rounds"]["cap"]
-    if round_count(task) < cap:
-        return f"run.py round {tid} rebase"
-    return f"run.py round {tid} rebase --attempt {(wanted_attempt(task) or 1) + 1} to override the cap of {cap} rounds"
-
-
-def conflict_next(run, task, decision):
-    """The next step of a conflict line: a rebase round on the same request below [rounds] cap, else the decision with
-    the override."""
-    rounds = round_next(run, task)
-    if round_count(task) < run.config["rounds"]["cap"]:
-        return f"{rounds} (a new attempt on the same request), or {decision}"
-    return f"{decision}; or {rounds}"
 
 
 def cmd_round(run, args):
@@ -10710,7 +10627,7 @@ def cmd_pr_merge(run, args):
         tasks = check_members(run, p, members, batch)
         for task, (_, sha) in zip(tasks, members):
             request_merge(run, task, sha, "pr-manager", {"number": number, "head": head} if batch else None)
-        ok, why, landed = try_merge(run, host, number, method, head)
+        ok, why, landed = rrules.merge_request(number, method, head, RequestShell(run, None))
         named = " ".join(f"#{t['id']}" for t in tasks)
         if ok:
             run.emit("pr-merged", None, None, None, f"{label} merged ({method}) at head {head[:7]}; tasks {named}", "run.py record")
@@ -10813,12 +10730,6 @@ def landed_of(run, task, p):
             run.git("fetch", run.config["merge"]["remote"], f"refs/heads/{request_branch(run, task)}", check=False)
     fork = run.git("merge-base", f"{p.merge_commit}^1", p.head, check=False).stdout.strip()
     return (fork, p.head) if fork else None
-
-
-def merged_by_of(task, head, default="operator"):
-    """Who merged `head`: the `by` of the `merge_requested` mark when it names this head, else `default`."""
-    mark = (task.get("meta") or {}).get("merge_requested")
-    return mark["by"] if isinstance(mark, dict) and mark.get("head") == head and mark.get("by") else default
 
 
 def mark_merged(run, task, by, unset=(), landed=None, **extra):
@@ -11022,7 +10933,7 @@ def merge_branch(run, task, branch):
     run.unset_meta(task, "merge_requested")
     branch_gate(run, task, branch)
     run.emit("conflict", tid, None, None, f"merging {branch} into {target} conflicted; merge aborted",
-             conflict_next(run, task, decision_text(f"Resolve merge of {branch} into {target}", task)))
+             conflict_next(task, run.config["rounds"]["cap"], decision_text(f"Resolve merge of {branch} into {target}", task)))
 
 
 # ------------------------------------------------- merged, stop, abandon
