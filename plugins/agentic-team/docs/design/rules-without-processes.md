@@ -159,7 +159,8 @@ with the case that replaces it.
 
 **Contract tests.** Each shell method that runs git has a test on a real repository, without Taskgraph and without a whole command:
 `same_change`, for one, on a rebase, on an amended change and on a missing commit. A test compares the shell class with the Protocol,
-and `Script` with the Protocol, so neither side can drift. Host answers come through the parsers that `test_host.py` covers.
+and `Script` with the Protocol, so neither side can drift. The request shell's are in
+`tests/test_request_shell.py`; `hold`, `gate`, `cleanup` and the merge record need Taskgraph, and the flow tests cover them. Host answers come through the parsers that `test_host.py` covers.
 
 ## 6. Order of work
 
