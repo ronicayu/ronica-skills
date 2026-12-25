@@ -158,7 +158,6 @@ from lifecycle import (ABANDON_MODES, CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, CLO
                        current_rows, derive_phase, is_sha, is_worker_result, known_kind, merged_by_of,
                        recorded_sessions, redo_text, Refused, revision_of, round_count, round_next, stored_choice,
                        stored_phase, task_branch, task_phase, task_rows, wanted_attempt)
-from request_rules import MERGE_REFUSED  # noqa: E402, F401
 import cost_stats as cst  # noqa: E402
 import model_watch as mwatch  # noqa: E402
 import orders as ords  # noqa: E402

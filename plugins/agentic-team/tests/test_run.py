@@ -12414,16 +12414,16 @@ class PhaseTest(Base):
         self.assertNotIn("merge_requested", self.meta(task))
 
     def test_h1_only_the_host_s_own_words_are_a_refusal(self):
-        import run as runner
+        import request_rules
         url = "https://api.github.com/graphql"
         for text in (f'Post "{url}": read tcp 10.0.0.2:51544->140.82.112.6:443: read: connection reset by peer',
                      f"Post {url}: net/http: TLS handshake timeout", "dial tcp 140.82.112.6:443: i/o timeout",
                      "Put https://gitlab.example/api/v4/projects/1/merge_requests/412/merge: unexpected EOF",
                      "HTTP 502: Bad Gateway", "GraphQL: Something went wrong while executing your query"):
-            self.assertIsNone(runner.MERGE_REFUSED.search(text), text)
+            self.assertIsNone(request_rules.MERGE_REFUSED.search(text), text)
         for text in ("GraphQL: Pull Request is not mergeable (mergePullRequest)", "HTTP 403: Resource not accessible by integration",
                      "gh failed: GraphQL: Head branch was modified. Review and try the merge again.", "merge: 409 SHA does not match"):
-            self.assertIsNotNone(runner.MERGE_REFUSED.search(text), text)
+            self.assertIsNotNone(request_rules.MERGE_REFUSED.search(text), text)
 
     def test_h1_a_failed_merge_leaves_no_mark(self):
         task, head, _ = self.closed_pr()
