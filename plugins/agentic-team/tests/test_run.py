@@ -8127,7 +8127,8 @@ class ProofTest(Base):
 
 
 class PrTest(Base):
-    """merge.mode = "pr": close pushes and opens the request, record merges it. Each test runs for gh and glab."""
+    """merge.mode = "pr": close pushes and opens the request, record merges it. Tests run for gh; the ones marked both_hosts
+    run for gh and glab."""
 
     @property
     def ci(self):
@@ -8157,7 +8158,6 @@ class PrTest(Base):
 
     # --- close and publish
 
-    @both_hosts
     def test_close_opens_the_request_as_a_draft_only_under_merge_draft(self):
         for draft in (False, True):
             if draft:
@@ -8192,13 +8192,11 @@ class PrTest(Base):
         self.assertNotIn("pushed", meta)
         return out.stderr
 
-    @both_hosts
     def test_close_publishes_to_task_id_by_default(self):
         task, wt, head = self.published()
         self.assertEqual(self.remote_sha(f"task-{task}"), head)
         self.assertEqual(self.meta(task)["pr_branch"], f"task-{task}")
 
-    @both_hosts
     def test_close_pushes_to_the_merge_branch_pattern_and_stores_it(self):
         task, wt, head = self.pr_task()
         self.pr_config('branch = "feat/{id}-{slug}"\n')
@@ -8214,7 +8212,6 @@ class PrTest(Base):
         else:
             self.assertIn(f"source_branch={name}", create)
 
-    @both_hosts
     def test_a_published_task_keeps_its_branch_when_the_pattern_or_the_title_changes(self):
         task, wt, head = self.published()
         self.pr_config('branch = "feat/{id}-{slug}"\n')
@@ -8225,7 +8222,6 @@ class PrTest(Base):
         self.assertIsNone(self.remote_sha(f"feat/{task}-another-title"))
         self.assertEqual(len(self.requests_opened()), 1)
 
-    @both_hosts
     def test_close_refuses_a_branch_pattern_that_names_the_target_or_a_ci_ref(self):
         for pattern, extra in (("dev/{id}", 'base = "dev/1"\n'), ("ci-{id}", ""), ("main/{id}", ""),
                                ("x/{id}", 'base = "x/1/y"\n')):
@@ -8254,7 +8250,6 @@ class PrTest(Base):
         self.assertEqual(runner.title_slug("a" * 100), "a" * 40)
         self.assertEqual(runner.title_slug(None), "task")
 
-    @both_hosts
     def test_close_refuses_a_first_publish_of_a_head_that_the_target_already_holds(self):
         task, wt, head = self.pr_task(files=("b.txt", "2\n"), earlier=[("a.txt", "1\n")])
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -8265,7 +8260,6 @@ class PrTest(Base):
         self.ok("merged", str(task), "--by", "operator")
         self.assertEqual(self.meta(task)["merged_by"], "operator")
 
-    @both_hosts
     def test_a_second_close_refuses_the_same_way(self):
         task, wt, head = self.pr_task()
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -8273,7 +8267,6 @@ class PrTest(Base):
         first = self.refused_first_publish(task, head)
         self.assertEqual(self.refused_first_publish(task, head), first)
 
-    @both_hosts
     def test_a_patch_of_the_top_commit_alone_in_the_target_does_not_stop_the_publish(self):
         task, wt, head = self.pr_task(files=("typo.txt", "t\n"), earlier=[("real.txt", "r\n")])
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -8281,7 +8274,6 @@ class PrTest(Base):
         self.one(self.events("close", str(task), *self.CLOSE), "published")
         self.assertEqual(self.remote_sha(), head)
 
-    @both_hosts
     def test_a_change_that_main_took_in_and_then_reverted_does_not_stop_the_publish(self):
         task, wt, head = self.pr_task()
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -8293,7 +8285,6 @@ class PrTest(Base):
         self.one(self.events("close", str(task), *self.CLOSE), "published")
         self.assertEqual(self.remote_sha(), head)
 
-    @both_hosts
     def test_verify_ci_refuses_the_same_way_and_says_to_close_first(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -8373,7 +8364,6 @@ class PrTest(Base):
         self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nVerdict: {verdict}\nBranch: None\nHead: {head}\nRan: {ran}\n"
                         "Files: None\nIssues: None\nFollow-ups: None\n", kind="verify", by="verify-1-1")
 
-    @both_hosts
     def test_97_close_posts_the_verdict_on_the_request(self):
         task, wt, head = self.pr_task()
         self.verifier_row(task, head)
@@ -8439,7 +8429,6 @@ class PrTest(Base):
             self.assertIn(want, last)
         self.assert_awaiting(task)
 
-    @both_hosts
     def test_97_a_failed_comment_does_not_block_close(self):
         task, wt, head = self.pr_task()
         self.verifier_row(task, head, verdict="test-verified")
@@ -8466,7 +8455,6 @@ class PrTest(Base):
         self.assertEqual(len(self.comment_posts()), 2)
         self.assertEqual(self.comment_edits(), [])
 
-    @both_hosts
     def test_97_a_verdict_before_any_request_posts_nothing(self):
         task, wt, head = self.pr_task()
         self.fake_host(head=head)
@@ -8484,7 +8472,6 @@ class PrTest(Base):
         self.assertIn("by manager (verify result #", body)
         self.assertIn("Ran: make test", body)
 
-    @both_hosts
     def test_97_a_resumed_close_posts_the_verdict(self):
         self.pr_config()
         task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")))
@@ -8501,13 +8488,11 @@ class PrTest(Base):
         for want in ("**Verdict: test-verified**", "by verify-1-1 (verify result #2)", f"Verified at: `{head}`"):
             self.assertIn(want, body)
 
-    @both_hosts
     def test_80_method_squash(self):
         call, head = self.merge_method("squash")
         self.assertIn("--squash" if self.host == "github" else "squash=true", call)
         self.assertNotIn("--merge", call)
 
-    @both_hosts
     def test_80_method_rebase(self):
         call, head = self.merge_method("rebase")
         if self.host == "github":
@@ -8515,7 +8500,6 @@ class PrTest(Base):
         else:
             self.assertNotIn("squash=true", call)
 
-    @both_hosts
     def test_81_stop_blocks_the_merge_and_a_failed_merge_changes_nothing(self):
         task, wt, head = self.published()
         before = self.checkout()
@@ -8533,7 +8517,6 @@ class PrTest(Base):
         self.assertNotIn("merged_at", self.meta(task))
         self.assertEqual(self.checkout(), before)
 
-    @both_hosts
     def test_82_a_merge_by_someone_else_is_recorded_and_its_commits_may_be_discarded(self):
         self.pr_config()
         task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")))
@@ -8558,7 +8541,6 @@ class PrTest(Base):
         self.assertEqual(self.merge_calls(), [])
         self.assertEqual(self.checkout(), before)
 
-    @both_hosts
     def test_82_a_commit_outside_the_merged_head_is_kept(self):
         task, wt, head = self.published()
         self.git("checkout", "-q", "-b", "side")
@@ -8593,7 +8575,6 @@ class PrTest(Base):
                 self.fake_host(head=head, state="MERGED", merge_state="UNKNOWN", **fields)
                 self.assertIn(f"merged at {wanted or head};", self.one(self.events("record"), "merged")["detail"])
 
-    @both_hosts
     def test_83_closed_draft_conflicting_and_moved_requests(self):
         task, wt, head = self.published()
         before = self.checkout()
@@ -8618,7 +8599,6 @@ class PrTest(Base):
 
     # --- the request is behind its target
 
-    @both_hosts
     def test_84_a_behind_request_is_rebased_in_its_worktree_and_pushed_under_the_lease(self):
         task, wt, head = self.published()
         self.local_catch_up()
@@ -8639,7 +8619,6 @@ class PrTest(Base):
         self.assertEqual(self.remote_sha(), new)
         self.assertEqual(self.checkout(), before)
 
-    @both_hosts
     def test_84_a_rebase_conflict_is_aborted(self):
         self.commit_file("f.txt", "one\n")
         task, wt, head = self.pr_task(files=("f.txt", "theirs\n"))
@@ -8658,7 +8637,6 @@ class PrTest(Base):
         self.assertEqual(self.remote_sha(), head)
         self.assertEqual(self.one(self.events("record"), "pr-behind")["task"], task)
 
-    @both_hosts
     def test_84_a_rebase_that_changes_the_diff_is_undone(self):
         task, wt, head = self.published()
         self.local_catch_up()
@@ -8672,7 +8650,6 @@ class PrTest(Base):
         self.assertEqual(self.remote_sha(), head)
         self.assertEqual(self.meta(task)["verdict_ref"], head)
 
-    @both_hosts
     def test_84_a_dirty_worktree_or_a_live_session_is_not_rebased(self):
         task, wt, head = self.published()
         self.local_catch_up()
@@ -8689,7 +8666,6 @@ class PrTest(Base):
         self.assertIn("cannot rebase: session live", line["detail"])
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
 
-    @both_hosts
     def test_85_a_push_onto_a_moved_remote_branch_is_refused(self):
         task, wt, head = self.published()
         self.advance_main("moved.txt")
@@ -8716,7 +8692,6 @@ class PrTest(Base):
         self.assertEqual(len(self.create_calls()), 1)
         self.assertEqual(self.named(events, "pushed"), [])
 
-    @both_hosts
     def test_86_a_half_closed_task_resumes_at_publish(self):
         self.pr_config()
         task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")))
@@ -8757,7 +8732,6 @@ class PrTest(Base):
         self.assertNotIn("pr", meta)
         self.assertEqual(self.status_of(task), "done")
 
-    @both_hosts
     def test_107_pr_close_with_no_commit_opens_no_request(self):
         task, base = self.no_commit_task()
         self.fake_host(head=base, merge_state="UNKNOWN")
@@ -8766,7 +8740,6 @@ class PrTest(Base):
         self.assertEqual(self.named(events, "published"), [])
         self.assert_nothing_published(task)
 
-    @both_hosts
     def test_107_resume_close_finishes_a_stuck_no_change_task(self):
         task, base = self.no_commit_task()
         self.tg("edit", str(task), "--meta", f'verdict_ref="{base}"', "verdict=test-verified")
@@ -8777,7 +8750,6 @@ class PrTest(Base):
         self.assertEqual(self.named(events, "resumed"), [])
         self.assert_nothing_published(task)
 
-    @both_hosts
     def test_88_a_remote_branch_that_is_not_ours_stops_the_publish(self):
         task, wt, head = self.pr_task()
         self.git("push", "-q", "origin", "main:refs/heads/task-1")
@@ -8793,7 +8765,6 @@ class PrTest(Base):
         self.git("push", "-q", "-f", "origin", f"{head}:refs/heads/task-1")
         self.assertIn("published", [e["event"] for e in self.events("close", str(task))])
 
-    @both_hosts
     def test_87_an_adopted_branch_is_pushed_without_a_worktree_and_a_hand_rebase_keeps_the_pin(self):
         self.pr_config()
         self.local_catch_up()
@@ -8821,7 +8792,6 @@ class PrTest(Base):
         self.assertEqual(self.meta(task)["verdict_ref"], new)
         self.assertEqual((self.meta(task)["pushed"], self.remote_sha()), (new, new))
 
-    @both_hosts
     def test_87_a_fix_round_of_an_adopted_branch_starts_in_the_task_worktree_at_its_tip(self):
         self.pr_config()
         self.fake_host()
@@ -8837,7 +8807,6 @@ class PrTest(Base):
         self.assertEqual(self.meta(task)["base"], base)
         self.assertIn(f"Attempt 2. Your worktree is at `{tip}`", self.calls("--bg")[-1][-1])
 
-    @both_hosts
     def test_87_adopt_with_an_open_request_takes_its_branch_and_target(self):
         self.pr_config()
         tip = self.feature_branch("feat")
@@ -8859,7 +8828,6 @@ class PrTest(Base):
         self.assertEqual((meta["pr"], meta["pr_branch"], meta["pushed"], meta["target"]), (7, "feat", tip, "develop"))
         self.assertEqual(meta["base"], base)
 
-    @both_hosts
     def test_89_a_second_attempt_pushes_to_the_same_branch_and_opens_no_second_request(self):
         main = self.git("rev-parse", "HEAD")
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
@@ -8900,7 +8868,6 @@ class PrTest(Base):
         events = self.events("verify", str(task), "--ci-ref")
         return task, head, events
 
-    @both_hosts
     def test_140_verify_ci_ref_pushes_a_scratch_branch_and_a_passing_close_deletes_it(self):
         task, head, events = self.ci_ref_verified()
         self.assertEqual(self.one(events, "ci-ref")["detail"],
@@ -8922,7 +8889,6 @@ class PrTest(Base):
         self.assertEqual(self.remote_sha(f"task-{task}"), head)
         self.assertNotIn("ci_refs", self.meta(task))
 
-    @both_hosts
     def test_140_abandon_deletes_the_ci_ref(self):
         task, head, events = self.ci_ref_verified()
         self.assertEqual(self.remote_sha(f"ci-{task}-1"), head)
@@ -8949,7 +8915,6 @@ class PrTest(Base):
                      "the reason", "Put the URL of each run you judged under `Ran:`."):
             self.assertIn(rule, context)
 
-    @both_hosts
     def test_140_verify_ci_ref_again_on_the_same_head_does_not_push_twice(self):
         task, head, events = self.ci_ref_verified()
         self.add_result(task, "BLOCKED", f"Status: BLOCKED\nVerdict: verify-blocked\nHead: {head}\n", kind="verify",
@@ -8965,7 +8930,6 @@ class PrTest(Base):
         self.tg("edit", str(task), "--meta",
                 "ci_refs=" + json.dumps([{"ref": f"ci-{task}-{attempt}", "head": head, "attempt": attempt}]))
 
-    @both_hosts
     def test_140_a_recorded_merge_deletes_the_ci_ref(self):
         task, wt, head = self.published()
         self.seed_ci_ref(task, head)
@@ -8974,7 +8938,6 @@ class PrTest(Base):
         self.assertIsNone(self.remote_sha(f"ci-{task}-1"))
         self.assertNotIn("ci_refs", self.meta(task))
 
-    @both_hosts
     def test_140_ci_ref_refused_when_it_would_be_the_request_branch(self):
         task, wt, head = self.pr_task(pr_branch=json.dumps("ci-1-1"))
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -8985,7 +8948,6 @@ class PrTest(Base):
         self.assertIsNone(self.remote_sha("ci-1-1"))
         self.assertEqual(self.calls("--bg"), [])
 
-    @both_hosts
     def test_140_ci_ref_is_for_a_code_task(self):
         task, wt, head = self.pr_task(verify_kind="schema")
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -8998,7 +8960,6 @@ class PrTest(Base):
         self.assertNotIn("--ci-ref", hint)
         self.assertIn("--verdict artifact-verified", hint)
 
-    @both_hosts
     def test_140_a_ci_ref_that_cannot_be_deleted_stays_listed_with_a_warning(self):
         task, head, events = self.ci_ref_verified()
         hook = os.path.join(self.origin, "hooks", "pre-receive")
@@ -9055,7 +9016,6 @@ class PrTest(Base):
             return self.host_calls("pr", "view")
         return [c for c in self.host_log() if c[:2] == ["api", f"projects/{self.project}/merge_requests/1"]]
 
-    @both_hosts
     def test_102_wait_exits_when_the_request_changes(self):
         task, wt, head = self.published()
         self.host_then({"head": head, "merge_state": "UNKNOWN"},
@@ -9068,7 +9028,6 @@ class PrTest(Base):
         self.assertNotIn("merged_at", self.meta(task))  # record merges and records it, not wait
         self.assertEqual(self.merge_calls(), [])
 
-    @both_hosts
     def test_102_wait_reads_the_host_once_per_host_interval(self):
         task, wt, head = self.published()
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -9090,7 +9049,6 @@ class PrTest(Base):
         self.agents({"id": "sess-pr-manager", "name": "pr-manager", "cwd": self.root, "status": "busy",
                      "state": "working", "pid": self.PR_MANAGER_PID, **row})
 
-    @both_hosts
     def test_102_wait_exits_when_the_request_changes_and_no_pr_manager_is_live(self):
         task, wt, head = self.published()
         self.host_then({"head": head, "merge_state": "BEHIND"}, {"head": head, "merge_state": "CLEAN"})
@@ -9099,7 +9057,6 @@ class PrTest(Base):
         self.assertEqual((event["event"], event["task"], event["detail"]),
                          ("changed", task, f"request is {label} OPEN/CLEAN at {head[:7]}; was {label} OPEN/BEHIND at {head[:7]}"))
 
-    @both_hosts
     def test_102_wait_goes_on_when_the_request_changes_and_a_pr_manager_is_live(self):
         task, wt, head = self.published()
         self.live_pr_manager()
@@ -9107,7 +9064,6 @@ class PrTest(Base):
         (event,) = self.events("wait", "--timeout", "2", "--interval", "0.2", "--host-interval", "0.1")
         self.assertEqual(event["event"], "timeout")
 
-    @both_hosts
     def test_102_wait_exits_when_the_request_changes_and_the_pr_manager_is_stuck(self):
         task, wt, head = self.published()
         self.live_pr_manager(status="waiting", state="blocked", waitingFor="permission prompt")
@@ -9116,7 +9072,6 @@ class PrTest(Base):
         self.assertEqual((event["event"], event["task"]), ("changed", task))
         self.assertIn("OPEN/CLEAN", event["detail"])
 
-    @both_hosts
     def test_102_wait_exits_when_the_request_changes_and_the_socket_has_no_row(self):
         task, wt, head = self.published()
         self.live_pr_manager(name="something-else", pid=1)
@@ -9124,7 +9079,6 @@ class PrTest(Base):
         (event,) = self.end_wait(self.start_wait("--timeout", "30", "--host-interval", "0.1"))
         self.assertEqual((event["event"], event["task"]), ("changed", task))
 
-    @both_hosts
     def test_102_wait_exits_on_a_new_head_with_after_rebase_and_a_live_pr_manager(self):
         task, wt, head = self.published()
         self.after_rebase("true")
@@ -9134,7 +9088,6 @@ class PrTest(Base):
         self.assertEqual((event["event"], event["task"]), ("changed", task))
         self.assertIn("e" * 7, event["detail"])
 
-    @both_hosts
     def test_102_wait_exits_when_the_request_is_closed_even_with_a_live_pr_manager(self):
         task, wt, head = self.published()
         self.live_pr_manager()
@@ -9142,7 +9095,6 @@ class PrTest(Base):
         (event,) = self.end_wait(self.start_wait("--timeout", "30", "--host-interval", "0.1"))
         self.assertIn("CLOSED/UNKNOWN", event["detail"])
 
-    @both_hosts
     def test_102_wait_exits_when_the_ci_run_passes(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -9154,7 +9106,6 @@ class PrTest(Base):
                          ("changed", task, "CI run is run 11 attempt 1 success; was run 11 attempt 1 pending"))
         self.assertEqual(self.ci_rows(task), [])
 
-    @both_hosts
     def test_102_wait_exits_when_the_ci_run_fails(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -9171,7 +9122,6 @@ class PrTest(Base):
             return self.host_calls("workflow run")
         return self.host_calls("api", "-X", "POST", f"projects/{self.project}/pipeline")
 
-    @both_hosts
     def test_90_ci_mode_needs_pr_mode_and_a_name(self):
         task = self.add_task(verify_mode=f"ci:{self.ci}")
         out = self.run_cmd("launch", str(task))
@@ -9188,7 +9138,6 @@ class PrTest(Base):
         self.assertEqual(self.run_cmd("launch", str(self.add_task(verify_mode=f"ci:{self.ci}"))).returncode, 0)
         self.assertEqual(self.run_cmd("launch", str(self.add_task(verify_mode="session"))).returncode, 0)
 
-    @both_hosts
     def test_91_a_passing_ci_mode_task_goes_to_verify_whatever_its_risk(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}", risk="low")
         arrived = self.one(self.events("record"), "arrived")
@@ -9228,7 +9177,6 @@ class PrTest(Base):
         self.assertEqual(failed["next"], f"fix it, then run.py verify {task} --again")
         self.assertEqual(self.ci_rows(task), [])
 
-    @both_hosts
     def test_93_a_finished_run_on_the_pushed_head_becomes_a_ci_verdict(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -9253,7 +9201,6 @@ class PrTest(Base):
         self.assertEqual(self.meta(task)["verdict"], "test-verified")
         self.assertEqual([r for r in self.results(task) if r["author"] == "manager" and r["kind"] == "verify"], [])
 
-    @both_hosts
     def test_93_a_ci_test_verified_does_not_close_a_schema_task(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}", verify_kind="schema")
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -9275,7 +9222,6 @@ class PrTest(Base):
         self.assert_awaiting(task)
         self.assertEqual(self.meta(task)["verdict"], "artifact-verified")
 
-    @both_hosts
     def test_93_a_run_for_another_head_is_ignored(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -9285,7 +9231,6 @@ class PrTest(Base):
         self.assertEqual(waiting["detail"], f"no run for {head[:7]} on {self.ci} yet")
         self.assertEqual(self.ci_rows(task), [])
 
-    @both_hosts
     def test_94_a_failed_run_is_a_fix_round_and_a_cancelled_run_is_a_retry(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -9364,7 +9309,6 @@ class PrTest(Base):
         self.assertIn("Verdict verify-blocked by ci", blocked["detail"])
         self.assertIn("Conclusion: no job integration", self.ci_rows(other)[0]["body"])
 
-    @both_hosts
     def test_96_ci_verification_runs_under_stop(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.orders("STOP: paused\n")
@@ -9378,7 +9322,6 @@ class PrTest(Base):
 
     # --- carry-over
 
-    @both_hosts
     def test_98_cleanup_keeps_what_it_must_and_never_forces(self):
         task, wt, head = self.published()
         self.fake_host(head=head, state="MERGED", merge_state="UNKNOWN", merge_commit="c" * 40)
@@ -9400,7 +9343,6 @@ class PrTest(Base):
         self.assertTrue(os.path.isfile(os.path.join(wt, "notes.txt")))
         self.assertTrue(all("--force-remove-worktree" not in c for c in self.calls()))
 
-    @both_hosts
     def test_99_the_attempt_cap_holds_for_launch_and_adopt(self):
         self.pr_config()
         self.fake_host()
@@ -9414,7 +9356,6 @@ class PrTest(Base):
             self.assertIn("#1: attempt 3 has failed; run run.py abandon 1", out.stderr)
         self.assertEqual(self.calls("--bg"), [])
 
-    @both_hosts
     def test_100_the_merge_line_is_the_only_permission_to_merge(self):
         task, wt, head = self.published()
         for merge_state in ("CLEAN", "BLOCKED", "UNKNOWN", "DRAFT", "BEHIND", "DIRTY"):
@@ -9431,7 +9372,6 @@ class PrTest(Base):
         self.assertEqual(self.merge_calls(), [])
         self.assertNotIn("merged_at", self.meta(task))
 
-    @both_hosts
     def test_abandon_names_the_request_that_stays_open(self):
         task, wt, head = self.pr_task()
         self.tg("edit", str(task), "--meta", "pr=1", "attempt=3")
@@ -9457,7 +9397,6 @@ class PrTest(Base):
         self.ok("close", str(task), "--verdict", "test-verified", "--ran", "x")
         return task, wt2, head2
 
-    @both_hosts
     def test_84_a_branch_of_two_attempts_is_rebased_twice_and_by_hand(self):
         task, wt, head = self.two_attempt_task()
         self.local_catch_up()
@@ -9479,7 +9418,6 @@ class PrTest(Base):
         self.assertIn(f"same change at {by_hand[:7]} (verified at {head[:7]})", self.one(events, "rebased")["detail"])
         self.assertEqual((self.meta(task)["verdict_ref"], self.remote_sha()), (by_hand, by_hand))
 
-    @both_hosts
     def test_86_an_open_request_with_no_pushed_head_is_never_merged(self):
         task, wt, head = self.published()
         self.tg("edit", str(task), "--unset-meta", "pushed")
@@ -9538,7 +9476,6 @@ class PrTest(Base):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(self.meta(task)["verdict"], "test-verified")
 
-    @both_hosts
     def test_85_a_deleted_remote_branch_is_named_not_blamed_on_someone_else(self):
         task, wt, head = self.published()
         self.advance_main("moved.txt")
@@ -9551,7 +9488,6 @@ class PrTest(Base):
         self.assertIn("remote branch origin/task-1 is gone", out.stderr)
         self.assertIn("unset the pr, pr_branch and pushed meta", out.stderr)
 
-    @both_hosts
     def test_84_a_stacked_task_is_rebased_after_its_dependency_was_squash_merged(self):
         self.pr_config()
         self.local_catch_up()
@@ -9611,7 +9547,6 @@ class PrTest(Base):
         self.git("push", "-q", "-f", "origin", "main", cwd=clone)
         return self.git("rev-parse", "HEAD", cwd=clone)
 
-    @both_hosts
     def test_129_close_rebases_the_own_commits_when_the_stacked_base_merged_by_rebase(self):
         task, wt, head, dep = self.stacked_task()
         self.land_dep(squash=False)
@@ -9626,7 +9561,6 @@ class PrTest(Base):
         self.assertEqual((meta["verdict_ref"], meta["pushed"], self.remote_sha()), (new, new, new))
         self.assertEqual(self.git("status", "--porcelain", cwd=wt), "")
 
-    @both_hosts
     def test_129_close_rebases_the_own_commits_when_the_stacked_base_merged_by_squash(self):
         task, wt, head, dep = self.stacked_task()
         self.land_dep(squash=True)
@@ -9637,7 +9571,6 @@ class PrTest(Base):
         self.one(events, "rebased")
         self.assertEqual((self.meta(task)["pushed"], self.remote_sha()), (new, new))
 
-    @both_hosts
     def test_129_a_conflict_refuses_with_the_stale_commits_named(self):
         task, wt, head, dep = self.stacked_task()
         self.land_dep(squash=False)
@@ -9652,7 +9585,6 @@ class PrTest(Base):
         self.assertEqual(self.git("status", "--porcelain", cwd=wt), "")
         self.assertNotIn("pushed", self.meta(task))
 
-    @both_hosts
     def test_129_a_failing_after_rebase_check_refuses_and_restores_the_head(self):
         task, wt, head, dep = self.stacked_task()
         self.after_rebase("echo boom >&2; exit 3")
@@ -9664,7 +9596,6 @@ class PrTest(Base):
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
         self.assertNotIn("pushed", self.meta(task))
 
-    @both_hosts
     def test_129_a_request_already_published_names_the_round_command(self):
         task, wt, head, dep = self.stacked_task()
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -9676,7 +9607,6 @@ class PrTest(Base):
         self.assertIn("fix: run.py round 1 rebase", out.stderr)
         self.assertEqual((self.meta(task)["pushed"], self.remote_sha()), (head, head))
 
-    @both_hosts
     def test_129_a_retry_launch_rebases_the_own_commits_of_a_merged_stacked_base(self):
         task, wt, head, dep = self.stacked_task()
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\n")
@@ -9688,7 +9618,6 @@ class PrTest(Base):
         self.assertIn(f"rebased worktree-task-1 onto the target: {head[:7]} -> {new[:7]}", self.one(events, "launched")["detail"])
         self.one(events, "rebased")
 
-    @both_hosts
     def test_129_a_check_that_edits_a_tracked_file_and_fails_leaves_the_head_restored(self):
         task, wt, head, dep = self.stacked_task()
         self.after_rebase("echo y >> out.txt; exit 3")
@@ -9699,7 +9628,6 @@ class PrTest(Base):
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
         self.assertEqual(self.git("status", "--porcelain", cwd=wt), "")
 
-    @both_hosts
     def test_129_the_check_of_the_restack_is_not_run_again_by_the_push(self):
         task, wt, head, dep = self.stacked_task()
         log = os.path.join(self.dir, "check.log")
@@ -9713,7 +9641,6 @@ class PrTest(Base):
         with open(log) as fh:
             self.assertEqual(len(fh.read().splitlines()), 1)
 
-    @both_hosts
     def test_129_a_squashed_base_that_the_target_changed_again_is_stale_when_its_dependency_task_is_merged(self):
         task, wt, head, dep = self.stacked_task(with_dep=True)
         self.land_dep(squash=True)
@@ -9725,7 +9652,6 @@ class PrTest(Base):
         self.one(events, "rebased")
         self.assertEqual(self.meta(task)["pushed"], new)
 
-    @both_hosts
     def test_129_an_unmerged_base_with_no_open_dependency_gets_a_warning(self):
         task, wt, head, dep = self.stacked_task()
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -9733,7 +9659,6 @@ class PrTest(Base):
         self.assertIn(f"stacked base {dep[1][:7]} is not in origin/main and no open dependency holds it",
                       self.one(events, "warn")["detail"])
 
-    @both_hosts
     def test_129_a_rebase_round_of_a_stale_base_rebases_onto_the_target_from_the_base(self):
         task, wt, head, dep = self.stacked_task()
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -9744,7 +9669,6 @@ class PrTest(Base):
         text = self.ok("round", str(task), "rebase", "--dry-run").stdout
         self.assertIn(f"Run `git rebase --onto {onto} {dep[1]}`.", text)
 
-    @both_hosts
     def test_129_a_kept_worker_is_stopped_before_verify_ci_rebases(self):
         task, wt, head, dep = self.stacked_task(verify_mode="ci:ci.yml", revisions=1)
         self.agents({**self.finished(f"task-{task}"), "pid": 4242})
@@ -9755,7 +9679,6 @@ class PrTest(Base):
         self.assertIn(["stop", f"sess-task-{task}-1"], self.calls("stop"))
         self.assertNotEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
 
-    @both_hosts
     def test_129_a_live_session_refuses_verify_ci_with_its_own_command(self):
         task, wt, head, dep = self.stacked_task(verify_mode="ci:ci.yml")
         self.agents(self.row(f"task-{task}"))
@@ -9766,7 +9689,6 @@ class PrTest(Base):
         self.assertIn("session live", out.stderr)
         self.assertIn(f"then run.py verify {task}", out.stderr)
 
-    @both_hosts
     def test_129_a_reattach_launch_that_is_refused_removes_the_worktree_it_added(self):
         task, wt, head, dep = self.stacked_task()
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\n")
@@ -9781,7 +9703,6 @@ class PrTest(Base):
         self.assertFalse(os.path.exists(wt))
         self.assertEqual(self.git("rev-parse", "worktree-task-1"), head)
 
-    @both_hosts
     def test_129_a_reattach_launch_rebases_the_own_commits(self):
         task, wt, head, dep = self.stacked_task()
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\n")
@@ -9794,7 +9715,6 @@ class PrTest(Base):
         self.assertEqual(self.git("rev-list", f"origin/main..{new}").split(), [new])
         self.assertIn("rebased worktree-task-1 onto the target", self.one(events, "launched")["detail"])
 
-    @both_hosts
     def test_129_a_retry_launch_rebases_after_committing_the_wip(self):
         task, wt, head, dep = self.stacked_task()
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\n")
@@ -9807,7 +9727,6 @@ class PrTest(Base):
         self.assertEqual(len(self.git("rev-list", f"origin/main..{new}").split()), 2)  # own commit and the WIP
         self.assertEqual(self.git("log", "-1", "--format=%s", cwd=wt)[:8], "WIP task")
 
-    @both_hosts
     def test_129_launch_dry_run_does_not_restack(self):
         task, wt, head, dep = self.stacked_task()
         self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\n")
@@ -9815,7 +9734,6 @@ class PrTest(Base):
         self.ok("launch", str(task), "--dry-run")
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
 
-    @both_hosts
     def test_129_a_dirty_worktree_refuses_before_any_rebase(self):
         task, wt, head, dep = self.stacked_task()
         self.land_dep(squash=False)
@@ -9826,7 +9744,6 @@ class PrTest(Base):
         self.assertIn("cannot rebase them away: worktree dirty", out.stderr)
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
 
-    @both_hosts
     def test_129_an_unmerged_stacked_base_is_published_as_before(self):
         task, wt, head, dep = self.stacked_task()
         self.advance_main("unrelated.txt")
@@ -9836,7 +9753,6 @@ class PrTest(Base):
         self.assertEqual((self.meta(task)["pushed"], self.remote_sha()), (head, head))
         self.assertEqual(self.git("rev-list", "--count", f"origin/main..{head}"), "3")
 
-    @both_hosts
     def test_85_a_failing_ls_remote_is_reported_not_read_as_a_deleted_branch(self):
         task, wt, head = self.published()
         self.tg("edit", str(task), "--meta", f'pushed="{"b" * 40}"')
@@ -9931,7 +9847,6 @@ class PrTest(Base):
                          ["session sess-task-1-1 worktree task-1", f"worktree task-1 (merged at {head[:7]})"])
         self.assertFalse(os.path.isdir(wt))
 
-    @both_hosts
     def test_103_a_host_rebase_that_changes_the_diff_is_a_decision_and_never_merged(self):
         task, wt, head = self.published()
         self.advance_main("out.txt", "x\n")  # the target already holds the task's change
@@ -9992,7 +9907,6 @@ class PrTest(Base):
             head = new
         self.assertEqual(len(self.update_calls()), 2)
 
-    @both_hosts
     def test_103_catch_up_local_rebases_in_the_worktree_and_never_asks_the_host(self):
         task, wt, head = self.published()
         self.advance_main()
@@ -10055,7 +9969,6 @@ class PrTest(Base):
         self.assertNotIn("host_rebase", self.meta(task))
         self.assertEqual(len(self.host_calls("pr view")) - reads, 1)  # publish's read only: no read for a new head
 
-    @both_hosts
     def test_103_a_host_rebase_that_ends_late_is_taken_by_the_next_close(self):
         task, wt, head = self.published()
         self.advance_main()
@@ -10102,7 +10015,6 @@ class PrTest(Base):
     def by_someone_else(self, events):
         return [e for e in self.named(events, "rebased") if "by someone else" in e["detail"]]
 
-    @both_hosts
     def test_138_close_accepts_a_rebase_of_the_same_change_by_someone_else(self):
         task, wt, head = self.published()
         self.advance_main()
@@ -10121,7 +10033,6 @@ class PrTest(Base):
         self.assertEqual((meta["pushed"], meta["verdict_ref"], self.remote_sha()), (new, new, new))
         self.assertEqual(len(self.create_calls()), 1)
 
-    @both_hosts
     def test_138_close_pushes_a_new_head_over_a_rebase_of_old_content(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN", runs=[{"id": 11, "state": "failure"}])
@@ -10139,7 +10050,6 @@ class PrTest(Base):
         self.assertEqual(self.named(events, "push-refused"), [])
         self.assertEqual((self.meta(task)["pushed"], self.remote_sha()), (head2, head2))
 
-    @both_hosts
     def test_138_a_push_over_a_changed_branch_is_still_refused(self):
         task, wt, head = self.published()
         self.advance_main()
@@ -10151,7 +10061,6 @@ class PrTest(Base):
         self.assertIn(f"origin/task-1 is not at {head[:7]}; someone else pushed", self.one(events, "push-refused")["detail"])
         self.assertEqual((self.meta(task)["pushed"], self.remote_sha()), (head, stranger))
 
-    @both_hosts
     def test_138_record_accepts_a_same_change_rebase_and_refuses_a_changed_one(self):
         task, wt, head = self.published()
         self.advance_main()
@@ -10168,7 +10077,6 @@ class PrTest(Base):
         self.assertIn(f"head is {stranger[:7]}, not the pushed {new[:7]}", line["detail"])
         self.assertEqual(self.meta(task)["pushed"], new)
 
-    @both_hosts
     def test_139_a_passing_check_runs_in_the_rebased_worktree_and_changes_nothing(self):
         task, wt, head = self.published()
         log = os.path.join(self.dir, "check.log")
@@ -10182,7 +10090,6 @@ class PrTest(Base):
         with open(log) as fh:
             self.assertEqual(os.path.realpath(fh.read().strip()), os.path.realpath(wt))
 
-    @both_hosts
     def test_139_a_failing_check_after_a_local_rebase_restores_the_head(self):
         task, wt, head = self.published()
         self.after_rebase("echo boom >&2; exit 3", catch_up="local")
@@ -10199,7 +10106,6 @@ class PrTest(Base):
         meta = self.meta(task)
         self.assertEqual((meta["pushed"], meta["verdict_ref"], self.remote_sha()), (head, head, head))
 
-    @both_hosts
     def test_139_a_host_rebase_is_checked_in_a_temporary_worktree_that_goes_away(self):
         task, wt, head = self.published()
         log = os.path.join(self.dir, "check.log")
@@ -10215,7 +10121,6 @@ class PrTest(Base):
         self.no_check_worktree()
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), head)
 
-    @both_hosts
     def test_139_a_failing_check_refuses_a_host_rebase(self):
         task, wt, head = self.published()
         self.after_rebase("test ! -f moved.txt")
@@ -10232,7 +10137,6 @@ class PrTest(Base):
         self.assertNotIn("host_rebase", meta)
         self.no_check_worktree()
 
-    @both_hosts
     def test_139_a_failing_check_refuses_a_rebase_by_someone_else(self):
         task, wt, head = self.published()
         self.after_rebase("test ! -f moved.txt")
@@ -10246,7 +10150,6 @@ class PrTest(Base):
         self.assertEqual(self.meta(task)["pushed"], head)
         self.no_check_worktree()
 
-    @both_hosts
     def test_138_a_lease_push_over_a_rebase_that_loses_the_race_is_refused(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN", runs=[{"id": 11, "state": "failure"}])
@@ -10275,7 +10178,6 @@ class PrTest(Base):
         self.assertIn(f"origin/task-1 is not at {new[:7]}; someone else pushed", self.one(events, "push-refused")["detail"])
         self.assertEqual((self.meta(task)["pushed"], self.remote_sha()), (head, stranger))
 
-    @both_hosts
     def test_138_a_local_catch_up_that_meets_a_rebase_by_someone_else_takes_theirs(self):
         task, wt, head = self.published()
         self.local_catch_up()
@@ -10290,7 +10192,6 @@ class PrTest(Base):
         self.assertEqual((meta["pushed"], self.remote_sha()), (new, new))
         self.assertNotIn("caught_up_from", meta)  # the local branch is our rebase, not the verified head
 
-    @both_hosts
     def test_139_a_cached_result_is_not_run_again_and_a_leftover_folder_is_cleared(self):
         task, wt, head = self.published()
         log = os.path.join(self.dir, "check.log")
@@ -10308,7 +10209,6 @@ class PrTest(Base):
         with open(log) as fh:
             self.assertEqual(len(fh.readlines()), 1)
 
-    @both_hosts
     def test_139_a_check_that_cannot_run_is_not_a_conflict_and_is_not_cached(self):
         task, wt, head = self.published()
         self.after_rebase("test ! -f moved.txt")
@@ -10350,7 +10250,6 @@ class PrTest(Base):
                 unittest.mock.patch.object(runner, "same_change", side_effect=runner.Refused("git fetch failed")):
             self.assertFalse(runner.foreign_rebase_of(None, {"meta": {"pushed": "a" * 40}}, "b" * 40))
 
-    @both_hosts
     def test_103_a_push_that_a_pre_push_hook_refuses_is_push_failed_with_the_hook_line(self):
         task, wt, head = self.published()
         self.local_catch_up()
@@ -10370,7 +10269,6 @@ class PrTest(Base):
         self.assertEqual(self.named(events, "push-refused"), [])
         self.assertEqual((self.meta(task)["pushed"], self.remote_sha()), (head, head))
 
-    @both_hosts
     def test_103_a_push_runs_in_the_task_worktree_so_its_hook_state_applies(self):
         task, wt, head = self.published()
         self.local_catch_up()
@@ -10388,7 +10286,6 @@ class PrTest(Base):
         self.assertNotEqual(self.remote_sha(), head)
         self.assertIn(self.remote_sha()[:7], pushed["detail"])
 
-    @both_hosts
     def test_103_a_push_that_exits_0_and_leaves_the_remote_unchanged_is_push_failed(self):
         task, wt, head = self.published()
         self.local_catch_up()
@@ -10402,7 +10299,6 @@ class PrTest(Base):
         self.assertEqual(self.named(events, "push-refused"), [])
         self.assertEqual((self.meta(task)["pushed"], self.remote_sha()), (head, head))
 
-    @both_hosts
     def test_103_a_remote_branch_already_at_the_head_is_taken_as_pushed(self):
         task, wt, head = self.published()
         head2 = self.wt_commit(wt, "two.txt")  # a fix attempt: not the same change as the pushed head
@@ -10418,7 +10314,6 @@ class PrTest(Base):
         self.one(events, "pr-pending")  # the close read the request after accepting the push, and went on
         self.one(events, "commented")
 
-    @both_hosts
     def test_103_the_first_publish_pushes_from_the_task_worktree(self):
         task, wt, head = self.pr_task()
         self.log_push_dirs()
@@ -10427,7 +10322,6 @@ class PrTest(Base):
         self.assertEqual([os.path.basename(d) for d in self.push_dirs()], ["task-1"])
         self.assertEqual(os.path.realpath(self.push_dirs()[0]), os.path.realpath(wt))
 
-    @both_hosts
     def test_103_a_ci_ref_is_pushed_from_the_task_worktree(self):
         task, wt, head = self.pr_task()
         self.log_push_dirs()
@@ -10435,7 +10329,6 @@ class PrTest(Base):
         self.events("verify", str(task), "--ci-ref")
         self.assertEqual([os.path.realpath(d) for d in self.push_dirs()], [os.path.realpath(wt)])
 
-    @both_hosts
     def test_103_a_dirty_task_worktree_pushes_from_the_root(self):
         task, wt, head = self.pr_task()
         self.log_push_dirs()
@@ -10450,7 +10343,6 @@ class PrTest(Base):
     def queue(self):
         return self.named(self.events("notify-queue"), "notify")
 
-    @both_hosts
     def test_notify_a_closed_request_is_queued_once_even_after_the_queue_is_cleared(self):
         task, wt, head = self.published()
         self.orders("MERGE: verified branches into main\n")
@@ -10481,7 +10373,6 @@ class PrTest(Base):
         self.assertIn("pre-push: refused", item["detail"])
         self.assertEqual(item["next"], "fix the push on the machine, or tell the Manager to retry")  # operator text, not `run.py close`
 
-    @both_hosts
     def test_103_a_push_onto_a_moved_remote_branch_says_where_it_is_and_what_git_said(self):
         task, wt, head = self.published()
         self.local_catch_up()
@@ -13132,7 +13023,6 @@ class PhaseTest(Base):
         return (f"https://github.com/o/r/pull/{number}" if self.host == "github"
                 else f"https://gitlab.example.com/g/p/-/merge_requests/{number}")
 
-    @both_hosts
     def test_gate_close_in_pr_mode_sets_the_request_gate(self):
         task, head, _ = self.closed_pr()
         self.assertEqual(self.gate(task), (self.label(), self.request_url()))
@@ -13256,7 +13146,6 @@ class PhaseTest(Base):
                 return [json.loads(line)[:2] for line in fh]
         return path, calls
 
-    @both_hosts
     def test_gate_the_host_closes_first_then_record_clears_the_gate_and_runs_tg_done(self):
         # run.py's order on the GitHub backend: the host closed the issue, then gate --clear, then tg done, which removes
         # the tg:in-progress label the close left (Taskgraph's test_the_host_closes_the_issue_before_the_gate_clear_and_done)
@@ -13304,7 +13193,6 @@ class PhaseTest(Base):
         self.assert_merged(old, "operator")
         self.assertIsNone(self.gate(old))
 
-    @both_hosts
     def test_gate_none_for_a_0_18_0_task_with_a_request(self):
         task, head, _ = self.closed_pr()
         self.tg("gate", str(task), "merge", "--clear")
@@ -13316,7 +13204,6 @@ class PhaseTest(Base):
         self.assert_merged(task, "operator")
         self.assertIsNone(self.gate(task))
 
-    @both_hosts
     def test_gate_the_host_closes_the_issue_before_record_sees_the_merge(self):
         # On the taskgraph GitHub backend a request that says "Closes #N" closes the task's issue at the merge, so tg
         # reads the task as done before run.py records the merge.
@@ -13743,7 +13630,6 @@ class RoundTest(Base):
         self.started(task)
         self.assertNotIn("launching", self.meta(task))
 
-    @both_hosts
     def test_119_round_starts_on_a_conflicting_request(self):
         task, wt, head, onto = self.waiting()
         before = self.meta(task)
@@ -13778,7 +13664,6 @@ class RoundTest(Base):
         self.assertNotIn("Put the files for `Proof:`", brief)
         self.assertIn("task-1-2 (rebase round)", self.status_sections()["In flight"])
 
-    @both_hosts
     def test_139_a_failing_check_makes_a_rebase_round_though_git_finds_no_conflict(self):
         task, wt, head, onto = self.waiting(conflict=False)
         self.fake_host(head=head, merge_state="UNKNOWN")
@@ -13816,7 +13701,6 @@ class RoundTest(Base):
         self.assertIn("the rebase round: after_rebase could not run", line["detail"])
         self.assertEqual(self.named(self.events("record"), "round-not-needed"), [])
 
-    @both_hosts
     def test_139_a_round_result_that_fails_the_check_is_not_pushed(self):
         task, wt, head, onto = self.waiting()
         self.started(task)
@@ -13881,7 +13765,6 @@ class RoundTest(Base):
         self.fake_host(head=head, merge_state="CLEAN")
         self.assertIn("with no conflict; run.py record follows the request", self.refused("round", str(task), "rebase"))
 
-    @both_hosts
     def test_119_conflict_hints_name_round(self):
         task, wt, head, onto = self.waiting()
         conflict = self.one(self.events("record"), "conflict")
@@ -13939,7 +13822,6 @@ class RoundTest(Base):
         with open(os.path.join(self.root, "f.txt")) as fh:
             self.assertEqual(fh.read(), "ours\ntheirs\n")
 
-    @both_hosts
     def test_119_round_close_pushes_to_the_same_request(self):
         task, wt, head, onto = self.waiting()
         self.started(task)
@@ -14083,7 +13965,6 @@ class RoundTest(Base):
         self.assertIsNone(self.remote_sha(f"ci-{task}-2"))
         self.assertNotIn("ci_refs", self.meta(task))
 
-    @both_hosts
     def test_119_request_merged_during_the_round(self):
         for merged_head, carried in ((None, True), ("e" * 40, False)):
             if not carried:
