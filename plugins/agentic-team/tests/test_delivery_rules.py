@@ -1,0 +1,931 @@
+"""The rules of the message thread (scripts/delivery_rules.py), with scripted answers in place of claude, the run's files
+and Taskgraph: no test here starts a process.
+Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
+
+import ast
+import copy
+import inspect
+import os
+import sys
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+sys.path.insert(0, SCRIPTS)
+
+import delivery_rules as rules  # noqa: E402
+import events  # noqa: E402
+import lifecycle  # noqa: E402
+
+
+def methods(protocol):
+    """{name: function} of the methods that `protocol` declares."""
+    return {name: value for cls in reversed(protocol.__mro__) for name, value in vars(cls).items()
+            if callable(value) and not name.startswith("_")}
+
+
+OPS = methods(rules.DeliveryOps)
+ACTS = {name for name, value in OPS.items() if inspect.signature(value).return_annotation is None}
+SCRIPTS_MADE = []  # the scripts of the case that runs now
+
+
+class Script:
+    """The `ops` of a rule test for `task`. `log` holds every call in order, as (name, arguments...) with the keyword
+    arguments in a last dict. An ask gives its prepared answer (an exception is raised, a function is called with the
+    arguments); an act changes the meta of `task` as run.py does, and needs no answer. An ask with no answer fails, and so
+    does an answer that the rule never asked for (Case.tearDown)."""
+
+    def __init__(self, task, spare=(), **answers):
+        self.spare = set(spare)  # answers of a helper that a case may leave unasked
+        assert not set(answers) - set(OPS), f"not a method of DeliveryOps: {set(answers) - set(OPS)}"
+        self.task, self.answers, self.log, self.asked = task, answers, [], set()
+        SCRIPTS_MADE.append(self)
+
+    def __getattr__(self, name):
+        if name not in OPS:
+            raise AttributeError(name)
+
+        def call(*args, **kw):
+            inspect.signature(OPS[name]).bind(self, *args, **kw)
+            self.log.append(copy.deepcopy((name, *args, *([kw] if kw else []))))
+            if name not in self.answers:
+                if name not in ACTS:
+                    raise AssertionError(f"the rule asked {name}{args}, which this case does not expect")
+                self.mirror(name, *args, **kw)
+                return None
+            self.asked.add(name)
+            answer = self.answers[name]
+            if isinstance(answer, BaseException):
+                raise answer
+            answer = answer(*args, **kw) if callable(answer) else answer
+            if name in ACTS:
+                self.mirror(name, *args, **kw)
+            return answer
+        return call
+
+    def mirror(self, name, *args, **kw):
+        """What run.py writes into the task dict for the act `name`."""
+        meta = self.task.setdefault("meta", {})
+        if name == "say":
+            assert args[0] in events.EVENTS, f"event {args[0]!r} is not in scripts/events.py"
+        elif name == "write":
+            values = args[0] if args else kw.get("meta")
+            meta.update(copy.deepcopy(values or {}))
+            for key in kw.get("unset") or ():
+                meta.pop(key, None)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        SCRIPTS_MADE.clear()
+
+    def tearDown(self):
+        for ops in SCRIPTS_MADE:
+            self.assertEqual(set(ops.answers) - ops.asked - ops.spare, set(), "answers that the rule never asked for")
+
+    def refused(self, call):
+        """(message, code) of the refusal that `call()` raises."""
+        with self.assertRaises(lifecycle.Refused) as caught:
+            call()
+        return str(caught.exception), caught.exception.code
+
+
+def answers(*values):
+    """An answer that gives `values` one after the other."""
+    left = iter(values)
+    return lambda *args, **kw: next(left)
+
+
+def parse_answer(body):
+    """A decision row of these cases: choice|label|note|custom|plan."""
+    return dict(zip(("choice", "label", "note", "custom", "plan"), body.split("|")))
+
+
+def context():
+    return rules.DeliveryContext(10, 30, "CARD", "custom", lambda text: text.replace("<!--x-->", ""), parse_answer,
+                                 lambda rows: (rows[0] if rows else None, None, rows[1] if len(rows) > 1 else None))
+
+
+def task(attempt=2, **meta):
+    return {"id": 1, "status": "in_progress", "title": "Make it", "meta": {"attempt": attempt, **meta}}
+
+
+def entry(sid="s1", attempt=2, **more):
+    return {"id": sid, "kind": "task", "attempt": attempt, "name": "task-1-2", "worktree": "task-1", "sessionId": "full-" + sid, **more}
+
+
+def session(sid="s1", live=True, pid=7, status="idle", state="working", waiting=None, stuck=False, session_id="full", **more):
+    row = {"pid": pid, "sessionId": session_id, "startedAt": 100000}
+    return types.SimpleNamespace(sid=sid, live=live, row=row, status=status, state=state, waiting=waiting, stuck=stuck,
+                                 label="task-1-2", name="task-1-2", wtname="task-1", describe=lambda: f"{sid} (s)", **more)
+
+
+def message(rid=5, kind="steer", attempt=2, by="manager", body="Steer: go\n", **more):
+    return {"id": rid, "kind": kind, "attempt": attempt, "author": by, "body": body, "status": "SENT", **more}
+
+
+def ask(rid=3, attempt=2, body="Question: Which?\nDefault: A\n", by="task-1-2"):
+    return message(rid, "ask", attempt, by, body, at="T0")
+
+
+def listed(*ids, kind="steer", **entry_of):
+    """The `mailbox` meta that lists `ids`."""
+    return {str(i): {"kind": kind, "attempt": 2, **entry_of} for i in ids}
+
+
+ADDR = {"at": 200, "session_id": "full", "socket": "/sock", "token": "tok"}
+DOOR = "agentic-team: task 1 attempt 2 has message #5 (steer). Run: inbox"
+NEW = ("now",)
+WANT = [NEW, ("inbox_command", 2)]  # what every delivery reads first
+FOUND = [("rows",), ("sessions_of", "task", 2)]
+RESUMED = rules.Resumed(True, "", "", "s2")
+
+
+def said(event, detail, next=None, attempt=2, session=None):
+    kw = {"attempt": attempt, **({"session": session} if session else {})}
+    return ("say", event, detail, *([next] if next is not None else []), kw)
+
+
+def fell_back(detail, next=None, session="s1"):
+    return said("deliver-fallback", detail, next, session=session)
+
+
+def saved(table):
+    return ("write", {"mailbox": table})
+
+
+def entry_of(via="pending", **more):
+    return {"kind": "steer", "attempt": 2, "via": via, "filed": "T0", **more}
+
+
+class ThreadTest(Case):
+    def test_only_listed_rows_of_the_manager_or_the_operator_count(self):
+        rows = [ask(), message(4, "answer", body="Re: #3\n"), message(6, "answer", body="Re: #3\n", by="task-1-2"),
+                message(7, "answer", body="Re: #3\n"), message(8), message(9, by="x"), message(10, "ack", body="Re: #8\n"),
+                message(11, attempt=1), message(12)]
+        th = rules.Thread(rows, task(mailbox={**listed(4, 6, kind="answer"), **listed(8, 9, 11)}), 2)
+        self.assertEqual([r["id"] for r in th.answers], [4])
+        self.assertEqual([r["id"] for r in th.steers], [8])
+        self.assertEqual([r["id"] for r in th.sent], [4, 8])
+        self.assertEqual([r["id"] for r in th.acks], [10])
+        self.assertEqual(th.answer_of(3)["id"], 4)
+        self.assertIsNone(th.answer_of(4))
+        self.assertEqual(th.unanswered(), [])
+        self.assertEqual([r["id"] for r in th.unacked()], [4])
+
+    def test_an_earlier_attempt_reads_the_ids_that_were_listed_from_mailbox_ids(self):
+        rows = [message(8, attempt=1), message(9, attempt=1)]
+        t = task(mailbox_ids={"1": [8, "9"], "2": [9]})
+        self.assertEqual([r["id"] for r in rules.Thread(rows, t, 1, durable=True).steers], [8])
+        self.assertEqual(rules.Thread(rows, t, 1).steers, [])
+        self.assertEqual(rules.durable_ids(task(mailbox_ids={"1": 8}), 1), set())
+
+    def test_the_newest_answer_of_an_ask_counts(self):
+        rows = [ask(), message(4, "answer", body="Re: #3\n"), message(7, "answer", body="Re: #3\n")]
+        self.assertEqual(rules.Thread(rows, task(mailbox=listed(4, 7, kind="answer")), 2).answer_of(3)["id"], 7)
+
+    def test_a_blocking_ask_holds_the_worker_until_the_answer_is_acked(self):
+        t = task(mailbox=listed(4, kind="answer"))
+        answer = message(4, "answer", body="Re: #3\n")
+        for rows, blocking, holds in (([ask()], [3], True), ([ask(), answer], [3], True),
+                                      ([ask(), answer, message(9, "ack", body="Re: #4\n")], [], False),
+                                      ([ask(body="Question: q\nBlocking: no\n")], [], False),
+                                      ([ask(body="Question: q\nBlocking: no\n"), answer], [], True)):
+            th = rules.Thread(rows, t, 2)
+            self.assertEqual(([a["id"] for a in th.blocking()], th.holds()), (blocking, holds), rows)
+
+    def test_the_message_rows_and_the_mailbox_table(self):
+        rows = [ask(), {"id": 1, "kind": "task"}, message(4, "ack"), message(5, "answer"), message(6)]
+        self.assertEqual([r["id"] for r in rules.message_rows(rows)], [3, 4, 5, 6])
+        self.assertEqual(rules.mailbox_table(task(mailbox=[1])), {})
+        self.assertEqual(rules.mailbox_table({"meta": None}), {})
+
+
+class CarryTest(Case):
+    def test_open_asks_and_unacked_messages_are_marked_carried(self):
+        t = task(mailbox=listed(5))
+        ops = Script(t, rows=[ask(), message()])
+        rules.carry_thread(t, ops, 2)
+        self.assertEqual(ops.log, [("rows",), saved({"5": {"kind": "steer", "attempt": 2, "carried": True},
+                                                     "3": {"kind": "ask", "attempt": 2, "carried": True}})])
+
+    def test_nothing_is_written_when_all_are_carried_or_none_is_open(self):
+        for rows, table in (([message()], listed(5, carried=True)), ([], {})):
+            t = task(mailbox=table)
+            ops = Script(t, rows=rows)
+            rules.carry_thread(t, ops, 2)
+            self.assertEqual(ops.log, [("rows",)])
+
+
+class SessionTest(Case):
+    def test_a_rowless_session_needs_a_recorded_full_id(self):
+        for t in (task(), task(sessions=[entry(sessionId=None)])):
+            ops = Script(t)
+            self.assertIsNone(rules.rowless_session(t, ops, 2))
+            self.assertEqual(ops.log, [])
+
+    def test_a_rowless_session_is_built_from_the_newest_entry(self):
+        for worktree, want in ((None, "task-1"), ("folder", "folder")):
+            t = task(sessions=[entry("s0"), entry("s1", worktree=worktree, name=None)])
+            made = session()
+            ops = Script(t, worktree="/wt", session=made)
+            self.assertIs(rules.rowless_session(t, ops, 2), made)
+            self.assertTrue(made.rowless)
+            row = {"id": "s1", "name": "", "cwd": "/wt", "sessionId": "full-s1", "state": "stopped"}
+            self.assertEqual(ops.log, [("worktree",), ("session", row, (1, "task", 2, want))])
+
+    def test_the_newest_live_session_takes_a_message_else_the_newest_row(self):
+        t = task(sessions=[entry("old"), entry("new")])
+        for found, want in (([session("new", live=False), session("old")], "old"),
+                            ([session("new", live=False), session("x", live=False), session("old", live=False)], "new"),
+                            ([session("new"), session("old")], "new")):
+            ops = Script(t, sessions_of=list(found))
+            self.assertEqual(rules.worker_session(t, ops, 2).sid, want)
+            self.assertEqual(ops.log, [("sessions_of", "task", 2)])
+
+    def test_with_no_row_the_recorded_session_stands_in(self):
+        t = task()
+        ops = Script(t, sessions_of=[])
+        self.assertIsNone(rules.worker_session(t, ops, 2))
+
+    def test_the_resume_id_is_the_rows_else_the_recorded_one(self):
+        t = task(sessions=[entry("s1")])
+        self.assertEqual(rules.resume_id(t, session(session_id="row")), "row")
+        self.assertEqual(rules.resume_id(t, session(session_id=None)), "full-s1")
+        self.assertIsNone(rules.resume_id(t, session("other", session_id=None)))
+
+    def test_working_is_a_live_busy_process_that_is_not_stuck(self):
+        self.assertTrue(rules.working(session(status="busy")))
+        self.assertTrue(rules.working(session(status="waiting")))
+        for s in (session(), session(status="busy", live=False), session(status="busy", pid=None), session(status="busy", stuck=True)):
+            self.assertFalse(rules.working(s))
+
+    def test_the_socket_of_the_check_in_file(self):
+        def address(s, **given):
+            ops = Script(task(), **given)
+            return rules.socket_address(ops, 2, s), ops.log
+        none = session(session_id=None)
+        self.assertEqual(address(none), ((None, None, "the agents row has no sessionId"), []))
+        read = [("read_address", 2)]
+        self.assertEqual(address(session(), read_address=None), ((None, None, "no check-in file"), read))
+        self.assertEqual(address(session(), read_address=ADDR), (("/sock", "tok", None), read))
+        stale = (None, None, "the check-in file is stale or for another session")
+        for change in ({"at": 98}, {"session_id": "other"}, {"socket": ""}):
+            self.assertEqual(address(session(), read_address={**ADDR, **change}), (stale, read))
+        self.assertEqual(address(session(), read_address={**ADDR, "at": 99})[0][0], "/sock")
+        unstarted = session()
+        unstarted.row["startedAt"] = None
+        self.assertEqual(address(unstarted, read_address={**ADDR, "at": 0})[0][0], "/sock")
+        self.assertEqual(address(session(), read_address={"session_id": "full", "socket": "/sock"})[0], stale)
+
+    def test_the_wait_for_an_exit_reads_again_until_the_process_is_gone(self):
+        s = session()
+        for row in (None, {"pid": None}):
+            ops = Script(task(), agent_row=answers({"pid": 3}, row))
+            self.assertTrue(rules.wait_for_exit(ops, s))
+            self.assertEqual(ops.log, [("agent_row", "s1"), ("wait", 0.5), ("agent_row", "s1")])
+
+    def test_the_wait_for_an_exit_gives_up(self):
+        ops = Script(task(), agent_row={"pid": 3})
+        self.assertFalse(rules.wait_for_exit(ops, session()))
+        self.assertEqual([c[0] for c in ops.log].count("agent_row"), 20)
+        self.assertEqual([c[0] for c in ops.log].count("wait"), 19)
+
+    def test_a_resumed_session_is_the_next_entry_of_the_chain(self):
+        t = task(sessions=[entry("s1", model="opus", name="first")], revision=2)
+        ops = Script(t, agent_row={"sessionId": "full-s2"}, plugin_field={"plugin": "1"})
+        made = rules.record_resumed(t, ops, "task", 2, session(), "s2")
+        want = {"id": "s2", "kind": "task", "attempt": 2, "name": "first", "worktree": "task-1", "model": "opus",
+                "plugin": "1", "sessionId": "full-s2", "resumed_from": "s1", "revision": 2}
+        self.assertEqual(made, want)
+        self.assertEqual(ops.log, [("forget_sessions",), ("agent_row", "s2"), ("plugin_field",),
+                                   ("write", {"sessions": [entry("s1", model="opus", name="first"), want]}), ("forget_sessions",)])
+
+    def test_a_resumed_session_with_no_row_and_no_entry(self):
+        t = task()
+        ops = Script(t, agent_row=None, plugin_field={})
+        made = rules.record_resumed(t, ops, "verify", 2, session(), "s2")
+        self.assertEqual(made, {"id": "s2", "kind": "verify", "attempt": 2, "name": "task-1-2", "worktree": "task-1",
+                                "model": None, "resumed_from": "s1", "revision": 0})
+
+    def test_a_session_woken_under_its_own_id_moves_to_the_revision(self):
+        t = task(revision=2, sessions=[entry("s1", revision=1), entry("s2")])
+        ops = Script(t)
+        rules.mark_revision(t, ops, "s1")
+        self.assertEqual(ops.log, [("write", {"sessions": [entry("s1", revision=2), entry("s2")]}), ("forget_sessions",)])
+
+    def test_no_revision_or_no_change_writes_nothing(self):
+        for t in (task(sessions=[entry("s1", revision=1)]), task(revision=1, sessions=[entry("s1", revision=1)])):
+            ops = Script(t)
+            rules.mark_revision(t, ops, "s1")
+            self.assertEqual(ops.log, [])
+
+
+class DeliverTest(Case):
+    def deliver(self, t=None, row=None, interrupt=False, name=None, **given):
+        """(word, the calls after the two reads of every delivery)."""
+        t = t or task()
+        ops = Script(t, spare=("rows",), **{"now": "T1", "inbox_command": "inbox", "rows": [], **given})
+        word = rules.deliver(t, context(), ops, row or message(), interrupt=interrupt, name=name)
+        self.assertEqual(ops.log[:2], [NEW, ("inbox_command", (row or message())["attempt"])])
+        return word, ops.log[2:]
+
+    def one(self, s, **given):
+        """The task whose one session is `s`, and the delivery to it."""
+        return self.deliver(sessions_of=[s], **given)
+
+    def new_entry(self, **more):
+        return {"5": entry_of(**{"filed": "T1", **more})}
+
+    def test_a_message_of_an_ended_attempt_is_carried(self):
+        word, log = self.deliver(row=message(attempt=1), rows=[])
+        self.assertEqual((word, log), ("carried", [saved({"5": {**entry_of(filed="T1", carried=True), "attempt": 1}})]))
+
+    def test_an_attempt_with_a_report_carries_its_message(self):
+        word, log = self.deliver(rows=[{"kind": "task", "attempt": 2, "status": "PASS"}])
+        self.assertEqual((word, log), ("carried", [("rows",), saved(self.new_entry(carried=True))]))
+
+    def test_no_session_leaves_it_pending(self):
+        word, log = self.deliver(sessions_of=[])
+        self.assertEqual((word, log), ("pending", FOUND + [said("deliver-fallback", "#5: no session row for attempt 2; record tries again")]))
+
+    def test_a_failed_session_is_never_resumed(self):
+        word, log = self.one(session(state="failed"))
+        self.assertEqual((word, log[2:]), ("pending", [fell_back("#5: session s1 failed; record ends the attempt",
+                                                                  "run.py launch 1, or run.py abandon 1")]))
+
+    def test_a_worker_on_a_permission_prompt_is_left_alone(self):
+        word, log = self.one(session(waiting="permission"), interrupt=True)
+        self.assertEqual((word, log[2:]), ("pending", [fell_back(
+            "#5: the worker waits on a permission prompt (permission); no doorbell, no stop and no resume until it is answered",
+            "claude attach s1")]))
+
+    def test_a_dead_session_that_says_it_waits_is_resumed_not_left(self):
+        word, log = self.one(session(live=False, waiting="permission", pid=None), ignore_scratch=lambda: (_ for _ in ()).throw(
+            lifecycle.Refused("no")), worktree="/wt")
+        self.assertEqual(word, "pending")
+        self.assertEqual(log[2:], [("worktree",), ("ignore_scratch",), fell_back("#5: no; record tries again")])
+
+    def test_a_post_that_works_settles_the_message_as_socket(self):
+        word, log = self.one(session(), read_address=ADDR, post=(True, ""))
+        self.assertEqual((word, log[2:]), ("socket", [("read_address", 2), ("post", "/sock", DOOR, "tok"), NEW,
+                                                      saved(self.new_entry(via="socket", at="T1"))]))
+
+    def test_a_busy_worker_with_a_failed_post_stays_pending(self):
+        word, log = self.one(session(status="busy"), read_address=ADDR, post=(False, "refused"))
+        self.assertEqual((word, log[2:]), ("pending", [("read_address", 2), ("post", "/sock", DOOR, "tok"), fell_back(
+            "#5: the socket post did not work (refused); the worker is busy, so record tries again")]))
+
+    def test_a_busy_worker_with_a_posted_message_waits_in_silence(self):
+        word, log = self.one(session(status="busy"), t=task(mailbox=listed(5, via="socket")))
+        self.assertEqual((word, log[2:]), ("pending", []))
+
+    def resume(self, s=None, t=None, expect=("resume",), **given):
+        """A delivery that resumes: the calls from resume_with on, after the fallback line."""
+        s = s or session(live=False, pid=None)
+        t = t or task()
+        base = {"sessions_of": [s], "worktree": "/wt", "has_transcript": True, "has_worktree": True, "tier_choice": "std",
+                "tier_model": {"model": "sonnet", "effort": "high"}, "worker_options": ["--x"], "clock": 50.0,
+                "resume": RESUMED, "agent_row": None, "plugin_field": {}}
+        word, log = self.deliver(t, **{k: v for k, v in {**base, **given}.items() if v is not ...})
+        self.assertEqual((word,), expect)
+        return log[2:]
+
+    READY = [("worktree",), ("ignore_scratch",), ("has_transcript",), ("has_worktree",), ("clear_address", 2),
+             ("tier_choice",), ("tier_model", "std"), ("worker_options", "task-1-2", "sonnet", "high", 2), ("clock",),
+             ("resume", "full", ["--x"], DOOR, "/wt"), ("forget_sessions",)]
+
+    def ready(self, s):
+        return [c if c[0] != "has_transcript" else ("has_transcript", s) for c in self.READY]
+
+    def test_an_idle_worker_without_a_check_in_file_is_resumed_and_copied(self):
+        s = session()
+        log = self.resume(s, read_address=None, agent_row=answers(None, {"sessionId": "x"}), stop_session=None,
+                          has_transcript=True)
+        self.assertEqual(log[1], fell_back("#5: the socket post did not work (no check-in file); resuming the session"))
+        self.assertEqual(log[2:5], [("worktree",), ("ignore_scratch",), ("stop_session", "s1")])
+
+    def test_a_copy_of_the_conversation_is_recorded_and_the_message_settles(self):
+        s = session(live=False, pid=None)
+        log = self.resume(s)
+        self.assertEqual(log[:len(self.READY)], self.ready(s))
+        self.assertEqual([c[0] for c in log[len(self.READY):]], ["forget_sessions", "agent_row", "plugin_field", "write",
+                                                               "forget_sessions", "note_resumed", "now", "write"])
+        self.assertEqual(log[-3:], [("note_resumed", 2), NEW, saved(self.new_entry(via="resume", at="T1"))])
+
+    def test_a_posted_message_with_no_ack_is_resumed_and_the_reason_said(self):
+        s = session(live=False, pid=None)
+        log = self.resume(s, t=task(mailbox=listed(5, via="socket", filed="T0")))
+        self.assertEqual(log[0], fell_back("#5: no ack 10 minutes after the socket post; resuming the session"))
+
+    def test_an_interrupt_resumes_a_busy_worker_without_a_post(self):
+        s = session(status="busy", pid=7)
+        log = self.resume(s, interrupt=True, agent_row=None)
+        self.assertEqual(log[:5], [("worktree",), ("ignore_scratch",), ("stop_session", "s1"), ("agent_row", "s1"),
+                                   ("has_transcript", s)])
+
+    def test_a_process_that_does_not_exit_stays_pending(self):
+        s = session(status="busy")
+        log = self.resume(s, interrupt=True, expect=("pending",), agent_row={"pid": 7}, has_transcript=..., has_worktree=...,
+                          tier_choice=..., tier_model=..., worker_options=..., clock=..., resume=..., plugin_field=...)
+        self.assertEqual(log[-1], fell_back("#5: the process (pid 7) did not exit after claude stop; record tries again",
+                                            "run.py stop 1"))
+
+    def nothing_more(self):
+        return dict(has_worktree=..., tier_choice=..., tier_model=..., worker_options=..., clock=..., resume=..., agent_row=...,
+                    plugin_field=...)
+
+    def test_no_full_session_id_stays_pending(self):
+        s = session(live=False, pid=None, session_id=None)
+        log = self.resume(s, expect=("pending",), has_transcript=..., **self.nothing_more())
+        self.assertEqual(log, [("worktree",), fell_back("#5: no full session id on file to resume; record tries again")])
+
+    def test_a_lost_transcript_or_worktree_files_died(self):
+        for missing, why in (({"has_transcript": False, "has_worktree": ...}, "its transcript is gone"),
+                             ({"has_worktree": False}, "its worktree is gone")):
+            s = session(live=False, pid=None)
+            log = self.resume(s, expect=("died",), rows=[], add_row={}, retry_next="RETRY", **{**{
+                "tier_choice": ..., "tier_model": ..., "worker_options": ..., "clock": ..., "resume": ..., "agent_row": ...,
+                "plugin_field": ...}, **missing})
+            why = f"the conversation cannot be resumed: {why}"
+            self.assertEqual(log[-4:], [("add_row", "task", 2, "manager", "DIED", f"session s1 idle/working, no result; {why}"),
+                                        ("rows",), ("retry_next", 2, "died"),
+                                        said("died", f"filed DIED ({why})", "RETRY", session="s1")])
+
+    def test_a_resume_that_says_the_conversation_is_gone_files_died(self):
+        for out in (rules.Resumed(False, "", "\nError: No conversation found\nmore", None),
+                    rules.Resumed(False, "Session s not found", "", None)):
+            said_first = [line for line in (out.stderr or out.stdout).splitlines() if line][0]
+            log = self.resume(expect=("died",), resume=out, add_row={}, retry_next="RETRY", agent_row=..., plugin_field=...)
+            self.assertEqual(log[-1], said("died", f"filed DIED (claude --resume failed: {said_first})", "RETRY", session="s1"))
+
+    def test_another_failure_of_resume_stays_pending(self):
+        for out in (rules.Resumed(False, "", "out of credit", None), rules.Resumed(False, "out of credit", "", None)):
+            log = self.resume(expect=("pending",), resume=out, agent_row=..., plugin_field=...)
+            self.assertEqual(log[-1], fell_back("#5: claude --resume failed (out of credit); record tries again"))
+
+    def test_with_no_printed_id_the_new_row_is_looked_up(self):
+        log = self.resume(resume=rules.Resumed(True, "", "", None), new_row="s2")
+        self.assertIn(("new_row", "/wt", 50.0, {"s1"}), log)
+        self.assertIn(("agent_row", "s2"), log)
+
+    def test_a_copy_that_started_with_no_process_is_stopped(self):
+        s = session(pid=None)
+        log = self.resume(s, read_address=..., agent_row=None)
+        self.assertEqual([c[0] for c in log][-6:], ["forget_sessions", "stop_session", "forget_sessions", "note_resumed", "now",
+                                                    "write"])
+
+    def test_the_same_id_means_the_conversation_went_on(self):
+        for new in (rules.Resumed(True, "", "", "s1"), rules.Resumed(True, "", "", None)):
+            log = self.resume(resume=new, plugin_field=..., agent_row=..., **({"new_row": None} if new.sid is None else {}))
+            self.assertEqual([c[0] for c in log[-4:]], ["forget_stopped", "note_resumed", "now", "write"])
+
+    def test_a_rowless_session_that_agents_does_not_list_yet_is_said(self):
+        t = task(sessions=[entry("s1")])
+        rowless = session(live=False, pid=None, rowless=True)
+        for row, lines in ((None, 1), ({"id": "s1"}, 0)):
+            log = self.resume(rowless, t=copy.deepcopy(t), sessions_of=[], session=rowless, resume=rules.Resumed(True, "", "", "s1"),
+                              agent_row=row, plugin_field=...)
+            found = [c for c in log if c[0] == "say" and "does not list it yet" in c[2]]
+            self.assertEqual(len(found), lines)
+            if found:
+                self.assertEqual(found[0], fell_back("#5: resumed s1, but claude agents does not list it yet"))
+
+    def test_the_resume_passes_the_model_of_the_launch(self):
+        for more, chosen, want in (({"model": "opus"}, {"model": "sonnet", "effort": "high"}, ("opus", None)),
+                                   ({"model": "opus"}, {"model": "opus", "effort": "low"}, ("opus", "low")),
+                                   ({}, None, ("sonnet", None)), ({}, {"model": "haiku", "effort": "low"}, ("haiku", "low"))):
+            t = task(sessions=[entry("s1", attempt=2, **more)])
+            ops = Script(t, tier_model=chosen, worker_options=["o"], **({} if more.get("tier") else {"tier_choice": "std"}))
+            self.assertEqual(rules.resume_options(t, ops, session()), ["o"])
+            self.assertEqual(ops.log[-1], ("worker_options", "task-1-2", *want, 2))
+
+    def test_the_resume_takes_the_stored_tier_and_the_given_name(self):
+        t = task(sessions=[entry("s1", tier="deep", verify_kind="code")])
+        self.assertEqual(lifecycle.stored_choice(t)["tier"], "deep")
+        ops = Script(t, tier_model=None, worker_options=[])
+        rules.resume_options(t, ops, session(), name="r1")
+        self.assertEqual(ops.log, [("tier_model", "deep"), ("worker_options", "r1", "sonnet", None, 2)])
+
+    def test_the_options_fall_back_to_the_session_name_then_the_task(self):
+        for name, want in (("s-name", "s-name"), ("", "task-1")):
+            s = session()
+            s.name = name
+            ops = Script(task(), tier_choice="std", tier_model=None, worker_options=[])
+            rules.resume_options(task(), ops, s)
+            self.assertEqual(ops.log[-1], ("worker_options", want, "sonnet", None, 2))
+
+    def test_one_resume_delivers_every_waiting_message_of_the_attempt(self):
+        table = {**listed(5, via="pending"), "6": entry_of("socket"), "7": entry_of("pending", seen=True),
+                 "8": {**entry_of("pending"), "attempt": 1}, "9": entry_of("resume", at="T0")}
+        ops = Script(task(), now="T2")
+        self.assertEqual(rules.settle(ops, table, table["5"], "resume"), "resume")
+        self.assertEqual({k: (v["via"], v.get("at")) for k, v in table.items()},
+                         {"5": ("resume", "T2"), "6": ("resume", "T2"), "7": ("pending", None), "8": ("pending", None),
+                          "9": ("resume", "T0")})
+
+    def test_a_socket_settles_only_its_own_message(self):
+        table = {"5": entry_of(), "6": entry_of()}
+        rules.settle(Script(task(), now="T2"), table, table["5"], "socket")
+        self.assertEqual(table["6"], entry_of())
+
+
+ANSWERED = message(4, "answer", body="Re: #3\nAnswer: A\n")
+
+
+class AskEventsTest(Case):
+    def events(self, rows, t, **given):
+        ops = Script(t, **{"minutes_since": 0, **given})
+        dirty = rules.ask_events(t, context(), ops, 2, rules.Thread(rows, t, 2), rules.mailbox_table(t))
+        return dirty, ops.log
+
+    def test_a_new_ask_is_said_and_marked_seen(self):
+        t = task()
+        table = rules.mailbox_table(t)
+        ops = Script(t, minutes_since=0)
+        self.assertTrue(rules.ask_events(t, context(), ops, 2, rules.Thread([ask()], t, 2), table))
+        self.assertEqual(table, {"3": {"kind": "ask", "attempt": 2, "seen": True}})
+        self.assertEqual(ops.log, [said(
+            "asked", "#3 by task-1-2: Which?",
+            "run.py answer 1 --ask 3 --file <answer.md>; or, when only the operator can answer, run.py add \"<question>\" "
+            "--type decision --meta decider=operator --meta ask=3 CARD --blocks 1, then run.py answer 1 --ask 3 --decision <id>"),
+            ("minutes_since", "T0")])
+
+    def test_an_ask_that_does_not_block_says_so(self):
+        dirty, log = self.events([ask(body="Question: Which?\nBlocking: no\n")], task())
+        self.assertEqual(log[0][2], "#3 by task-1-2: Which? (does not block; the worker goes on with its Default)")
+
+    def test_a_seen_blocking_ask_is_asked_again_and_due_after_the_minutes(self):
+        t = task(mailbox={"3": {"seen": True}})
+        dirty, log = self.events([ask()], t, minutes_since=30)
+        self.assertEqual((dirty, log), (False, [
+            said("asking", "#3 waits for an answer: Which?"), ("minutes_since", "T0"),
+            said("ask-due", "#3 has had no answer for 30 minutes", "run.py answer 1 --ask 3 --default (the worker's Default: A)")]))
+
+    def test_a_seen_ask_that_does_not_block_is_silent_until_due(self):
+        t = task(mailbox={"3": {"seen": True}})
+        self.assertEqual(self.events([ask(body="Question: q\nBlocking: no\n")], t, minutes_since=29),
+                         (False, [("minutes_since", "T0")]))
+
+    def test_a_carried_ask_is_left(self):
+        t = task(mailbox={"3": {"carried": True}})
+        ops = Script(t)
+        self.assertFalse(rules.ask_events(t, context(), ops, 2, rules.Thread([ask()], t, 2), rules.mailbox_table(t)))
+        self.assertEqual(ops.log, [])
+
+
+class AckSeenTest(Case):
+    def seen(self, entry, rows, row=None):
+        t = task(mailbox=listed(5))
+        ops = Script(t)
+        out = rules.ack_seen(context(), ops, 2, rules.Thread(rows, t, 2), row or message(), entry)
+        return out, entry, ops.log
+
+    def test_an_ack_is_said_once(self):
+        ack = message(9, "ack", body="Re: #5\nAction: done\n", by="task-1-2")
+        self.assertEqual(self.seen({"via": "socket"}, [ack]), (True, {"via": "socket", "seen": True}, [
+            said("steer-seen", "#5 acked by task-1-2 (via socket): done")]))
+        self.assertEqual(self.seen({"seen": True}, [ack]), (False, {"seen": True}, []))
+
+    def test_an_answer_settled_without_an_ack_is_seen_in_silence(self):
+        self.assertEqual(self.seen({}, [message(9, "ack", body="Re: #6\n")]), (True, {"seen": True}, []))
+        out, _, log = self.seen({"via": "resume"}, [message(9, "ack", body="Re: #5\nAction: a\n", by="w")],
+                                row=message(5, "answer"))
+        self.assertEqual(log[0][1], "answer-seen")
+
+
+class MailboxEventsTest(Case):
+    def events(self, rows, t, deliver_ok=True, **given):
+        ops = Script(t, spare=("minutes_since",), **{"minutes_since": 0, **given})
+        out = rules.mailbox_events(t, context(), ops, 2, rules.Thread(rows, t, 2), deliver_ok=deliver_ok)
+        return out, ops.log
+
+    def test_a_carried_or_unlisted_message_is_left_and_a_new_ask_is_written(self):
+        t = task(mailbox=listed(5, carried=True))
+        out, log = self.events([message()], t)
+        self.assertEqual((out, log), (False, []))
+
+    def test_an_acked_message_is_written_as_seen(self):
+        t = task(mailbox=listed(5, via="socket"))
+        rows = [message(), message(9, "ack", body="Re: #5\nAction: ok\n", by="w")]
+        out, log = self.events(rows, t)
+        self.assertEqual((out, log), (False, [said("steer-seen", "#5 acked by w (via socket): ok"),
+                                              saved(listed(5, via="socket", seen=True))]))
+
+    def test_a_resume_with_no_ack_is_said_and_not_delivered_again(self):
+        t = task(mailbox=listed(5, via="resume", at="T0"))
+        out, log = self.events([message()], t, minutes_since=10)
+        self.assertEqual(log, [("minutes_since", "T0"), said(
+            "steer-pending", "#5 (steer) has no ack 10 minutes after the resume; it is not delivered again",
+            "run.py stop 1 and look at the session; the message stays in the thread")])
+        self.assertEqual(self.events([message()], t, minutes_since=9)[1], [("minutes_since", "T0")])
+
+    def test_nothing_is_delivered_when_record_must_not(self):
+        t = task(mailbox=listed(5, via="pending"))
+        self.assertEqual(self.events([message()], t, deliver_ok=False)[1], [("minutes_since", None)])
+
+    def test_a_socket_post_is_retried_only_once_late(self):
+        t = task(mailbox=listed(5, via="socket", at="T0"))
+        self.assertEqual(self.events([message()], t, minutes_since=9)[1], [("minutes_since", "T0")])
+
+    def test_a_retry_writes_what_is_pending_first_and_then_delivers(self):
+        t = task(mailbox=listed(5, via="pending", filed="T0"))
+        stop = RuntimeError("delivery is not allowed here")
+        with self.assertRaises(RuntimeError):
+            self.events([ask(), message()], t, check_can_deliver=stop)
+        self.assertEqual([c[0] for c in SCRIPTS_MADE[-1].log], ["say", "minutes_since", "minutes_since", "write",
+                                                                "check_can_deliver"])
+        SCRIPTS_MADE.clear()
+
+    def retry(self, via="pending", minutes=10, word="pending", **given):
+        t = task(mailbox=listed(5, via=via, filed="T0", at="T0"))
+        ops = Script(t, spare=("minutes_since",), minutes_since=minutes, **given)
+        original = rules.deliver
+        rules.deliver = lambda *args, **kw: word
+        self.addCleanup(setattr, rules, "deliver", original)
+        out = rules.retry_delivery(t, context(), ops, 2, message(), rules.mailbox_table(t)["5"])
+        return out, ops.log
+
+    def test_a_retry_that_ends_the_attempt_says_nothing_more(self):
+        self.assertEqual(self.retry(word="died"), (True, []))
+
+    def test_a_message_that_stays_undelivered_too_long_is_said(self):
+        stop = "run.py stop 1 and look at the session; the message stays in the thread"
+        self.assertEqual(self.retry(sessions_of=[]), (False, [
+            ("minutes_since", "T0"), ("sessions_of", "task", 2),
+            said("steer-pending", "#5 (steer) is not delivered after 10 minutes", stop)]))
+        log = self.retry(via="socket", sessions_of=[session(status="busy")])[1]
+        self.assertEqual(log[-1], said("steer-pending", "#5 (steer) was posted and has no ack after 10 minutes",
+                                       "run.py steer 1 --file <same text> --interrupt, to stop and resume the worker"))
+        self.assertEqual(self.retry(sessions_of=[session()])[1][-1][3], stop)
+
+    def test_a_delivered_or_young_message_is_not_said(self):
+        self.assertEqual(self.retry(via="resume"), (False, []))
+        self.assertEqual(self.retry(minutes=9), (False, [("minutes_since", "T0")]))
+
+    def test_a_retry_in_the_loop(self):
+        t = task(mailbox=listed(5, via="pending", filed="T0"))
+        ops = Script(t, minutes_since=0, now="T1", inbox_command="inbox", rows=[{"kind": "task", "attempt": 2, "status": "PASS"}])
+        out = rules.mailbox_events(t, context(), ops, 2, rules.Thread([message()], t, 2))
+        log = ops.log
+        self.assertEqual((out, [c[0] for c in log]), (False, ["minutes_since", "check_can_deliver", "now", "inbox_command",
+                                                              "rows", "write"]))
+
+
+class FileTest(Case):
+    def test_an_answer_that_was_filed_and_not_listed_is_adopted(self):
+        rows = [message(4, "answer", body="Re: #3\nAnswer: A\n"), message(8, "answer", body="Re: #3\nAnswer: A\n")]
+        t = task(mailbox=listed(4, kind="answer"))
+        ops = Script(t, now="T1")
+        row = rules.file_message(t, ops, 2, "answer", "manager", "ANSWERED", "Re: #3\nAnswer: A", rows=rows)
+        self.assertEqual(row["id"], 8)
+        entry = {"kind": "answer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}
+        self.assertEqual(ops.log, [("now",), ("now",), ("write", {"mailbox": {**listed(4, kind="answer"), "8": entry},
+                                                                  "mailbox_ids": {"2": [8]}})])
+
+    def test_only_an_unlisted_row_of_this_text_and_author_newer_than_the_listed_one_is_adopted(self):
+        t = task(mailbox=listed(5, kind="answer"))
+        rows = [message(5, "answer", body="Re: #3\nA"), message(2, "answer", body="Re: #3\nA"),
+                message(7, "answer", body="Re: #3\nB"), message(8, "answer", body="Re: #3\nA", by="operator"),
+                message(9, "steer", body="Re: #3\nA"), message(10, "answer", attempt=1, body="Re: #3\nA")]
+        self.assertIsNone(rules.unlisted_message(rows, t, 2, "answer", "manager", "Re: #3\nA"))
+        rows.append(message(11, "answer", body=" Re: #3\nA\n"))
+        self.assertEqual(rules.unlisted_message(rows, t, 2, "answer", "manager", "Re: #3\nA")["id"], 11)
+
+    def test_a_steer_is_always_filed_anew_and_the_ids_are_kept(self):
+        t = task(mailbox_ids={"1": [2], "2": [3]})
+        ops = Script(t, now=answers("T1", "T2"), add_row={"id": 9})
+        rules.file_message(t, ops, 2, "steer", "operator", "SENT", "Steer: go\n", rows=[message(8, body="Steer: go\n")])
+        self.assertEqual(ops.log[0], ("add_row", "steer", 2, "operator", "SENT", "Steer: go\n"))
+        self.assertEqual(ops.log[-1], ("write", {"mailbox": {"9": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T1",
+                                                                  "at": "T2"}}, "mailbox_ids": {"1": [2], "2": [3, 9]}}))
+
+
+def args(**more):
+    return types.SimpleNamespace(**{"ask": None, "supersede": False, "default": False, "decision": None, "file": "f.md",
+                                    "by": "manager", "kind": "info", "interrupt": False, **more})
+
+
+class AskedRowTest(Case):
+    def asked(self, rows, **more):
+        t = task(mailbox=listed(4, kind="answer"))
+        return rules.asked_row(t, args(**more), rows, rules.Thread(rows, t, 2), 2)
+
+    def refusal(self, rows, **more):
+        return self.refused(lambda: self.asked(rows, **more))[0]
+
+    def test_the_last_open_ask_or_the_named_one(self):
+        rows = [ask(1), ask(3)]
+        self.assertEqual(self.asked(rows)["id"], 3)
+        self.assertEqual(self.asked(rows, ask=1)["id"], 1)
+
+    def test_refusals(self):
+        self.assertEqual(self.refusal([], ask=3), "#1 has no ask #3; run.py inbox 1 lists them")
+        self.assertEqual(self.refusal([message(3)], ask=3), "#1 has no ask #3; run.py inbox 1 lists them")
+        self.assertEqual(self.refusal([]), "#1 attempt 2 has no open ask; run.py inbox 1 shows its thread")
+        self.assertEqual(self.refusal([ask(3, attempt=1)], ask=3),
+                         "ask #3 is of attempt 1; #1 is on attempt 2, so that worker is gone. Its thread is pasted into the next "
+                         "brief; put the answer in the task notes (tg edit 1 --notes ...) if it still matters")
+        self.assertEqual(self.refusal([ask(), {"id": 9, "kind": "task", "attempt": 2, "status": "PASS"}], ask=3),
+                         "#1 attempt 2 has ended; write the text in the task notes (tg edit 1 --notes ...) so the next brief "
+                         "carries it")
+        rows = [ask(), message(4, "answer", body="Re: #3\n")]
+        self.assertEqual(self.refusal(rows, ask=3), "ask #3 is already answered by #4; --supersede files a new answer")
+        self.assertEqual(self.asked(rows, ask=3, supersede=True)["id"], 3)
+
+
+def row(body):
+    return {"body": body}
+
+
+class DecisionTest(Case):
+    def text(self, *rows):
+        ops = Script(task(), decision_rows=list(rows))
+        return rules.decision_answer_text(context(), ops, {"id": 9}), ops.log
+
+    def test_the_chosen_option_with_its_label_and_note(self):
+        self.assertEqual(self.text(), ("", [("decision_rows", 9)]))
+        self.assertEqual(self.text(row("A||||"))[0], "A")
+        self.assertEqual(self.text(row("A|Lab|Note||"))[0], "A: Lab\nNote")
+
+    def test_a_custom_answer_with_the_plan(self):
+        self.assertEqual(self.text(row("custom|||Mine|"))[0], "Mine")
+        self.assertEqual(self.text(row("custom|||Mine|"), row("||||P"))[0], "Mine\n\nPlan: P")
+
+    def node(self, **more):
+        return {"id": 9, "type": "decision", "status": "done", "meta": {"ask": 3}, "notes": " <!--x-->N ", **more}
+
+    def source(self, node, *rows):
+        ops = Script(task(), show=node, **({"decision_rows": list(rows)} if node["type"] == "decision" else {}))
+        return rules.decision_source(context(), ops, 9, ask()), ops.log
+
+    def test_the_decision_answer_or_its_notes(self):
+        out, log = self.source(self.node(), row("A||||"))
+        self.assertEqual((out, log), (("A", "decision #9"), [("show", 9), ("decision_rows", 9), ("decision_rows", 9)]))
+        self.assertEqual(self.source(self.node(status="todo"), row("A||||"))[0][0], "A")
+        self.assertEqual(self.source(self.node())[0][0], "N")
+
+    def test_refusals(self):
+        def refusal(node, *rows):
+            return self.refused(lambda: self.source(node, *rows))[0]
+        self.assertEqual(refusal(self.node(type="task")), "#9 is not a decision")
+        self.assertEqual(refusal(self.node(), row("custom|||Mine|")),
+                         "decision #9 was answered in the owner's own words and waits for your re-plan: run.py decide 9 "
+                         "--replanned --note-file <plan>, then answer the worker")
+        self.assertEqual(refusal(self.node(status="todo")),
+                         "#9 is not a decision that is done; answer it first (run.py decide 9 --choice <key>)")
+        self.assertEqual(refusal(self.node(meta={"ask": 4})), "decision #9 was not made for ask #3: it needs --meta ask=3")
+        self.assertEqual(refusal(self.node(meta=None)), "decision #9 was not made for ask #3: it needs --meta ask=3")
+        self.assertEqual(refusal(self.node(notes="<!--x-->")), "decision #9 has no notes; the answer goes in them")
+        self.assertEqual(refusal(self.node(notes=None)), "decision #9 has no notes; the answer goes in them")
+        self.assertEqual(self.source(self.node(), row("custom|||Mine|"), row("||||P"))[0][0], "Mine\n\nPlan: P")
+
+
+class CommandTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.delivered = []
+        original = rules.deliver
+
+        def deliver(t, ctx, ops, row, interrupt=False, name=None):
+            self.delivered.append((row, interrupt))
+            return self.word
+        rules.deliver, self.word = deliver, "socket"
+        self.addCleanup(setattr, rules, "deliver", original)
+
+    def answer(self, a, rows=None, **given):
+        t = task()
+        ops = Script(t, **{"refuse_unless_running": 2, "rows": rows or [ask()], "now": "T1",
+                           "add_row": {"id": 4}, **given})
+        rules.answer(t, context(), ops, a)
+        return ops.log
+
+    def filed(self, log):
+        return next(c[1:] for c in log if c[0] == "add_row")
+
+    def test_an_answer_from_a_file(self):
+        log = self.answer(args(), read_text="Yes")
+        self.assertEqual(log[:4], [("restore_sessions",), ("refuse_unless_running",), ("rows",), ("read_text", "f.md")])
+        self.assertEqual(self.filed(log), ("answer", 2, "manager", "ANSWERED", "Re: #3\nAnswer: Yes\nSource: manager\n"))
+        self.assertEqual(log[-1], said("answered", "#4 answers ask #3 (manager); posted to its socket; the worker's ack proves "
+                                       "delivery", "run.py record shows answer-seen when the worker acks"))
+
+    def test_the_default_of_the_worker_and_a_decision(self):
+        self.assertEqual(self.filed(self.answer(args(default=True)))[-1], "Re: #3\nAnswer: A\nSource: default\n")
+        node = {"id": 9, "type": "decision", "status": "done", "meta": {"ask": 3}, "notes": "N"}
+        log = self.answer(args(decision=9), show=node, decision_rows=[])
+        self.assertEqual(self.filed(log)[-1], "Re: #3\nAnswer: N\nSource: decision #9\n")
+
+    def test_a_died_session_has_no_next_step(self):
+        self.word = "died"
+        log = self.answer(args(default=True))
+        self.assertEqual(log[-1], ("say", "answered", "#4 answers ask #3 (default); the session could not be resumed; filed DIED",
+                                   None, {"attempt": 2}))
+
+    def steer(self, a=None, s=..., verifiers=(), rows=None, **given):
+        t = task()
+        sessions = {("task",): [] if s is None else [s if s is not ... else session()], ("verify",): list(verifiers)}
+        ops = Script(t, **{"refuse_unless_running": 2, "rows": rows or [], "sessions_of": lambda kind, attempt=None: sessions[(kind,)],
+                           **given})
+        rules.steer(t, context(), ops, a or args())
+        return ops.log
+
+    def test_a_steer_is_filed_and_delivered(self):
+        log = self.steer(args(interrupt=True, by="operator"), read_text="go", add_row={"id": 5}, now="T1")
+        self.assertEqual(log[:6], [("restore_sessions",), ("refuse_unless_running",), ("rows",), ("sessions_of", "task", 2),
+                                   ("sessions_of", "verify"), ("read_text", "f.md")])
+        self.assertEqual(self.filed(log), ("steer", 2, "operator", "SENT", "Steer: go\nKind: info\n"))
+        self.assertEqual(self.delivered, [({"id": 5}, True)])
+        self.assertEqual(log[-1], said("steered", "#5 info by operator; posted to its socket; the worker's ack proves delivery",
+                                       "run.py record shows steer-seen when the worker acks"))
+        self.word = "died"
+        self.assertEqual(self.steer(read_text="go", add_row={"id": 5}, now="T1")[-1][3:], (None, {"attempt": 2}))
+
+    GONE = "#1 has no live worker in attempt 2; write it in the task notes for the next brief (tg edit 1 --notes ...)"
+
+    def test_a_verifier_takes_no_steer(self):
+        message_, _ = self.refused(lambda: self.steer(s=session(live=False), verifiers=[session("v")]))
+        self.assertEqual(message_, "#1 has a verifier session v (s); a verifier is read only and takes no steer. Stop it with "
+                         "run.py record, or start another with run.py verify 1 --again")
+        self.assertEqual(self.refused(lambda: self.steer(s=None, verifiers=[session("v", live=False)]))[0], self.GONE)
+
+    def test_a_verifier_beside_a_live_worker_does_not_stop_the_steer(self):
+        self.assertEqual(self.steer(verifiers=[session("v")], read_text="go", add_row={"id": 5}, now="T1")[-1][1], "steered")
+
+    def test_no_worker_to_steer(self):
+        report = {"id": 2, "kind": "task", "attempt": 2, "status": "PASS"}
+        self.assertEqual(self.refused(lambda: self.steer(rows=[report]))[0], self.GONE)
+        self.assertEqual(self.refused(lambda: self.steer(s=None))[0], self.GONE)
+        self.assertEqual(self.refused(lambda: self.steer(s=session(live=False)))[0], self.GONE)
+        self.assertEqual(self.steer(s=session(live=False), rows=[ask()], read_text="go", add_row={"id": 5}, now="T1")[-1][1],
+                         "steered")
+
+    def test_a_finding_steer_comes_only_from_revise(self):
+        self.assertEqual(self.refused(lambda: rules.refuse_finding_steer(1, "finding"))[0],
+                         "a finding steer comes only from run.py revise 1, which relays a verifier's blocking lines")
+        self.assertIsNone(rules.refuse_finding_steer(1, "info"))
+
+
+class BoundaryTest(unittest.TestCase):
+    """What keeps the rule module apart from the shell."""
+
+    def tree(self, name):
+        with open(os.path.join(SCRIPTS, name)) as fh:
+            return ast.parse(fh.read())
+
+    def test_the_rules_reach_nothing_outside_their_arguments(self):
+        banned = {"run", "board", "subprocess", "os", "socket", "shutil", "config", "mailbox", "sqlite3"}
+        for name in ("delivery_rules.py", "mailrows.py"):
+            for node in ast.walk(self.tree(name)):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    found = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
+                    self.assertEqual(banned & set(found), set(), name)
+                elif isinstance(node, ast.FunctionDef):
+                    self.assertNotIn("run", [a.arg for a in node.args.args + node.args.kwonlyargs], f"{name}.{node.name}")
+
+    def test_no_rule_module_is_long(self):
+        for name in ("delivery_rules.py", "mailrows.py"):
+            with open(os.path.join(SCRIPTS, name)) as fh:
+                self.assertLessEqual(sum(1 for _ in fh), 900, name)
+
+    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
+        import run
+        own = {n for n in vars(run.DeliveryShell) if not n.startswith("_")}
+        self.assertEqual(own - set(OPS), set())
+
+        def parameters(function):
+            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
+        for name in OPS:
+            with self.subTest(name):
+                self.assertEqual(parameters(getattr(run.DeliveryShell, name)), parameters(OPS[name]))
+
+    def test_only_listed_shell_methods_print_or_decide(self):
+        import run
+        functions = {n.name: n for n in self.tree("run.py").body if isinstance(n, ast.FunctionDef)}
+        shell = next(n for n in self.tree("run.py").body if isinstance(n, ast.ClassDef) and n.name == "DeliveryShell")
+
+        def calls(node):
+            return [c for c in ast.walk(node) if isinstance(c, ast.Call)]
+
+        def emits(node):
+            return any(isinstance(c.func, ast.Attribute) and c.func.attr == "emit" for c in calls(node))
+
+        def named(node):
+            return {c.func.id for c in calls(node) if isinstance(c.func, ast.Name)}
+        printing = {n for n, node in functions.items() if emits(node)}
+        while more := {n for n, node in functions.items() if n not in printing and named(node) & printing}:
+            printing |= more
+        for method in [n for n in shell.body if isinstance(n, ast.FunctionDef) and n.name != "say"]:
+            self.assertFalse(emits(method), f"DeliveryShell.{method.name} prints; a rule does that")
+        self.assertEqual({m.name for m in shell.body if isinstance(m, ast.FunctionDef) and named(m) & printing}, SHELL_PRINTS)
+        self.assertEqual({m.name for m in shell.body if isinstance(m, ast.FunctionDef)
+                          if any(isinstance(n, ast.Raise) for n in ast.walk(m))}, {"check_can_deliver"})
+
+
+# restore_lost_sessions and choose are outside this family and print themselves
+SHELL_PRINTS = {"restore_sessions", "tier_choice"}
+
+
+if __name__ == "__main__":
+    unittest.main()

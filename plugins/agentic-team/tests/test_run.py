@@ -40,6 +40,10 @@ PLUGINS = os.path.dirname(os.path.dirname(HERE))
 RUN = os.path.join(os.path.dirname(HERE), "scripts", "launch.py")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
+import lifecycle  # noqa: E402
+import mailrows  # noqa: E402
+import verify_rules  # noqa: E402
+
 import config  # noqa: E402
 import host as codehost  # noqa: E402
 import merge_rules as mrules  # noqa: E402
@@ -14513,8 +14517,8 @@ class RevisionTest(Base):
         rows = [{"id": 40, "kind": "task", "attempt": 1}, {"id": local + 1, "kind": "steer", "attempt": 1},
                 {"id": 50, "kind": "revise", "attempt": 1, "author": "manager"}, {"id": local + 2, "kind": "ack", "attempt": 1},
                 {"id": 60, "kind": "task", "attempt": 1}, {"id": 70, "kind": "task", "attempt": 2}]
-        self.assertEqual([r["id"] for r in runner.current_rows(rows, 1)], [local + 2, 60])
-        self.assertEqual([r["id"] for r in runner.current_rows(rows[:2], 1)], [40, local + 1])
+        self.assertEqual([r["id"] for r in lifecycle.current_rows(rows, 1)], [local + 2, 60])
+        self.assertEqual([r["id"] for r in lifecycle.current_rows(rows[:2], 1)], [40, local + 1])
 
     def test_the_rows_of_a_revision_by_number_follow_the_list_order_not_the_id(self):
         import run as runner
@@ -14523,9 +14527,9 @@ class RevisionTest(Base):
                 {"id": local + 1, "kind": "revise", "attempt": 1, "author": "manager"},
                 {"id": 30, "kind": "task", "attempt": 1}, {"id": 40, "kind": "verify", "attempt": 1, "status": "PASS"},
                 {"id": 50, "kind": "task", "attempt": 2}]
-        self.assertEqual([r["id"] for r in runner.revision_rows(rows, 1, 0)], [10, 20])
-        self.assertEqual([r["id"] for r in runner.revision_rows(rows, 1, 1)], [30, 40])
-        self.assertIsNone(runner.revision_rows(rows, 1, 2))
+        self.assertEqual([r["id"] for r in lifecycle.revision_rows(rows, 1, 0)], [10, 20])
+        self.assertEqual([r["id"] for r in lifecycle.revision_rows(rows, 1, 1)], [30, 40])
+        self.assertIsNone(lifecycle.revision_rows(rows, 1, 2))
 
     def test_a_task_in_a_revision_that_this_machine_has_no_revise_row_for_is_refused(self):
         task, wt, head, events = self.revised()
@@ -16112,7 +16116,7 @@ class RetroTest(Base):
                "body": f"Status: ISSUES\nVerdict: verify-failed\nIssues:{issues}\n"}
         found = runner.revise_findings({"meta": {"attempt": 1}}, [{"id": 4, "kind": "task", "status": "PASS", "attempt": 1}, row])[1]
         self.assertEqual(found, [line.lstrip("- ") for line in lines])
-        steer = runner.finding_steer(row, found, 1)
+        steer = verify_rules.finding_steer(row, found, 1)
         self.assertEqual(mbx.finding_ids(steer), ["F1", "F2", "F3", "F4", "F5", "F6", "F7"])
         self.assertIn("F2: blocking[stale-ref]: NOTES.md:12 moved\n", steer)
         with open(path, "w") as fh:
@@ -16312,9 +16316,9 @@ class PremiseTest(Base):
         import mailbox as mbx
         import run as runner
         row = {"id": 7}
-        plain = runner.finding_steer(row, ["blocking: a", "blocking: b"], 1)
+        plain = verify_rules.finding_steer(row, ["blocking: a", "blocking: b"], 1)
         self.assertNotIn("P0", plain)
-        steer = runner.finding_steer(row, ["blocking: a", "blocking: b"], 1, "the cache is stale")
+        steer = verify_rules.finding_steer(row, ["blocking: a", "blocking: b"], 1, "the cache is stale")
         self.assertIn("Steer: 2 blocking findings and the premise P0, to test first of verify #7;", steer)
         self.assertIn("Kind: finding\nRevision: 1 (verify #7)\nP0: premise: the cache is stale\nF1: blocking: a\nF2: blocking: b\n", steer)
         self.assertEqual(mbx.finding_ids(steer), ["P0", "F1", "F2"])
@@ -16326,7 +16330,7 @@ class PremiseTest(Base):
         self.assertIn("missing P0", str(caught.exception))
         self.assertIn('--action "P0: <how you will test the premise>"', str(caught.exception))
         self.assertNotIn('P0: <what you will change>', str(caught.exception))
-        self.assertEqual(mbx.ack_action("Re: #9\nAction: one line per finding: P0, F1\nP0: tested on the base\nF1: fix a\n"),
+        self.assertEqual(mailrows.ack_action("Re: #9\nAction: one line per finding: P0, F1\nP0: tested on the base\nF1: fix a\n"),
                          "one line per finding: P0, F1; P0: tested on the base; F1: fix a")
         self.assertEqual(mbx.missing_findings(message, {"body": "Re: #9\nF1: a\nF2: b\n"}), ["P0"])
 

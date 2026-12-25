@@ -1,6 +1,7 @@
 """What a task's stored state means, the texts of the next steps that follow from it, and how a command refuses. Nothing
 here reaches outside its arguments."""
 
+import datetime
 import re
 
 from host import HostError
@@ -204,3 +205,94 @@ def task_phase(task, rows=None):
 def awaiting(task):
     """In progress, closed, waiting for the merge: no session runs for it, and only a merge or abandon moves it on."""
     return task["status"] == "in_progress" and task_phase(task) in CLOSED
+
+
+HEAD_ANY = re.compile(r"(?m)^Head:\s*(.*?)\s*$")
+
+
+def tail_or_none(match):
+    value = match.group(1).strip() if match else ""
+    return None if value in ("", "None") else value
+
+
+def strip_comments(text):
+    return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+
+def files_text(lines, limit=10):
+    shown = [line.strip() for line in lines[:limit]]
+    return ", ".join(shown) + (f", and {len(lines) - limit} more" if len(lines) > limit else "")
+
+
+def head_of(body):
+    """The `Head:` line of a report, or None when it names no commit."""
+    return tail_or_none(HEAD_ANY.search(body))
+
+
+def in_round(task):
+    """True for a task in a round (#119): round_from is set, and the task is not abandoned."""
+    meta = task.get("meta") or {}
+    return bool(meta.get("round_from")) and not meta.get("abandoned")
+
+
+def newest_entry(task, kind, attempt):
+    """The newest `sessions` entry of a kind for an attempt that has an id: after a resume, the end of the chain."""
+    found = [e for e in recorded_sessions(task) if e.get("kind") == kind and e.get("attempt") == attempt and e.get("id")]
+    return found[-1] if found else None
+
+
+def session_model(task, sid):
+    """The model recorded for session `sid` in the task's `sessions` meta, or None."""
+    found = next((e for e in recorded_sessions(task) if e.get("id") == sid), None)
+    return (found or {}).get("model") or None
+
+
+def latest_worker(rows, attempt=None):
+    found = [r for r in (rows if attempt is None else current_rows(rows, attempt)) if is_worker_result(r)]
+    return found[-1] if found else None
+
+
+def revision_rows(rows, attempt, revision):
+    """The rows of `attempt` filed in its revision `revision` (0: before the first `revise` row), or None when the
+    attempt has no such revision."""
+    mine = [r for r in rows if r.get("attempt") == attempt]
+    marks = [i for i, r in enumerate(mine) if r["kind"] == REVISE and r.get("author") == "manager"]
+    if revision > len(marks):
+        return None
+    start = marks[revision - 1] + 1 if revision else 0
+    end = marks[revision] if revision < len(marks) else len(mine)
+    return mine[start:end]
+
+
+def filed_since(row, moment):
+    """True when the row was filed at or after `moment` (seconds; the row's time has whole seconds), or has no time."""
+    try:
+        at = datetime.datetime.fromisoformat(str(row.get("at")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return True
+    return at + 1 > moment
+
+
+def turn_ended(s, rows, attempt):
+    """Session.turn_over, or a live idle row that waits on nothing once the session's work is filed: a resumed `--bg`
+    session that ended its turn reads idle/working (#137). The work counts in the session's own revision, and after the
+    row's startedAt when it has one: a worker report for a recorded worker, a verify row under its name for a verifier
+    (a verifier row tied by folder only: in the current revision). An idle/working row with nothing filed may have said
+    it will check back, so its turn is not over."""
+    if s.turn_over:
+        return True
+    if not (s.live and s.status == "idle" and not s.stuck):
+        return False
+    if s.kind == "task" and not s.recorded:  # tied by folder only: no report is known to be its own
+        return False
+    attempt = s.attempt or attempt
+    mine = revision_rows(rows, attempt, s.revision) if s.recorded else current_rows(rows, attempt)
+    started = s.row.get("startedAt")
+    mine = [r for r in mine or [] if not isinstance(started, (int, float)) or filed_since(r, started / 1000)]
+    if s.kind == "task":
+        return any(is_worker_result(r) for r in mine)
+    return any(r["kind"] == "verify" and r.get("author") == s.label for r in mine)
+
+
+def verifier_rows(rows, attempt, history=False):
+    return [r for r in task_rows(rows, attempt, "verify", history) if r.get("author") != "manager"]
