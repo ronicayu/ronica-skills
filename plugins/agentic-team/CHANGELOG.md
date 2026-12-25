@@ -22,7 +22,8 @@ Do these steps in order; the entries below give the details. A running Manager w
 No upgrade steps.
 
 - **`run.py` starts from cached bytecode.** The `run` wrapper and the `check-report` command in a brief now start `scripts/launch.py`, which imports `run.py` as a module. Python compiles a script that it is given by path on every start, and `run.py` is large: one start took about 150 ms, and takes about 85 ms now. `python run.py` still works.
-- **The tests use less CPU.** The Taskgraph calls with which a test arranges and reads its state run inside the test process. With the faster start of `tg` (taskgraph 1.30.1), the suite's CPU time fell from 4,797 s to 3,629 s on one machine (2,044 tests, one run each). Its wall-clock time did not change.
+- **No git process to check the repository root of a main checkout.** `run.py` asked git for the top level at every start, and again for the common directory when it looked for `.taskgraph.toml`. When the root has a `.git` folder of its own and no `GIT_DIR`, `GIT_COMMON_DIR` or `GIT_WORK_TREE` is set, both answers are known without git. A linked worktree is still checked by git.
+- **The tests use less CPU.** The Taskgraph calls with which a test arranges and reads its state run inside the test process, and a test copies a template repository instead of starting seven git processes. With the changes above and taskgraph 1.30.1, the suite's CPU time fell from 4,797 s to 3,108 s on one machine (one run each). Its wall-clock time fell from 467 s to 432 s.
 
 ## 0.55.3
 

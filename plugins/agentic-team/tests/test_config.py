@@ -746,6 +746,30 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("boom", out)
         self.assertNotIn("older than", out)
 
+    def test_a_plain_checkout_is_a_folder_with_a_git_folder_of_its_own(self):
+        repo, linked, bare = (os.path.join(self.root, name) for name in ("repo", "linked", "bare"))
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", linked], check=True, capture_output=True)
+        os.makedirs(os.path.join(repo, "sub"))
+        os.makedirs(os.path.join(bare, ".git"))
+        self.assertTrue(config.plain_checkout(repo, env={}))
+        for folder, why in ((linked, "a linked worktree"), (os.path.join(repo, "sub"), "a subfolder"), (bare, "an empty .git folder"), (self.root, "no .git")):
+            self.assertFalse(config.plain_checkout(folder, env={}), why)
+        for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
+            self.assertFalse(config.plain_checkout(repo, env={name: "/somewhere"}), name)
+
+    def test_the_taskgraph_file_of_the_main_checkout_is_found_from_a_linked_worktree_and_a_plain_checkout_asks_no_git(self):
+        repo, linked = os.path.join(self.root, "repo"), os.path.join(self.root, "linked")
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", linked], check=True, capture_output=True)
+        env = {k: v for k, v in os.environ.items() if k != "TASKGRAPH_CONFIG" and not k.startswith("GIT_")}
+        with unittest.mock.patch.object(config.subprocess, "run", side_effect=AssertionError("a git process")):
+            self.assertIsNone(config.taskgraph_file(repo, env=env))
+        path = self.write_taskgraph('version = 1\n', folder=repo)
+        self.assertEqual(config.taskgraph_file(linked, env=env), os.path.realpath(path))
+
     def test_the_taskgraph_file_is_found_as_tg_finds_it(self):
         os.environ.pop("TASKGRAPH_CONFIG", None)
         inner = os.path.join(self.root, "a", "b")
