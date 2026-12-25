@@ -4,7 +4,6 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py test_board
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +13,7 @@ PLUGIN = os.path.dirname(HERE)
 TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
+import test_run as T  # noqa: E402
 import board as boards  # noqa: E402
 from host import HostError  # noqa: E402
 
@@ -27,9 +27,7 @@ class BoardTest(unittest.TestCase):
                     "HOME": tmp.name}
 
     def call(self, args, input=None):
-        out = subprocess.run([sys.executable, TG, "--db", self.db, "--project", "demo", "--json", *args], input=input,
-                             capture_output=True, text=True, env=self.env)
-        return out.returncode, out.stdout, out.stderr
+        return T.tg_in_process(["--db", self.db, "--project", "demo", "--json", *args], self.env, input)
 
     def tg(self, *args, input=None):
         code, out, err = self.call(list(args), input)

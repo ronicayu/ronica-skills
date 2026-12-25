@@ -21,6 +21,7 @@ RUN = os.path.join(PLUGIN, "scripts", "launch.py")
 TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
+import test_run as T  # noqa: E402
 import record_rules  # noqa: E402
 import run as runner  # noqa: E402
 import workflows as wfl  # noqa: E402
@@ -43,11 +44,9 @@ class Base(unittest.TestCase):
         self.root, self.home, self.bin = (os.path.join(self.dir, n) for n in ("repo", "home", "bin"))
         for path in (self.root, self.home, self.bin):
             os.makedirs(path)
-        for args in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@example.com"],
-                     ["commit", "-q", "--allow-empty", "-m", "base", "--no-gpg-sign"]):
-            subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True)
+        T.copy_repository(self.root)
         with open(os.path.join(self.bin, "claude"), "w") as fh:
-            fh.write("#!/bin/sh\necho '[]'\n")
+            fh.write(T.FAKE_NO_SESSIONS)
         os.chmod(os.path.join(self.bin, "claude"), 0o755)
         self.config("")
         self.env = {**os.environ, "HOME": self.home, "TASKGRAPH_DB": os.path.join(self.dir, "tasks.db"),
@@ -66,8 +65,7 @@ class Base(unittest.TestCase):
             fh.write(textwrap.dedent(text))
 
     def run_cmd(self, *args, pre=()):
-        return subprocess.run([sys.executable, RUN, "--root", self.root, "--tg", TG, *pre, *args], capture_output=True, text=True,
-                              cwd=self.dir, env=self.env)
+        return T.run_command(["--root", self.root, "--tg", TG, *pre, *args], self.env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"))
 
     def events(self, *args):
         out = self.run_cmd(*args, pre=["--json"])
@@ -79,10 +77,10 @@ class Base(unittest.TestCase):
         self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
         return out.stderr
 
-    def tg(self, *args):
-        out = subprocess.run([sys.executable, TG, "--project", "demo", "--json", *args], capture_output=True, text=True, env=self.env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)
+    def tg(self, *args, stdin=None):
+        code, stdout, stderr = T.tg_in_process(["--project", "demo", "--json", *args], self.env, stdin)
+        self.assertEqual(code, 0, stderr)
+        return json.loads(stdout)
 
     def node(self, tid):
         return self.tg("show", str(tid))
@@ -114,9 +112,8 @@ class Base(unittest.TestCase):
         self.events("merged", str(tid), "--by", "operator")
 
     def report(self, tid, body):
-        subprocess.run([sys.executable, TG, "--project", "demo", "--json", "result", "add", str(tid), "--kind", "task",
-                        "--attempt", "1", "--by", "worker", "--status", "PASS", "--body-file", "-"],
-                       input=body, capture_output=True, text=True, env=self.env, check=True)
+        self.tg("result", "add", str(tid), "--kind", "task", "--attempt", "1", "--by", "worker", "--status", "PASS",
+                "--body-file", "-", stdin=body)
 
     def queue(self):
         return json.loads(self.run_cmd("--json", "notify-queue").stdout)

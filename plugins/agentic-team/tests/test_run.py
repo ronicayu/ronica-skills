@@ -376,7 +376,13 @@ OPERATOR_DECISION = ["--option", "A=Keep it", "--option", "B=Drop it", "--recomm
 POLL_SCALE = 0.02  # the share of each pause between polls that the tests keep
 
 
+TEST_PROCESSES = os.environ.get("AGENTIC_TEAM_TEST_PROCESSES", "0") not in ("", "0")  # every run.py command is a process
 _TEMPLATE = None
+
+
+def copy_repository(root):
+    """Give `root` the repository of the template: one empty commit on main, no remote."""
+    shutil.copytree(os.path.join(repository_template()[0], ".git"), os.path.join(root, ".git"))
 
 
 def repository_template():
@@ -442,21 +448,42 @@ def fake_code(text):
     return compile(text, "<fake>", "exec")
 
 
+FAKES = {}  # the text of a fake on PATH: the Python source that does the same in this process
+
+
+def register_fake(text, python=None):
+    """Let a fake that a test writes to PATH run in this process. `python` is what a fake in another language does; it must
+    not kill its caller, fork or sleep for long."""
+    FAKES[text] = python or text
+
+
+for _text in (FAKE_CLAUDE, FAKE_HOST, FAKE_DOCKER):
+    register_fake(_text)
+
+FAKE_NO_SESSIONS = "#!/bin/sh\necho '[]'\n"  # a `claude` that answers every call with an empty list
+register_fake(FAKE_NO_SESSIONS, "print('[]')\n")
+
+
+def cat_sessions(variable):
+    """The Python of `cat "$VARIABLE" 2>/dev/null || echo '[]'`, for a registered shell fake; it needs os and sys."""
+    return f"try:\n    sys.stdout.write(open(os.environ.get({variable!r}, '')).read())\nexcept OSError:\n    print('[]')\n"
+
+
 def fake_of(cmd, env):
-    """(path, text) of the fake that `cmd` names on the PATH of `env`, when it is one of this file's fakes unchanged; else None."""
+    """(path, Python source) for the fake that `cmd` names on the PATH of `env`, when its text is registered; else None."""
     if cmd[0] not in ("claude", "gh", "glab", "docker"):
         return None
     path = shutil.which(cmd[0], path=env.get("PATH", ""))
     if not path:
         return None
     with open(path, errors="replace") as fh:
-        text = fh.read(len(FAKE_CLAUDE) + 1)
-    return (path, text) if text in (FAKE_CLAUDE, FAKE_HOST, FAKE_DOCKER) else None
+        text = fh.read(max(map(len, FAKES)) + 1)
+    return (path, FAKES[text]) if text in FAKES else None
 
 
 class ProgramsInThisProcess:
     """The `subprocess` that run.py sees while a test runs it in this process: a call of the real tg.py goes to tgcli.main here,
-    a call of one of this file's fakes runs the fake's text here, and every other call starts its process. run.py itself is
+    a call of a registered fake runs here, and every other call starts its process. run.py itself is
     unchanged: on its own it starts each of them as a process."""
 
     def __getattr__(self, name):
@@ -478,9 +505,10 @@ class ProgramsInThisProcess:
         return subprocess.run(cmd, **kw)
 
 
-def run_in_process(argv, env, cwd, transitions):
-    """What `python run.py ARGV` gives (exit code, stdout, stderr), from run.main in this process, under `env` and in `cwd`. Each
-    (phase, event, phase) that next_phase looks up goes to the file `transitions`, as with the wrapper of logged_run."""
+def run_in_process(argv, env, cwd, transitions, input=None):
+    """What `python run.py ARGV` gives (exit code, stdout, stderr), from run.main in this process, under `env`, in `cwd` and with
+    `input` on stdin. Each (phase, event, phase) that next_phase looks up goes to the file `transitions`, as with the wrapper of
+    logged_run."""
     import run
     lookup = run.next_phase
 
@@ -494,24 +522,26 @@ def run_in_process(argv, env, cwd, transitions):
                 fh.write(json.dumps(step) + "\n")
 
     os.makedirs(os.path.dirname(transitions), exist_ok=True)
-    out, err, before, code = io.StringIO(), io.StringIO(), os.getcwd(), 0
-    with _SWAP, unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(run, "next_phase", logged), \
-            unittest.mock.patch.object(run, "ACTIVE_BOARD", None), unittest.mock.patch.object(sys, "argv", ["run.py", *argv]), \
-            unittest.mock.patch.object(run, "subprocess", ProgramsInThisProcess()), \
-            unittest.mock.patch.object(sys, "stdin", io.StringIO("")), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        os.chdir(cwd)
-        try:
-            run.main(list(argv))
-        except SystemExit as e:
-            code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
-            if isinstance(e.code, str):
-                err.write(e.code + "\n")
-        except Exception:  # noqa: BLE001 - a process ends with the traceback on stderr and exit code 1
-            traceback.print_exc(file=err)
-            code = 1
-        finally:
-            os.chdir(before)
-    return subprocess.CompletedProcess(["run.py", *argv], code, out.getvalue(), err.getvalue())
+    with _SWAP, unittest.mock.patch.object(run, "next_phase", logged), unittest.mock.patch.object(run, "ACTIVE_BOARD", None), \
+            unittest.mock.patch.object(run, "subprocess", ProgramsInThisProcess()):
+        done = main_here(lambda: run.main(list(argv)) and None, env, cwd, input, ["run.py", *argv])
+    return subprocess.CompletedProcess(["run.py", *argv], *done)
+
+
+def needs_process(env):
+    """True when a command under `env` cannot run in this process: a fake kills the command that called it, the caller is
+    not the main thread, or AGENTIC_TEAM_TEST_PROCESSES is set."""
+    return (TEST_PROCESSES or any("KILLS_CALLER" in name for name in env)
+            or threading.current_thread() is not threading.main_thread())
+
+
+def run_command(argv, env, cwd, transitions, input=None, in_a_process=False):
+    """One run.py command of a test that has no Base: in this process, unless only a process will do. A `--tg` that names a
+    wrapper of tg.py gets a process too, as a wrapper may act on its parent. (RUN as `--tg` stands for a tg that nothing calls.)"""
+    wrapper = "--tg" in argv and argv[argv.index("--tg") + 1] not in (TG, RUN)
+    if in_a_process or wrapper or needs_process(env):
+        return subprocess.run([sys.executable, RUN, *argv], capture_output=True, text=True, cwd=cwd, env=env, input=input)
+    return run_in_process(argv, env, cwd, transitions, input)
 
 
 _SWAP = threading.Lock()
@@ -524,7 +554,7 @@ def tg_in_process(argv, env, stdin=None):
 
 
 class Base(unittest.TestCase):
-    in_a_process = os.environ.get("AGENTIC_TEAM_TEST_PROCESSES", "0") not in ("", "0")  # True: every run.py command of the class is a process
+    in_a_process = TEST_PROCESSES  # True: every run.py command of the class is a process
 
     host = "github"
 
@@ -537,10 +567,9 @@ class Base(unittest.TestCase):
         self.logs = os.path.join(self.dir, "logs")
         for path in (self.root, self.home, self.bin, self.logs):
             os.makedirs(path)
-        repo, origin = repository_template()
         self.origin = os.path.join(self.dir, "origin.git")
-        shutil.copytree(os.path.join(repo, ".git"), os.path.join(self.root, ".git"))
-        shutil.copytree(origin, self.origin)
+        copy_repository(self.root)
+        shutil.copytree(repository_template()[1], self.origin)
         with open(os.path.join(self.root, ".git", "config"), "a") as fh:  # what `git remote add origin` writes
             fh.write(f'[remote "origin"]\n\turl = {self.origin}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
@@ -798,8 +827,7 @@ class Base(unittest.TestCase):
         process that a Manager starts, for the tests of what only a process shows."""
         argv = ["--root", root or self.root, *(["--tg", tg] if tg else []), *pre, *args]
         env = env or self.env
-        dies = any("KILLS_CALLER" in name for name in env)  # a fake that kills the command that called it
-        if self.in_a_process or dies or threading.current_thread() is not threading.main_thread():
+        if self.in_a_process or needs_process(env):
             return subprocess.run([sys.executable, self.logged_run(), *argv], capture_output=True, text=True, cwd=self.dir, env=env)
         return run_in_process(argv, env, self.dir, self.transitions)
 
@@ -1777,9 +1805,9 @@ class RunTest(Base):
         manual = {**self.env, "TASKGRAPH_SETTLE": "manual"}
 
         def other(*args):
-            out = subprocess.run([sys.executable, TG, "--project", "other", "--json", *args], capture_output=True, text=True, env=manual)
-            self.assertEqual(out.returncode, 0, out.stderr)
-            return json.loads(out.stdout)
+            code, stdout, stderr = tg_in_process(["--project", "other", "--json", *args], manual)
+            self.assertEqual(code, 0, stderr)
+            return json.loads(stdout)
 
         dep = other("add", "Other dep")["id"]
         other("add", "Other goal", "--type", "milestone", "--depends", str(dep))
@@ -4562,7 +4590,7 @@ class Issue89Test(Base):
     # --- Files: against git
 
     def in_repo(self, path, *flags):
-        out = subprocess.run([sys.executable, RUN, "check-report", path, *flags], capture_output=True, text=True, cwd=self.root)
+        out = run_command(["check-report", path, *flags], dict(os.environ), self.root, self.transitions, in_a_process=self.in_a_process)
         return out.returncode, out.stdout, out.stderr
 
     def test_check_report_refuses_a_pass_whose_files_leave_out_a_changed_file(self):
@@ -4719,7 +4747,7 @@ class Issue89Test(Base):
         self.assertIn(f"`{inside}` under Files", err)
 
     def check_in(self, cwd, path):
-        out = subprocess.run([sys.executable, RUN, "check-report", path], capture_output=True, text=True, cwd=cwd)
+        out = run_command(["check-report", path], dict(os.environ), cwd, self.transitions, in_a_process=self.in_a_process)
         return out.returncode, out.stderr
 
     def test_the_path_check_accepts_a_missing_path_that_git_ignores(self):
@@ -4766,7 +4794,7 @@ class ProofTest(Base):
         return path
 
     def check(self, path, *flags, cwd=None):
-        out = subprocess.run([sys.executable, RUN, "check-report", path, *flags], capture_output=True, text=True, cwd=cwd or self.dir)
+        out = run_command(["check-report", path, *flags], dict(os.environ), cwd or self.dir, self.transitions, in_a_process=self.in_a_process)
         return out.returncode, out.stdout, out.stderr
 
     def folder(self):
@@ -6276,8 +6304,7 @@ class MessagingTest(Base):
         proc = self.start_wait("--timeout", "1")
         self.end_wait(proc)
         self.assertFalse(os.path.exists(path))
-        out = subprocess.run([sys.executable, RUN, "--root", self.root, "--tg", TG, "wait", "--interval", "0.2",
-                              "--timeout", "1"], capture_output=True, text=True, cwd=self.dir, env=self.with_socket())
+        out = self.run_cmd("wait", "--interval", "0.2", "--timeout", "1", env=self.with_socket())
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertFalse(os.path.exists(path))
         self.ok("record", env=self.with_socket())

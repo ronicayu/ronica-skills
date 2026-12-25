@@ -29,6 +29,8 @@ _fake_gh = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_fake_gh)
 Fake = _fake_gh.Fake
 
+import test_run as T  # noqa: E402
+
 CONFIG = """version = 1
 
 [projects.demo]
@@ -45,6 +47,7 @@ deferred = ["tokens", "model", "started_at"]
 local = ["ack", "steer"]
 """
 FAKE_CLAUDE = "#!/bin/sh\nif [ \"$1\" = agents ]; then echo '[]'; fi\nexit 0\n"
+T.register_fake(FAKE_CLAUDE, "import sys\nif sys.argv[1:2] == ['agents']:\n    print('[]')\n")
 OPTIONS = ["--option", "A=Migrate first", "--option", "B=Ship first", "--recommend", "A", "--default", "B",
            "--long-term", "A, because the old format costs a branch in every feature.", "--due-at", "2099-01-01T00:00", "--notes", "Why we ask."]
 
@@ -58,9 +61,7 @@ class GitHubDecisionTest(unittest.TestCase):
         bin_dir = os.path.join(self.dir, "bin")
         for path in (self.root, bin_dir):
             os.makedirs(path)
-        for args in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@example.com"],
-                     ["commit", "-q", "--allow-empty", "-m", "base", "--no-gpg-sign"]):
-            subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True)
+        T.copy_repository(self.root)
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
             fh.write(".claude/worktrees/\n.agentic-team/\n.agentic-team.toml\n")
         with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
@@ -89,13 +90,12 @@ class GitHubDecisionTest(unittest.TestCase):
         return env
 
     def tg(self, env, *args):
-        out = subprocess.run([sys.executable, TG, "--project", "demo", "--json", *args], capture_output=True, text=True, env=env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)
+        code, stdout, stderr = T.tg_in_process(["--project", "demo", "--json", *args], env)
+        self.assertEqual(code, 0, stderr)
+        return json.loads(stdout)
 
     def run_cmd(self, env, *args, expect=0):
-        out = subprocess.run([sys.executable, RUN, "--root", self.root, "--tg", TG, "--json", *args], capture_output=True, text=True,
-                             cwd=self.dir, env=env)
+        out = T.run_command(["--root", self.root, "--tg", TG, "--json", *args], env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"))
         self.assertEqual(out.returncode, expect, out.stdout + out.stderr)
         return json.loads(out.stdout)
 
@@ -166,8 +166,7 @@ class GitHubDecisionTest(unittest.TestCase):
         before = self.issues()
         for env in (self.manager, self.machine("fresh")):
             for args in (("record",), ("close", str(task)), ("launch", str(task), "--dry-run"), ("launch", "999")):
-                out = subprocess.run([sys.executable, RUN, "--root", self.root, "--tg", TG, "--json", *args], capture_output=True,
-                                     text=True, cwd=self.dir, env=env)
+                out = T.run_command(["--root", self.root, "--tg", TG, "--json", *args], env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"))
                 self.assertNotIn("orders-approved", out.stdout, args)
                 self.assertNotIn("orders-changed", out.stdout, args)
                 self.assertNotIn("Traceback", out.stderr, args)

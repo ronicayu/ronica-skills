@@ -20,6 +20,7 @@ RUN = os.path.join(PLUGIN, "scripts", "launch.py")
 CONFIG = os.path.join(PLUGIN, "scripts", "config.py")
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
+import test_run as T  # noqa: E402
 import workflows as wf  # noqa: E402
 
 ROLES = {"architect": None, "software-engineer": None, "rebase": None}
@@ -541,9 +542,7 @@ class CommandTest(unittest.TestCase):
         self.home = os.path.join(self.dir, "home")
         os.makedirs(self.root)
         os.makedirs(self.home)
-        for args in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@example.com"],
-                     ["commit", "-q", "--allow-empty", "-m", "base", "--no-gpg-sign"]):
-            subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True)
+        T.copy_repository(self.root)
         self.config('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n')
         self.env = {**os.environ, "HOME": self.home, "CLAUDE_CONFIG_DIR": os.path.join(self.home, "claude")}
         self.project_dir = os.path.join(self.root, ".claude", "agentic-team", "workflows")
@@ -561,8 +560,7 @@ class CommandTest(unittest.TestCase):
         return path
 
     def run_py(self, *args, pre=()):
-        return subprocess.run([sys.executable, RUN, "--root", self.root, "--tg", RUN, *pre, *args], capture_output=True, text=True,
-                              cwd=self.dir, env=self.env)
+        return T.run_command(["--root", self.root, "--tg", RUN, *pre, *args], self.env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"))
 
     def check_py(self):
         return subprocess.run([sys.executable, CONFIG, "--root", self.root, "check"], capture_output=True, text=True,

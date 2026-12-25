@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import mailbox  # noqa: E402
 import mailrows  # noqa: E402
+import test_run as T  # noqa: E402
 
 
 class MailboxTest(unittest.TestCase):
@@ -45,10 +46,9 @@ class MailboxTest(unittest.TestCase):
     # --- helpers
 
     def tg(self, *args, stdin=None):
-        out = subprocess.run([sys.executable, TG, "--db", self.db, "--project", "demo", "--json", *args], input=stdin,
-                             capture_output=True, text=True, env=self.env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)
+        code, stdout, stderr = T.tg_in_process(["--db", self.db, "--project", "demo", "--json", *args], self.env, stdin)
+        self.assertEqual(code, 0, stderr)
+        return json.loads(stdout)
 
     def write_ctx(self, **change):
         ctx = {"python": sys.executable, "tg": TG, "db": self.db, "project": "demo", "task": self.task, "attempt": 1,
