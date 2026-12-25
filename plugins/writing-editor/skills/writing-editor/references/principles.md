@@ -16,7 +16,7 @@ Let each sentence lead to the next. To shorten, drop a whole point and write the
 
 ## Keep the meaning
 
-Never invent a number, date, owner or cause, or commit the author to an action the source doesn't give. Leave a missing fact out and name it in your reply. Use a placeholder such as [date] only where the reader can't decide or act without it. When you edit, change what gets in the reader's way and leave the rest in the author's voice.
+Never invent a number, date, owner, cause, request or promise, not even around a placeholder. If something isn't decided or measured yet, say so where the reader needs it; a placeholder such as [date] is only for a fact the author has and the reader can't decide or act without. Name other gaps in your reply. When you edit, change what gets in the reader's way and leave the rest in the author's voice.
 
 Test: compared with the source, the one thing is still there and every fact matches.
 
