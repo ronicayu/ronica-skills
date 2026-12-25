@@ -1,6 +1,6 @@
 {
   "name": "writing-editor",
-  "description": "Write or edit an English email, design document, technical article, executive report or paper, or PR or MR description so that its reader gets the point on the first read. One file holds the general principles, such as one message first, the pyramid and MECE, and one short file for each kind of text gives its reader, structure, form and final check. A new long text starts with a short outline for the user to approve. Use when the user asks to draft, rewrite, shorten or review one of these.",
+  "description": "Write or edit an English email, design document, technical article, executive report or paper, or PR or MR description so that its reader gets the point on the first read. One file holds the general principles, such as one message first, the pyramid and MECE, and one short file for each kind of text gives its reader, structure, form and final check. A new design document, technical article, or executive report or paper starts with a short outline for the user to approve. Use when the user asks to draft, rewrite, shorten or review one of these.",
   "version": "3.0.0",
   "author": {
     "name": "Yu Rong",

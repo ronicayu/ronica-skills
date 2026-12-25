@@ -10,7 +10,7 @@ What, so what, then what, built as a [Pyramid](principles.md#pyramid):
 
 1. **First paragraph:** what decision or support do you need, by when, and what happens without it? If you need nothing: what is the result, and what does it mean for me?
 2. **One section for each question the executive will ask:** for example, why now, and why not another way? The sections are [MECE](principles.md#mece).
-3. **Last section:** what happens next, who does it, and when?
+3. **Last section:** what happens next, who does it, and when, as far as the sources say?
 
 ## Form
 

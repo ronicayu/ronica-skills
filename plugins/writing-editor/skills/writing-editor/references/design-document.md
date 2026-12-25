@@ -2,7 +2,7 @@
 
 ## Reader
 
-Engineers who review the design or build it. They want to test the choice themselves.
+Engineers who review or build the design. They want to test the choice themselves.
 
 ## Structure
 
@@ -13,14 +13,14 @@ Engineers who review the design or build it. They want to test the choice themse
 5. **Design, from the whole to the parts:** how does it work?
 6. **Risks and open questions:** what can still go wrong, and what do you want from the review?
 
-After the summary this departs from [Pyramid](principles.md#pyramid): the reader weighs the options before you argue the conclusion. The organisation's template sets section names and order.
+After the summary this departs from [Pyramid](principles.md#pyramid): the reader weighs options before you argue the conclusion. The organisation's template sets section names and order.
 
 ## Form
 
-Make it easy to scan: one fact per sentence, departing from [Sentences that connect](principles.md#sentences-that-connect); short headings; lists for parallel items; and a few words to explain each new term. Headings in the design section name its decisions. Lookup material goes in an appendix.
+Make it easy to scan: one fact per sentence, departing from [Sentences that connect](principles.md#sentences-that-connect); short headings; lists for parallel items; [sequence diagrams](principles.md#only-what-the-reader-needs-here) where order matters; and a few words explaining each new term. Headings in the design section name its decisions. Lookup material goes in an appendix.
 
 ## Check
 
-- Could the reader reach the same choice from the goals and the options?
+- Could the reader reach the same choice from the goals and options?
 - Could an engineer new to the project follow it?
 - Can a reviewer find each decision from the headings?

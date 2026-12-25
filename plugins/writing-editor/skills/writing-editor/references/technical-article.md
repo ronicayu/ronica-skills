@@ -6,16 +6,17 @@ Someone who has the problem or wants to understand the subject. They decide in t
 
 ## Structure
 
-1. **First paragraph:** is this my problem, and what will I get? It gives the message of [One message first](principles.md#one-message-first). In an article only, the reader's problem may lead into it.
-2. **The example or the result:** how can I see that it is true? Show something the reader can check.
-3. **The explanation or the steps:** how does it work, or how do I do it?
+1. **Opening:** what is this about, and what will I get? Departing from [One message first](principles.md#one-message-first), introduce the subject and its problem to someone new to both, then give the message.
+2. **Background:** what must I know to follow the rest?
+3. **The findings or steps, each under its own heading:** what happens, and why? The heading says what the reader finds there. Walk through an example, or a [sequence diagram](principles.md#only-what-the-reader-needs-here) where order matters.
 4. **Limits:** when does it not hold?
 
 ## Form
 
-One point per article, at the length that point needs. Explain in paragraphs, with [Sentences that connect](principles.md#sentences-that-connect). Number the steps, and give each command its own block. Headings name the task or the topic.
+Write as you would explain it to a colleague on another team: "we" and "you", everyday words, and [Sentences that connect](principles.md#sentences-that-connect). Explain a term before you use it. One point per article, at the length that point needs. Number the steps, and give each command its own block.
 
 ## Check
 
 - Could the reader repeat the one point after reading?
 - Can they get the same result from what is on the page?
+- Would you say it this way out loud?
