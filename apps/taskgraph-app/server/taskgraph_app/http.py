@@ -102,7 +102,7 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
                 except TgError:
                     token = None
                 self.send_json({"app": APP_NAME, "version": token})
-            elif path in ("/graph", "/version", "/data.json", "/api/decisions", "/api/live"):
+            elif path in ("/graph", "/version", "/data.json", "/details.json", "/api/decisions", "/api/live"):
                 task = (query.get("task") or [""])[0]
                 if path == "/api/live" and task and not re.fullmatch(r"[0-9]+", task):  # str.isdigit() accepts "²" and int() then fails
                     return self.send_json({"error": "bad_task", "message": "task must be a number"}, 400)
@@ -130,6 +130,9 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
             elif path == "/data.json":
                 data, hint = api.graph(project)
                 self.send_json(dict(data, live=True, version=data.get("token"), store=dict(hint, project=project.name)))
+            elif path == "/details.json":
+                data, hint = api.graph(project, "details")
+                self.send_json(dict(data, store=dict(hint, project=project.name)))
             else:
                 page, _ = client.page(sources.store(project), project.name)
                 self.send(page, "text/html; charset=utf-8", extra=[("Content-Security-Policy", GRAPH_CSP), ("Referrer-Policy", "no-referrer")])

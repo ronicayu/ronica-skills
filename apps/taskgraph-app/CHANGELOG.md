@@ -2,6 +2,13 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.1.0
+
+Upgrading from 1.0.4: update the plugin first (`claude plugin update taskgraph@ronica-skills`, 1.30.0 or later), then run `install/install.sh` again and `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. With an older Taskgraph the app says that it is too old.
+
+- **Live answers at once.** A session list younger than 30 s is served without a wait, and the provider runs in the background.
+- **The Plan view loads less.** Done and dropped tasks come without their notes and most of their meta. `./details.json` gives them when a task is opened or searched.
+
 ## 1.0.4
 
 Upgrading from 1.0.3: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change.

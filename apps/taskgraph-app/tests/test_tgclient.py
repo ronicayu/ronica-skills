@@ -149,10 +149,20 @@ def test_exit_2_means_too_old_and_exit_3_a_project_error(fake, code, kind):
         client().version(store(fake), "p")
     assert caught.value.kind == kind
     if kind == "old":
-        assert "older than 1.26.0" in caught.value.message and "claude plugin update taskgraph@ronica-skills" in caught.value.message
+        assert "older than 1.30.0" in caught.value.message and "claude plugin update taskgraph@ronica-skills" in caught.value.message
     else:
         assert caught.value.message == "not in its .taskgraph.toml" and "/Users" not in caught.value.message
         assert any("/Users/owner/work/.taskgraph.toml" in line for line in LOG)  # the log has the real line
+
+
+@pytest.mark.parametrize("version,refused", [("1.29.9", True), ("1.30.0", False), ("2.0.0", False), ("unknown", False)])
+def test_a_taskgraph_without_the_finished_option_is_too_old(fake, version, refused):
+    fake.set(version={"version": version})
+    if not refused:
+        return client().version(store(fake), "p")
+    with pytest.raises(TgError) as caught:
+        client().version(store(fake), "p")
+    assert caught.value.kind == "old" and "claude plugin update taskgraph@ronica-skills" in caught.value.message
 
 
 def test_a_contract_other_than_1_and_bad_json_are_refused(fake):
@@ -201,7 +211,7 @@ def test_the_graph_page_is_text_cached_by_token(fake):
     assert c.page(s, "p")[0].strip() == "<html>graph</html>"
     c.page(s, "p")
     call = fake.calls("graph")[0]
-    assert len(fake.calls("graph")) == 1 and call["argv"] == ["--json", "--project=p", "graph", "--stale-ok", "--live", "--out", "-", "--all-projects"]
+    assert len(fake.calls("graph")) == 1 and call["argv"] == ["--json", "--project=p", "graph", "--stale-ok", "--live", "--finished=slim", "--out", "-", "--all-projects"]
 
 
 def test_projects_are_cached(fake):
@@ -260,7 +270,7 @@ def test_a_path_in_the_store_error_of_tg_does_not_reach_the_caller(fake):
                                      "store": {"backend": "github", "stale": True, "error": "x /tmp/a/b.toml y", "refreshed_at": None}}})
     c, s = client(), store(fake)
     assert c.version(s, "p").store["error"] == "gh: cannot open <path>: database is locked (see <path> and https://api.github.com/repos/o/r)"
-    fake.update(version={"token": "s:1", "name": "taskgraph", "version": "1.26.0", "contract": 1, "project": "p", "store": {"backend": "github", "stale": False, "error": None, "refreshed_at": None}})
+    fake.update(version={"token": "s:1", "name": "taskgraph", "version": "1.30.0", "contract": 1, "project": "p", "store": {"backend": "github", "stale": False, "error": None, "refreshed_at": None}})
     _, hint = client().read(s, "p", "decisions")
     assert hint["stale"] is True and hint["error"] == "x <path> y"
 

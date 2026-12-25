@@ -351,10 +351,13 @@ class Api:
         return {"project": project.name, "at": iso(now), "answerable": ok, "read_only": top, "local_login": login if login and not self.gate.gated(headers) else None, "manager": self.runner.manager_of(project.name),
                 "store": hint, "projects": self.projects(), "open": opened, "needs_replan": replan, "history": history}
 
-    def graph(self, project: Project) -> tuple[dict, dict]:
+    def graph(self, project: Project, finished: str = "slim") -> tuple[dict, dict]:
         """graph-data of the store, cached by the token: every project of the default store, or the one project of a config."""
         store = self.sources.store(project)
-        return self.client.read(store, project.name, "graph-data", ["--all-projects"] if store.shared else [], scope="all" if store.shared else None)
+        scope = "all" if store.shared else project.name
+        extra = [f"--finished={finished}", *(["--all-projects"] if store.shared else [])]
+        # Details are merged into data the page has already, so an older reply is no use while the current one can be had.
+        return self.client.read(store, project.name, "graph-data", extra, scope=f"{scope}:{finished}", latest=finished == "details")
 
     def live(self, project: Project, task_id: int | None) -> dict:
         data, hint = self.graph(project)

@@ -30,7 +30,7 @@ class FakeTg:
         self.set()
 
     def set(self, version=None, commands=None, **more):
-        data = {"version": {"name": "taskgraph", "version": "1.26.0", "contract": 1, "project": "p", "token": "s:1",
+        data = {"version": {"name": "taskgraph", "version": "1.30.0", "contract": 1, "project": "p", "token": "s:1",
                             "store": {"backend": "sqlite", "stale": False, "error": None, "refreshed_at": None}, **(version or {})},
                 "commands": {"decisions": {"contract": 1, "project": "p", "token": "s:1", "decisions": []},
                              "graph-data": {"contract": 1, "token": "s:1", "nodes": [], "edges": [], "projects": [], "live": True},

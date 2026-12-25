@@ -15,7 +15,7 @@ from pathlib import Path
 from taskgraph_app.api import Api, Gate
 from taskgraph_app.http import ThreadedServer, make_handler
 from taskgraph_app.sources import Sources, build_env
-from taskgraph_app.tgclient import Store, TgClient, TgError, find_tg
+from taskgraph_app.tgclient import Store, TgClient, TgError, find_tg, TOO_OLD, too_old
 
 ROOT = Path(__file__).resolve().parent.parent.parent  # <install folder>: VERSION, server/, dist/
 LAUNCHD_PATH = os.path.expanduser("~/.local/bin") + ":/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"  # as the plist sets it
@@ -57,8 +57,8 @@ def check(sources: Sources, client: TgClient, gate: Gate | None = None) -> int:
         except TgError as e:
             say("problem", e.message)
             return 1
-    if not isinstance(reply, dict) or reply.get("contract") != 1:
-        say("problem", "taskgraph is older than 1.26.0. Run: claude plugin update taskgraph@ronica-skills")
+    if not isinstance(reply, dict) or reply.get("contract") != 1 or too_old(reply.get("version")):
+        say("problem", TOO_OLD)
         return 1
     say("ok", f"tg --json version: contract 1, taskgraph {reply.get('version')}")
     try:

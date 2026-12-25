@@ -21,7 +21,7 @@ from typing import Any, Callable
 from taskgraph_app.providers import owned_file
 
 CONTRACT = 1
-MIN_VERSION = "1.26.0"
+MIN_VERSION = "1.30.0"  # `--finished` of graph and graph-data
 PROCESSES = 4
 VERSION_TTL = 4.0
 PROJECTS_TTL = 60.0
@@ -60,6 +60,12 @@ class Version:
     token: str
     store: dict
     at: float
+
+
+def too_old(version) -> bool:
+    """True for a version below MIN_VERSION. "unknown" (a tg outside its plugin) is not: an option it lacks is exit 2."""
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)", str(version))
+    return bool(found) and tuple(map(int, found.groups())) < tuple(map(int, MIN_VERSION.split(".")))
 
 
 def first_line(text: str) -> str:
@@ -257,6 +263,8 @@ class TgClient:
         if reply.get("contract") != CONTRACT:
             raise TgError("contract", TOO_OLD if isinstance(reply.get("contract"), int) and reply["contract"] < CONTRACT
                           else "this app is older than taskgraph. Run: install.sh from the newest marketplace clone")
+        if too_old(reply.get("version")):
+            raise TgError("old", TOO_OLD)
         version = Version(reply["token"], clean_store(reply["store"]), self.clock())
         with self.lock:
             self.versions[store.key] = version
@@ -265,9 +273,10 @@ class TgClient:
 
     # ------------------------------------------------------------ replies by token
 
-    def read(self, store: Store, project: str, command: str, extra=(), *, scope: str | None = None) -> tuple[Any, dict]:
+    def read(self, store: Store, project: str, command: str, extra=(), *, scope: str | None = None, latest: bool = False) -> tuple[Any, dict]:
         """(the reply of `command`, the store hint). Cached by the token of `version`: a request that finds a reply for an older
-        token and a newer fetch that runs for more than updating_after seconds gets the older one with store.updating."""
+        token and a newer fetch that runs for more than updating_after seconds gets the older one with store.updating. With latest it
+        waits for the newer one."""
         version = self.version(store, project)
         key = (command, store.key, scope if scope is not None else project)
         with self.lock:
@@ -278,7 +287,7 @@ class TgClient:
         if entry is None:
             return self.shown(future.result(), version)
         try:
-            return self.shown(future.result(timeout=self.updating_after), version)
+            return self.shown(future.result(timeout=None if latest else self.updating_after), version)
         except FutureTimeout:
             return entry.value, dict(self.hint(version, entry), updating=True)
         except TgError as e:
@@ -316,7 +325,7 @@ class TgClient:
             entry = self.entries.get(key)
         if entry and entry.token == version.token:
             return entry.value, self.hint(version, entry)
-        extra = ["--live", "--out", "-", *(["--all-projects"] if store.shared else [])]
+        extra = ["--live", "--finished=slim", "--out", "-", *(["--all-projects"] if store.shared else [])]
         try:
             fetched = self.flight((key, version.token), lambda: self.fetch(store, project, "graph", extra, key, version)).result()
         except TgError as e:

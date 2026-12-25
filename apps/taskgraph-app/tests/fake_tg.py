@@ -5,6 +5,7 @@ FAKE_TG_STATE names a folder with fake.json:
   {"version": {...reply of `version`...}, "commands": {"decisions": {...}, "graph-data": {...}, "projects": [...], "graph": "<html>"},
    "sleep": {"decisions": 0.5}, "exit": {"decisions": 1}, "stderr": "text", "garbage": ["decisions"], "child": ["version"],
    "by_project": {"name": {...the same keys, for that project...}}}
+A key "graph-data:slim", "graph-data:details" or "graph:slim" in "commands" answers that command with `--finished=` that mode.
 `child` starts a `sleep 60` that outlives the call (a test then checks that a timeout kills the whole process group).
 Each call appends one JSON line to calls.jsonl: argv, the whole environment and the working directory.
 """
@@ -38,5 +39,6 @@ if code:
 if command in config.get("garbage", []):
     print("not json {")
     sys.exit(0)
-reply = config["version"] if command == "version" else config["commands"][command]
+finished = next((a.split("=", 1)[1] for a in argv if a.startswith("--finished=")), None)
+reply = config["version"] if command == "version" else config["commands"].get(f"{command}:{finished}", config["commands"].get(command))
 print(reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False))

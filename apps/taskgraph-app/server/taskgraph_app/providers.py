@@ -16,6 +16,7 @@ from shutil import which
 PROVIDER_TIMEOUT = float(os.environ.get("TASKGRAPH_PROVIDER_TIMEOUT") or 8)  # seconds; the variable is for tests
 HANDLER_TIMEOUT = float(os.environ.get("TASKGRAPH_HANDLER_TIMEOUT") or 45)  # seconds; longer than the 30 s lock wait of the handler
 CACHE_SECONDS = 3
+STALE_SECONDS = 30  # an older reply is still served, while one run in the background replaces it
 STDERR_LINE = 200
 
 
@@ -174,13 +175,19 @@ def run_json(argv, *, stdin: str, cwd: str, env: dict, timeout: float):
 
 
 class ProviderRunner:
-    """Runs the session provider: one call per project at a time, a reply cached for CACHE_SECONDS per project and task set."""
+    """Runs the session provider: one run per project at a time, one reply cached per project and task set.
+
+    A reply younger than CACHE_SECONDS is served as it is. One younger than STALE_SECONDS is served at once and starts one run in the
+    background. An older one is not served: the request runs the provider. A background run that fails drops the reply, and the next
+    request for it gets the error."""
 
     def __init__(self, clock=time.monotonic):
         self.clock = clock
-        self.guard = threading.Lock()
+        self.guard = threading.Lock()  # for cache, failures and refreshing; never held during a run
         self.locks: dict[str, threading.Lock] = {}
         self.cache: dict[tuple, tuple[float, dict]] = {}
+        self.failures: dict[tuple, tuple[float, str]] = {}
+        self.refreshing: dict[str, threading.Thread] = {}
         self.manager: dict[str, dict] = {}
 
     def lock_for(self, project):
@@ -189,30 +196,71 @@ class ProviderRunner:
 
     def fetch(self, reg: Registration, task_ids, env: dict, tail: int = 40, max_chars: int = 600) -> dict:
         key = (reg.project, tuple(task_ids))
-        with self.lock_for(reg.project):
-            now = self.clock()
-            for old in [k for k, (at, _) in self.cache.items() if now - at >= CACHE_SECONDS]:
-                del self.cache[old]  # a reply older than the cache time can never be served again
-            hit = self.cache.get(key)
-            if hit and now - hit[0] < CACHE_SECONDS:
-                return hit[1]
-            body = json.dumps({"version": 1, "tasks": list(task_ids), "tail": tail, "max_chars": max_chars})
-            try:
-                done = run_json(reg.sessions, stdin=body, cwd=reg.cwd, env=env, timeout=PROVIDER_TIMEOUT)
-            except ProviderError as e:
-                raise ProviderError(f"provider failed: {e}")
-            if done.returncode != 0:
-                raise ProviderError(f"provider failed: {first_line(done.stderr) or f'exit {done.returncode}'}")
-            try:
-                reply = json.loads(done.stdout)
-            except ValueError:
-                raise ProviderError("provider failed: invalid JSON")
-            if not isinstance(reply, dict) or not isinstance(reply.get("tasks", {}), dict):
-                raise ProviderError("provider failed: unexpected reply")
-            self.cache[key] = (self.clock(), reply)
-            if isinstance(reply.get("manager"), dict):
-                self.manager[reg.project] = dict(reply["manager"], seen=self.clock())
+        body = json.dumps({"version": 1, "tasks": list(task_ids), "tail": tail, "max_chars": max_chars})
+        reply = self.cached(reg, key, env, body)
+        if reply is not None:
             return reply
+        with self.lock_for(reg.project):
+            reply = self.cached(reg, key, env, body)  # the run that this request waited for may have been for it
+            return reply if reply is not None else self.run(reg, key, env, body)
+
+    def cached(self, reg, key, env, body) -> dict | None:
+        """The reply to serve without a run, or None. Raises the error that a background run left."""
+        with self.guard:
+            now = self.clock()
+            for store in (self.cache, self.failures):
+                for old in [k for k, (at, _) in store.items() if now - at >= STALE_SECONDS]:
+                    del store[old]
+            failed = self.failures.pop(key, None)
+            if failed:
+                raise ProviderError(failed[1])
+            hit = self.cache.get(key)
+            if hit is None:
+                return None
+            if now - hit[0] >= CACHE_SECONDS and reg.project not in self.refreshing:
+                thread = threading.Thread(target=self.refresh, args=(reg, key, env, body), daemon=True)
+                thread.start()
+                self.refreshing[reg.project] = thread  # the thread cannot remove it before this: it needs the guard
+            return hit[1]
+
+    def refresh(self, reg, key, env, body):
+        try:
+            with self.lock_for(reg.project):
+                with self.guard:
+                    hit = self.cache.get(key)
+                if hit is None or self.clock() - hit[0] >= CACHE_SECONDS:
+                    self.run(reg, key, env, body)
+        except Exception as e:  # noqa: BLE001 - kept for the next request, which shows it
+            if not isinstance(e, ProviderError):
+                warn(f"the background run of the provider of {reg.project} failed: {e!r}")
+                e = ProviderError("provider failed (see the log of the app)")
+            with self.guard:
+                self.cache.pop(key, None)
+                self.failures[key] = (self.clock(), str(e))
+        finally:
+            with self.guard:
+                self.refreshing.pop(reg.project, None)
+
+    def run(self, reg, key, env, body) -> dict:
+        """One provider run. The caller holds the lock of the project."""
+        try:
+            done = run_json(reg.sessions, stdin=body, cwd=reg.cwd, env=env, timeout=PROVIDER_TIMEOUT)
+        except ProviderError as e:
+            raise ProviderError(f"provider failed: {e}")
+        if done.returncode != 0:
+            raise ProviderError(f"provider failed: {first_line(done.stderr) or f'exit {done.returncode}'}")
+        try:
+            reply = json.loads(done.stdout)
+        except ValueError:
+            raise ProviderError("provider failed: invalid JSON")
+        if not isinstance(reply, dict) or not isinstance(reply.get("tasks", {}), dict):
+            raise ProviderError("provider failed: unexpected reply")
+        with self.guard:
+            self.cache[key] = (self.clock(), reply)
+            self.failures.pop(key, None)
+        if isinstance(reply.get("manager"), dict):
+            self.manager[reg.project] = dict(reply["manager"], seen=self.clock())
+        return reply
 
     def manager_of(self, project) -> dict:
         info = self.manager.get(project)
