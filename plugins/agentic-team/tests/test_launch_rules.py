@@ -275,6 +275,8 @@ class SettleLaunchTest(Case):
             self.assertEqual(settled["sid"], "s1")
             logs.append(log)
         self.assertEqual(logs[0], logs[1])
+        _, log = self.settle(task(launching=bare), sessions=[], results=[], clock=SINCE + 61)
+        self.assertEqual([c[0] for c in log], ["forget_sessions", "sessions", "results", "clock", "clear_mark", "say"])
 
     def test_two_sessions_in_the_folder_keep_the_mark(self):
         two = [started(), started("s2")]

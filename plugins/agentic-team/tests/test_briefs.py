@@ -1224,7 +1224,7 @@ class SparseFactsTest(unittest.TestCase):
         self.assertEqual(brief_reports.without_ran(sections), [(None, "x")])
 
     def test_the_blank_lines_at_the_end_of_a_selected_section_are_left_off(self):
-        text = brief_reports.carried_body("Issues: a\n\nHead: abc1234", ("[cut]", "[full]"), 1000, only=("Issues",), always=True)
+        text = brief_reports.carried_body("Issues: a\n\n\nHead: abc1234", ("[cut]", "[full]"), 1000, only=("Issues",), always=True)
         self.assertEqual(text, "Issues: a\n[full]")
 
     def part(self, body, rank, keep=()):
