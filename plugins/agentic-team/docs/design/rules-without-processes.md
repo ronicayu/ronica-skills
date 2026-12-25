@@ -6,7 +6,7 @@ Status: accepted direction, 2026-12-25. The owner asked for this refactoring; th
 
 Each command's rules move out of `run.py` into modules that reach nothing outside themselves. A rule is a plain function. Everything
 it needs from the world, and everything it does to it, goes through one argument, `ops`: an object with methods named for the domain
-(`ops.same_head(new)`, `ops.say(event, ...)`, `ops.host_merge(number, method, head)`). In `run.py` the object is the shell: its methods
+(`ops.same_change(old, new)`, `ops.say(event, ...)`, `ops.host_merge(number, method, head)`). In `run.py` the object is the shell: its methods
 call git, the code host, `claude` and the Board, as the code does today. In a rule test the object is a script: it gives prepared
 answers and records what the rule did, so the test starts no process.
 
@@ -58,7 +58,7 @@ What the tests assert, from 40 tests of each class read by hand:
 | --- | --- | --- | --- | --- | --- |
 | Processes left in a moved test | None | None | None, for the few rules that are predicates | None | None |
 | Bugs the new tests miss | Wrong gathering, wrong apply | Every difference between the fake and git: patch identity, `merge-tree`, leases, worktree locks | Order, retry, which step follows | A wrong answer from a shell method | A wrong answer from a shell method |
-| Change to `run.py` | Large: reads on demand and steps that depend on an outcome split each command into many pairs | Medium, and a second git to maintain | Small | Medium: `x = run.git(...)` becomes `x = yield SameHead(...)`, plus a driver | Medium: `x = run.git(...)` becomes `x = ops.same_head(...)` |
+| Change to `run.py` | Large: reads on demand and steps that depend on an outcome split each command into many pairs | Medium, and a second git to maintain | Small | Medium: `x = run.git(...)` becomes `x = yield SameHead(...)`, plus a driver | Medium: `x = run.git(...)` becomes `x = ops.same_change(...)` |
 | In steps | Per command | All git calls of a flow at once | Yes | Per function | Per function |
 
 **E, with C for tables and texts.**
@@ -101,8 +101,8 @@ Inputs of a rule:
 
 | Kind | Examples | Returns |
 | --- | --- | --- |
-| Ask | `landed_in_batch(p)`, `hold(head, target)`, `same_head(new)`, `blockers(number)`, `read_request(number)` | a value |
-| Act with a result | `host_merge(number, method, head)`, `push(head, lease)`, `rebase(onto)` | a small result type |
+| Ask | `landed_in_batch(p)`, `hold(head, target)`, `same_change(old, new)`, `blockers(number)`, `read_request(number)` | a value |
+| Act with a result | `host_merge(number, method, head)`, `push(branch, to, expect, head)`, `rebase(onto, base)` | a small result type |
 | Act | `say(event, detail, next)`, `write(meta, unset)`, `mark_merged(by, pushed, landed)`, `cleanup()` | nothing |
 
 How today's guarantees carry over:
@@ -140,25 +140,25 @@ A test stays a flow test (a whole command on a real repository) only if it prove
 
 That is 120 where about 1,400 run today. GitLab keeps three flows: publish and merge, the host's rebase, the verdict comment.
 
-A rule case names a situation, the answers and the acts expected:
+A rule case names a situation, the answers and every call expected, asks and acts in one list:
 
 ```python
 def test_a_refused_merge_takes_the_mark_off(self):
-    ops = Script(host_merge=Merged(False, "not mergeable", landed=False), read_request=pr())
-    on_request(task(pushed=HEAD), pr(merge_state="CLEAN"), context(may_merge=True), ops)
-    self.assertEqual(ops.acts, [("mark_merge", HEAD, "manager"), ("write", {}, ("merge_requested",)),
-                                ("say", "merge-failed", "PR #1: not mergeable", "fix the cause ...")])
+    log = self.judge(pr(), orders=orders(), host_merge=(False, "not mergeable"), read_request=pr())
+    self.assertEqual(log, [ORDERS, ORDERS, ("mark_merge", HEAD, "manager"), ("host_merge", 7, "squash", HEAD), ("read_request", 7),
+                           ("write", {"unset": ("merge_requested",)}), ("say", "merge-failed", "PR #7: not mergeable", "fix the cause ...")])
 ```
 
-`Script` fails on a method with no answer and on an answer that nothing used. Texts are compared in full where the flow test did so.
+`Script` checks the signature of each call, mirrors on the task what an act writes, and fails on an ask with no answer and on an
+answer that nothing asked for. Texts are compared in full where the flow test did so.
 
 **Proof that nothing is lost, once for each family, before its flow tests are deleted.** A throwaway script changes the new rule:
 it negates each condition and drops each act. The new tests run on each changed copy. The family's old flow tests run only on the
 copies that the new tests let pass. A copy that an old test catches is a missing case. The pull request lists each deleted test
 with the case that replaces it.
 
-**Contract tests.** Each shell method has a test on a real repository, without Taskgraph and without a whole command:
-`same_head`, for one, on a rebase, on an amended change and on a missing commit. A test compares the shell class with the Protocol,
+**Contract tests.** Each shell method that runs git has a test on a real repository, without Taskgraph and without a whole command:
+`same_change`, for one, on a rebase, on an amended change and on a missing commit. A test compares the shell class with the Protocol,
 and `Script` with the Protocol, so neither side can drift. Host answers come through the parsers that `test_host.py` covers.
 
 ## 6. Order of work
@@ -182,7 +182,7 @@ Each step moves every caller and deletes the old path. The suite is green after 
 
 | Risk | Answer |
 | --- | --- |
-| A rule test repeats the implementation | Assert the acts, not the asks. A case that needs more than six answers means the rule is split |
+| A rule test repeats the implementation | A case states every call, so a rule is kept small: a typical case that needs more than six answers means the rule is split |
 | `ops` grows into a second git interface | A method named for a git command is refused in review |
 | A shell method hides a rule | A shell method prints no event. The ones that still do are listed in a test, and the list only gets shorter |
 | A moved name breaks a patch in a test or a late import | The move of `lifecycle.py` is a commit of its own with the whole suite |

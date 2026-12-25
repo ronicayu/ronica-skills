@@ -153,9 +153,11 @@ import workflows as wfl  # noqa: E402
 import workflow_stats as wst  # noqa: E402
 import merge_rules as mrules  # noqa: E402
 import request_rules as rrules  # noqa: E402
-from lifecycle import (ABANDON_HINT, ABANDON_MODES, CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, Refused, abandon_placeholder,  # noqa: E402, F401
-                       conflict_next, merged_by_of, redo_text, round_count,
-                       round_next, wanted_attempt)
+from lifecycle import (ABANDON_MODES, CHECK_FAIL, CHECK_PASS, CHECK_SKIPPED, CLOSED, CLOSING, COMMIT_SHA, FLIGHT,  # noqa: E402
+                       PASSING, PHASES, REVISE, VERIFY_KINDS, abandon_placeholder, awaiting, conflict_next,
+                       current_rows, derive_phase, is_sha, is_worker_result, known_kind, merged_by_of,
+                       recorded_sessions, redo_text, Refused, revision_of, round_count, round_next, stored_choice,
+                       stored_phase, task_branch, task_phase, task_rows, wanted_attempt)
 from request_rules import MERGE_REFUSED  # noqa: E402, F401
 import cost_stats as cst  # noqa: E402
 import model_watch as mwatch  # noqa: E402
@@ -174,15 +176,11 @@ from zoneinfo import ZoneInfo  # noqa: E402
 MAX_ATTEMPTS = 3
 DEFAULT_TIMEBOX_HOURS = 2
 VERDICTS = ("artifact-verified", "test-verified", "check-only", "verify-blocked", "verify-failed")
-CLOSING = ("artifact-verified", "test-verified")
-VERIFY_KINDS = ("code", "schema", "design-doc")
-PASSING = {"code": CLOSING, "schema": ("artifact-verified",), "design-doc": ("artifact-verified",)}
 CANCELLED = "cancelled"  # the reason `stage cancel` abandons with; a command line does not take it, so no hint offers it
 TASK_WT = re.compile(r"^task-(\d+)$")
 VERIFY_WT = re.compile(r"^verify-(\d+)-(\d+)(?:-(\d+))?$")
 TASK_NAME = re.compile(r"^task-(\d+)-(\d+)(?:-[A-Za-z0-9][A-Za-z0-9-]*)?$")  # a worker session: task-<id>-<attempt>[-<keyword>]
 BACKGROUNDED = re.compile(r"backgrounded\s*\u00b7\s*([0-9A-Za-z-]+)")
-COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 FIELD_LINE = re.compile(r"^(exit tests?|acceptance):\s*(.*)$", re.I)  # only these labels are fields
 CHECK_ITEM = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+(.*)$")
@@ -453,10 +451,6 @@ def meta_arg(key, value):
     return f"{key}={json.dumps(value, ensure_ascii=False)}"
 
 
-def is_sha(ref):
-    return bool(COMMIT_SHA.fullmatch(str(ref or "")))
-
-
 first_line = codehost.first_line
 
 
@@ -493,10 +487,6 @@ def push_cwd(run, tid, commit):
     return wt
 
 
-def task_branch(tid):
-    return f"worktree-task-{tid}"
-
-
 def title_slug(title):
     slug = re.sub(r"[^a-z0-9]+", "-", str(title or "").lower()).strip("-")[:40].rstrip("-")
     return slug or "task"
@@ -509,17 +499,7 @@ def request_branch(run, task):
 
 
 def refuse_bad_request_branch(run, task):
-    """Before the first publish: the branch that [merge] branch gives must be a branch git takes, and must not be the
-    target, a path above or below it, or a CI scratch ref."""
-    if (task.get("meta") or {}).get("pr_branch"):
-        return
-    name, target = request_branch(run, task), run.target(task)
-    why = ("is not a valid branch name" if run.git("check-ref-format", "--branch", name, check=False).returncode else
-           "is the target branch" if name == target else
-           f"shares a path with the target branch {target}" if name.startswith(target + "/") or target.startswith(name + "/") else
-           "starts with [verify] ci_ref_prefix" if name.startswith(run.config["verify"]["ci_ref_prefix"]) else None)
-    if why:
-        raise Refused(f"the request branch {name} of #{task['id']} {why}; change [merge] branch")
+    rrules.check_request_branch(task, run.config["verify"]["ci_ref_prefix"], RequestShell(run, task))
 
 
 def wt_kind(name):
@@ -1091,26 +1071,8 @@ def restore_sessions(run, task):
 
 # ------------------------------------------------- shared result predicates
 
-def is_worker_result(r):
-    """A report from a worker: not DIED, STOPPED, or ABANDONED, not the Manager's BLOCKED note.
-
-    A report the Manager salvaged from the logs keeps the worker's status and counts."""
-    return (r["kind"] == "task" and r["status"] not in ("DIED", "STOPPED", "ABANDONED")
-            and not (r["status"] == "BLOCKED" and r.get("author") == "manager"))
-
-
 RECORD_KINDS = ("check", "triage")  # rows that record a Manager's step; they are no work of the task, so status's "last" skips them
 OWNER = "owner"  # the author of the verify row that holds what the owner sent back
-REVISE = "revise"  # the row kind that run.py revise files: the rows of the attempt after it are its revision (#127)
-
-
-def current_rows(rows, attempt):
-    """The rows of `attempt` after its newest `revise` row (a revision, #127), or all its rows when it has none. "After"
-    is the order of `tg result ls`, not the id: a result kind that the Taskgraph GitHub backend keeps local has ids of
-    its own range."""
-    mine = [r for r in rows if r.get("attempt") == attempt]
-    marks = [i for i, r in enumerate(mine) if r["kind"] == REVISE and r.get("author") == "manager"]
-    return mine[marks[-1] + 1:] if marks else mine
 
 
 def revision_rows(rows, attempt, revision):
@@ -1159,13 +1121,6 @@ def idle_kept(s, rows, attempt):
     """A live row whose turn ended only by its filed work (turn_ended, not Session.turn_over), with a process: kept idle
     for a revision like a row with state done and a pid (kept_rows)."""
     return s.live and not s.turn_over and bool(s.row.get("pid")) and turn_ended(s, rows, attempt)
-
-
-def task_rows(rows, attempt=None, kind="task", history=False):
-    """The rows of one kind; of one attempt's current revision (current_rows), or with `history` of the whole attempt."""
-    if attempt is not None and not history:
-        rows = current_rows(rows, attempt)
-    return [r for r in rows if r["kind"] == kind and (attempt is None or r.get("attempt") == attempt)]
 
 
 def latest_worker(rows, attempt=None):
@@ -1277,12 +1232,6 @@ def arrived(task, rows):
                 and not (task.get("meta") or {}).get("verdict"))
 
 
-# The `phase` meta: where a task is in its lifecycle. run.py writes it at each change. The in-flight phases follow the
-# result rows; the settled ones follow the fields that close, merge and abandon write.
-FLIGHT = ("running", "stopped", "reported", "verifying")
-SETTLED = ("verdict_failed", "awaiting_merge", "merged", "abandoned")
-PHASES = FLIGHT + SETTLED
-CLOSED = ("awaiting_merge", "merged")  # a passing close happened; the task waits for its merge, or has it
 OPEN = (None,) + FLIGHT + ("verdict_failed",)  # an attempt that no passing close settled; None is a task with no phase
 ROUND = FLIGHT + ("verdict_failed",)  # the phases of a round (#119): an attempt on a closed task that no passing close settled
 ROUND_FIELDS = ("round", "round_from", "round_verdict", "round_onto")  # a round's meta; `rounds` counts them and stays
@@ -1352,16 +1301,6 @@ class TransitionError(RuntimeError):
     """A command sent an event that the table has no row for in the task's phase: a bug in run.py."""
 
 
-def stored_phase(task):
-    """The stored phase, or None for a task with no phase (not launched, or from before 0.19.0) or a value that is not
-    a phase. A flight phase on a task that Taskgraph has as done also reads as None: an older run.py (a Manager session
-    still on 0.18.0) closed the task after a newer record wrote the phase, and done outranks it. The fields say where
-    such a task is, as for a task with no phase (the backfill), so record and `merged` follow it instead of stopping."""
-    meta, status = task.get("meta") or {}, task.get("status")
-    stored = meta.get("phase")
-    return None if stored not in PHASES or (stored in FLIGHT and status == "done") else stored
-
-
 def next_phase(task, event):
     """The phase `event` moves the task to. Every phase that run.py writes comes from here."""
     key = (stored_phase(task), event)
@@ -1378,63 +1317,6 @@ def transition(run, task, event, unset=(), **meta):
         run.write_meta(task, unset=unset, **meta, phase=phase)
     elif meta or (task.get("meta") or {}).get("phase") != phase:
         run.set_meta(task, **meta, phase=phase)
-
-
-def known_kind(task):
-    """The verify kind from the task alone (verify_kind meta, else the kind stored at launch), or None; no role file and
-    no config is read, so derive_phase needs no Run."""
-    value = (task.get("meta") or {}).get("verify_kind")
-    if value in VERIFY_KINDS:
-        return value
-    stored = stored_choice(task)
-    return stored["verify_kind"] if stored and stored.get("verify_kind") in VERIFY_KINDS else None
-
-
-def derive_phase(task, rows=None, kind=None):
-    """The phase that the older fields say: abandoned, merged_at, status, verdict, verdict_ref, and for a task in flight
-    the result rows of its attempt (None without `rows`). None for a task run.py does not manage. A 0.18.0 task closed
-    with a commit and not merged (done, verdict_ref, no merged_at) reads as awaiting_merge. A verdict on a task in
-    progress needs the verify kind: `kind`, else known_kind; None when neither knows it."""
-    meta = task.get("meta") or {}
-    if meta.get("abandoned"):
-        return "abandoned"
-    if meta.get("merged_at"):
-        return "merged"
-    if task["status"] == "done":
-        return ("awaiting_merge" if is_sha(meta.get("verdict_ref")) else "merged") if meta.get("verdict_ref") else None
-    if task["status"] != "in_progress" or wanted_attempt(task) is None:
-        return None
-    if meta.get("verdict"):
-        if not meta.get("verdict_ref"):
-            return "verdict_failed"
-        kind = kind or known_kind(task)
-        if kind is None:
-            return None
-        if meta["verdict"] not in PASSING[kind]:
-            return "verdict_failed"  # a verdict that did not close the task
-        return "awaiting_merge" if is_sha(meta.get("verdict_ref")) else "merged"  # output outside git has nothing to merge
-    if rows is None:
-        return None
-    attempt = wanted_attempt(task)
-    latest = task_rows(rows, attempt)
-    if not latest:
-        return "running"
-    if not is_worker_result(latest[-1]):
-        return "stopped"
-    verifying = task_rows(rows, attempt, "verify") or any(
-        e.get("kind") == "verify" and e.get("attempt") == attempt and (e.get("revision") or 0) >= revision_of(task)
-        for e in recorded_sessions(task))
-    return "verifying" if verifying else "reported"
-
-
-def task_phase(task, rows=None):
-    """The stored phase (stored_phase), else the derived one."""
-    return stored_phase(task) or derive_phase(task, rows)
-
-
-def awaiting(task):
-    """In progress, closed, waiting for the merge: no session runs for it, and only a merge or abandon moves it on."""
-    return task["status"] == "in_progress" and task_phase(task) in CLOSED
 
 
 def unclosed(task):
@@ -1630,14 +1512,6 @@ def premise_gate(run, task, rows, args):
 # own worktree, and judged again by the same verifier session: a revision. `run.py revise` files a `revise` row; the rows
 # of the attempt after it are the revision's (current_rows). The worker and the verifier stay idle ("kept") after their
 # rows, for [verify] keep_sessions_minutes.
-
-def revision_of(task):
-    """The `revision` meta: how many revisions the current attempt has had."""
-    try:
-        return int((task.get("meta") or {}).get("revision") or 0)
-    except (TypeError, ValueError):
-        return 0
-
 
 def revision_cap(run, task):
     """The revisions one attempt may have: the task's plan key `revisions`, else [verify] revisions_per_attempt."""
@@ -2113,15 +1987,6 @@ def choose(run, task, tier=None, strict=True, kind_strict=None):
     else:
         kind, kind_from = run.config["verify"]["kind"], "config"
     return Choice(role, chosen_tier, tier_from, kind, kind_from)
-
-
-def stored_choice(task):
-    """The `sessions` entry of the current attempt that launch or adopt stored a role, tier and verify kind in, or None
-    for an attempt from before 0.17.0. It needs no session id: an adopted attempt has none."""
-    attempt = wanted_attempt(task)
-    found = [e for e in recorded_sessions(task)
-             if e.get("kind") == "task" and e.get("attempt") == attempt and "verify_kind" in e]
-    return found[-1] if found else None
 
 
 def verify_role(run, task):
@@ -3698,11 +3563,6 @@ def session_model(task, sid):
 
 def pinned_hint(model):
     return PINNED_HINT.format(model=model) if pinned_model(model) else ""
-
-
-def recorded_sessions(task):
-    found = (task.get("meta") or {}).get("sessions")
-    return [e for e in found if isinstance(e, dict)] if isinstance(found, list) else []
 
 
 def idle_and_filed(run, tid, attempt, rows, s):
@@ -8480,12 +8340,7 @@ def fetch_head(run, task, new):
 
 
 def foreign_rebase_of(run, task, new):
-    """True when someone other than run.py moved the request branch from the pushed head to `new` (fetched here), and
-    `new` carries the same change as the pushed head."""
-    try:
-        return not fetch_head(run, task, new) and same_change(run, task, task["meta"]["pushed"], new)[0]
-    except Refused:  # the target cannot be fetched: the caller says the head changed, as before
-        return False
+    return rrules.foreign_rebase(task, RequestShell(run, task), new)
 
 
 class RequestShell:
@@ -8518,12 +8373,6 @@ class RequestShell:
         post_held(run, task)
         return held
 
-    def foreign_rebase(self, new):
-        return foreign_rebase_of(self.run, self.task, new)
-
-    def task_branch(self):
-        return task_branch(self.task["id"])
-
     def blockers(self, number):
         return self.run.host().blockers(number)
 
@@ -8537,9 +8386,6 @@ class RequestShell:
     def mark_merge(self, head, by):
         request_merge(self.run, self.task, head, by)
 
-    def unset(self, key):
-        self.run.unset_meta(self.task, key)
-
     def mark_merged(self, by, pushed=None, landed=None):
         mark_merged(self.run, self.task, by, landed=landed, **({"pushed": pushed} if pushed is not None else {}))
 
@@ -8548,9 +8394,6 @@ class RequestShell:
 
     def _worktree(self):
         return task_worktree(self.run, self.task["id"])
-
-    def stored_phase(self):
-        return stored_phase(self.task)
 
     def stale_base(self, head):
         return stale_base(self.run, self.task, head, warn=True)
@@ -8570,10 +8413,12 @@ class RequestShell:
     def count_commits(self, base, head):
         return self.run.git("rev-list", "--count", f"{base}..{head}", cwd=self._worktree()).stdout.strip()
 
-    def rebase_own(self, base, onto):
-        """The worktree's head after the commits above `base` moved onto `onto`; None on a conflict, rebase aborted."""
+    def rebase(self, onto=None, base=None):
+        """The worktree's head after its branch, or only the commits above `base`, moved onto `onto` (by default the target);
+        None on a conflict, rebase aborted."""
         wt = self._worktree()
-        if self.run.git("rebase", "--onto", onto, base, cwd=wt, check=False).returncode != 0:
+        args = ("--onto", onto, base) if base else (onto or self.run.target_ref(self.task),)
+        if self.run.git("rebase", *args, cwd=wt, check=False).returncode != 0:
             self.run.git("rebase", "--abort", cwd=wt, check=False)
             return None
         return self.run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
@@ -8590,17 +8435,17 @@ class RequestShell:
     def remember_check(self, sha, state, why):
         check_cache_put(self.run, "\0".join([self.run.config["merge"]["after_rebase"], sha, ""]), state, why)
 
-    def resolve(self, ref):
+    def commit_of(self, ref):
         return commit_of(self.run, ref)
 
-    def set_meta(self, **meta):
-        self.run.set_meta(self.task, **meta)
-
-    def write_meta(self, unset, **meta):
-        self.run.write_meta(self.task, unset=unset, **meta)
-
-    def branch_tip(self, branch):
-        return commit_of(self.run, f"refs/heads/{branch}")
+    def write(self, meta=None, unset=None):
+        """Set the `meta` keys and remove the `unset` keys."""
+        if unset is None:
+            self.run.set_meta(self.task, **meta)
+        elif meta is None:
+            self.run.unset_meta(self.task, *unset)
+        else:
+            self.run.write_meta(self.task, unset=unset, **meta)
 
     def request_branch(self):
         return request_branch(self.run, self.task)
@@ -8619,17 +8464,14 @@ class RequestShell:
         found = seen.stdout.split()
         return rrules.RemoteHead(seen.returncode == 0, found[0] if found else "", first_line(seen.stderr))
 
-    def check_request_branch(self):
-        refuse_bad_request_branch(self.run, self.task)
+    def valid_branch_name(self, name):
+        return self.run.git("check-ref-format", "--branch", name, check=False).returncode == 0
 
     def full_sha(self, commit):
         return self.run.git("rev-parse", "--verify", f"{commit}^{{commit}}").stdout.strip()
 
     def target_holds(self, head):
         return in_target(self.run, self.task, head, by_tree=True)
-
-    def awaiting(self):
-        return awaiting(self.task)
 
     def same_fork(self, head, pushed):
         ref = self.run.target_ref(self.task)
@@ -8655,14 +8497,6 @@ class RequestShell:
     def wait(self, seconds):
         poll_pause(seconds, [self.task["id"]])
 
-    def rebase_on_target(self):
-        """The worktree's head after its branch moved onto the target; None on a conflict, rebase aborted."""
-        wt = self._worktree()
-        if self.run.git("rebase", self.run.target_ref(self.task), cwd=wt, check=False).returncode != 0:
-            self.run.git("rebase", "--abort", cwd=wt, check=False)
-            return None
-        return self.run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
-
     def undo_rebase(self, head):
         self.run.git("reset", "--keep", head, cwd=self._worktree())
 
@@ -8674,7 +8508,7 @@ class RequestShell:
 def request_context(run):
     merge = run.config["merge"]
     return rrules.RequestContext(run.host().label, merge["remote"], merge["method"], merge["catch_up"], run.config["rounds"]["cap"],
-                                 merge["after_rebase"])
+                                 merge["after_rebase"], run.config["verify"]["ci_ref_prefix"])
 
 
 def restack(run, task, branch, head, then=None, stop=False):

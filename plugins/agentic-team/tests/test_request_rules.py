@@ -76,17 +76,17 @@ class Script:
         meta = self.task.setdefault("meta", {})
         if name == "say":
             assert args[0] in events.EVENTS, f"event {args[0]!r} is not in scripts/events.py"
-        elif name in ("set_meta", "write_meta"):
-            meta.update(kw)
-        if name == "write_meta":
-            for key in args[0]:
-                meta.pop(key, None)
-        elif name == "unset":
-            meta.pop(args[0], None)
+        elif name == "write":
+            self.written(meta, *args, **kw)
         elif name == "mark_merge":
             meta["merge_requested"] = {"head": args[0], "by": args[1]}
         elif name == "mark_merged":
             self.merged(meta, *args, **kw)
+
+    def written(self, meta, values=None, unset=None):
+        meta.update(values or {})
+        for key in unset or ():
+            meta.pop(key, None)
 
     def merged(self, meta, by, pushed=None, landed=None):
         meta.pop("merge_requested", None)
@@ -129,7 +129,7 @@ def task(pushed=HEAD, status="in_progress", attempt=2, **meta):
 
 
 def context(method="squash", catch_up="host", cap=2, after_rebase="make check"):
-    return rules.RequestContext(lambda number: f"PR #{number}", "origin", method, catch_up, cap, after_rebase)
+    return rules.RequestContext(lambda number: f"PR #{number}", "origin", method, catch_up, cap, after_rebase, "ci/")
 
 
 def answers(*values):
@@ -140,6 +140,28 @@ def answers(*values):
 
 REDO = 'to redo it, run.py abandon 1 <died|tool-error|stuck|failed|scope-wrong|superseded|operator> --why "<one line>", then run.py launch 1 --attempt 3'
 ORDERS = ("orders",)
+
+
+def written(meta=None, unset=None):
+    """The log entry of one `write`."""
+    return ("write", *([meta] if meta is not None else []), *([{"unset": unset}] if unset is not None else []))
+
+
+def dropped(key):
+    return written(unset=(key,))
+
+
+def commits(**found):
+    """An answer of commit_of: the branch of the task holds `tip`, a recorded head is itself, no head is none."""
+    return lambda ref: found.get("tip") if ref.startswith("refs/heads/") else ref or None
+
+
+TIP_OF = ("commit_of", "refs/heads/worktree-task-1")
+
+
+def fetched(head):
+    """The calls of foreign_rebase for a head that carries the change of the pushed one."""
+    return [("fetch_new_head", head), ("same_change", HEAD, head)]
 
 
 class OnRequestTest(Case):
@@ -203,15 +225,15 @@ class OnRequestTest(Case):
                            "run.py close 1 (checks that the change is the same and records the new head)")])
 
     def test_a_rebase_by_someone_else_with_the_same_change_is_taken(self):
-        log = self.judge(pr(head=OTHER), foreign_rebase=True, task_branch="worktree-task-1", request_branch="task-1",
+        log = self.judge(pr(head=OTHER), fetch_new_head="", same_change=(True, ""), request_branch="task-1",
                          target="main", check_commit=("could not check", "why"))
-        self.assertEqual(log, [("foreign_rebase", OTHER), ("task_branch",), ("request_branch",), ("target",), ("check_commit", OTHER),
+        self.assertEqual(log, [*fetched(OTHER), ("request_branch",), ("target",), ("check_commit", OTHER),
                                ("say", "pr-rebased", "origin/task-1 head is bbbbbbb: rebased by someone else from aaaaaaa; "
                                 "not checked: why", "fix the cause, then run.py record", {"attempt": 2})])
 
     def test_a_head_that_changed_is_left_to_the_operator(self):
-        self.assertEqual(self.judge(pr(head=OTHER), foreign_rebase=False), [
-            ("foreign_rebase", OTHER),
+        self.assertEqual(self.judge(pr(head=OTHER), fetch_new_head="gone"), [
+            ("fetch_new_head", OTHER),
             ("say", "pr-changed", "PR #7 head is bbbbbbb, not the pushed aaaaaaa; not merged by run.py",
              "the operator decides: reset the branch to aaaaaaa and push, or merge by hand and run.py merged 1 --by operator")])
 
@@ -267,7 +289,7 @@ class OnRequestTest(Case):
 
     def test_a_refused_merge_takes_the_mark_off(self):
         log = self.judge(pr(), orders=orders(), host_merge=(False, "not mergeable"), read_request=pr())
-        self.assertEqual(log, [*self.REFUSED, ("unset", "merge_requested"), ("say", "merge-failed", "PR #7: not mergeable", self.FIX)])
+        self.assertEqual(log, [*self.REFUSED, dropped("merge_requested"), ("say", "merge-failed", "PR #7: not mergeable", self.FIX)])
 
     def test_a_merge_whose_outcome_is_unknown_keeps_the_mark(self):
         log = self.judge(pr(), orders=orders(), host_merge=(False, "connection reset by peer"), read_request=pr())
@@ -291,7 +313,7 @@ class OnRequestTest(Case):
     def test_no_hold_is_looked_up_for_a_merged_request_a_changed_head_or_no_pushed_head(self):
         merged, moved = pr(state="MERGED"), pr(head=OTHER)
         self.assertEqual([c[0] for c in self.judge(merged, landed=None)], ["landed", "mark_merged", "say", "cleanup"])
-        self.assertEqual([c[0] for c in self.judge(moved, foreign_rebase=False)], ["foreign_rebase", "say"])
+        self.assertEqual([c[0] for c in self.judge(moved, fetch_new_head="gone")], ["fetch_new_head", "say"])
         self.assertEqual([c[0] for c in self.judge(pr(), task(pushed=None))], ["say"])
 
     def test_no_hold_lets_a_clean_request_merge_with_the_rules_on(self):
@@ -299,15 +321,15 @@ class OnRequestTest(Case):
         self.assertEqual(log[:4], [ORDERS, ("hold", HEAD, "main"), ORDERS, ("mark_merge", HEAD, "manager")])
 
 
-STACKED = dict(stale_base=(BASE, "origin/main", ["s1"]), commit_line=lambda sha: f"{sha} subject", stored_phase="running")
-IDLE = dict(rebase_blocker=None, worktree_head=HEAD, count_commits="1", rebase_own=NEW)
+STACKED = dict(stale_base=(BASE, "origin/main", ["s1"]), commit_line=lambda sha: f"{sha} subject")
+IDLE = dict(rebase_blocker=None, worktree_head=HEAD, count_commits="1", rebase=NEW)
 CHECKED = dict(same_change=(True, "no reason"), check_worktree=("pass", "a note"))
 REFUSE = f"worktree-task-1 carries commits of its stacked base ccccccc that origin/main holds under other SHAs (s1 subject); "
 FIX = "git -C .claude/worktrees/task-1 rebase --onto origin/main ccccccc worktree-task-1, then run.py close 1"
 BRANCH = "worktree-task-1"
-FOUND = [("stale_base", HEAD), ("commit_line", "s1"), ("stored_phase",)]
+FOUND = [("stale_base", HEAD), ("commit_line", "s1")]
 LOOKED = [*FOUND, ("rebase_blocker", BRANCH), ("worktree_head",)]
-MOVED = [*LOOKED, ("count_commits", BASE, HEAD), ("rebase_own", BASE, "origin/main")]
+MOVED = [*LOOKED, ("count_commits", BASE, HEAD), ("rebase", "origin/main", BASE)]
 JUDGED = [*MOVED, ("same_change", HEAD, NEW)]
 PASSED = [*JUDGED, ("check_worktree",), ("remember_check", NEW, "pass", "a note")]
 MOVED_SAID = ("say", "rebased", "1 own commit onto origin/main at ddddddd; the stacked base ccccccc is merged under other "
@@ -315,8 +337,8 @@ MOVED_SAID = ("say", "rebased", "1 own commit onto origin/main at ddddddd; the s
 
 
 class StaleTextTest(Case):
-    def text(self, t=None, phase="running", lines=("s1",), count=1, then=None):
-        return rules.stale_text(t or task(), BRANCH, BASE, "origin/main", phase, list(lines), count, then)
+    def text(self, t=None, lines=("s1",), count=1, then=None):
+        return rules.stale_text(t or task(), BRANCH, BASE, "origin/main", list(lines), count, then)
 
     def test_a_refusal_names_the_base_and_the_stale_commits_and_how_to_move_them(self):
         self.assertEqual(self.text(lines=("s1 subject",)), ("s1 subject", REFUSE, FIX))
@@ -326,10 +348,11 @@ class StaleTextTest(Case):
         self.assertEqual(self.text(lines=("s1", "s2"), count=7)[0], "s1; s2; and 5 more")
 
     def test_the_fix_is_a_round_for_an_open_request_that_waits_for_its_merge(self):
-        for t, phase, then, fix in ((task(pr=7), "awaiting_merge", None, "run.py round 1 rebase"), (task(), "awaiting_merge", None, FIX),
-                                    (task(pr=7), "running", None, FIX),
-                                    (task(), "running", "run.py verify 1", FIX.replace("run.py close 1", "run.py verify 1"))):
-            self.assertEqual(self.text(t, phase, then=then)[2], fix)
+        waits, runs = "awaiting_merge", "running"
+        for t, then, fix in ((task(pr=7, phase=waits), None, "run.py round 1 rebase"), (task(phase=waits), None, FIX),
+                             (task(pr=7, phase=runs), None, FIX),
+                             (task(phase=runs), "run.py verify 1", FIX.replace("run.py close 1", "run.py verify 1"))):
+            self.assertEqual(self.text(t, then=then)[2], fix)
 
 
 class RebaseOwnCommitsTest(Case):
@@ -351,7 +374,7 @@ class RebaseOwnCommitsTest(Case):
                          ((f"{REFUSE}cannot rebase them away: the worktree is not at aaaaaaa; fix: {FIX}", 2), LOOKED[len(FOUND):]))
 
     def test_a_conflict_leaves_the_branch_as_it_was(self):
-        self.assertEqual(self.rebase(**{**IDLE, "rebase_own": None}), (
+        self.assertEqual(self.rebase(**{**IDLE, "rebase": None}), (
             (f"{REFUSE}rebasing the own commits onto origin/main conflicted; rebase aborted; fix: {FIX}", 2), MOVED[len(FOUND):]))
 
     def test_a_changed_diff_is_undone(self):
@@ -379,18 +402,18 @@ class RestackTest(Case):
     def test_the_own_commits_move_and_the_verdict_moves_with_them(self):
         stale = [f"s{n}" for n in range(1, 8)]
         ops = Script(task(verdict_ref=HEAD), **{**STACKED, "stale_base": (BASE, "origin/main", stale)},
-                     **{**IDLE, "count_commits": "2"}, **CHECKED, resolve=lambda ref: ref)
+                     **{**IDLE, "count_commits": "2"}, **CHECKED, commit_of=commits())
         self.assertEqual(rules.restack(ops.task, ops, BRANCH, HEAD), NEW)
         self.assertEqual(ops.log, [
-            ("stale_base", HEAD), *[("commit_line", f"s{n}") for n in range(1, 6)], ("stored_phase",), *PASSED[len(FOUND):],
-            ("resolve", HEAD), ("set_meta", {"verdict_ref": NEW}), (
+            ("stale_base", HEAD), *[("commit_line", f"s{n}") for n in range(1, 6)], *PASSED[len(FOUND):],
+            ("commit_of", HEAD), written({"verdict_ref": NEW}), (
                 "say", "rebased", "2 own commits onto origin/main at ddddddd; the stacked base ccccccc is merged under other SHAs "
                 "(s1 subject; s2 subject; s3 subject; s4 subject; s5 subject; and 2 more); same change as aaaaaaa", ATTEMPT)])
 
     def test_a_verdict_of_another_commit_stays(self):
-        ops = Script(task(), **STACKED, **IDLE, **CHECKED, resolve={"": None}.__getitem__)
+        ops = Script(task(), **STACKED, **IDLE, **CHECKED, commit_of=commits())
         rules.restack(ops.task, ops, BRANCH, HEAD)
-        self.assertEqual(ops.log, [*PASSED, ("resolve", ""), MOVED_SAID])
+        self.assertEqual(ops.log, [*PASSED, ("commit_of", ""), MOVED_SAID])
 
     def test_a_kept_worker_is_stopped_before_the_worktree_is_looked_at(self):
         for stop, stopped in ((False, []), (True, [("stop_workers", 2, "the stacked base merged; the own commits are rebased")])):
@@ -412,29 +435,29 @@ class PinHeadTest(Case):
                                (task(merge_requested=mark), NEW, ("merge_requested",))):
             ops = Script(t)
             rules.pin_head(t, ops, head)
-            self.assertEqual(ops.log, [("write_meta", unset, {"pushed": head})])
+            self.assertEqual(ops.log, [written({"pushed": head}, unset)])
 
-    def move(self, t, tip, **given):
-        ops = Script(t, branch_tip=tip, **given)
+    def move(self, t, tip):
+        holds = {HEAD: "1" * 40, OTHER: "2" * 40, "": None}  # a recorded head is a name; what it resolves to is compared
+        ops = Script(t, commit_of=lambda ref: tip if ref == TIP_OF[1] else holds[ref])
         rules.move_head(t, ops, BRANCH, NEW)
         return ops.log
 
     def test_the_task_branch_is_kept_only_when_it_holds_the_pushed_and_verified_head(self):
-        commits = {HEAD: "1" * 40, OTHER: "2" * 40, "": None}  # a recorded head is a name; what it resolves to is compared
-        one, two = commits[HEAD], commits[OTHER]
+        one, two = "1" * 40, "2" * 40
         for tip, verdict, keep in ((one, HEAD, True), (one, OTHER, False), (two, HEAD, False), (None, HEAD, False), (one, None, False)):
-            log = self.move(task(**({"verdict_ref": verdict} if verdict else {})), tip, resolve=commits.__getitem__)
+            log = self.move(task(**({"verdict_ref": verdict} if verdict else {})), tip)
             meta = {"pushed": NEW, "verdict_ref": NEW, **({"caught_up_from": tip} if keep else {})}
-            compared = [("resolve", verdict or "")] if tip == one else []
-            self.assertEqual(log, [("branch_tip", BRANCH), ("resolve", HEAD), *compared, ("write_meta", (), meta)], (tip, verdict))
+            compared = [("commit_of", verdict or "")] if tip == one else []
+            self.assertEqual(log, [TIP_OF, ("commit_of", HEAD), *compared, written(meta, ())], (tip, verdict))
 
     def test_a_branch_with_no_recorded_head_is_not_kept(self):
-        self.assertEqual(self.move(task(pushed=None), HEAD, resolve={"": None}.__getitem__),
-                         [("branch_tip", BRANCH), ("resolve", ""), ("write_meta", (), {"pushed": NEW, "verdict_ref": NEW})])
+        self.assertEqual(self.move(task(pushed=None), "1" * 40),
+                         [TIP_OF, ("commit_of", ""), written({"pushed": NEW, "verdict_ref": NEW}, ())])
 
 
-MOVE = [("branch_tip", BRANCH), ("resolve", HEAD), ("resolve", ""), ("write_meta", (), {"pushed": NEW, "verdict_ref": NEW})]
-MOVABLE = dict(branch_tip=HEAD, resolve={HEAD: HEAD, "": None}.__getitem__)
+MOVE = [TIP_OF, ("commit_of", HEAD), ("commit_of", ""), written({"pushed": NEW, "verdict_ref": NEW}, ())]
+MOVABLE = dict(commit_of=commits(tip=HEAD))
 
 
 class TakeHostHeadTest(Case):
@@ -445,7 +468,7 @@ class TakeHostHeadTest(Case):
 
     def test_the_new_head_of_the_host_is_taken(self):
         log = self.take(fetch_new_head="", same_change=(True, ""), check_commit=("pass", ""), **MOVABLE)
-        self.assertEqual(log, [("fetch_new_head", NEW), ("same_change", HEAD, NEW), ("check_commit", NEW), ("unset", "host_rebase"), *MOVE,
+        self.assertEqual(log, [("fetch_new_head", NEW), ("same_change", HEAD, NEW), ("check_commit", NEW), dropped("host_rebase"), *MOVE,
                                ("say", "rebased", "onto main at ddddddd on the host; same change as aaaaaaa", CI_NEXT, ATTEMPT)])
 
     def test_a_head_that_cannot_be_fetched_or_checked_keeps_the_mark(self):
@@ -460,7 +483,7 @@ class TakeHostHeadTest(Case):
     def test_a_changed_diff_is_not_checked_and_asks_for_a_decision(self):
         log = self.take(fetch_new_head="", same_change=(False, "different diff"), decision=lambda text: f"<{text}>")
         self.assertEqual(log, [
-            ("fetch_new_head", NEW), ("same_change", HEAD, NEW), ("unset", "host_rebase"),
+            ("fetch_new_head", NEW), ("same_change", HEAD, NEW), dropped("host_rebase"),
             ("decision", "Rebase worktree-task-1 onto main by hand for PR #7"),
             ("say", "changed", "the host rebased PR #7 onto main at ddddddd, and the diff changed (different diff); pushed stays "
              "aaaaaaa, so run.py does not merge it", "<Rebase worktree-task-1 onto main by hand for PR #7>", ATTEMPT)])
@@ -468,7 +491,7 @@ class TakeHostHeadTest(Case):
     def test_an_after_rebase_failure_offers_a_round(self):
         log = self.take(fetch_new_head="", same_change=(True, ""), check_commit=("fail", "exit 1"), decision="D")
         self.assertEqual(log, [
-            ("fetch_new_head", NEW), ("same_change", HEAD, NEW), ("check_commit", NEW), ("unset", "host_rebase"),
+            ("fetch_new_head", NEW), ("same_change", HEAD, NEW), ("check_commit", NEW), dropped("host_rebase"),
             ("decision", "Rebase worktree-task-1 onto main for PR #7"),
             ("say", "conflict", "the host rebased PR #7 onto main at ddddddd, and after_rebase failed: exit 1; pushed stays "
              "aaaaaaa, so run.py does not merge it", ROUND, ATTEMPT)])
@@ -534,7 +557,7 @@ class PushRefusedTest(Case):
 
 
 def recorded(head, branch="task-1"):
-    return [("request_branch",), ("write_meta", (), {"pushed": head}),
+    return [("request_branch",), written({"pushed": head}, ()),
             ("say", "pushed", f"{head[:7]} is already on origin/{branch}", "run.py record", ATTEMPT)]
 
 
@@ -543,6 +566,30 @@ class AlreadyPushedTest(Case):
         ops = Script(task(), request_branch="task-1")
         self.assertEqual(rules.already_pushed(ops.task, context(), ops, NEW), "already")
         self.assertEqual(ops.log, recorded(NEW))
+
+
+def changes(theirs, ours):
+    """An answer of same_change: whether their head, and then ours, carries the change of the pushed head."""
+    return lambda old, new: (theirs if new in (OTHER, THIRD) else ours, "different diff")
+
+
+class ForeignRebaseTest(Case):
+    def judge(self, **given):
+        ops = Script(task(), **given)
+        return rules.foreign_rebase(ops.task, ops, OTHER), ops.log
+
+    def test_a_fetched_head_with_the_same_change_is_a_rebase(self):
+        self.assertEqual(self.judge(fetch_new_head="", same_change=(True, "")), (True, fetched(OTHER)))
+        self.assertEqual(self.judge(fetch_new_head="", same_change=(False, "different diff")), (False, fetched(OTHER)))
+
+    def test_a_head_that_cannot_be_fetched_or_compared_is_no_rebase(self):
+        self.assertEqual(self.judge(fetch_new_head="no route"), (False, [("fetch_new_head", OTHER)]))
+        self.assertEqual(self.judge(fetch_new_head="", same_change=lifecycle.Refused("git fetch failed")), (False, fetched(OTHER)))
+
+
+FOREIGN = fetched(OTHER)  # the remote branch moved to OTHER: is that a rebase of the pushed head?
+OURS = ("same_change", HEAD, NEW)
+NOT_A_REBASE = dict(fetch_new_head="gone")
 
 
 class PushOverForeignTest(Case):
@@ -554,31 +601,29 @@ class PushOverForeignTest(Case):
         self.assertEqual(self.over(remote(NEW)), ("already", [*ASKED, *recorded(NEW)]))
 
     def test_a_foreign_rebase_of_the_same_change_is_taken(self):
-        result = self.over(remote(OTHER), foreign_rebase=True, same_change=(True, ""), target="main",
+        result = self.over(remote(OTHER), fetch_new_head="", same_change=changes(True, True), target="main",
                            check_commit=("could not check", "slow"))
-        self.assertEqual(result, ("", [*ASKED, ("foreign_rebase", OTHER), ("same_change", HEAD, NEW), ("request_branch",), ("target",),
-                                       ("check_commit", OTHER),
+        self.assertEqual(result, ("", [*ASKED, *FOREIGN, OURS, ("request_branch",), ("target",), ("check_commit", OTHER),
                                        ("say", "pr-rebased", "origin/task-1 head is bbbbbbb: rebased by someone else from aaaaaaa; "
                                         "not checked: slow", "fix the cause, then run.py record", ATTEMPT)]))
 
     def test_a_new_change_is_pushed_over_a_foreign_rebase_of_the_old_one(self):
-        result = self.over(remote(OTHER), foreign_rebase=True, same_change=(False, "different diff"), push=(True, ""))
+        result = self.over(remote(OTHER), fetch_new_head="", same_change=changes(True, False), push=(True, ""))
         self.assertEqual(result, ("pushed", [
-            *ASKED, ("foreign_rebase", OTHER), ("same_change", HEAD, NEW), ("push", BRANCH, "task-1", OTHER, NEW),
-            ("write_meta", (), {"pushed": NEW}),
+            *ASKED, *FOREIGN, OURS, ("push", BRANCH, "task-1", OTHER, NEW), written({"pushed": NEW}, ()),
             ("say", "pushed", "ddddddd to origin/task-1, over the rebase of someone else at bbbbbbb", "run.py record", ATTEMPT)]))
 
     def test_a_second_refusal_is_told_against_their_head(self):
-        result = self.over(answers(remote(OTHER), remote(THIRD)), foreign_rebase=True, same_change=(False, "different diff"),
+        result = self.over(answers(remote(OTHER), remote(THIRD)), fetch_new_head="", same_change=changes(True, False),
                            push=(False, "stale info"))
         self.assertEqual(result, ("", [
-            *ASKED, ("foreign_rebase", OTHER), ("same_change", HEAD, NEW), ("push", BRANCH, "task-1", OTHER, NEW), *ASKED,
+            *ASKED, *FOREIGN, OURS, ("push", BRANCH, "task-1", OTHER, NEW), *ASKED,
             ("say", "push-refused", "origin/task-1 is not at bbbbbbb; someone else pushed; it is at eeeeeee now; git said: stale info",
              "the operator decides: reset the remote branch to bbbbbbb, or merge by hand and run.py merged 1 --by operator", ATTEMPT)]))
 
     def test_a_move_that_is_no_foreign_rebase_is_refused(self):
-        result, log = self.over(remote(OTHER), foreign_rebase=False)
-        self.assertEqual((result, log[:-1]), ("", [*ASKED, ("foreign_rebase", OTHER), *ASKED]))
+        result, log = self.over(remote(OTHER), **NOT_A_REBASE)
+        self.assertEqual((result, log[:-1]), ("", [*ASKED, ("fetch_new_head", OTHER), *ASKED]))
         self.assertEqual(log[-1][1:3], ("push-refused", "origin/task-1 is not at aaaaaaa; someone else pushed; it is at bbbbbbb now; "
                                         "git said: rejected"))
 
@@ -589,10 +634,10 @@ class PushOverForeignTest(Case):
 
 
 BEHIND = pr(merge_state="BEHIND")
-REBASE = [("rebase_blocker", BRANCH), ("rebase_on_target",)]
+REBASE = [("rebase_blocker", BRANCH), ("rebase",)]
 SAME = [*REBASE, ("same_change", HEAD, NEW)]
 CHECK = [*SAME, ("check_worktree",)]
-PUSH = [*CHECK, ("set_meta", {"verdict_ref": NEW}), ("say", "rebased", "onto origin/main at ddddddd; same change as aaaaaaa", ATTEMPT),
+PUSH = [*CHECK, written({"verdict_ref": NEW}), ("say", "rebased", "onto origin/main at ddddddd; same change as aaaaaaa", ATTEMPT),
         ("push", BRANCH, "task-1", THIRD, NEW)]
 NO_REBASE = ("say", "pr-behind", "PR #7 is behind main; cannot rebase: session live",
              "rebase worktree-task-1 by hand, then run.py close 1", ATTEMPT)
@@ -605,11 +650,11 @@ class RebaseBranchTest(Case):
         return ops.log
 
     def test_a_rebased_branch_is_pushed_and_recorded(self):
-        log = self.rebase(rebase_on_target=NEW, push=(True, ""), **CHECKED)
-        self.assertEqual(log, [*PUSH, ("write_meta", (), {"pushed": NEW}), ("say", "pushed", "ddddddd to origin/task-1", ATTEMPT)])
+        log = self.rebase(rebase=NEW, push=(True, ""), **CHECKED)
+        self.assertEqual(log, [*PUSH, written({"pushed": NEW}, ()), ("say", "pushed", "ddddddd to origin/task-1", ATTEMPT)])
 
     def test_a_refused_push_looks_at_the_remote_branch(self):
-        log = self.rebase(rebase_on_target=NEW, push=(False, "stale info"), request_branch="task-1", remote_head=remote(""), **CHECKED)
+        log = self.rebase(rebase=NEW, push=(False, "stale info"), request_branch="task-1", remote_head=remote(""), **CHECKED)
         self.assertEqual(log, [*PUSH, *ASKED, *ASKED, ("say", "push-refused", "origin/task-1 is gone; the host may delete it after a "
                                                          "merge or a close; git said: stale info", UNSET, ATTEMPT)])
 
@@ -617,32 +662,32 @@ class RebaseBranchTest(Case):
         self.assertEqual(self.rebase(rebase_blocker="session live"), [("rebase_blocker", BRANCH), NO_REBASE])
 
     def test_a_conflict_offers_a_round(self):
-        self.assertEqual(self.rebase(rebase_on_target=None, decision="D"), [
+        self.assertEqual(self.rebase(rebase=None, decision="D"), [
             *REBASE, ("decision", "Rebase worktree-task-1 onto main for PR #7"),
             ("say", "conflict", "rebasing worktree-task-1 onto origin/main conflicted; rebase aborted", ROUND, ATTEMPT)])
 
     def test_a_changed_diff_is_undone_and_asks_for_a_decision(self):
         text = "Rebase worktree-task-1 onto main by hand for PR #7"
-        log = self.rebase(rebase_on_target=NEW, same_change=(False, "different diff"), decision=lambda text: f"<{text}>")
+        log = self.rebase(rebase=NEW, same_change=(False, "different diff"), decision=lambda text: f"<{text}>")
         self.assertEqual(log, [*SAME, ("undo_rebase", HEAD), ("decision", text), (
             "say", "changed", "the rebase onto main changed the diff (different diff); restored aaaaaaa", f"<{text}>", ATTEMPT)])
 
     def test_a_check_that_cannot_run_is_undone(self):
-        log = self.rebase(rebase_on_target=NEW, same_change=(True, ""), check_worktree=("could not check", "slow"))
+        log = self.rebase(rebase=NEW, same_change=(True, ""), check_worktree=("could not check", "slow"))
         self.assertEqual(log, [*CHECK, ("undo_rebase", HEAD), (
             "say", "pr-behind", "PR #7 is behind main; after_rebase could not run after rebasing worktree-task-1: slow; restored aaaaaaa",
             "fix the cause, then run.py close 1", ATTEMPT)])
 
     def test_a_failed_check_is_undone_and_offers_a_round(self):
-        log = self.rebase(rebase_on_target=NEW, same_change=(True, ""), check_worktree=("fail", "exit 1"), decision="D")
+        log = self.rebase(rebase=NEW, same_change=(True, ""), check_worktree=("fail", "exit 1"), decision="D")
         self.assertEqual(log, [*CHECK, ("undo_rebase", HEAD), ("decision", "Rebase worktree-task-1 onto main for PR #7"), (
             "say", "conflict", "after_rebase failed after rebasing worktree-task-1 onto origin/main: exit 1; restored aaaaaaa",
             ROUND, ATTEMPT)])
 
 
 class HostCatchUpTest(Case):
-    MARK = [("set_meta", {"host_rebase": THIRD}), ("host_rebase", 7)]  # the pushed head, not the local one
-    OFF = ("unset", "host_rebase")
+    MARK = [written({"host_rebase": THIRD}), ("host_rebase", 7)]  # the pushed head, not the local one
+    OFF = dropped("host_rebase")
     CONFLICT = ("decision", "Rebase worktree-task-1 onto main for PR #7")
 
     def catch_up(self, **given):
@@ -715,17 +760,30 @@ class RebaseCheckedTest(Case):
              ATTEMPT)]))
 
 
-URL = "https://host/7"
-TITLE = "Make it (task #1)"
-OPENING = [("check_request_branch",), ("full_sha", "HEAD"), ("stale_base", NEW), ("request_branch",)]
-UNPUBLISHED = [*OPENING, ("target_holds", NEW)]
-FIRST_PUSH = ("push", BRANCH, "task-1", "", NEW)
-NEW_PUSH = ("push", BRANCH, "task-1", HEAD, NEW)
-RECORD = ("set_meta", {"pushed": NEW, "pr_branch": "task-1"})
-PINNED = [("write_meta", (), {"pushed": NEW}), ("say", "pushed", "ddddddd to origin/task-1", "run.py record", ATTEMPT)]
-PUBLISHED = [("set_meta", {"pr": 7, "pr_branch": "task-1"}),
-             ("say", "published", f"PR #7 {URL}; head ddddddd on origin/task-1, base main", ATTEMPT), ("gate", 7, URL)]
-CREATE = ("open_request", "task-1", "main", TITLE, NEW)
+class CheckRequestBranchTest(Case):
+    ASKED = [("request_branch",), ("target",), ("valid_branch_name", "task-1")]
+
+    def check(self, name="task-1", target="main", valid=True):
+        ops = Script(task(), request_branch=name, target=target, valid_branch_name=valid)
+        rules.check_request_branch(ops.task, "ci/", ops)
+        return ops.log
+
+    def test_a_name_that_git_takes_and_that_is_free_passes(self):
+        self.assertEqual(self.check(), self.ASKED)
+
+    def test_the_branch_that_the_request_was_opened_from_is_not_checked_again(self):
+        ops = Script(task(pr_branch="main"))
+        rules.check_request_branch(ops.task, "ci/", ops)
+        self.assertEqual(ops.log, [])
+
+    def test_each_bad_name_is_refused_with_its_reason(self):
+        for given, why in ((dict(valid=False), "task-1 of #1 is not a valid branch name"),
+                           (dict(name="main"), "main of #1 is the target branch"),
+                           (dict(name="main/x"), "main/x of #1 shares a path with the target branch main"),
+                           (dict(name="rel", target="rel/1"), "rel of #1 shares a path with the target branch rel/1"),
+                           (dict(name="ci/1"), "ci/1 of #1 starts with [verify] ci_ref_prefix")):
+            said = self.refused(lambda: self.check(**given))
+            self.assertEqual(said, (f"the request branch {why}; change [merge] branch", 2))
 
 
 class TargetAlreadyHoldsTest(Case):
@@ -735,19 +793,19 @@ class TargetAlreadyHoldsTest(Case):
         self.assertEqual(ops.log, [("target_holds", NEW)])
 
     def test_a_change_that_the_target_holds_is_refused_with_the_command_that_records_it(self):
-        for awaits, then in ((True, "run.py merged 1 --by operator records it"),
-                             (False, "run.py close 1 --verdict <verdict> --ran <what you ran>, then run.py merged 1 --by operator records it")):
-            ops = Script(task(pushed=None), target_holds=(True, "squashed"), awaiting=awaits, target="main")
+        for phase, then in (("awaiting_merge", "run.py merged 1 --by operator records it"),
+                            ("running", "run.py close 1 --verdict <verdict> --ran <what you ran>, then run.py merged 1 --by operator records it")):
+            ops = Script(task(pushed=None, phase=phase), target_holds=(True, "squashed"), target="main")
             said = self.refused(lambda: rules.target_already_holds(ops.task, ops, NEW))
             self.assertEqual(said, (f"main already holds the change of ddddddd (squashed): merged by hand, landed another way, or "
                                     f"the diff is empty; {then}", 2))
-            self.assertEqual(ops.log, [("target_holds", NEW), ("awaiting",), ("target",)])
+            self.assertEqual(ops.log, [("target_holds", NEW), ("target",)])
 
 
 FIRST_PUSH = ("push", BRANCH, "task-1", "", NEW)
 NEW_PUSH = ("push", BRANCH, "task-1", HEAD, NEW)
-RECORD = ("set_meta", {"pushed": NEW, "pr_branch": "task-1"})
-PINNED = [("write_meta", (), {"pushed": NEW}), ("say", "pushed", "ddddddd to origin/task-1", "run.py record", ATTEMPT)]
+RECORD = written({"pushed": NEW, "pr_branch": "task-1"})
+PINNED = [written({"pushed": NEW}, ()), ("say", "pushed", "ddddddd to origin/task-1", "run.py record", ATTEMPT)]
 REMOTE = ("remote_head", "task-1")
 
 
@@ -801,17 +859,16 @@ class PushHeadTest(Case):
         over = [NEW_PUSH, REMOTE, *ASKED]
         given = dict(push=(False, "no"), request_branch="task-1")
         self.assertEqual(self.push(**given, remote_head=remote(NEW)), (False, [*over, *recorded(NEW)]))
-        result, log = self.push(**given, remote_head=remote(OTHER), foreign_rebase=False)
-        self.assertEqual((result, log[:-1]), (None, [*over, ("foreign_rebase", OTHER), *ASKED]))
+        result, log = self.push(**given, remote_head=remote(OTHER), **NOT_A_REBASE)
+        self.assertEqual((result, log[:-1]), (None, [*over, ("fetch_new_head", OTHER), *ASKED]))
         result, log = self.push(push=answers((False, "no"), (True, "")), request_branch="task-1", remote_head=remote(OTHER),
-                                foreign_rebase=True, same_change=(False, "different diff"))
-        self.assertEqual((result, log[:-2]), (True, [*over, ("foreign_rebase", OTHER), ("same_change", HEAD, NEW),
-                                                     ("push", BRANCH, "task-1", OTHER, NEW)]))
+                                fetch_new_head="", same_change=changes(True, False))
+        self.assertEqual((result, log[:-2]), (True, [*over, *FOREIGN, OURS, ("push", BRANCH, "task-1", OTHER, NEW)]))
 
 
 URL = "https://host/7"
 TITLE = "Make it (task #1)"
-PUBLISHED = [("set_meta", {"pr": 7, "pr_branch": "task-1"}),
+PUBLISHED = [written({"pr": 7, "pr_branch": "task-1"}),
              ("say", "published", f"PR #7 {URL}; head ddddddd on origin/task-1, base main", ATTEMPT), ("gate", 7, URL)]
 CREATE = ("open_request", "task-1", "main", TITLE, NEW)
 
@@ -827,7 +884,7 @@ class EnsureRequestTest(Case):
 
     def test_an_open_request_of_the_branch_is_used_and_a_closed_one_is_not(self):
         self.assertEqual(self.ensure(find_request=pr(number=3)), (3, [
-            ("find_request", "task-1"), ("set_meta", {"pr": 3, "pr_branch": "task-1"}),
+            ("find_request", "task-1"), written({"pr": 3, "pr_branch": "task-1"}),
             ("say", "published", "PR #3 https://host/3; head ddddddd on origin/task-1, base main", ATTEMPT),
             ("gate", 3, "https://host/3")]))
         self.assertEqual(self.ensure(find_request=pr(state="CLOSED", number=3), open_request=pr()),
@@ -870,23 +927,24 @@ class ReadAndCatchUpTest(Case):
     def test_a_behind_request_is_caught_up_as_configured(self):
         behind = pr(merge_state="BEHIND", head=NEW)
         self.assertEqual(self.read(behind, host_rebase=("current", ""))[:4], [
-            ("gate", "7", URL), ("set_meta", {"host_rebase": NEW}), ("host_rebase", 7), ("unset", "host_rebase")])
+            ("gate", "7", URL), written({"host_rebase": NEW}), ("host_rebase", 7), dropped("host_rebase")])
         log = self.read(behind, ctx=context(catch_up="local"), rebase_blocker="session live")
         self.assertEqual(log[:2], [("gate", "7", URL), ("rebase_blocker", BRANCH)])
 
     def test_a_behind_state_at_another_head_or_on_a_closed_request_is_only_judged(self):
-        self.assertEqual(self.read(pr(merge_state="BEHIND", head=OTHER), foreign_rebase=False)[-1][1], "pr-changed")
+        self.assertEqual(self.read(pr(merge_state="BEHIND", head=OTHER), fetch_new_head="gone")[-1][1], "pr-changed")
         self.assertEqual(self.read(pr(state="CLOSED", merge_state="BEHIND", head=NEW), decision="D")[-1][1], "pr-closed")
 
 
-OPENING = [("check_request_branch",), ("full_sha", "HEAD"), ("stale_base", NEW), ("request_branch",)]
+CHECKED_NAME = CheckRequestBranchTest.ASKED
+OPENING = [*CHECKED_NAME, ("full_sha", "HEAD"), ("stale_base", NEW), ("request_branch",)]
 
 
 class PublishTest(Case):
     """The order of the parts. `head` is NEW; the request branch is task-1; the target is main."""
 
     def publish(self, t, catch_up=False, **given):
-        ops = Script(t, **{"full_sha": NEW, "stale_base": None, "request_branch": "task-1", **given})
+        ops = Script(t, **{"full_sha": NEW, "stale_base": None, "request_branch": "task-1", "target": "main", "valid_branch_name": True, **given})
         result = rules.publish(t, context(after_rebase=""), ops, BRANCH, "HEAD", catch_up)
         return result, ops.log
 
@@ -908,22 +966,23 @@ class PublishTest(Case):
         self.assertEqual(log[:len(OPENING) + 3], [*OPENING, ("target",), ("read_request", 7), ("landed_in_batch", merged)])
 
     def test_a_refused_push_publishes_nothing(self):
-        result, log = self.publish(task(), True, push=(False, "no"), remote_head=remote(OTHER), foreign_rebase=False)
+        result, log = self.publish(task(), True, push=(False, "no"), remote_head=remote(OTHER), **NOT_A_REBASE)
         self.assertEqual((result, log[-1][:2]), (False, ("say", "push-refused")))
 
     def test_a_request_opened_after_a_head_of_someone_else_was_taken_names_the_local_head(self):
-        _, log = self.publish(task(), push=(False, "no"), remote_head=remote(OTHER), foreign_rebase=True, same_change=(True, ""),
-                              target="main", check_commit=("pass", ""), branch_tip=None, resolve=None, find_request=None,
+        _, log = self.publish(task(), push=(False, "no"), remote_head=remote(OTHER), fetch_new_head="", same_change=(True, ""),
+                              check_commit=("pass", ""), commit_of=None, find_request=None,
                               open_request=pr())
         self.assertEqual(log[-6:-4], [("find_request", "task-1"), CREATE])
 
     def test_a_kept_worker_is_stopped_and_verify_is_the_command_to_rerun_only_with_stop(self):
         for stop, then in ((False, "run.py close 1"), (True, "run.py verify 1")):
-            ops = Script(task(), full_sha=HEAD, **STACKED, rebase_blocker="session live")
+            ops = Script(task(), request_branch="task-1", target="main", valid_branch_name=True, full_sha=HEAD, **STACKED,
+                         rebase_blocker="session live")
             said, _ = self.refused(lambda: rules.publish(ops.task, context(), ops, BRANCH, "HEAD", stop=stop))
             self.assertTrue(said.endswith(f", then {then}"), said)
             self.assertEqual([call[0] for call in ops.log].count("stop_workers"), int(stop))
-            self.assertEqual(ops.log[:3], [("check_request_branch",), ("full_sha", "HEAD"), ("stale_base", HEAD)])
+            self.assertEqual(ops.log[:5], [*CHECKED_NAME, ("full_sha", "HEAD"), ("stale_base", HEAD)])
 
 
 class AttemptTest(Case):
@@ -937,20 +996,20 @@ class AttemptTest(Case):
 
     def test_the_attempt_of_each_line(self):
         cases = {
-            "restack": (rules.restack, lambda ops: (ops, BRANCH, HEAD), dict(**STACKED, **IDLE, **CHECKED, resolve=None)),
+            "restack": (rules.restack, lambda ops: (ops, BRANCH, HEAD), dict(**STACKED, **IDLE, **CHECKED, commit_of=None)),
             "take_host_head": (rules.take_host_head, lambda ops: (context(), ops, BRANCH, NEW, pr()), dict(fetch_new_head="no route")),
             "accept_foreign": (rules.accept_foreign, lambda ops: (context(), ops, BRANCH, NEW),
                                dict(target="main", check_commit=("could not check", "slow"))),
             "already_pushed": (rules.already_pushed, lambda ops: (context(), ops, NEW), dict(request_branch="task-1")),
             "push_over_foreign": (rules.push_over_foreign, lambda ops: (context(), ops, BRANCH, NEW, HEAD, "no"),
-                                  dict(request_branch="task-1", remote_head=remote(OTHER), foreign_rebase=True,
-                                       same_change=(False, "x"), push=(True, ""))),
+                                  dict(request_branch="task-1", remote_head=remote(OTHER), fetch_new_head="",
+                                       same_change=changes(True, False), push=(True, ""))),
             "rebase_branch": (rules.rebase_branch, lambda ops: (context(), ops, BRANCH, HEAD, BEHIND), dict(rebase_blocker="session live")),
             "host_catch_up": (rules.host_catch_up, lambda ops: (context(), ops, BRANCH, HEAD, BEHIND), dict(host_rebase=("current", ""))),
             "rebase_checked": (rules.rebase_checked, lambda ops: (context(), ops, BRANCH, NEW, HEAD),
                                dict(same_fork=False, check_commit=("could not check", "slow"))),
             "publish": (rules.publish, lambda ops: (context(after_rebase=""), ops, BRANCH, "HEAD"),
-                        dict(full_sha=NEW, stale_base=None, request_branch="task-1", push=(True, ""), target="main")),
+                        dict(full_sha=NEW, stale_base=None, request_branch="task-1", push=(True, ""), target="main", valid_branch_name=True)),
         }
         for name, (rule, args, given) in cases.items():
             for attempt, said in ((3, 3), (None, 1)):
@@ -960,7 +1019,7 @@ class AttemptTest(Case):
     def test_the_attempt_of_a_first_publish(self):
         for attempt, said in ((3, 3), (None, 1)):
             ops = Script(task(pushed=None, attempt=attempt), full_sha=NEW, stale_base=None, request_branch="task-1",
-                         target_holds=(False, ""), push=(False, "no"), remote_head=remote(NEW), target="main", find_request=None,
+                         target_holds=(False, ""), push=(False, "no"), remote_head=remote(NEW), target="main", valid_branch_name=True, find_request=None,
                          open_request=pr())
             rules.publish(ops.task, context(after_rebase=""), ops, BRANCH, "HEAD")
             self.assertEqual([call[-1]["attempt"] for call in ops.log if call[0] == "say"], [said, said])
@@ -1002,7 +1061,7 @@ class MergeRequestTest(Case):
 
 RULE_MODULES = ("request_rules.py", "lifecycle.py")
 OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
-RUN_PY_LINES = 14746  # goes down as rules leave run.py, never up
+RUN_PY_LINES = 14580  # goes down as rules leave run.py, never up
 
 # The shell methods that still reach an unchanged helper of run.py that prints, and those whose helper decides what to
 # write or ask without printing. Both only get shorter. `say` is the one method that prints for the rules.
