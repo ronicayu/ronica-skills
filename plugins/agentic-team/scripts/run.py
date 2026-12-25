@@ -13757,6 +13757,11 @@ def register_provider(run):
             have = json.load(fh)
     except (OSError, ValueError):
         have = None
+    if isinstance(have, dict) and not os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        # A terminal or the app is not the Manager's account: only a Claude session sets or removes the key.
+        want.pop("claude_config_dir", None)
+        if isinstance(have.get("claude_config_dir"), str):
+            want["claude_config_dir"] = have["claude_config_dir"]
     if isinstance(have, dict) and all(have.get(k) == v for k, v in want.items()) and all((k in have) == (k in want) for k in PROVIDER_OPTIONAL):
         return
     data = {**want, "written_by": f"agentic-team {manager_version()}", "written_at": utc_stamp()}

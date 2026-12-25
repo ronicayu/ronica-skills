@@ -21,7 +21,7 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 No upgrade steps. If you use the Taskgraph app with a Manager that runs under a config directory other than `~/.claude`, install app 1.1.1 as well.
 
-- **The provider registration records the Manager's config directory.** When `CLAUDE_CONFIG_DIR` is set, `run.py` writes it as `claude_config_dir` in `~/.taskgraph/providers/<project>.json`, and removes the key when a later call runs without the variable. The Taskgraph app 1.1.1 starts `run session` and `run decide` with that value. Before, the app started them without it, so they used the plugins and listed the sessions of `~/.claude`: Live showed `provider: failed` or no sessions for a Manager of another account.
+- **The provider registration records the Manager's config directory.** When `CLAUDE_CONFIG_DIR` is set, `run.py` writes it as `claude_config_dir` in `~/.taskgraph/providers/<project>.json`, and a later call of a Claude session without the variable removes the key. A call from a terminal or from the app keeps the value of the file. The Taskgraph app 1.1.1 starts `run session` and `run decide` with that value. Before, the app started them without it, so they used the plugins and listed the sessions of `~/.claude`: Live showed `provider: failed` or no sessions for a Manager of another account.
 
 ## 0.55.2
 

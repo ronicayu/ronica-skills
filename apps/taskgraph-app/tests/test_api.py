@@ -143,6 +143,9 @@ def stop(proc):
     return proc.communicate(timeout=5)[1]
 
 
+APP_OWN_CLAUDE_DIR = "/the/app/own"  # the app of the `server` fixture runs under it; no command of a project may get it
+
+
 def app_env(home, providers, **more):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TASKGRAPH_", "CLAUDE_", "GH_", "GITHUB_"))}
     return {**env, "HOME": str(home), "TASKGRAPH_PROVIDERS": str(providers), "TASKGRAPH_TG": str(TG_FOR_TESTS), "TASKGRAPH_PROVIDER_TIMEOUT": "1.5",
@@ -162,7 +165,7 @@ def world(tmp_path):
 @pytest.fixture
 def server(world):
     world.tg("add", "Seed")
-    proc, port = start(app_env(world.home, world.providers))
+    proc, port = start(app_env(world.home, world.providers, CLAUDE_CONFIG_DIR=APP_OWN_CLAUDE_DIR))
     yield Server(world, proc, port)
     stop(proc)
 
@@ -307,8 +310,7 @@ def claude_dir_script(folder: Path, reply: dict) -> tuple[list, Path]:
     return [sys.executable, str(script)], marker
 
 
-def test_the_provider_and_the_handler_get_the_claude_config_dir_of_the_registration_not_of_the_app(server, world, ready, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/the/app/own")
+def test_the_provider_and_the_handler_get_the_claude_config_dir_of_the_registration_not_of_the_app(server, world, ready):
     sessions, seen_by_provider = claude_dir_script(world.work, {"version": 1, "tasks": {}})
     (world.work / "h").mkdir()
     decide, seen_by_handler = claude_dir_script(world.work / "h", {"state": "recorded"})
@@ -320,8 +322,7 @@ def test_the_provider_and_the_handler_get_the_claude_config_dir_of_the_registrat
 
 
 @pytest.mark.parametrize("value", [None, "relative/dir", 7])
-def test_without_a_usable_claude_config_dir_the_commands_get_none(server, world, value, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/the/app/own")
+def test_without_a_usable_claude_config_dir_the_commands_get_none(server, world, value):
     sessions, seen = claude_dir_script(world.work, {"version": 1, "tasks": {}})
     world.register(sessions=sessions, **({} if value is None else {"claude_config_dir": value}))
     assert server.get("/api/live?project=demo")[2]["provider"] == "ok"
