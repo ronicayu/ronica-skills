@@ -1358,7 +1358,6 @@ ROLE_SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-
 ROLE_NAME = re.compile(r"[a-z0-9-]+")
 ROLE_ITEM = re.compile(r"([1-9][0-9]*)\. ")  # a numbered item of Method or Review starts at column 0
 ROLE_WORDS_MAX = 600  # Method plus Review; a longer role gets a warning, never a refusal
-STORED = ("role", "tier", "verify_kind")  # what launch and adopt store in the attempt's `sessions` entry
 
 
 class Role:
@@ -8335,7 +8334,6 @@ def cmd_add(run, args):
 
 LEVEL = {level: rank for rank, level in enumerate(("auto", "manager", "human"))}
 RISK_RANK = {level: rank for rank, level in enumerate(("low", "medium", "high"))}
-INSTANCE_META = ("workflow", "workflow_record")
 KEEP_ON_INSTANCE = ("scope", "verify", "estimate")  # --meta pairs that belong to the instance's record, not to its task node
 
 

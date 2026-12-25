@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The worker's side of the Agentic Team mailbox, and the row helpers that run.py shares.
+"""The worker's side of the Agentic Team mailbox, and the locks, socket posts and unacked-steer checks that run.py
+shares. The readers of a message row's text and of the task's mailbox meta are in mailrows.py.
 
 Usage:
     mailbox.py --ctx FILE checkin       a SessionStart hook: write the session's socket address (stdin: hook input)
