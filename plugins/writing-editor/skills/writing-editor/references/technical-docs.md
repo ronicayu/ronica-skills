@@ -4,7 +4,7 @@ Extra rules for technical text: product and developer documentation (tutorials, 
 
 Contents: [Pick the mode first](#pick-the-mode-first-diátaxis) · [Sentences to the reader](#sentences-to-the-reader-google-developer-style) · [Procedure steps and warnings](#procedure-steps-and-warnings-ste) · [No double readings](#no-double-readings-global-english) · [The codebase is the word list](#the-codebase-is-the-word-list) · [PRs, commits, and issues](#prs-commits-and-issues) · [Worked example](#worked-example)
 
-Pick the mode (for documentation) in pass 0, before you change any text. Apply its shape and heading forms in pass 1 of `SKILL.md`, and the sentence rules in passes 4 and 5.
+Pick the mode (for documentation, not for PRs, commits or issues) in pass 0, before you change any text. Apply its shape and heading forms in pass 1 of `SKILL.md`, and the sentence rules in passes 4 and 5.
 
 ## Pick the mode first (Diátaxis)
 
