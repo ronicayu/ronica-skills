@@ -1035,6 +1035,401 @@ class ReviseTest(Case):
         self.assertEqual(self.revise(sessions=[{"id": "s", "kind": "task", "attempt": 2}])[2][5].splitlines()[-1], "Worker: s")
 
 
+class WholeLogTest(Case):
+    """Every call of the long paths, in order, with names, folders and numbers that all differ."""
+
+    def test_the_next_step_of_a_failed_ci_run(self):
+        row = vrow(9, "verify-failed", "ci")
+        ops = Script(task(), retry_next="R")
+        rules.emit_verified(task(), context(), ops, 2, row, "code")
+        self.assertEqual(ops.log, [("retry_next", 2, {"lead": "fix round: "}), said(
+            "verified", "Verdict verify-failed by ci (result #9)", "run run.py close 1 (records verify-failed), then R"),
+            ("escalation_hint", 2, row)])
+
+    def test_the_ci_target_reads_the_branch(self):
+        t = task(verify_mode="ci:t", pushed=HEAD)
+        ops = Script(t, request_branch="b")
+        rules.ci_target(t, context(), ops, [worker(HEAD[:9])])
+        self.assertEqual(ops.log, [("request_branch",)])
+
+    def ci(self, **given):
+        t = task()
+        row = worker()
+
+        def publish(branch, head):
+            t["meta"].update(pushed=FULL, pr_branch="pr")
+            return True
+        ops = Script(t, refuse_unless_running=2, worker_for=([row], row), branch_at=("br", HEAD), publish=publish, runs=[], **given)
+        rules.verify_ci(t, context(), ops, args(result=4), "t")
+        first = [("refuse_unless_running",), ("worker_for", 2, 4), ("branch_at", 2, row, HEAD), ("publish", "br", HEAD),
+                 ("transition", "verify"), ("runs", "pr", FULL, "t"), ("dispatch", "pr", "t")]
+        self.assertEqual(ops.log[:-1], first)
+        return ops.log[-1]
+
+    def test_the_whole_ci_dispatch(self):
+        self.assertEqual(self.ci(dispatch=(True, ""))[1], "ci-dispatched")
+        self.assertEqual(self.ci(dispatch=(False, "no manual trigger"))[1], "ci-waiting")
+        self.assertEqual(self.ci(dispatch=(False, "x"))[1], "ci-waiting")
+
+    def test_the_seat_with_a_busy_worker(self):
+        busy = [session("w")]
+        ops = Script(task(), has_task_worktree=True, changed_files=[], head_in=HEAD, commit_of=HEAD, busy_rows=busy, minutes_since=9)
+        rules.verifier_seat_choice(task(), context(), ops, 2, worker(at="T"), HEAD, ["rows"])
+        self.assertEqual(ops.log, [("has_task_worktree",), ("changed_files", "task-1"), ("head_in", "task-1"), ("commit_of", HEAD),
+                                   ("busy_rows", "task", 2, ["rows"]), ("minutes_since", "T")])
+
+    def test_a_reusable_folder(self):
+        s = session()
+        s.live, s.wtname = True, "elsewhere"
+        ops = Script(task(), dirty_reason="", head_in=HEAD, commit_of=HEAD, sessions=[s], works_in=False)
+        self.assertTrue(rules.folder_reusable(ops, "f-folder", HEAD[:12]))
+        self.assertEqual(ops.log, [("dirty_reason", "f-folder"), ("head_in", "f-folder"), ("commit_of", HEAD[:12]), ("sessions",),
+                                   ("works_in", s, "f-folder")])
+
+    def test_the_recorded_session_built_for_an_entry(self):
+        ops = Script(task(), sessions=[], session="built")
+        e = entry("n-name", "f-folder")
+        rules.entry_session(task(), ops, e)
+        self.assertEqual(ops.log, [("sessions",), ("session", {"id": "v1", "name": "n-name", "cwd": "f-folder", "sessionId": "full",
+                                                              "state": "stopped"}, (1, "verify", 2, "f-folder", "n-name", 0))])
+
+    def test_every_look_at_a_kept_verifier(self):
+        e = entry("n-name", "f-folder")
+        rows = [vrow(3, author="n-name", at="T")]
+        ops = Script(task(), sessions=[], stopped_ids=set(), has_folder=True, has_transcript_of=True, minutes_since=0)
+        self.assertIsNone(rules.resume_reason(task(), context(), ops, e, rows))
+        self.assertEqual(ops.log, [("sessions",), ("stopped_ids",), ("has_folder", "f-folder"), ("has_transcript_of", "f-folder", e),
+                                   ("minutes_since", "T")])
+
+    def test_the_wait_for_the_worker_before_a_resume(self):
+        ops = Script(task(), busy_rows=[session("w")], minutes_since=9)
+        rules.resume_seat_wait(task(), context(), ops, 2, ["rows"], worker(at="T"), entry(worktree="task-1"))
+        self.assertEqual(ops.log, [("busy_rows", "task", 2, ["rows"]), ("minutes_since", "T")])
+
+    def test_the_fill_of_ids_comes_before_the_choice(self):
+        seen = []
+        ops = Script(task(revision=1, sessions=[entry()]))
+        self.stubbed(resume_reason=lambda *x: seen.append(list(ops.log)) or "why")
+        rules.revision_verifier(ops.task, context(), ops, args(), 2, [], worker())
+        self.assertEqual(seen, [[("fill_session_ids",)]])
+
+    def test_the_verifiers_of_an_attempt(self):
+        s = session(live=True)
+        s.turn_over = False
+        ops = Script(task(), sessions_of=[s], verifier_over=True)
+        rules.settled_verifiers(ops, 2, [])
+        self.assertEqual(ops.log, [("sessions_of", "verify", 2), ("verifier_over", s)])
+
+    def test_the_place_of_a_new_verifier(self):
+        ops = Script(task(), sessions_of=[], worktree_folders=[], verifier_branches=[])
+        rules.verifier_place(task(), context(), ops, args(), 2, HEAD, "own")
+        self.assertEqual(ops.log, [("sessions_of", "verify", 2), ("worktree_folders",), ("verifier_branches", 2)])
+
+    def start(self, folder, **given):
+        base = {"base_folder": "/base", "write_brief": "p", "plugin_field": {}, "clock": 5.0, "start_session": "said"}
+        ops = Script(task(revision=3), **{**base, **given})
+        rules.start_verifier(ops.task, context(), ops, 2, "n-name", folder, 1, "opus", "high", HEAD, ("B" * 40, "h"),
+                             ("text", "w", "role"))
+        return ops.log
+
+    MARK = {"kind": "verify", "attempt": 2, "name": "n-name", "worktree": "f-folder", "model": "opus", "revision": 3}
+
+    def test_a_start_in_a_folder_that_is_not_the_name(self):
+        self.assertEqual(self.start("f-folder", prepare_base="boom", render_verify="again"), [
+            ("base_folder", "f-folder", "n-name"), ("prepare_base", "/base", "B" * 40),
+            said("base-fallback", f"could not check the base {'B' * 7} out at /base: boom; the brief tells the verifier to export "
+                                  "it with git archive, so a base-side check that calls git cannot run", session="n-name"),
+            ("render_verify", 2, "n-name", HEAD, "w", "role", "f-folder", ("B" * 40, "h"), {"base_fail": "boom"}),
+            ("clear_report", "f-folder", "n-name"), ("write_brief", "task-1-2-verify.md", "again"), ("plugin_field",),
+            ("mark_launching", self.MARK), ("clock",), ("start_session", "f-folder", "n-name", "opus", "high", "again")])
+
+    def test_the_whole_verify(self):
+        self.stubbed(judged_ref=lambda *a: HEAD, settled_verifiers=lambda *a: [], revision_verifier=lambda *a: (None, ""),
+                     verifier_seat_choice=lambda *a: ("own", "why own"), stop_over_verifiers=lambda *a: None,
+                     verifier_place=lambda *a: ("n-name", "f-folder", 1), new_verifier_model=lambda *a: ("opus", "high"),
+                     verify_skill=lambda *a: ("head", "p"), verify_base=lambda *a: ("B", "h"),
+                     start_verifier=lambda *a: (None, "said", 1.0), record_verifier=lambda *a: ("", ""))
+        row = worker()
+        base = dict(refuse_unless_running=2, next_phase="verifying", verify_role="role", verify_kind="code",
+                    worker_for=(["r"], row), full_sha_of=FULL, render_verify="text", command_line="cmd")
+        first = VerifyTest.FIRST[:-1] + [("worker_for", 2, 6)]
+        ops = Script(task(), **{k: v for k, v in base.items() if k != "command_line"})
+        rules.verify(ops.task, context(), ops, args(result=6))
+        render = ("render_verify", 2, "n-name", FULL, row, "role", "f-folder", ("B", "h"))
+        self.assertEqual(ops.log, first + [
+            ("ignore_reports",), ("ignore_scratch",), ("full_sha_of", HEAD), ("check_cap", False), render,
+            said("seat-fallback", "why own"),
+            said("verifying", f"opus session n-name ref {FULL} kind code skill head seat f-folder", session="n-name")])
+        ops = Script(task(), **base)
+        rules.verify(ops.task, context(json=True), ops, args(result=6, dry_run=True))
+        self.assertEqual(ops.log, first + [
+            ("full_sha_of", HEAD), ("check_cap", True), render, ("command_line", "f-folder", "n-name", "opus", "high"),
+            ("error_line", "cmd"), said("dry-run", "text", session="n-name")])
+
+    def test_the_record_of_a_session(self):
+        ops = Script(task(), drift_warning="", session_entry=(None, "note"))
+        rules.record_verifier(ops.task, ops, "verifying", 2, "n-name", "f-folder", "opus", HEAD, "said", 5.0)
+        self.assertEqual(ops.log, [("drift_warning", "f-folder", HEAD), ("session_entry", 2, "n-name", "f-folder", "said", "opus", 5.0),
+                                   ("write", {"phase": "verifying"}, {"unset": ("launching",)})])
+
+    def test_the_options_of_a_resume(self):
+        t = task(revision=3)
+        ops = Script(t, tier_choice="std", verifier_model=None, resume_options=[])
+        rules.revision_options(t, context(), ops, args(model="m"), entry(model="haiku"), "n-name")
+        self.assertEqual([c[0] for c in ops.log], ["error_line", "tier_choice", "verifier_model", "resume_options"])
+        self.assertIn("(run.py verify 1 --again", ops.log[0][1])
+        self.assertEqual(ops.log[1:], [("tier_choice",), ("verifier_model", "std"), ("resume_options", "n-name-r3", "haiku", None)])
+
+    def test_the_whole_resume_of_a_verifier(self):
+        s = session(row={"pid": 3})
+        self.stubbed(entry_session=lambda *a: s)
+        t = task(revision=3)
+        ops = Script(t, wait_for_exit=True, plugin_field={}, clock=9.0, new_row=None,
+                     resume=delivery_rules.Resumed(True, "", "", None))
+        rules.resume_verifier(t, ops, "verifying", 2, "n-name", "f-folder", entry(model="opus"), ["o"], "/b")
+        pointer = "agentic-team: task 1 attempt 2 revision 3: read /b and follow it."
+        self.assertEqual(ops.log, [
+            ("stop_session", "v1"), ("wait_for_exit", s), ("plugin_field",),
+            ("mark_launching", {"kind": "verify", "attempt": 2, "name": "n-name", "worktree": "f-folder", "model": "opus",
+                                "resumed_from": "v1", "revision": 3}),
+            ("clock",), ("resume", "full", ["o"], pointer, "f-folder"), ("new_row", "f-folder", 9.0, {"v1"}),
+            ("forget_stopped", "v1"), ("write", {"phase": "verifying"}, {"unset": ("launching",)})])
+
+    def test_the_whole_resume_in_a_revision(self):
+        def stubbed(name, out=None):
+            return lambda *a: ops.log.append((name,)) or out
+        self.stubbed(place_revision=stubbed("place"), push_ci_ref=stubbed("push"), revision_options=stubbed("options", ["o"]),
+                     resume_verifier=stubbed("resume", ("v1", {"id": "a"})))
+        t = task(revision=3)
+        ops = Script(t, next_phase="verifying", render_revision="text", write_brief="/b")
+        row, judged = worker(), vrow(7, author="n-name")
+        rules.verify_resume(t, context(), ops, args(), 2, [judged, VerifyResumeTest.MARK], row, HEAD, entry("n-name", "f-folder"),
+                            "role", True)
+        self.assertEqual(ops.log, [
+            ("next_phase", "verify"), ("place",), ("push",),
+            ("render_revision", 2, 3, "n-name", "f-folder", OTHER, HEAD, row, judged, "role"), ("options",),
+            ("clear_report", "f-folder", "n-name"), ("write_brief", "task-1-2-verify-r3.md", "text"), ("resume",),
+            said("verifying", f"resumed verifier v1 as a for revision 3, ref {HEAD} (from {OTHER[:7]}) seat f-folder; brief /b",
+                 session="n-name")])
+
+    def test_the_folder_that_moves_checks_the_cap_first(self):
+        ops = Script(task(), dirty_reason="", checkout=(True, ""))
+        rules.place_revision(ops.task, context(), ops, args(), "f-folder", HEAD)
+        self.assertEqual(ops.log, [("dirty_reason", "f-folder"), ("check_cap", False), ("checkout", "f-folder", HEAD),
+                                   ("move_branch", "worktree-f-folder", HEAD)])
+
+    def test_the_whole_revision(self):
+        t = task(revision=3, phase="verdict_failed",
+                 sessions=[entry("w-1", kind="task", sid="s"), entry("v-1", sid="v")])
+        self.stubbed(stash_leftovers=lambda task_, ops_, attempt: ops.log.append(("stash", attempt)))
+        row = vrow(7)
+        ops = Script(t, orders=types.SimpleNamespace(stop=False, stop_line=""), refuse_unless_running=2, rows=[worker()],
+                     revision_possible=(True, ""), verify_role=None, premise_gate={"premise": "p"}, busy_rows=[],
+                     revise_findings=(row, ["a", "b"]), add_row={"id": 20}, file_message={"id": 21}, deliver="socket")
+        a = args()
+        rules.revise(t, context(), ops, a)
+        rows = [worker()]
+        mark = f"Revision: 4\nFrom: verify #7\nHead: {HEAD}\nVerifier: v-1\nWorker: w-1\n"
+        self.assertEqual(ops.log, [
+            ("restore_sessions",), ("orders",), ("refuse_unless_running",), ("rows",), ("revision_possible", rows),
+            ("verify_role",), ("refuse_unready",), ("premise_gate", rows, a), ("busy_rows", "verify", 2, rows), ("check_cap", False),
+            ("revise_findings", rows), ("stash", 2), ("archive_report", "w-1", 3), ("add_row", "revise", 2, "manager", "OPEN", mark),
+            ("transition", "revise", {"unset": ("verdict", "verdict_ref"), "revision": 4, "premise": "p"}),
+            ("file_message", 2, "steer", "manager", "SENT", rules.finding_steer(row, ["a", "b"], 4, "p")),
+            ("deliver", {"id": 21}, "w-1-r4"),
+            said("revised", "revision 4 (row #20): 2 findings (F1-F2 in steer #21) sent to w-1; posted to its socket; the worker's "
+                            "ack proves delivery", "run.py record")])
+
+    def test_a_refused_revision_says_the_old_path(self):
+        ops = Script(task(phase="verdict_failed"), orders=types.SimpleNamespace(stop=False, stop_line=""), refuse_unless_running=2,
+                     rows=[], revision_possible=(False, "why"), retry_next="R")
+        self.refused(lambda: rules.revisable(ops.task, ops, args()))
+        self.assertEqual(ops.log[-1], ("retry_next", 2, {"lead": "fix round: "}))
+
+    def test_the_warnings_of_ci_refs_and_the_names_of_the_ref(self):
+        t = task(ci_refs=[{"ref": "a", "attempt": 1}])
+        ops = Script(t, delete_branch=(False, "boom"), remote_head=request_rules.RemoteHead(False, "", ""))
+        rules.drop_ci_refs(t, context(), ops)
+        self.assertEqual([c[0] for c in ops.log], ["delete_branch", "remote_head", "say", "write"])
+
+
+class OrderTest(Case):
+    """What a refusal or a side path must not have done, and calls that must happen once."""
+
+    def names(self, ops):
+        return [c[0] for c in ops.log]
+
+    def test_a_ci_refusal_touches_nothing_later(self):
+        ops = Script(task())
+        self.refused(lambda: rules.verify_ci(ops.task, context(), ops, args(ref="x"), "t"))
+        self.assertEqual(ops.log, [])
+        ops = Script(task(), refuse_unless_running=2, worker_for=([worker(), vrow(9, author="ci")], worker()))
+        self.refused(lambda: rules.verify_ci(ops.task, context(), ops, args(), "t"))
+        self.assertEqual(self.names(ops), ["refuse_unless_running", "worker_for"])
+
+    def test_the_judged_run_reads_the_kind_without_refusing(self):
+        rows = [vrow(9, "test-verified", "ci")]
+        self.stubbed(ci_evaluate=lambda *a: rows)
+        t = task(pushed=FULL, pr_branch="pr")
+        ops = Script(t, refuse_unless_running=2, worker_for=([worker()], worker()), branch_at=("br", HEAD), publish=True,
+                     runs=["r"], verify_kind="code")
+        rules.verify_ci(t, context(), ops, args(), "t")
+        self.assertIn(("verify_kind", {"strict": False}), ops.log)
+
+    def test_the_kind_of_a_ci_ref_is_read_once(self):
+        ops = Script(task(), verify_kind="code")
+        rules.refuse_ci_ref(context(), ops, HEAD)
+        self.assertEqual(ops.log, [("verify_kind",)])
+
+    def test_the_head_of_the_task_worktree_is_compared_with_the_commit_of_the_ref(self):
+        ref = HEAD[:12]
+        ops = Script(task(), has_task_worktree=True, changed_files=[], head_in=OTHER, commit_of=HEAD)
+        rules.verifier_seat_choice(task(), context(), ops, 2, worker(), ref, [])
+        self.assertEqual(ops.log[-1], ("commit_of", ref))
+        ops = Script(task(), changed_files=[], head_in=OTHER, commit_of=HEAD)
+        self.refused(lambda: rules.place_revision(ops.task, context(), ops, args(), "task-1", ref))
+        self.assertEqual(ops.log[-1], ("commit_of", ref))
+
+    def test_the_newest_row_of_a_kept_verifier_gives_its_age(self):
+        rows = [vrow(3, at="old"), vrow(7, at="new")]
+        ops = Script(task(), sessions=[], stopped_ids=set(), has_folder=True, has_transcript_of=True, minutes_since=0)
+        rules.resume_reason(task(), context(), ops, entry(), rows)
+        self.assertEqual(ops.log[-1], ("minutes_since", "new"))
+
+    def test_an_early_reason_reads_nothing_later(self):
+        ops = Script(task())
+        rules.resume_reason(task(), context(), ops, entry(sessionId=None), [])
+        self.assertEqual(ops.log, [])
+        ops = Script(task(), sessions=[session(state="failed")])
+        rules.resume_reason(task(), context(), ops, entry(), [])
+        self.assertEqual(self.names(ops), ["sessions"])
+
+    def test_the_entry_is_read_after_the_ids_are_filled(self):
+        t = task(revision=1)
+        seen = []
+        self.stubbed(resume_reason=lambda task_, ctx, ops_, e, rows: seen.append(e["id"]) or "why")
+        ops = Script(t, fill_session_ids=lambda: t["meta"].update(sessions=[entry()]))
+        rules.revision_verifier(t, context(), ops, args(), 2, [], worker())
+        self.assertEqual(seen, ["v1"])
+
+    def test_the_last_judgement_goes_into_the_brief(self):
+        self.stubbed(place_revision=lambda *a: None, revision_options=lambda *a: [], show_dry_run=lambda *a: None)
+        t = task(revision=1)
+        ops = Script(t, next_phase="verifying", render_revision="text")
+        rules.verify_resume(t, context(), ops, args(dry_run=True), 2, [vrow(3), vrow(7)], worker(), HEAD, entry(), "role")
+        self.assertEqual(ops.log[1][8]["id"], 7)
+        self.assertEqual(self.names(ops), ["next_phase", "render_revision", "error_line"])
+
+    def test_a_resumed_entry_with_no_name_uses_its_folder(self):
+        self.stubbed(place_revision=lambda *a: None, revision_options=lambda *a: [], show_dry_run=lambda *a: None)
+        t = task(revision=1)
+        ops = Script(t, next_phase="verifying", render_revision="text")
+        rules.verify_resume(t, context(), ops, args(dry_run=True), 2, [], worker(), HEAD, entry(name=None, worktree="f"), "r")
+        self.assertEqual(ops.log[1][3:5], ("f", "f"))
+
+    def test_a_task_without_meta(self):
+        bare = {"id": 1}
+        self.assertEqual(rules.verify_mode(bare, True), "session")
+        self.assertEqual(rules.ci_refs(bare), [])
+        self.assertIsNone(rules.ci_target(bare, context(), Script(bare), []))
+        ops = Script(bare, target_ref="t", merge_base="M")
+        self.assertEqual(rules.verify_base(bare, ops, HEAD)[0], "M")
+        ops = Script({"id": 1}, tier_choice="std", verifier_model=None)
+        self.assertEqual(rules.new_verifier_model(ops.task, ops, args()), ("opus", None))
+
+    def checked(self, ref="x" * 40, **given):
+        """The calls of `verify` with every rule after the ignores logged as a call of its own."""
+        def logged(name, out):
+            return lambda *a: log.append((name,)) or out
+        log = []
+        names = {"judged_ref": HEAD, "settled_verifiers": [], "revision_verifier": (None, "why"),
+                 "verifier_seat_choice": ("own", "own why"), "stop_over_verifiers": None, "verifier_place": ("n", "n", 1),
+                 "new_verifier_model": ("opus", None), "verify_skill": ("head", "p"), "verify_base": None,
+                 "start_verifier": (None, "s", 1.0), "record_verifier": ("", "")}
+        self.stubbed(**{name: logged(name, out) for name, out in names.items()})
+        ops = Script(task(), refuse_unless_running=2, next_phase="v", verify_role="r", verify_kind="code",
+                     worker_for=([], worker()), full_sha_of=FULL, render_verify="text", **given)
+        ops.log = log
+        rules.verify(ops.task, context(), ops, args())
+        return [c[0] for c in log]
+
+    def test_the_order_of_the_rules_of_verify(self):
+        self.assertEqual(self.checked()[8:], [
+            "judged_ref", "ignore_reports", "ignore_scratch", "settled_verifiers", "full_sha_of", "revision_verifier",
+            "verifier_seat_choice", "stop_over_verifiers", "verifier_place", "new_verifier_model", "check_cap", "verify_skill",
+            "verify_base", "render_verify", "say", "start_verifier", "record_verifier", "say"])
+
+    def test_a_refused_mode_comes_after_the_session_rows_are_restored(self):
+        ops = Script(task(verify_mode="bad"))
+        self.refused(lambda: rules.verify(ops.task, context(), ops, args()))
+        self.assertEqual(ops.log, [("restore_sessions",)])
+
+    def test_a_folder_that_cannot_move_checks_no_cap(self):
+        ops = Script(task(), dirty_reason="x")
+        self.refused(lambda: rules.place_revision(ops.task, context(), ops, args(), "f", HEAD))
+        self.assertEqual(self.names(ops), ["dirty_reason"])
+        ops = Script(task(), changed_files=[" M a"])
+        self.refused(lambda: rules.place_revision(ops.task, context(), ops, args(), "task-1", HEAD))
+        self.assertEqual(self.names(ops), ["changed_files"])
+        ops = Script(task(), dirty_reason="", checkout=(False, "bad"))
+        self.refused(lambda: rules.place_revision(ops.task, context(), ops, args(), "f", HEAD))
+        self.assertEqual(self.names(ops), ["dirty_reason", "check_cap", "checkout"])
+
+    def test_a_failed_resume_looks_up_no_row_and_is_noted_once(self):
+        self.stubbed(entry_session=lambda *a: session())
+        ops = Script(task(revision=1), plugin_field={}, clock=1.0, resume=delivery_rules.Resumed(False, "", "bad", None))
+        self.refused(lambda: rules.resume_verifier(ops.task, ops, "v", 2, "n", "f", entry(), [], "/b"))
+        self.assertEqual(self.names(ops), ["plugin_field", "mark_launching", "clock", "resume", "note_failed_start"])
+
+    def test_a_stash_that_fails_is_not_said(self):
+        ops = Script(task(sessions=[entry()]), is_task_folder=True, changed_files=[" M a"], stash=(False, "no"))
+        self.refused(lambda: rules.stash_leftovers(ops.task, ops, 2))
+        self.assertEqual(self.names(ops), ["is_task_folder", "changed_files", "stash"])
+
+    def refusal(self, **given):
+        t = given.pop("t", None) or task(phase="verdict_failed")
+        ops = Script(t, **{"orders": types.SimpleNamespace(stop=False, stop_line=""), **given})
+        message = self.refused(lambda: rules.revisable(t, ops, args()))[0]
+        return message, self.names(ops)[2:]
+
+    def test_each_refusal_of_revise_stops_there(self):
+        self.assertEqual(self.refusal(orders=types.SimpleNamespace(stop=True, stop_line="S"))[1], [])
+        self.assertEqual(self.refusal(t=task(phase="reported"), refuse_unless_running=2, rows=[])[1],
+                         ["refuse_unless_running", "rows"])
+        self.assertEqual(self.refusal(refuse_unless_running=2, rows=[], revision_possible=(False, "w"), retry_next="R")[1],
+                         ["refuse_unless_running", "rows", "revision_possible", "retry_next"])
+        self.assertEqual(self.refusal(refuse_unless_running=2, rows=[], revision_possible=(True, ""), verify_role=None,
+                                      premise_gate={}, busy_rows=[session()])[1][-1], "busy_rows")
+
+    def test_a_revision_with_no_report_and_names_that_fall_back(self):
+        self.stubbed(revisable=lambda *a: (2, [], {}), stash_leftovers=lambda *a: None)
+        for worker_row in (None, {**worker(), "body": None}, worker("")):
+            rows = [worker_row] if worker_row else []
+            self.stubbed(revisable=lambda *a, rows=rows: (2, rows, {}))
+            t = task(revision=4, sessions=[{"id": "s", "kind": "task", "attempt": 2}])
+            ops = Script(t, revise_findings=(vrow(7), ["a"]), add_row={"id": 20}, file_message={"id": 21}, deliver="socket")
+            rules.revise(t, context(), ops, args())
+            self.assertIn("Head: None\n", ops.log[2][5])
+            self.assertEqual(ops.log[5], ("deliver", {"id": 21}, "task-1-2-r5"))
+            self.assertIn("sent to s;", ops.log[-1][2])
+
+
+    def test_a_dirty_task_worktree_is_not_asked_for_its_head(self):
+        ops = Script(task(), has_task_worktree=True, changed_files=[" M a"])
+        rules.verifier_seat_choice(task(), context(), ops, 2, worker(), HEAD, [])
+        self.assertEqual(self.names(ops), ["has_task_worktree", "changed_files"])
+
+    def test_a_task_with_no_phase_is_said_to_have_none(self):
+        t = {"id": 1, "status": "pending", "meta": {}}
+        self.assertIn("in phase none,", self.refusal(t=t, refuse_unless_running=2, rows=[])[0])
+
+    def test_a_revision_of_a_task_without_meta_names_the_worker_report(self):
+        self.stubbed(revisable=lambda *a: (2, [], {}), stash_leftovers=lambda *a: None)
+        ops = Script({"id": 1}, revise_findings=(vrow(7), ["a"]), add_row={"id": 20}, file_message={"id": 21}, deliver="socket")
+        rules.revise(ops.task, context(), ops, args())
+        self.assertEqual(ops.log[1], ("archive_report", "None", 0))
+
+
 class BoundaryTest(unittest.TestCase):
     """What keeps the rule module apart from the shell."""
 

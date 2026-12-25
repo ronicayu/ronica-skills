@@ -531,7 +531,6 @@ class DeliverTest(Case):
         self.assertEqual(table["6"], entry_of())
 
 
-ANSWERED = message(4, "answer", body="Re: #3\nAnswer: A\n")
 
 
 class AskEventsTest(Case):
@@ -865,6 +864,205 @@ class CommandTest(Case):
         self.assertEqual(self.refused(lambda: rules.refuse_finding_steer(1, "finding"))[0],
                          "a finding steer comes only from run.py revise 1, which relays a verifier's blocking lines")
         self.assertIsNone(rules.refuse_finding_steer(1, "info"))
+
+
+class WholeLogTest(Case):
+    """Every call of the long paths, in order."""
+
+    def resume(self, s, t, out, table_after, **given):
+        given = {"sessions_of": [s], "worktree": "/wt", "has_transcript": True, "has_worktree": True, "tier_choice": "std",
+                 "tier_model": None, "worker_options": ["--x"], "clock": 50.0, "resume": out, "now": "T1", "inbox_command": "inbox",
+                 "rows": [], **given}
+        ops = Script(t, **given)
+        rules.deliver(t, context(), ops, message())
+        self.assertEqual(rules.mailbox_table(t), table_after)
+        return ops.log
+
+    def head(self, s):
+        return [NEW, ("inbox_command", 2), ("rows",), ("sessions_of", "task", 2), ("worktree",), ("ignore_scratch",),
+                ("has_transcript", s), ("has_worktree",), ("clear_address", 2), ("tier_choice",), ("tier_model", "std"),
+                ("worker_options", "task-1-2", "sonnet", None, 2), ("clock",), ("resume", "full", ["--x"], DOOR, "/wt"),
+                ("forget_sessions",)]
+
+    PENDING = {"5": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T1"}}
+    SETTLED = {"5": {"kind": "steer", "attempt": 2, "via": "resume", "filed": "T1", "at": "T1"}}
+
+    def test_a_copy_of_the_conversation_with_no_printed_id(self):
+        s, t = session(live=False, pid=None), task()
+        log = self.resume(s, t, rules.Resumed(True, "", "", None), self.SETTLED, new_row="s2", agent_row=None, plugin_field={})
+        entry_ = {"id": "s2", "kind": "task", "attempt": 2, "name": "task-1-2", "worktree": "task-1", "model": None,
+                  "resumed_from": "s1", "revision": 0}
+        self.assertEqual(log, self.head(s) + [
+            ("new_row", "/wt", 50.0, {"s1"}), ("forget_sessions",), ("agent_row", "s2"), ("plugin_field",),
+            ("write", {"sessions": [entry_]}), ("forget_sessions",), ("note_resumed", 2), NEW, saved(self.SETTLED)])
+
+    def test_the_conversation_goes_on_under_its_own_id_in_a_revision(self):
+        s = session(live=False, pid=None, rowless=True)
+        t = task(revision=1, sessions=[entry("s1")])
+        log = self.resume(s, t, rules.Resumed(True, "", "", "s1"), self.SETTLED, agent_row=None,
+                          worker_options=["--x"], tier_model=None)
+        at = log.index(("forget_sessions",))
+        self.assertEqual(log[at + 1:], [
+            ("agent_row", "s1"), fell_back("#5: resumed s1, but claude agents does not list it yet"), ("forget_stopped", "s1"),
+            ("write", {"sessions": [entry("s1", revision=1)]}), ("forget_sessions",), ("note_resumed", 2), NEW, saved(self.SETTLED)])
+
+    def test_a_resume_that_fails_for_another_reason(self):
+        s, t = session(live=False, pid=None), task()
+        log = self.resume(s, t, rules.Resumed(False, "", "no credit", None), {})
+        self.assertEqual(log, self.head(s) + [fell_back("#5: claude --resume failed (no credit); record tries again")])
+
+    def test_a_lost_transcript(self):
+        s, t = session(live=False, pid=None), task()
+        ops = Script(t, sessions_of=[s], worktree="/wt", has_transcript=False, now="T1", inbox_command="inbox", rows=[],
+                     add_row={}, retry_next="R")
+        self.assertEqual(rules.deliver(t, context(), ops, message()), "died")
+        why = "the conversation cannot be resumed: its transcript is gone"
+        self.assertEqual(ops.log[4:], [
+            ("worktree",), ("ignore_scratch",), ("has_transcript", s),
+            ("add_row", "task", 2, "manager", "DIED", f"session s1 idle/working, no result; {why}"), ("rows",),
+            ("retry_next", 2, "died"), said("died", f"filed DIED ({why})", "R", session="s1")])
+
+    def test_a_process_that_stays(self):
+        s, t = session(status="busy"), task()
+        ops = Script(t, sessions_of=[s], worktree="/wt", agent_row={"pid": 7}, now="T1", inbox_command="inbox", rows=[])
+        rules.deliver(t, context(), ops, message(), interrupt=True)
+        calls = [c for c in ops.log[4:] if c[0] not in ("agent_row", "wait")]
+        self.assertEqual(calls, [("worktree",), ("ignore_scratch",), ("stop_session", "s1"), fell_back(
+            "#5: the process (pid 7) did not exit after claude stop; record tries again", "run.py stop 1")])
+
+    def test_a_failed_session_that_waits_is_said_to_be_failed(self):
+        s, t = session(state="failed", waiting="permission"), task()
+        ops = Script(t, sessions_of=[s], now="T1", inbox_command="inbox", rows=[])
+        rules.deliver(t, context(), ops, message())
+        self.assertIn("session s1 failed", ops.log[-1][2])
+
+    def command(self, function, a, t, **given):
+        original = rules.deliver
+        rules.deliver = lambda *x, **k: "socket"
+        self.addCleanup(setattr, rules, "deliver", original)
+        ops = Script(t, **given)
+        function(t, context(), ops, a)
+        return ops.log
+
+    def test_answer(self):
+        t = task()
+        log = self.command(rules.answer, args(), t, refuse_unless_running=2, rows=[ask()], read_text="Yes", add_row={"id": 4},
+                           now="T1")
+        table = {"4": {"kind": "answer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}}
+        self.assertEqual(log, [
+            ("restore_sessions",), ("refuse_unless_running",), ("rows",), ("read_text", "f.md"),
+            ("add_row", "answer", 2, "manager", "ANSWERED", "Re: #3\nAnswer: Yes\nSource: manager\n"), NEW, NEW,
+            ("write", {"mailbox": table, "mailbox_ids": {"2": [4]}}),
+            said("answered", "#4 answers ask #3 (manager); posted to its socket; the worker's ack proves delivery",
+                 "run.py record shows answer-seen when the worker acks")])
+
+    def test_steer(self):
+        t = task()
+        sessions = {("task",): [session()], ("verify",): []}
+        log = self.command(rules.steer, args(), t, refuse_unless_running=2, rows=[], read_text="go", add_row={"id": 5}, now="T1",
+                           sessions_of=lambda kind, attempt=None: sessions[(kind,)])
+        table = {"5": {"kind": "steer", "attempt": 2, "via": "pending", "filed": "T1", "at": "T1"}}
+        self.assertEqual(log, [
+            ("restore_sessions",), ("refuse_unless_running",), ("rows",), ("sessions_of", "task", 2), ("sessions_of", "verify"),
+            ("read_text", "f.md"), ("add_row", "steer", 2, "manager", "SENT", "Steer: go\nKind: info\n"), NEW, NEW,
+            ("write", {"mailbox": table, "mailbox_ids": {"2": [5]}}),
+            said("steered", "#5 info by manager; posted to its socket; the worker's ack proves delivery",
+                 "run.py record shows steer-seen when the worker acks")])
+
+    def loop(self, rows, t, **given):
+        ops = Script(t, **given)
+        rules.mailbox_events(t, context(), ops, 2, rules.Thread(rows, t, 2))
+        return ops.log
+
+    def test_record_writes_what_it_saw_before_it_delivers(self):
+        t = task(mailbox=listed(5, via="pending", filed="T0"))
+        sent = []
+        original = rules.retry_delivery
+        rules.retry_delivery = lambda *x: sent.append(x[4]["id"]) or False
+        self.addCleanup(setattr, rules, "retry_delivery", original)
+        log = self.loop([ask(), message()], t, minutes_since=0)
+        table = {**listed(5, via="pending", filed="T0"), "3": {"kind": "ask", "attempt": 2, "seen": True}}
+        self.assertEqual(log[-3:], [("minutes_since", None), ("write", {"mailbox": table}), ("check_can_deliver",)])
+        self.assertEqual(sent, [5])
+
+    def test_a_late_socket_post_is_delivered_again(self):
+        t = task(mailbox=listed(5, via="socket", at="T0"))
+        sent = []
+        original = rules.retry_delivery
+        rules.retry_delivery = lambda *x: sent.append(x[4]["id"]) or True
+        self.addCleanup(setattr, rules, "retry_delivery", original)
+        self.assertEqual(self.loop([message()], t, minutes_since=10), [("minutes_since", "T0"), ("check_can_deliver",)])
+        self.assertEqual(sent, [5])
+
+    def test_a_row_that_changed_nothing_keeps_what_an_earlier_one_changed(self):
+        t = task(mailbox={**listed(5), **listed(6, seen=True)})
+        rows = [message(5), message(6), message(9, "ack", body="Re: #5\n"), message(10, "ack", body="Re: #6\n")]
+        self.assertEqual(self.loop(rows, t), [said("steer-seen", "#5 acked by manager (via None): "),
+                                              saved({**listed(5, seen=True), **listed(6, seen=True)})])
+
+    def test_the_newest_ack_is_said(self):
+        t = task(mailbox=listed(5))
+        rows = [message(5), message(9, "ack", body="Re: #5\nAction: one\n", by="a"), message(10, "ack", body="Re: #5\nAction: two\n", by="b")]
+        self.assertEqual(self.loop(rows, t)[0], said("steer-seen", "#5 acked by b (via None): two"))
+
+    def retry(self, t, entry_, **given):
+        original = rules.deliver
+        rules.deliver = lambda *x, **k: "pending"
+        self.addCleanup(setattr, rules, "deliver", original)
+        ops = Script(t, **given)
+        rules.retry_delivery(t, context(), ops, 2, message(), entry_)
+        return ops.log
+
+    def test_the_age_of_a_pending_message_is_counted_from_its_filing(self):
+        for via, stamp in (("pending", "filed"), ("socket", "at")):
+            t = task(mailbox={"5": {"via": via, "filed": "filed", "at": "at"}})
+            self.assertEqual(self.retry(t, {"via": "resume"}, minutes_since=0), [("minutes_since", stamp)])
+
+    def test_the_entry_of_the_mailbox_counts_else_the_one_given(self):
+        self.assertEqual(self.retry(task(), {"via": "pending", "filed": "g"}, minutes_since=0), [("minutes_since", "g")])
+        self.assertEqual(self.retry(task(mailbox={"5": {"via": "resume"}}), {"via": "pending"}), [])
+
+    def test_a_gone_conversation_is_died_with_no_word_of_a_retry(self):
+        s, t = session(live=False, pid=None), task()
+        out = rules.Resumed(False, "", "No conversation found with session ID: full", None)
+        self.assertTrue(rules.GONE_CONVERSATION.search(out.stderr))
+        log = self.resume(s, t, out, {}, add_row={}, retry_next="R")
+        self.assertNotIn("deliver-fallback", [c[1] for c in log if c[0] == "say"])
+
+    def test_a_resume_writes_every_message_it_delivers(self):
+        table = {"5": entry_of(), "6": entry_of()}
+        ops = Script(task(), now="T2")
+        rules.settle(ops, table, table["5"], "resume")
+        woken = entry_of("resume", at="T2")
+        self.assertEqual(ops.log, [NEW, saved({"5": woken, "6": woken})])
+
+    def test_a_task_without_meta_takes_a_first_message(self):
+        ops = Script({"id": 1}, add_row={"id": 5}, now="T1")
+        rules.file_message(ops.task, ops, 1, "steer", "manager", "SENT", "Steer: go\n")
+        self.assertEqual(ops.log[-1][1]["mailbox_ids"], {"1": [5]})
+
+
+class EdgeTest(Case):
+    def test_a_task_with_no_meta_has_no_listed_ids(self):
+        self.assertEqual(rules.durable_ids({"meta": None}, 1), set())
+        self.assertEqual(rules.durable_ids(task(), 1), set())
+
+    def test_the_name_of_a_resumed_entry_falls_back_to_the_label_then_the_name(self):
+        for label, name, want in (("l", "n", "l"), ("", "n", "n")):
+            s = session()
+            s.label, s.name = label, name
+            ops = Script(task(sessions=[entry("s1", name=None)]), agent_row=None, plugin_field={})
+            self.assertEqual(rules.record_resumed(ops.task, ops, "task", 2, s, "s2")["name"], want)
+
+    def test_only_the_entry_of_the_woken_session_moves(self):
+        t = task(revision=2, sessions=[entry("other"), entry("s1", revision=2)])
+        ops = Script(t)
+        rules.mark_revision(t, ops, "s1")
+        self.assertEqual(ops.log, [])
+
+    def test_a_row_with_no_body_is_not_adopted(self):
+        rows = [message(8, "answer", body=None), message(9, "answer", body=None)]
+        self.assertIsNone(rules.unlisted_message(rows, task(), 2, "answer", "manager", "A"))
 
 
 class BoundaryTest(unittest.TestCase):
