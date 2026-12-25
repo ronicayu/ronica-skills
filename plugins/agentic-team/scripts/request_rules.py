@@ -1,4 +1,5 @@
-"""The rules for a task's pull or merge request: what its state on the code host means, and when run.py merges it.
+"""The rules for a task's pull or merge request: how run.py publishes it and catches it up with its target, what its state
+on the code host means, and when run.py merges it.
 
 A rule reaches the repository, the code host and Taskgraph only through its `ops` argument. run.py passes the object that
 does the work; a test passes one that answers from a script."""
