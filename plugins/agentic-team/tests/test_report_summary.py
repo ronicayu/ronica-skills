@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
+import brief_reports  # noqa: E402
 from report_summary import SECTION_LABELS, fields, summarize  # noqa: E402
 
 SHA = "c9c6c29" + "0" * 33
@@ -104,11 +105,10 @@ class SummaryTest(unittest.TestCase):
             self.assertEqual(summarize("task", "PASS", body), "The export keeps the header row now.", label)
 
     def test_proof_ends_the_summary_and_the_cut_keeps_it(self):
-        import run
         body = "Status: PASS\nSummary: The export keeps the header row now.\nProof:\n- cli: `x`: ok\nHead: abc1234\n"
         self.assertEqual(summarize("task", "PASS", body), "The export keeps the header row now.")
         self.assertEqual(fields(body)["Proof"], ["- cli: `x`: ok"])
-        cut = run.carried_body(body.replace("Head: abc1234\n", "") + "Ran: x\n" + "Notes: " + "n" * 3000 + "\n", ("[cut]", "[full]"), 150)
+        cut = brief_reports.carried_body(body.replace("Head: abc1234\n", "") + "Ran: x\n" + "Notes: " + "n" * 3000 + "\n", ("[cut]", "[full]"), 150)
         self.assertIn("Proof:\n- cli: `x`: ok", cut)
 
     def test_a_summary_is_cut_to_three_lines_and_to_2000_characters_so_salvage_cannot_fail(self):
@@ -123,11 +123,10 @@ class SummaryTest(unittest.TestCase):
         self.assertNotIn("Summary", fields("Status: PASS\n<!-- Summary: x -->\n"))
         self.assertEqual(fields("Status: PASS\n<!--\nHead: a\n-->\nHead: b\n")["Head"], ["b"])
 
-    def test_the_shared_label_list_is_what_run_py_reads_as_a_section(self):
-        import run
+    def test_the_shared_label_list_is_what_a_brief_reads_as_a_section(self):
         for label in SECTION_LABELS:
-            self.assertTrue(run.SECTION_LINE.match(f"{label}: x"), label)
-        self.assertFalse(run.SECTION_LINE.match("Note: x"))
+            self.assertTrue(brief_reports.SECTION_LINE.match(f"{label}: x"), label)
+        self.assertFalse(brief_reports.SECTION_LINE.match("Note: x"))
 
 
 if __name__ == "__main__":

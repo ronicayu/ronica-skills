@@ -7,7 +7,7 @@ import os
 
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 RULE_MODULES = tuple(sorted({os.path.basename(path)[:-3] for path in glob.glob(os.path.join(SCRIPTS, "*_rules.py"))}
-                            | {"launch_marks", "mailrows", "lifecycle"}))
+                            | {"launch_marks", "mailrows", "lifecycle", "briefs", "brief_reports"}))
 OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3"}
 
 

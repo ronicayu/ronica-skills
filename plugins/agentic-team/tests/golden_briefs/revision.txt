@@ -1,0 +1,63 @@
+# Task 1, attempt 1, revision 1: verify again
+
+The task session fixed your blocking findings in the same attempt. Judge the new head.
+
+- Old head: `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`. New head: `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`. You run in the task worktree; it is read only, as before. If `git --no-optional-locks rev-parse HEAD` is not `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, report BLOCKED.
+- The change since your last verdict: `git --no-optional-locks diff aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`.
+- Existing tests and test configuration that this change edits: `t/a.py`. For each, say under `Ran:` whether the task's change justifies the edit. One that weakens a check or switches a test off is a `blocking[test]:` finding.
+- CI ref: run.py pushed the head `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` to the scratch branch `ci-1-1` on `origin`, not to the request's branch, so CI runs on it as on any push. Find the runs of that commit with `gh run list --branch ci-1-1 --commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --json databaseId,workflowName,status,conclusion,url`, wait for each with `gh run watch <run id> --exit-status`, and read a failed job with `gh run view <run id> --log-failed`. A run can take a few minutes to show up: list again every 30 seconds for at least 5 minutes before you decide that there is none. A watch can outlast the 10-minute limit of one Bash call: run it in the background, or run it again until the run has finished. Push, re-run, cancel and dispatch nothing. Judge the runs: a green run that exercises the changed workflow or job is `test-verified`; a red run is `verify-failed`, with a `blocking:` line for each failed job; no run of that commit on that branch, or no run that exercises the change, is `check-only` with the reason. Put the URL of each run you judged under `Ran:`.
+- A CI run counts only for the commit it ran on: a run of the old head, or of any commit but `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, proves nothing about the new head.
+- Rerun every VERIFY command and every `Checks` command of the project verify skill (`.claude/skills/verify/SKILL.md`: lint, type check, tests) at the new head. Then check that each of your findings below is fixed, and check the code that the diff above touched. Do not run the rest of the method again: a line that the diff does not touch keeps your earlier result.
+- Your rules from the first brief stand: read only, scratch files only where it said.
+
+## ACCEPTANCE
+
+- done
+
+## VERIFY
+
+make test
+
+### The worker's new report (result #3, PASS, attempt 1)
+
+Task: 1
+Status: ISSUES
+Verdict: verify-failed
+Asked: #4
+Revision: 1
+Branch: worktree-task-1
+Head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Evidence:
+- worker evidence
+Files: src/worker.py
+Proof: /p/worker
+Issues: blocking: worker issue
+Findings:
+- worker finding
+Follow-ups: worker follow-up
+Deviations: worker deviation
+Remarks: worker remark
+Checkpoint: worker checkpoint
+[full report, with any Ran log: result #3; print it with `"/py" "/tg.py" --db "/tasks.db" --project demo result ls 1 --kind task --attempt 1`]
+
+### Your findings on revision 0 (result #2, PASS, attempt 1)
+
+Status: ISSUES
+Verdict: verify-failed
+Issues: blocking: findings issue
+Findings:
+- findings finding
+Follow-ups: findings follow-up
+[full report, with any Ran log: result #2; print it with `"/py" "/tg.py" --db "/tasks.db" --project demo result ls 1 --kind verify --attempt 1`]
+
+## REPORT
+
+Write a new, complete report with the Write tool to `/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md`, in the format of your first brief, with a `Verdict:` line and a `Summary:` line after `Status:` (Write the `Summary:` line in English.). Check it with:
+
+`"/py" "/plugin/launch.py" check-report "/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md" --verifier`
+
+Then run this one command, once, with `<STATUS>` replaced:
+
+```sh
+"/py" "/plugin/mailbox.py" file-verify --tg "/tg.py" --db "/tasks.db" --project demo --task 1 --attempt 1 --by verify-1-1 --status <STATUS> --body-file "/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md" --run-dir "/run"
+```

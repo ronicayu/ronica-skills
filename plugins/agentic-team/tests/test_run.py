@@ -41,6 +41,8 @@ PLUGINS = os.path.dirname(os.path.dirname(HERE))
 RUN = os.path.join(os.path.dirname(HERE), "scripts", "launch.py")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
+import brief_reports  # noqa: E402
+import briefs  # noqa: E402
 import lifecycle  # noqa: E402
 import mailrows  # noqa: E402
 import verify_rules  # noqa: E402
@@ -8106,11 +8108,10 @@ class ProofTest(Base):
         self.assertTrue(os.path.isdir(os.path.join(self.root, ".agentic-team", "proof", f"task-{task}-1")))
 
     def test_a_long_term_concern_on_a_two_way_door_is_non_blocking_and_correctness_is_not(self):
-        import run as runner
-        nonblocking = runner.VERIFIER_FINDINGS.split("Non-blocking:", 1)[1].split("A finding that fits neither list", 1)[0]
+        nonblocking = briefs.VERIFIER_FINDINGS.split("Non-blocking:", 1)[1].split("A finding that fits neither list", 1)[0]
         self.assertIn("not `risk=high` (a two-way door, `principles:one-way-door`)", nonblocking)
         self.assertIn("works today and can be reverted", nonblocking)
-        blocking = runner.VERIFIER_FINDINGS.split("Blocking:", 1)[1].split("Non-blocking:", 1)[0]
+        blocking = briefs.VERIFIER_FINDINGS.split("Blocking:", 1)[1].split("Non-blocking:", 1)[0]
         self.assertIn("a real defect", blocking)
         self.assertIn("data-correctness risk", blocking)
 
@@ -8122,12 +8123,12 @@ class ProofTest(Base):
             fh.write(f"Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nSummary: not confirmed\nIssues: blocking[evidence]: the test also passes at base\n"
                      f"Follow-ups: None\nCheckpoint: {CHECKPOINT}\n")
         self.assertEqual(self.check(path, "--verifier"), (0, "ok\n", ""))
-        self.assertIn("`blocking[evidence]:`", runner.VERIFIER_FINDINGS)
+        self.assertIn("`blocking[evidence]:`", briefs.VERIFIER_FINDINGS)
 
     def test_the_verdict_comment_shows_proof_first(self):
         import run as runner
         self.assertEqual(runner.COMMENT_FIELDS[0], "Proof")
-        self.assertEqual(runner.PRIORITY.index("Proof") + 1, runner.PRIORITY.index("Evidence"))
+        self.assertEqual(brief_reports.PRIORITY.index("Proof") + 1, brief_reports.PRIORITY.index("Evidence"))
         self.assertIn("Proof", runner.PATH_FIELDS)
         task = {"id": 1, "title": "T"}
         source = {"id": 5, "author": "verifier", "body": "Status: PASS\nRan: make test\nProof:\n- cli: `x`: ok\n"}
@@ -13210,18 +13211,17 @@ class BriefSizeTest(Base):
         self.assertNotIn("\nRan:", verify)
 
     def test_i104_a_section_of_many_lines_runs_to_the_next_label(self):
-        import run as runner
         body = ("Task: 1\nStatus: PASS\nRan:\n- first `cmd`\n  - nested line\n\nStill the log, after a blank line\n"
                 "Acceptance evidence:\n- one\n- two\nIssues: blocking: a\n  continues here\n- and here\nOdd label: kept in Issues\n")
-        self.assertEqual([label for label, _ in runner.report_sections(body)],
+        self.assertEqual([label for label, _ in brief_reports.report_sections(body)],
                          ["Task", "Status", "Ran", "Acceptance evidence", "Issues"])
-        out = runner.carried_body(body, ("[cut]", "[full]"), 10_000)
+        out = brief_reports.carried_body(body, ("[cut]", "[full]"), 10_000)
         for gone in ("first", "nested", "Still the log", "Ran:"):
             self.assertNotIn(gone, out)
         for kept in ("Acceptance evidence:\n- one\n- two", "Issues: blocking: a\n  continues here\n- and here", "Odd label: kept in Issues"):
             self.assertIn(kept, out)
         self.assertNotIn("[cut]", out)
-        only = runner.carried_body(body, ("[cut]", "[full]"), 10_000, only=("Status", "Issues"), always=True)
+        only = brief_reports.carried_body(body, ("[cut]", "[full]"), 10_000, only=("Status", "Issues"), always=True)
         self.assertEqual(only, "Status: PASS\nIssues: blocking: a\n  continues here\n- and here\nOdd label: kept in Issues\n[full]")
 
     def test_i104_a_report_over_the_per_report_cap_is_cut_at_a_line_and_ends_with_the_pointer(self):
@@ -13275,16 +13275,15 @@ class BriefSizeTest(Base):
     CUT = ("[cut]", "[full]")
 
     def test_i104_a_word_and_colon_line_in_a_section_does_not_start_a_section(self):
-        import run as runner
         issues = "Issues:\n- test_a fails\nNote: flaky\n- test_b fails\n- test_c fails\n"
-        out = runner.carried_body("Status: ISSUES\n" + issues + "Checkpoint: c\n", self.CUT, 120, keep=("Issues", "Checkpoint"))
+        out = brief_reports.carried_body("Status: ISSUES\n" + issues + "Checkpoint: c\n", self.CUT, 120, keep=("Issues", "Checkpoint"))
         self.assertIn("- test_c fails", out)
         self.assertIn("Note: flaky", out)
         files = "Status: PASS\nFiles:\nNew: a/b.py\nChanged: apps/x/y.py\nIssues: None\n"
-        summary = runner.carried_body(files, self.CUT, 10_000, only=runner.UPSTREAM_FIELDS)
+        summary = brief_reports.carried_body(files, self.CUT, 10_000, only=brief_reports.UPSTREAM_FIELDS)
         self.assertIn("Changed: apps/x/y.py", summary)
-        self.assertTrue(runner.shares_scope(files, "Write apps/x/."))  # the same parser finds the files
-        self.assertFalse(runner.shares_scope(files, "Write docs/."))
+        self.assertTrue(brief_reports.shares_scope(files, "Write apps/x/."))  # the same parser finds the files
+        self.assertFalse(brief_reports.shares_scope(files, "Write docs/."))
 
     def test_i104_a_verify_briefs_deviations_with_a_sub_heading_keep_their_adjacent_lines(self):
         worker = self.running_task()
@@ -13296,19 +13295,17 @@ class BriefSizeTest(Base):
         self.assertIn("Other changes:", verify)
 
     def test_i104_a_ran_block_with_a_label_like_line_and_a_fence_is_dropped_whole(self):
-        import run as runner
         body = ("Status: PASS\nRan:\nmake test\nExit code: 0\n```\nStatus: 200\nbody\n```\nafter fence\nFiles: a.py\n")
-        self.assertEqual([label for label, _ in runner.report_sections(body)], ["Status", "Ran", "Files"])
-        out = runner.carried_body(body, self.CUT, 10_000)
+        self.assertEqual([label for label, _ in brief_reports.report_sections(body)], ["Status", "Ran", "Files"])
+        out = brief_reports.carried_body(body, self.CUT, 10_000)
         self.assertEqual(out, "Status: PASS\nFiles: a.py")
         for text in out.splitlines():
             self.assertNotIn("```", text)
 
     def test_i104_the_never_cut_sections_have_a_hard_cap(self):
-        import run as runner
         body = "Status: ISSUES\nIssues:\n" + "\n".join(f"- issue {i:04d} " + "x" * 20 for i in range(3000)) + "\nCheckpoint: c\n"
-        out = runner.carried_body(body, self.CUT, 300, keep=("Issues", "Findings", "Checkpoint"), hard=2000)
-        self.assertLessEqual(runner.utf8(out), 2000)
+        out = brief_reports.carried_body(body, self.CUT, 300, keep=("Issues", "Findings", "Checkpoint"), hard=2000)
+        self.assertLessEqual(brief_reports.utf8(out), 2000)
         self.assertTrue(out.endswith("[cut]"))
         self.assertIn("- issue 0000", out)
         self.assertNotIn("- issue 2999", out)
@@ -13316,14 +13313,13 @@ class BriefSizeTest(Base):
         task, _ = self.with_upstreams([self.body(1)], prev=body)
         context = self.context(task)
         previous = context[context.index("### Previous attempt"):].split("\n### ")[0]
-        self.assertLess(runner.utf8(previous), 2400)
+        self.assertLess(brief_reports.utf8(previous), 2400)
         self.assertIn("[cut: the full report is result #", previous)
 
     def test_i104_a_cut_keeps_status_files_and_issues_before_evidence(self):
-        import run as runner
         body = ("Status: PASS\nEvidence:\n" + "\n".join(f"- evidence line {i} " + "e" * 40 for i in range(40))
                 + "\nFiles: a.py\nIssues: blocking: real\nFollow-ups: none\n")
-        out = runner.carried_body(body, self.CUT, 400)
+        out = brief_reports.carried_body(body, self.CUT, 400)
         for kept in ("Status: PASS", "Files: a.py", "Issues: blocking: real", "Follow-ups: none"):
             self.assertIn(kept, out)
         self.assertLess(out.index("Status:"), out.index("Evidence:"))
@@ -13332,23 +13328,21 @@ class BriefSizeTest(Base):
         self.assertLess(out.count("evidence line"), 40)
 
     def test_i104_the_pointer_of_a_result_without_an_attempt_has_no_attempt_option(self):
-        import run as runner
-        command, cut, full = runner.result_pointer("TG", 7, {"id": 12, "kind": "task", "attempt": None})
+        command, cut, full = brief_reports.result_pointer("TG", 7, {"id": 12, "kind": "task", "attempt": None})
         self.assertEqual(command, "TG result ls 7 --kind task")
         self.assertIn("result #12", cut)
         self.assertTrue(full.startswith("[full report, with any Ran log: result #12;"))
-        self.assertEqual(runner.result_pointer("TG", 7, {"id": 12, "kind": "task", "attempt": 2})[0],
+        self.assertEqual(brief_reports.result_pointer("TG", 7, {"id": 12, "kind": "task", "attempt": 2})[0],
                          "TG result ls 7 --kind task --attempt 2")
 
     def test_i104_the_caps_count_utf8_bytes(self):
-        import run as runner
         line = "这是一个中文检查行的内容"  # 12 characters, 36 bytes
         body = "Status: PASS\nIssues:\n" + "\n".join(f"- {line}{i:03d}" for i in range(100))
         self.assertLess(len(body), 3000)
         self.assertGreater(len(body.encode()), 3000)
-        self.assertEqual(runner.utf8(line), 36)
-        out = runner.carried_body(body, ("[cut]", "[full]"), 3000)
-        self.assertEqual(runner.carried_body(body, ("[cut]", "[full]"), 10_000).count("\n"), body.count("\n"))
+        self.assertEqual(brief_reports.utf8(line), 36)
+        out = brief_reports.carried_body(body, ("[cut]", "[full]"), 3000)
+        self.assertEqual(brief_reports.carried_body(body, ("[cut]", "[full]"), 10_000).count("\n"), body.count("\n"))
         self.assertTrue(out.endswith("[cut]"))
         self.assertLessEqual(len(out.encode()), 3000)
         self.assertGreater(len(out), 1000)  # characters would let it hold about 3 times as much
@@ -13430,26 +13424,24 @@ class BriefSizeTest(Base):
         self.assertTrue(report.splitlines()[-1].startswith("[full report, with any Ran log: result #"), report)
 
     def test_a_label_after_the_ran_block_and_a_blank_line_is_kept(self):
-        import run as runner
         body = ("Status: PASS\nRan:\n- `make test`: ok\nExit code: 0\n\nRoot cause: the cache key missed the locale\n"
                 "  and the second line of it\n\n根因：缓存键\nFiles: a.py\n")
-        out = runner.carried_body(body, self.CUT, 10_000, always=True)
+        out = brief_reports.carried_body(body, self.CUT, 10_000, always=True)
         self.assertEqual(out, "Status: PASS\nRoot cause: the cache key missed the locale\n  and the second line of it\n\n"
                               "根因：缓存键\nFiles: a.py\n[full]")
         fenced = "Status: PASS\nRan:\n```\n\nStatus: 200\n```\nFiles: a.py\n"
-        self.assertEqual(runner.carried_body(fenced, self.CUT, 10_000), "Status: PASS\nFiles: a.py")  # inside a fence: log
+        self.assertEqual(brief_reports.carried_body(fenced, self.CUT, 10_000), "Status: PASS\nFiles: a.py")  # inside a fence: log
         chinese = "Status: PASS\nRan:\n- `make`: ok\n\n根因：缓存键没有区分语言\nFiles: a.py\n"
-        self.assertEqual(runner.carried_body(chinese, self.CUT, 10_000), "Status: PASS\n根因：缓存键没有区分语言\nFiles: a.py")
+        self.assertEqual(brief_reports.carried_body(chinese, self.CUT, 10_000), "Status: PASS\n根因：缓存键没有区分语言\nFiles: a.py")
         listed = "Status: PASS\nRan:\n- one\n\n- `pytest`: 3 passed\n\n  Note: indented\nFiles: a.py\n"
-        self.assertEqual(runner.carried_body(listed, self.CUT, 10_000), "Status: PASS\nFiles: a.py")  # list items, indented
+        self.assertEqual(brief_reports.carried_body(listed, self.CUT, 10_000), "Status: PASS\nFiles: a.py")  # list items, indented
 
     def test_evidence_is_cut_after_the_priority_sections_and_before_the_others(self):
-        import run as runner
-        self.assertIn("Evidence", runner.PRIORITY)
-        self.assertNotIn("Evidence", runner.UPSTREAM_FIELDS)
+        self.assertIn("Evidence", brief_reports.PRIORITY)
+        self.assertNotIn("Evidence", brief_reports.UPSTREAM_FIELDS)
         body = ("Status: PASS\nWorktree: /w\n" + "\n".join(f"  WT{i} " + "w" * 24 for i in range(10))
                 + "\nEvidence:\n- criterion: `make test` printed OK\nFiles: a.py\nIssues: None\n")
-        out = runner.carried_body(body, self.CUT, 140)  # the Worktree lines alone would fill the room
+        out = brief_reports.carried_body(body, self.CUT, 140)  # the Worktree lines alone would fill the room
         self.assertIn("- criterion: `make test` printed OK", out)
         self.assertNotIn("WT9", out)
         self.assertTrue(out.endswith("[cut]"))
@@ -15534,10 +15526,9 @@ class Issue130Test(Base):
         self.assertEqual(runner.follow_ups(f"Follow-ups:\n- {follow}\n"), [("flake", f"- {follow}")])
 
     def test_130_a_carried_report_keeps_its_asked_line_when_it_is_cut(self):
-        import run as runner
         body = ("Status: BLOCKED\nWorktree: /w\n" + "\n".join(f"  WT{i} " + "w" * 24 for i in range(10))
                 + "\nAsked: #41, #42\nFiles: a.py\nIssues: src/b.py is outside SCOPE\nDeviations: None\n")
-        out = runner.carried_body(body, ("[cut]", "[full]"), 120)
+        out = brief_reports.carried_body(body, ("[cut]", "[full]"), 120)
         self.assertIn("Asked: #41, #42", out)
         self.assertNotIn("WT9", out)
         self.assertTrue(out.endswith("[cut]"))
@@ -15770,7 +15761,7 @@ class AddTest(Base):
 
     def test_scope_words_keep_a_leading_dot_and_lose_a_leading_dot_slash(self):
         import run as runner
-        self.assertEqual(runner.scope_files("./src/x.py .github/ci.yml ./docs/"), {"src/x.py", ".github/ci.yml"})
+        self.assertEqual(brief_reports.scope_files("./src/x.py .github/ci.yml ./docs/"), {"src/x.py", ".github/ci.yml"})
         self.assertEqual(runner.write_paths("./docs/ .github/"), {"docs", ".github"})
         other = self.add_task("Other", scope=".github/ci.yml")
         found, _ = self.candidates("Mine", "--meta", "scope=./.github/ci.yml")
