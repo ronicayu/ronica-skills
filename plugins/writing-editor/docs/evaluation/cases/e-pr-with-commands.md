@@ -1,6 +1,6 @@
 # Case E: a pull request that adds a feature with commands
 
-Rewrites of the description of [pull request #235](https://github.com/ronicayu/ronica-skills/pull/235). The operator read three versions, found none good enough, and then accepted E3. None of them is in the pull request. The case is not part of the test runs in [results.md](../results.md).
+Rewrites of the description of [pull request #235](https://github.com/ronicayu/ronica-skills/pull/235). The operator read three versions, found none good enough, and then accepted E3. None of them is in the pull request. The case was not part of the reviewer tests of version 2.7.0.
 
 **Core meaning.** All C4 views of a long-lived design come from one model and are exported to SVG without a browser. The export is a step that somebody has to run, and a check finds diagrams that are out of date.
 
@@ -50,7 +50,7 @@ All 131 tests and scripts/validate.sh pass
 
 A shorter rewrite with topic headings came next. Operator: much better, but commands should be written step by step, the way ordinary help docs do.
 
-**E3.** Accepted, a model text. `references/technical-docs.md` shows it as the model for a PR description.
+**E3.** Accepted, a model text. Version 2.7.0 showed it as the model for a PR description.
 
 ````text E3
 Adds `c4-diagrams`, which keeps all C4 views of a design in one Structurizr DSL model and exports each view to SVG without a browser. `architecture-design` uses it for documents that are kept current and have two or more C4 views. Everything else stays on Mermaid.

@@ -1,6 +1,6 @@
 # Case C: a decision for an executive
 
-The worked example in `references/pyramid-principle.md`, as it stood before version 2.7.0. The text is fictional. The operator corrected three versions of it.
+The worked example of the skill, as it stood before version 2.7.0. The accepted version is now in [executive-report.md](../../../skills/writing-editor/references/executive-report.md). The text is fictional. The operator corrected three versions of it.
 
 **Core meaning.** Automate before Q3 or month-end close fails, the other options do not work, and this is what we need from you.
 

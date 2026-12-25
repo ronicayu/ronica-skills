@@ -14,8 +14,8 @@
     {
       "name": "writing-editor",
       "source": "writing-editor",
-      "description": "Write, review and edit English prose for the person who will read it: the core meaning first, then the form that reader needs, structure by Barbara Minto's Pyramid Principle, reader load, sourcing, line quality and machine-drafted tells, and a check by two reviewers who did not write the text. Technical docs, PRs and commits also get Diátaxis, Google style, STE and Global English. Use whenever the user asks to write or draft a report, proposal, memo, brief, email, PR description or other document, even if they only say 'write the report': documents run through gated stages (purpose, sources, an approved outline, then content). Also use to review, edit, proofread, tighten or critique any text, including text you drafted.",
-      "version": "2.7.0",
+      "description": "Write or edit an English email, design document, technical article, executive report or paper, or PR or MR description so that its reader gets the point on the first read. One file holds the general principles, such as one message first, the pyramid and MECE, and one short file for each kind of text gives its reader, structure, form and final check. Use when the user asks to draft, rewrite, shorten or review one of these.",
+      "version": "3.0.0",
       "author": {
         "name": "Yu Rong",
         "url": "https://github.com/ronicayu"
@@ -27,13 +27,13 @@
         "writing",
         "editing",
         "review",
-        "pyramid-principle",
         "prose",
-        "documentation",
-        "technical-writing",
-        "diataxis",
-        "style-guide",
-        "drafting"
+        "email",
+        "design-document",
+        "technical-article",
+        "executive-report",
+        "pull-request",
+        "pyramid-principle"
       ],
       "category": "documentation"
     },
