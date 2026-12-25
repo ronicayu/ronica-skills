@@ -6,7 +6,7 @@
 3. Remove a section that does not fit the subject, with one line of reason in the review asks. Never leave a placeholder.
 4. Argue for the design only after the problem, the goals and the options. The summary and context say what the design is; the case for it comes after the options. Arguing it first turns a review into rubber-stamping.
 5. Name an industry standard (OIDC, OAuth 2, AMQP, REST) and link it. Describe only what is specific to this design: which provider, which scopes, which deviation, and why.
-6. Diagrams: Mermaid, C4 style. Use role names ("Web layer", "Module database") unless the technology is the decision. Split a diagram that does not fit one screen. Every line between two processes names its protocol and what it asks for or sends, and its arrow points from the part that opens the exchange.
+6. Diagrams: Mermaid, C4 style. For a document that is kept current and has two or more C4 views, the `c4-diagrams` skill keeps them in one model. Use role names ("Web layer", "Module database") unless the technology is the decision. Split a diagram that does not fit one screen. Every line between two processes names its protocol and what it asks for or sends, and its arrow points from the part that opens the exchange.
 7. Delete every comment, including this one, before the review opens. -->
 
 - **Status:** Draft | Proposed | Accepted | Superseded

@@ -13,6 +13,8 @@ You do not need to be an architect to use it. You need to know your product: who
 | 3. Draft the design | You need a design document, an RFC (a design proposal sent to others for comment) or an ADR (a short record of one decision) | "Write the architecture design for the order system." | Questions first, then the choice of structure, then an outline for you to approve, then the document |
 | 4. Review a design | Before a design review, of your document or someone else's | "Review docs/design/order-system.md before the design review." | Findings: where the design fails or is at risk, and what the document does not yet show. Nothing is changed |
 
+A fifth job is optional: **keep the diagrams as one model**. When a design will be kept current and shows the system in two or more C4 diagrams (the system among its users, its parts, where it runs), say "Keep the C4 diagrams of the order system as one model." You get one file, `workspace.dsl`, that defines every part once, one SVG picture per diagram, and a check that fails when a picture is older than the file. It needs `structurizr-cli` (which needs Java) and Graphviz on your computer; no browser. For one diagram in a short document, the design skill writes Mermaid and you need none of this.
+
 For a new system, do them in this order. For a change to a system that already has a design, start at 3: it reads the inputs page, or offers job 1 if there is none.
 
 Every reply opens with the answer, explains a term the first time it uses it, fits about one screen, and ends with what to do next. What does not fit is offered as a file or as the next reply: ask for it when you want it. If a reply uses a word you do not know or asks something you cannot answer, say so: "I don't know what that means" and "I don't know yet" are both answers it works with.
@@ -26,7 +28,7 @@ Type these two lines in Claude Code, one after the other:
 /plugin install architecture-design@ronica-skills
 ```
 
-The skills start on their own when you ask in words like the ones in the table. To start one by name, type `/architecture-design:architecture-inputs` for job 1, or `/architecture-design:architecture-design` for jobs 2 to 4.
+The skills start on their own when you ask in words like the ones in the table. To start one by name, type `/architecture-design:architecture-inputs` for job 1, `/architecture-design:architecture-design` for jobs 2 to 4, or `/architecture-design:c4-diagrams` for the diagrams.
 
 Install the `writing-editor` plugin as well if you can, with `/plugin install writing-editor@ronica-skills`. It checks the prose of the document; this plugin checks the design.
 
@@ -138,6 +140,7 @@ Each "fits when", "costs" and "goes wrong when" line cites a published definitio
 
 - `skills/architecture-inputs/scripts/check_inputs_page.py PAGE.md` checks an inputs page: the status line, the source labels, the gate, the defaults, leftover template text and the length.
 - `skills/architecture-design/scripts/check_provenance.py` checks the catalogue against its sources. With `--online` it fetches every cited page and looks for each quote.
-- `python3 -m unittest discover -s plugins/architecture-design/tests` runs the tests of both scripts, from the repository root.
+- `skills/c4-diagrams/scripts/c4_export.py WORKSPACE.dsl --out FOLDER` exports each view of a Structurizr DSL model to an SVG; with `--check` it needs no tool and fails when an SVG is older than the model.
+- `python3 -m unittest discover -s plugins/architecture-design/tests` runs the tests of the three scripts, from the repository root. The one test that runs the real tools is skipped when they are not installed.
 - `evals/` holds eight cases in the `claude plugin eval` layout.
 - [`docs/pattern-choice-evaluation.md`](docs/pattern-choice-evaluation.md) reports how the pattern choice was tested, with its limits.
