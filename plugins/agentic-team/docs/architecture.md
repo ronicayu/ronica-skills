@@ -98,6 +98,7 @@ run `npm install -g pele` once, then
 | `scripts/host.py` | The code host seam: GitHub through `gh`, GitLab through `glab` |
 | `scripts/run.py` | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports |
 | `scripts/launch.py` | Starts `run.py` as an imported module, so that Python uses its cached bytecode. The `run` wrapper and the `check-report` command in a brief start it |
+| `scripts/briefs.py`, `scripts/brief_reports.py` | The text of a worker brief and of a verifier brief, as functions of the facts that `run.py` gathers, and how a brief carries the reports of earlier sessions. Their tests start no process |
 | `scripts/request_rules.py` | The rules for a task's request: publish, the push over a branch that moved, the catch-up with the target, what its state on the code host means, and when `run.py` merges it. A rule reaches git, the host and Taskgraph only through its `ops` argument, so its tests start no process |
 | `scripts/lifecycle.py` | What a task's stored state means, the texts of the next steps and the refusal of a command, as functions of their arguments |
 | `scripts/orders.py` | The standing-orders format as pure functions: the parse of a scoped line, the filter that a brief applies, and the checks of `config.py check` |
