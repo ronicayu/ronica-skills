@@ -395,8 +395,14 @@ def tg_main(argv, env, cwd, stdin):
     if os.path.dirname(TG) not in sys.path:
         sys.path.insert(0, os.path.dirname(TG))
     import tgcli
-    out, err, before, code = io.StringIO(), io.StringIO(), os.getcwd(), 0
+    out, err, before, code, opened, connect = io.StringIO(), io.StringIO(), os.getcwd(), 0, [], sqlite3.connect
+
+    def recorded(*args, **kw):
+        opened.append(connect(*args, **kw))
+        return opened[-1]
+
     with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+            unittest.mock.patch.object(sqlite3, "connect", recorded), \
             unittest.mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode("utf-8")), encoding="utf-8")):
         os.chdir(cwd)
         try:
@@ -410,6 +416,8 @@ def tg_main(argv, env, cwd, stdin):
             code = 1
         finally:
             os.chdir(before)
+            for conn in opened:  # a process closes its database when it ends
+                conn.close()
     return code, out.getvalue(), err.getvalue()
 
 
@@ -458,7 +466,7 @@ def run_in_process(argv, env, cwd, transitions):
             code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
             if isinstance(e.code, str):
                 err.write(e.code + "\n")
-        except BaseException:  # noqa: BLE001 - a process ends with the traceback on stderr and exit code 1
+        except Exception:  # noqa: BLE001 - a process ends with the traceback on stderr and exit code 1
             traceback.print_exc(file=err)
             code = 1
         finally:
@@ -476,7 +484,7 @@ def tg_in_process(argv, env, stdin=None):
 
 
 class Base(unittest.TestCase):
-    in_a_process = bool(os.environ.get("AGENTIC_TEAM_TEST_PROCESSES"))  # True: every run.py command of the class is a process
+    in_a_process = os.environ.get("AGENTIC_TEAM_TEST_PROCESSES", "0") not in ("", "0")  # True: every run.py command of the class is a process
 
     host = "github"
 
