@@ -98,7 +98,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Unit tests, inputs page checker
+      - name: Unit tests
         run: python -m unittest discover -s plugins/architecture-design/tests
 
       - name: mypy (default settings) on the checker
@@ -106,6 +106,7 @@ jobs:
           python -m pip install --quiet mypy==2.4.1
           python -m mypy --ignore-missing-imports plugins/architecture-design/skills/architecture-inputs/scripts
           python -m mypy --ignore-missing-imports plugins/architecture-design/skills/architecture-design/scripts
+          python -m mypy --ignore-missing-imports plugins/architecture-design/skills/c4-diagrams/scripts
 
       - name: Pattern catalogue provenance (offline)
         run: python plugins/architecture-design/skills/architecture-design/scripts/check_provenance.py
