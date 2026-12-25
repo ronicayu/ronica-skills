@@ -2,7 +2,7 @@
 
 The operator said that a skill this heavy is not needed, and that its structure should be better. It had grown to about 10,500 words in six files. They need it for emails, design documents, technical articles, executive reports or papers, and very simple PR and MR descriptions.
 
-`SKILL.md` now only settles the reader and the kind of text, and asks for an outline before a new design document, technical article, or executive report or paper. Claude also reads two short files: `principles.md`, with the general principles, and the one file for the kind of text. A kind's file links to the principles it relies on and does not repeat them. Together the three come to at most 780 words, without the example in the executive file.
+`SKILL.md` now only settles the reader and the kind of text, and asks for an outline before a new design document, technical article, or executive report or paper. Claude also reads two short files: `principles.md`, with the general principles, and the one file for the kind of text. A kind's file links to the principles it relies on and does not repeat them. Together the three come to at most 930 words, without the example in the executive file.
 
 These things no longer happen:
 
