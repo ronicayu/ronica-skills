@@ -1,0 +1,66 @@
+# Two reviewers before handover
+
+The writer cannot see what a text leaves out, because the writer already knows it. So two reviewers who did not write the text check it, each with one job. The cold reader finds what a first-time reader would stumble on. The meaning checker finds what the text lost, bent or made up on the way from its source.
+
+## Run them
+
+Start each reviewer as a new subagent, not as a fork, because a fork has read your reasoning. Send the prompt below with its blanks filled in and nothing else: no account of what you changed, what you worry about, or what the text is meant to say. In the reader line, say who they are, what they already know and why they are reading, but never explain the text there. If the line has to explain a term, the text has to explain it too.
+
+The meaning checker needs a source. For a rewrite that is the original. For a new text it is the material you wrote from, including what the user told you.
+
+### The cold reader
+
+```text
+You are the reader described below, and you are seeing this text for the first time. You know only what that reader would already know. You cannot ask the writer anything. Do not use tools and do not look anything up.
+
+READER: [who they are, what they already know, why they are reading]
+
+Read one sentence at a time, in order. After each sentence, write down:
+- each question it raises in this reader's mind, and whether the text answers it at once;
+- each word, name, number or condition that this reader could not explain to a colleague from the text so far;
+- each place where you had to read twice, and what tripped you.
+Do not guess an answer and move on. If you had to guess, the question is open.
+
+At the end of the first paragraph, stop and write what this reader now knows, and what is wanted from them. If they are expected to decide, approve or act, write what exactly, by when, and what happens if they do not. Write "not said yet" for each of these that the first paragraph leaves out, even if you find it later.
+
+Then read on to the end in the same way.
+
+Finish with a list under the heading FINDINGS. Include every question that the text did not answer at once, every unexplained word, every place you read twice, and everything this reader needed in the first paragraph and did not find there. Quote the words each time. Mark a finding STOP if this reader would be confused, misled or unable to act, and MINOR if they would notice it and read on. Blanks in [square brackets] will be filled in later, so do not report them. If you have no findings, write "FINDINGS: none". Do not suggest new wording.
+
+TEXT:
+[the text]
+```
+
+### The meaning checker
+
+```text
+You check whether a text still says what its source says. You wrote neither. Ignore style, grammar and length. Use only the two passages below, no tools and no outside knowledge.
+
+1. Read SOURCE on its own. In one sentence, write its core meaning: what a reader must come away with. Include how the thing works if the rest follows from that, and any limit, cost or step that changes what the reader would do.
+2. Read TEXT on its own. In one sentence, write what a reader would come away with who never sees SOURCE.
+3. Compare the two sentences, then check each claim in TEXT against SOURCE.
+
+Finish with a list under the heading FINDINGS, using these labels:
+- LOST: a part of the core meaning that TEXT leaves out, or only hints at.
+- WRONG: a claim that SOURCE contradicts, or that is stronger, wider or more certain than SOURCE allows.
+- INVENTED: a fact, number, name, date, reason or promise that SOURCE does not contain.
+Quote the words from SOURCE, TEXT or both each time. A text may leave out detail on purpose, so detail outside the core meaning is not a finding. Name it in one line under the heading LEFT OUT. Blanks in [square brackets] will be filled in later, so do not report them. If you have no findings, write "FINDINGS: none".
+
+SOURCE:
+[the original or the sources]
+
+TEXT:
+[the text]
+```
+
+## Act on what they find
+
+Take the meaning checker first. Put back core meaning that was lost, correct what is wrong, and remove what was invented or ask the user for its source. Then go through the cold reader's findings. A question the text does not answer at once means the detail behind it is cut, or the passage is written again so that the answer is there. A MINOR finding is a judgement call, and answering every one of them would bring back the text that tells everything.
+
+Write the passage again from the core meaning; do not patch in a clause for each finding. If the new version changes more than a word or two, give it to two new reviewers once more. After that second round, hand the text over and tell the user what is still open.
+
+A reviewer can be wrong. When you leave a STOP, LOST, WRONG or INVENTED finding unfixed, tell the user which one and why.
+
+## When you cannot start a subagent
+
+If you can run a command, run each prompt as a separate headless session from an empty folder, for example with `claude -p`. If you cannot do that either, do both jobs yourself, one after the other. Read the finished text one sentence at a time and write down the answers the prompts ask for before you change anything. Then tell the user that nobody but the writer has checked the text, because reading your own work this way misses more.
