@@ -2,34 +2,35 @@
 
 ## Reader
 
-A busy executive who hasn't followed the work. They decide, give support, or learn what a result means.
+An executive who hasn't followed the work and reads this between two meetings. They want to know what to decide or support, or what a result means.
 
-## First, work out the argument from the sources
+## First, work out the argument
+
+From the sources, answer:
 
 1. **What is the reader's question?**
-2. **What is the complete answer?** If they need an order, place every item. If the choice depends on something, say what you recommend in each case, and until it is known. With nothing to decide, it is the result and its meaning.
+2. **What is the complete answer?** If they need an order, place every item. If the choice depends on something, say what you recommend in each case, and until it is known. With nothing to decide, it is the result and what it means.
 3. **Which reasons carry that answer?** If they fall short, change the answer.
-4. **What would a sensible reader choose instead?** Take the strongest rival, your second choice throughout, and where possible doing nothing. Say why each loses, and what turning it down costs.
-5. **What do the sources leave open that could change the answer?**
+4. **What would a sensible reader choose instead?** Take the strongest rival and, where possible, doing nothing. Say why each loses, and what the reader accepts by turning it down.
+5. **What do the sources leave open?** Could it change the answer?
 
 ## Then build the page from it
 
-The report is a [Pyramid](principles.md#pyramid): what, so what, then what, in at most 500 words with tables, unless asked otherwise. Drop points that wouldn't change this reader's answer.
+The report is a [Pyramid](principles.md#pyramid): what, so what, then what. It fits on one page, about 500 words, unless the user asks otherwise. Drop whole points that wouldn't change this reader's answer; keep the complete answer, the strongest rival and any unknown that could change it.
 
-**The opening gives one message: the answer,** with its main reasons in a sentence or two, and at most one condition or unknown that could turn it around. If you need a decision, money or support, ask for that alone: how much, how long, and what happens without it, if known.
+**The opening gives the complete answer,** its main reasons in a sentence or two, and any unknown that could change it. If you need a decision or support from this reader, say so, and what happens without it, if known. Give a deadline only when the sources set one for this decision.
 
-**Each section makes one point of the argument,** in the opening's order. Smaller cases belong here and agree with it. The heading, a full sentence, claims no more than the evidence below. Say what that means for the reader, and answer a rival beside the reason that defeats it. Write at most five sections, [MECE](principles.md#mece), in paragraphs. Compare three or more options, or ranked items, in one small table on what decides.
+**Each section makes one point of the argument,** in the opening's order. The heading states it as a full sentence, then come the evidence and what it means for the reader. Answer a rival beside the reason that defeats it. Use at most five sections, [MECE](principles.md#mece). Write reasons as paragraphs, not lists.
 
-**An unknown is a fact about the case, not a task for anyone.** State it beside the point it affects.
+**An unknown is a fact about the case, not a task.** State it beside the point it affects. Don't tell the reader, or anyone the sources don't name, to settle it. If you think a step is right, recommend or offer it yourself.
 
-**Deadlines and time limits come from the sources, set for that step.** Set none of your own, not even from another date: name the event that is your reason, ends a commitment or triggers your fallback.
-
-**Only the opening asks; every later step starts "I recommend" or "I can".** Any further steps form one last paragraph under their own heading, within this reader's role.
+**What comes next is for this reader, in their own role.** It goes last, unless the opening covers it.
 
 ## Check
 
-- Do the opening and headings alone give the argument?
+- Do the opening and headings alone give the whole argument?
 - Which question would they still ask?
+- Go through the finished text once: is a deadline, an owner or an order to the reader your own? Take it out, or tell it as what it is. Your advice stays, worded as advice, in natural and varied wording.
 
 ## Example: before
 
