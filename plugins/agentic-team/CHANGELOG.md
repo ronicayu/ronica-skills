@@ -17,6 +17,14 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.55.5
+
+No upgrade steps. The commands, their events and their texts are meant to stay as they were.
+
+- **The rules of `run.py` are functions that start no process.** The rules for requests, close, launch, record, verify and message delivery, and the text of the briefs, are now in modules of their own. They reach git, the code host, `claude` and Taskgraph only through one argument, so a test gives them prepared answers. `run.py` went from 15,098 to 11,871 lines. See [the design](docs/design/rules-without-processes.md).
+- **No git process to find `info/exclude` in a main checkout.** A linked worktree and a submodule still ask git.
+- **The tests use less CPU.** Rule tests replace about 600 tests that ran whole commands, and the fakes of `claude` and the code host run inside the test process. With taskgraph 1.30.2, one run of the suite used 736 s of CPU on one machine, where 0.55.3 used 4,797 s.
+
 ## 0.55.4
 
 No upgrade steps.

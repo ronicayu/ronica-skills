@@ -60,7 +60,7 @@ def find_config(cwd=None, env=None):
             return folder / NAME
     if not elsewhere(here, env):
         return None
-    common = git_common_dir(here)
+    common = linked_common_dir(here, env) or git_common_dir(here)
     if common is not None:
         root = common.parent if common.name == ".git" else common
         if (root / NAME).is_file():
@@ -68,11 +68,41 @@ def find_config(cwd=None, env=None):
     return None
 
 
+def git_moved(env):
+    return any(name in env for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"))
+
+
+def linked_common_dir(here, env):
+    """The common git directory of the linked worktree that holds `here`, read from the files `git worktree add` writes: the
+    .git file names the worktree's own git directory, whose commondir file names the common one. None when they do not
+    say so plainly (a submodule, a repository folder on the way up, a broken link, GIT_DIR and its like): git answers then."""
+    if git_moved(env):
+        return None
+    for folder in (here, *here.parents):
+        dot = folder / ".git"
+        if dot.is_symlink() or dot.is_dir() or (folder / "HEAD").is_file():
+            return None
+        if dot.is_file():
+            break
+    else:
+        return None
+    try:
+        link = dot.read_text(encoding="utf-8").rstrip("\r\n")
+        if not link.startswith("gitdir: "):
+            return None
+        own = folder / link.removeprefix("gitdir: ")
+        common = (own / (own / "commondir").read_text(encoding="utf-8").rstrip("\r\n")).resolve()
+    except (OSError, ValueError):
+        return None
+    whole = (own / "HEAD").is_file() and (common / "objects").is_dir() and (common / "refs").is_dir()
+    return common if whole else None
+
+
 def elsewhere(here, env):
     """False when the main checkout of `here` is `here` or one of its parents, which find_config has searched already: the
     nearest .git above is a folder, or there is none. A linked worktree has a .git file that names a checkout somewhere
-    else, and GIT_DIR and its like do too: only then is a git process needed to find it."""
-    if any(name in env for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")):
+    else, and GIT_DIR and its like do too."""
+    if git_moved(env):
         return True
     for folder in (here, *here.parents):
         dot = folder / ".git"

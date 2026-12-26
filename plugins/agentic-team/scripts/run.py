@@ -1816,7 +1816,8 @@ def report_path(run, worktree, session):
 def add_exclude(run, line):
     """Add one line to the repository's info/exclude, once. Every linked worktree reads that file from the common
     git dir. Other lines stay as they are."""
-    path = os.path.join(run.root, run.git("rev-parse", "--git-path", "info/exclude").stdout.strip())
+    path = (os.path.join(run.root, ".git", "info", "exclude") if plain_checkout(run.root)
+            else os.path.join(run.root, run.git("rev-parse", "--git-path", "info/exclude").stdout.strip()))
     text = ""
     if os.path.isfile(path):
         with open(path) as fh:
