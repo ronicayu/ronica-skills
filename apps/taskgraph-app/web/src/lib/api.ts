@@ -207,22 +207,11 @@ export function problemOf(error: Error | null): Problem | null {
   return error instanceof ApiError && error.problem && ["tg_too_old", "project_error", "store_unavailable"].includes(error.problem.error) ? error.problem : null;
 }
 
-export function projectParam(): string | null {
-  return new URLSearchParams(window.location.search).get("project");
+export function apiPath(path: string, project: string, extra: Record<string, string> = {}): string {
+  return `api/${path}?${new URLSearchParams({ ...extra, project })}`;
 }
 
-export function withProject(path: string, extra: Record<string, string> = {}): string {
-  const params = new URLSearchParams(extra);
-  const project = projectParam();
-  if (project) params.set("project", project);
-  const query = params.toString();
-  return query ? `${path}?${query}` : path;
-}
-
-export function projectUrl(project: string): string {
-  return `?${new URLSearchParams({ project })}${window.location.hash}`;
-}
-
+/** The page of the taskgraph plugin, with the timeline and the finished work. */
 export function graphUrl(project: string, task?: number): string {
   const params = new URLSearchParams({ project });
   if (task != null) params.set("task", String(task));
@@ -264,10 +253,10 @@ async function renewCsrf(): Promise<void> {
   }
 }
 
-export async function postAnswer(id: number, body: AnswerBody): Promise<AnswerReply> {
+export async function postAnswer(project: string, id: number, body: AnswerBody): Promise<AnswerReply> {
   let res: Response;
   try {
-    res = await fetch(withProject(`api/decisions/${id}/answer`), {
+    res = await fetch(apiPath(`decisions/${id}/answer`, project), {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Taskgraph-CSRF": csrfToken() },
       body: JSON.stringify(body),

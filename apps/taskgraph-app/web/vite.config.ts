@@ -3,12 +3,13 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
+const src = fileURLToPath(new URL("./src", import.meta.url));
 const api = "http://127.0.0.1:7777";
 
 export default defineConfig({
   base: "./",
   plugins: [react(), tailwindcss()],
-  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  resolve: { alias: { "@": src, "react-style-singleton": `${src}/lib/style-singleton.ts` } },
   build: {
     outDir: "../dist",
     emptyOutDir: true,

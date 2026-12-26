@@ -474,6 +474,8 @@ the page shows "Out of date: <first line of the error>".
 | CI job `taskgraph-ui` | CI job `taskgraph-app` (section 9.4) |
 | `.gitattributes` line for `scripts/web/**` | the same rule for `apps/taskgraph-app/dist/**` |
 
+App 1.2.0 replaced the UI described here: the projects are in a sidebar and Plan is a view of the page (`apps/taskgraph-app/README.md`, Develop).
+
 From `serve-multi-store` the app also takes the project switcher (`TopBar.tsx`, `native-select.tsx`: a native
 `<select>`, because Radix `select` writes an inline `<style>` that the CSP blocks) and the `store` hint in the views
 ("Out of date").

@@ -1,68 +1,186 @@
-import { useCallback, useEffect } from "react";
-import { TopBar, type View } from "@/components/TopBar";
-import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { FolderIcon, LayersIcon, TriangleAlertIcon } from "lucide-react";
+import { AppShell } from "@/components/app-shell";
+import { Link } from "@/components/Link";
+import { Notice } from "@/components/notice";
+import { ThemeMenu } from "@/components/theme-menu";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/registry-button";
 import { AnnounceProvider } from "@/lib/announce";
-import { getJson, graphUrl, postAnswer, problemOf, projectParam, withProject, type DecisionsPayload, type LivePayload } from "@/lib/api";
-import { useHash, usePoll } from "@/lib/hooks";
+import { apiPath, getJson, postAnswer, type DecisionsPayload, type LivePayload, type ProjectInfo } from "@/lib/api";
+import { usePoll, usePollMany } from "@/lib/hooks";
+import { needLook } from "@/lib/live";
+import { problemText } from "@/lib/problem";
+import { follow, href, useRoute, type View } from "@/lib/route";
+import { savedMode, setMode, type Mode } from "@/lib/theme";
+import { s } from "@/strings";
 import { DecisionsView } from "@/views/Decisions";
-import { LiveView, needAttention } from "@/views/Live";
+import { LiveView } from "@/views/Live";
+import { PlanView } from "@/views/Plan";
 
 const LIVE_MS = 5000;
+const LIVE_ALL_MS = 15_000;
 const REST_MS = 30_000;
-
-export function parseRoute(hash: string): { view: View; id: number | null } {
-  const m = /^#\/(plan|live|decisions)(?:\/(\d+))?/.exec(hash);
-  return m ? { view: m[1] as View, id: m[2] ? Number(m[2]) : null } : { view: "decisions", id: null };
-}
+const NONE: string[] = [];
+// Plan and the two columns of Decisions fill the window below the header and scroll inside it.
+const FRAME: Record<View, string> = {
+  plan: "-m-4 flex h-[calc(100svh-var(--app-shell-header,3.5rem))] flex-col md:-m-6",
+  decisions: "-m-4 flex flex-col md:-m-6 lg:h-[calc(100svh-var(--app-shell-header,3.5rem))]",
+  live: "",
+};
 
 export function App() {
-  const { view, id } = parseRoute(useHash());
-  const decisions = usePoll<DecisionsPayload>((signal) => getJson(withProject("api/decisions"), signal), REST_MS, "decisions");
-  // Live is polled every 5 s on its own view. On Decisions it is read now and then, for the Manager panel.
-  const live = usePoll<LivePayload>((signal) => getJson(withProject("api/live"), signal), view === "live" && id === null ? LIVE_MS : view === "decisions" || view === "live" ? REST_MS : null, `live-${view}`);
+  const { project, view, id } = useRoute();
+  const all = project === null;
+  const [mode, showMode] = useState<Mode>(savedMode);
 
-  // `#/live/<id>` shows one task in any state; the all-tasks poll still feeds the tab badge and the Manager panel.
-  const one = usePoll<LivePayload>((signal) => getJson(withProject("api/live", { task: String(id) }), signal), LIVE_MS, `live-task-${id}`, view === "live" && id !== null);
+  const projects = usePoll<ProjectInfo[]>((signal) => getJson("api/projects", signal), REST_MS, "projects");
+  const listed = projects.data;
+  const names = useMemo(() => (listed ?? []).map((p) => p.name).join("\n"), [listed]);
+  const readable = useMemo(() => (names ? names.split("\n") : NONE), [names]);
+  const decisions = usePollMany<DecisionsPayload>(readable, (name, signal) => getJson(apiPath("decisions", name), signal), REST_MS, "decisions");
 
-  const project = decisions.data?.project ?? live.data?.project ?? projectParam() ?? "";
+  // Live asks the session provider of each project, so it reads all of them less often, and only the one on screen every 5 s.
+  const watched = useMemo(() => (all ? readable : project && readable.includes(project) ? [project] : NONE), [all, project, readable]);
+  const live = usePollMany<LivePayload>(watched, (name, signal) => getJson(apiPath("live", name), signal), view === "live" ? (all ? LIVE_ALL_MS : LIVE_MS) : REST_MS, `live-${view}`);
+
+  const openOf = (name: string) => decisions.data[name]?.open.length ?? 0;
+  const scope = all ? readable : watched;
+  const open = scope.reduce((n, name) => n + openOf(name), 0);
+  const total = readable.reduce((n, name) => n + openOf(name), 0);
+  const look = scope.reduce((n, name) => n + needLook(live.data[name]?.tasks ?? []), 0);
 
   useEffect(() => {
-    if (view === "plan") window.location.replace(graphUrl(project));
-  }, [view, project]);
-  useEffect(() => {
-    document.title = `${view === "live" ? "Live" : "Decisions"} · ${project || "Taskgraph"}`;
-  }, [view, project]);
+    document.title = `${open ? `(${open}) ` : ""}${s.tab[view]} · ${project ?? s.app}`;
+  }, [open, view, project]);
 
-  const manager = {
-    online: live.data?.manager?.online ?? decisions.data?.manager.online ?? null,
-    last_drain: live.data?.manager?.last_drain ?? decisions.data?.manager.last_drain ?? null,
-  };
-  const workers = live.data?.manager?.workers ?? (live.data ? live.data.tasks.reduce((n, t) => n + t.sessions.filter((x) => x.status !== "ended").length, 0) : null);
-  const reload = useCallback(() => decisions.reload(), [decisions]);
+  const { reload } = decisions;
+  const answer = useCallback(postAnswer, []);
+  const tabs: [View, string, number, string][] = [
+    ...(all ? [] : [["plan", s.tab.plan, 0, ""] as [View, string, number, string]]),
+    ["live", s.tab.live, look, s.tabBadge.live(look)],
+    ["decisions", s.tab.decisions, open, s.tabBadge.decisions(open)],
+  ];
+
+  const mine = project ? decisions.data[project] : undefined;
+  const online = (project && live.data[project]?.manager?.online) ?? mine?.manager.online ?? null;
+  const failures = scope.flatMap((name) => {
+    const error = decisions.errors[name] ?? live.errors[name];
+    return error ? [{ name, text: problemText(error) ?? s.error.server }] : [];
+  });
+  // One cause can stop every project, such as an old Taskgraph: say it once.
+  const causes = [...new Set(failures.map((f) => f.text))].map((text) => ({ text, names: failures.filter((f) => f.text === text).map((f) => f.name) }));
+  const waits = ({ data, errors }: { data: object; errors: object }) => (listed ? scope.some((name) => !(name in data) && !(name in errors)) : !projects.error);
+  const unknown = project !== null && listed !== null && !listed.some((p) => p.name === project);
+  const login = scope.map((name) => decisions.data[name]?.local_login).find(Boolean) ?? null;
+  const count = (n: number) => (n ? String(n) : undefined);
 
   return (
     <AnnounceProvider>
-      <Tabs value={view} onValueChange={(v) => (window.location.hash = `#/${v}`)} className="gap-0">
-      <TopBar project={project} decisions={decisions.data?.open.length ?? 0} attention={needAttention(live.data)} manager={manager} projects={decisions.data?.projects ?? problemOf(decisions.error)?.projects} store={decisions.data?.store} />
-      <main className="mx-auto max-w-[1104px] px-4 pt-4 pb-[120px] min-[960px]:pt-7 max-[380px]:px-3">
-        <TabsContent value={view}>
-        {view === "live" ? (
-          <LiveView live={id !== null ? one.data : live.data} error={id !== null ? one.error : live.error} updatedAt={id !== null ? one.updatedAt : live.updatedAt} project={project} onRetry={id !== null ? one.reload : live.reload} taskId={id} />
-        ) : (
-          <DecisionsView
-            data={decisions.data}
-            error={decisions.error}
-            project={project}
-            manager={manager}
-            workers={workers}
-            focusId={id}
-            onAnswer={postAnswer}
-            onReload={reload}
-          />
+      <AppShell
+        brand={s.app}
+        labels={{ skipToContent: s.frame.skip, navigation: s.frame.projects, toggleSidebar: s.frame.sidebar, openMenu: s.frame.open, closeMenu: s.frame.close }}
+        renderLink={({ onClick, children, ...link }) => (
+          <a
+            {...link}
+            onClick={(event) => {
+              onClick?.();
+              follow(event);
+            }}
+          >
+            {children}
+          </a>
         )}
-        </TabsContent>
-      </main>
-      </Tabs>
+        navigation={[
+          { links: [{ label: s.frame.all, href: href({ project: null, view: view === "plan" ? "decisions" : view }), icon: <LayersIcon />, current: all, count: count(total) }] },
+          {
+            label: s.frame.projects,
+            links: (listed ?? []).map((p) => ({
+              label: p.error ? `${p.name} · ${s.project.unreadable}` : p.backend === "github" ? s.project.onGithub(p.name) : p.name,
+              href: href({ project: p.name, view }),
+              icon: p.error ? <TriangleAlertIcon /> : <FolderIcon />,
+              current: p.name === project,
+              count: count(openOf(p.name)),
+            })),
+          },
+        ]}
+        sidebarFooter={
+          online === null ? undefined : (
+            <span className="flex items-center gap-2 text-xs text-muted-foreground" title={s.manager.title}>
+              <span aria-hidden className={`size-2 rounded-full ${online ? "bg-success" : "bg-input"}`} />
+              {online ? s.manager.online : s.manager.offline}
+            </span>
+          )
+        }
+        header={
+          <div className="flex flex-wrap items-center gap-x-4">
+            <span className="py-1 font-semibold">{project ?? s.frame.all}</span>
+            {mine?.store.stale && (
+              <Badge variant="outline" title={s.project.staleTitle(mine.store.error ?? "")}>
+                {s.project.stale}
+              </Badge>
+            )}
+            <nav aria-label={s.frame.views} className="-my-1.5 flex max-md:-ml-3">
+              {tabs.map(([key, label, n, say]) => (
+                <Link
+                  key={key}
+                  to={{ project, view: key }}
+                  aria-current={view === key ? "page" : undefined}
+                  className="relative flex h-13 items-center gap-1.5 px-3 text-muted-foreground after:absolute after:inset-x-3 after:bottom-0 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring aria-[current=page]:text-foreground aria-[current=page]:after:border-b-2 aria-[current=page]:after:border-mark max-md:h-11"
+                >
+                  {label}
+                  {n > 0 && (
+                    <span className="rounded-full bg-warning-subtle px-1.5 text-xs font-semibold text-warning">
+                      <span aria-hidden>{n}</span>
+                      <span className="sr-only">{say}</span>
+                    </span>
+                  )}
+                </Link>
+              ))}
+            </nav>
+          </div>
+        }
+        actions={
+          <ThemeMenu
+            label={s.frame.appearance}
+            mode={{
+              label: s.frame.mode,
+              value: mode,
+              options: [
+                { value: "light", label: s.frame.light },
+                { value: "dark", label: s.frame.dark },
+                { value: "system", label: s.frame.system },
+              ],
+              onValueChange: (next) => {
+                setMode(next);
+                showMode(next);
+              },
+            }}
+          />
+        }
+      >
+        <div className={FRAME[view]}>
+          {(projects.error || unknown || causes.length > 0) && (
+            <div className={`flex flex-col gap-2 ${view === "live" ? "mb-4" : "p-4 md:px-6"}`}>
+              {projects.error && (
+                <Notice tone="error" role="alert" title={problemText(projects.error) ?? (listed ? s.error.server : s.error.projects)} actions={<Button variant="outline" size="sm" onClick={projects.reload}>{s.common.retry}</Button>} />
+              )}
+              {unknown && <Notice tone="error" role="alert" title={s.project.unknown(project)} />}
+              {!projects.error &&
+                causes.map(({ text, names: at }) => (
+                  <Notice key={text} tone="error" role="alert" title={text} description={all ? at.join(", ") : undefined} actions={<Button variant="outline" size="sm" onClick={() => { reload(); live.reload(); }}>{s.common.retry}</Button>} />
+                ))}
+            </div>
+          )}
+          {unknown ? null : view === "plan" ? (
+            <PlanView key={project} project={project} projects={readable} picked={id} decisions={mine?.open ?? []} answered={(mine?.history ?? []).map((h) => h.id).join(",")} />
+          ) : view === "live" ? (
+            <LiveView key={project} project={project} live={live.data} loading={waits(live)} names={scope} taskId={id} />
+          ) : (
+            <DecisionsView key={project} project={project} data={decisions.data} loading={waits(decisions)} names={scope} picked={id} login={login} onAnswer={answer} onReload={reload} />
+          )}
+        </div>
+      </AppShell>
     </AnnounceProvider>
   );
 }

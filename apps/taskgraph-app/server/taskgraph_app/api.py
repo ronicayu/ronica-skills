@@ -254,12 +254,15 @@ def sort_key(card):
     return (due is None, due.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0) if due else datetime.min.replace(tzinfo=timezone.utc), -card["blocks_open"], due or datetime.min.replace(tzinfo=timezone.utc), card["id"])
 
 
+CLOSED = ("done", "dropped")
+
+
 def problem(status: int, code: str, message: str) -> dict:
     return {"http_status": status, "error": code, "message": message}
 
 
 def blocks_of(item) -> list[dict]:
-    return [{"id": b["id"], "title": b["title"]} for b in item.get("blocks") or [] if isinstance(b, dict) and b.get("status") != "done"]
+    return [{"id": b["id"], "title": b["title"]} for b in item.get("blocks") or [] if isinstance(b, dict) and b.get("status") not in CLOSED]
 
 
 class Api:
@@ -303,7 +306,7 @@ class Api:
             options = options_of(meta)
             won = winner_row(rows)
             blocks = blocks_of(t)
-            done = t.get("status") == "done"
+            done = t.get("status") in CLOSED
             if won:
                 info = row_info(won, options)
                 extra = [r for r in rows if r["status"] in ("OVERRIDE", "REPLANNED")]
@@ -427,8 +430,8 @@ class Api:
 
         items, _ = self.snapshot(project)
         task = next((d for d in items if d.get("id") == decision_id), None)
-        if task is None:
-            if self.is_other_task(project, decision_id):
+        if task is None or (task.get("status") == "dropped" and not winner_row(task.get("rows") or [])):
+            if task is None and self.is_other_task(project, decision_id):
                 return refuse(400, "bad_input", f"#{decision_id} is not a decision.")
             return 410, {"http_status": 410, "state": "closed", "needs_replan": False, "delivery": None, "row": None, "winner": None, "message": f"Decision #{decision_id} is gone. Nothing was recorded."}
         meta = task.get("meta") or {}

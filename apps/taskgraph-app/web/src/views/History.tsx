@@ -1,19 +1,15 @@
-import { Fragment, useState } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
+import { Link } from "@/components/Link";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Button } from "@/components/ui/registry-button";
 import { Markdown } from "@/lib/markdown";
-import { Separator } from "@/components/ui/separator";
-import { ChevronRight } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { tone } from "@/lib/tone";
 import type { HistoryRow, Via } from "@/lib/api";
 import { hhmm, when } from "@/lib/time";
+import { cn } from "@/lib/utils";
 import { s } from "@/strings";
 
 function viaText(via: Via): string {
-  return via === "page" ? s.who.page : via === "cli" ? s.who.cli : via === "manager" ? "via the Manager" : "";
+  return via === "page" ? s.who.page : via === "cli" ? s.who.cli : "";
 }
 
 function actor(row: HistoryRow): string {
@@ -22,47 +18,42 @@ function actor(row: HistoryRow): string {
 
 function CustomText({ text, lang }: { text: string; lang: string }) {
   const [all, setAll] = useState(false);
-  const long = text.split("\n").length > 4 || text.length > 300;
+  const long = text.split("\n").length > 8 || text.length > 600;
   return (
-    <>
-      <div
-        className={cn("rounded-sm border bg-muted px-3 py-2 text-sm leading-[21px] whitespace-pre-wrap [overflow-wrap:anywhere]", long && !all && "line-clamp-4")}
-        lang={lang}
-        data-custom
-      >
+    <div>
+      <div className={cn("whitespace-pre-wrap [overflow-wrap:anywhere]", long && !all && "line-clamp-8")} lang={lang} data-custom>
         {text}
       </div>
       {long && (
-        <Button variant="link" className="h-6 justify-start p-0 text-xs font-semibold" aria-expanded={all} onClick={() => setAll(!all)}>
+        <Button variant="link" size="sm" className="px-0" aria-expanded={all} onClick={() => setAll(!all)}>
           {all ? s.common.showLess : s.common.showAll}
         </Button>
       )}
-    </>
+    </div>
   );
 }
 
-function Tag({ tag, className, children }: { tag: string; className: string; children: string }) {
+function Tag({ tag, className, children }: { tag: string; className?: string; children: ReactNode }) {
   return (
-    <Badge variant="secondary" className={cn("h-[22px] rounded-md px-2 text-[11px] font-bold tracking-[.02em] uppercase", className)} data-tag={tag}>
+    <Badge variant="secondary" className={className} data-tag={tag}>
       {children}
     </Badge>
   );
 }
 
-function Progress({ row }: { row: HistoryRow }) {
+function Progress({ row, project }: { row: HistoryRow; project: string }) {
   if (row.needs_replan) {
     return (
-      <span className="text-soon">
-        ◷{" "}
+      <p className="text-warning">
         {row.blocks.length ? (
           <>
             {s.history.waitingReplanTasks}{" "}
             {row.blocks.map((b, n) => (
               <Fragment key={b.id}>
                 {n > 0 && ", "}
-                <a href={`#/live/${b.id}`} className="underline">
+                <Link to={{ project, view: "plan", id: b.id }} className="underline underline-offset-2">
                   #{b.id}
-                </a>
+                </Link>
               </Fragment>
             ))}{" "}
             {s.history.waitingReplanTail}
@@ -70,75 +61,57 @@ function Progress({ row }: { row: HistoryRow }) {
         ) : (
           s.history.waitingReplanNone
         )}
-      </span>
+      </p>
     );
   }
-  if (row.picked_up_at) return <span className="text-ok">✓ {s.history.pickedUp(hhmm(row.picked_up_at))}</span>;
-  if (row.via === "page") {
-    return row.delivery === "socket" ? <span className="text-ok">✓ {s.history.delivered}</span> : <span className="text-soon">◷ {s.history.waitingDrain}</span>;
-  }
+  if (row.picked_up_at) return <p>{s.history.pickedUp(hhmm(row.picked_up_at))}</p>;
+  if (row.via === "page") return <p>{row.delivery === "socket" ? s.history.delivered : s.history.waitingDrain}</p>;
   return null;
 }
 
-export function History({ rows, now }: { rows: HistoryRow[]; now: number }) {
-  if (rows.length === 0) {
-    return <Card className="gap-0 overflow-hidden px-4 py-7 text-center text-sm text-muted-foreground shadow-(--shadow)">{s.decisions.emptyHistory}</Card>;
-  }
+/** An answered decision: what was asked, and what the answer was. */
+export function HistoryDetail({ row, project, now }: { row: HistoryRow; project: string; now: number }) {
+  const titleId = useId();
+  const over = row.override;
   return (
-    <Card className="gap-0 overflow-hidden py-0 shadow-(--shadow)">
-      {rows.map((row, n) => (
-        <Fragment key={row.id}>
-          {n > 0 && <Separator />}
-          <div className="hrow grid grid-cols-[minmax(0,1fr)] gap-1.5 px-4 py-3.5" data-id={row.id}>
-          <div className="text-base leading-[22px] font-semibold" lang={row.lang}>
+    <article className="mx-auto grid max-w-6xl gap-x-10 gap-y-6 xl:grid-cols-[minmax(0,1fr)_22rem]" aria-labelledby={titleId} data-answered={row.id}>
+      <div className="flex min-w-0 flex-col gap-5">
+        <header className="flex flex-col gap-1.5">
+          <p className="text-muted-foreground">
+            {project} · #{row.id}
+          </p>
+          <h1 id={titleId} className="font-heading text-2xl font-semibold text-pretty [overflow-wrap:anywhere]" lang={row.lang}>
             {row.title}
+          </h1>
+        </header>
+        {row.description && (
+          <div className="leading-relaxed" lang={row.lang} data-description>
+            <Markdown text={row.description} />
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            {row.choice === "custom" ? (
-              <Tag className={tone.violet} tag="custom">{s.history.own}</Tag>
-            ) : (
-              <Badge variant="secondary" className="gap-1.5 rounded-md bg-primary-soft px-2.5 py-0.5 text-sm font-medium text-foreground">
-                <span className="font-mono text-xs font-bold text-primary">{row.choice}</span>
-                {row.label && <span lang={row.lang}>{row.label}</span>}
-              </Badge>
-            )}
-            {row.outcome === "defaulted" && <Tag className="border-dashed border-input bg-muted text-muted-foreground" tag="default">{s.history.defaulted}</Tag>}
-            {row.outcome === "overridden" && <Tag className={tone.urgent} tag="override">{s.history.overridden}</Tag>}
-            {row.choice === "custom" && row.needs_replan && <Tag className={tone.soon} tag="replan">{s.history.replan}</Tag>}
-            {row.choice === "custom" && row.replanned_at && <Tag className={tone.ok} tag="done">{s.history.replanned}</Tag>}
-          </div>
-          {row.description && (
-            <Collapsible data-description-row>
-              <CollapsibleTrigger asChild>
-                <Button variant="ghost" className="group h-8 justify-start px-0 text-xs font-medium text-muted-foreground hover:bg-transparent">
-                  <ChevronRight className="transition-transform group-data-[state=open]:rotate-90" />
-                  {s.history.description}
-                </Button>
-              </CollapsibleTrigger>
-              <CollapsibleContent className="pb-1 text-xs leading-[18px] text-muted-foreground" lang={row.lang}>
-                <Markdown text={row.description} />
-              </CollapsibleContent>
-            </Collapsible>
-          )}
-          {row.custom && <CustomText text={row.custom} lang={row.lang} />}
-          {row.note && (
-            <div className="text-xs text-muted-foreground" lang={row.lang}>
-              {row.note}
-            </div>
-          )}
-          {row.override && (
-            <div className="text-xs text-muted-foreground" lang={row.lang}>
-              {s.history.override(row.override.choice === "custom" ? (row.override.custom ?? "") : `${row.override.choice}${row.override.label ? ` · ${row.override.label}` : ""}`)}
-            </div>
-          )}
-          <div className="flex flex-wrap gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
-            <span>#{row.id}</span>
-            <span>{s.history.answeredBy(actor(row), viaText(row.via), when(row.at, now))}</span>
-            <Progress row={row} />
-          </div>
-          </div>
-        </Fragment>
-      ))}
-    </Card>
+        )}
+      </div>
+      <div className="flex min-w-0 flex-col gap-3 self-start rounded-lg border bg-card p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <b className="font-semibold" lang={row.choice === "custom" ? undefined : row.lang}>
+            {row.choice === "custom" ? s.history.own : (row.label ?? row.choice)}
+          </b>
+          {row.outcome === "defaulted" && <Tag tag="default">{s.history.defaulted}</Tag>}
+          {row.outcome === "overridden" && <Tag tag="override" className="bg-warning-subtle text-warning">{s.history.overridden}</Tag>}
+          {row.needs_replan && <Tag tag="replan" className="bg-warning-subtle text-warning">{s.history.replan}</Tag>}
+          {row.replanned_at && <Tag tag="done" className="bg-success-subtle text-success">{s.history.replanned}</Tag>}
+        </div>
+        {row.custom && <CustomText text={row.custom} lang={row.lang} />}
+        {row.note && (
+          <p className="text-muted-foreground" lang={row.lang}>
+            {row.note}
+          </p>
+        )}
+        {over && <p lang={row.lang}>{s.history.override(over.choice === "custom" ? (over.custom ?? "") : (over.label ?? over.choice ?? ""))}</p>}
+        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+          <p>{s.history.answeredBy(actor(row), viaText(row.via), when(row.at, now))}</p>
+          <Progress row={row} project={project} />
+        </div>
+      </div>
+    </article>
   );
 }
