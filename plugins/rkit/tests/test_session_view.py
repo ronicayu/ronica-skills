@@ -270,7 +270,7 @@ class SessionTest(Base):
     def test_the_managers_own_session_is_left_out(self):
         tid = self.started(self.entry(), {**self.entry(attempt=2), "id": "mgr-1"}, {**self.entry(attempt=3), "id": "x", "sessionId": "mgr-1"})
         os.makedirs(os.path.join(self.root, ".agentic-team"))
-        with open(os.path.join(self.root, ".agentic-team", "manager-session"), "w") as fh:
+        with open(os.path.join(self.root, ".agentic-team", "rkit-manager-session"), "w") as fh:
             fh.write("mgr-1\n")
         self.agents(self.row(), self.row(attempt=2, id="mgr-1"))
         self.assertEqual([s["id"] for s in self.sessions_of(tid)], ["sess-task-1-1"])

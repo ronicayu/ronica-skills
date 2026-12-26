@@ -17,6 +17,20 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.56.1
+
+**`rkit` can stand beside `agentic-team`, so you move one project at a time.** The marketplace keeps `agentic-team` 0.55.7 and `principles` 1.4.0, pinned to their last commit, for installs that exist. A new install of them fails: install `rkit`.
+
+- The Manager's session id is in `.agentic-team/rkit-manager-session`. Before, `rkit` and `agentic-team` shared `manager-session`, and with both installed each compaction hook would tell the Manager to follow its own version. Now each hook speaks only to its own Managers.
+
+To move:
+
+1. Install `rkit@ronica-skills`, and `project-foundation@ronica-skills` if you start new projects with it. Leave the old plugins installed.
+2. For each project, end the Manager and pr-manager sessions. **Never run an old and a new Manager on one project at the same time.** Workers and verifiers may keep running: their briefs name the old plugin, which is still there, and the new Manager takes their reports.
+3. In that project's settings, roles and standing orders, change `agentic-team:<name>` to `rkit:<name>` and `principles:<name>` to its new name (see 0.56.0), and permission rules that name `ronica-skills/agentic-team/` to `ronica-skills/rkit/`. Leave the names that 0.56.0 lists as unchanged.
+4. Start a new Manager with `/rkit:manager`. To go back, end it and start the old one: the data is the same.
+5. When every project has moved and no old worker runs, uninstall `agentic-team` and `principles`.
+
 ## 0.56.0
 
 **The plugin `agentic-team` is now `rkit`, and the plugin `principles` is part of it.** Entries below use the old names.
@@ -26,12 +40,7 @@ Do these steps in order; the entries below give the details. A running Manager w
 - `principles:project-foundation` is `project-foundation:start`, in a plugin of its own.
 - **These names did not change**, so a project moves no data: `.agentic-team/`, `.agentic-team.toml`, `.agentic-team.local.toml`, `.claude/agentic-team/`, `AGENTIC_TEAM_PYTHON`, the label `agentic-team:hold`, and the marker in verdict comments.
 
-To upgrade:
-
-1. Let the workers, verifiers and pr-manager finish, then end the Manager and pr-manager sessions. A session that started under the old name names the old plugin.
-2. Run `/plugin marketplace update ronica-skills`, uninstall `agentic-team` and `principles`, then install `rkit@ronica-skills`, and `project-foundation@ronica-skills` if you start new projects with it.
-3. In your settings, project files, roles and standing orders, change `agentic-team:<name>` to `rkit:<name>` and `principles:<name>` to its new name above, and permission rules that name `ronica-skills/agentic-team/` to `ronica-skills/rkit/`. Leave the names in the list above.
-4. Start a new Manager with `/rkit:manager`.
+To upgrade, see 0.56.1.
 
 ## 0.55.7
 

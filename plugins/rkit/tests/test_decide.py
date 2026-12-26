@@ -163,7 +163,7 @@ class Base(unittest.TestCase):
 
     def manager_session(self, session="mgr-1"):
         os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
-        with open(os.path.join(self.root, ".agentic-team", "manager-session"), "w") as fh:
+        with open(os.path.join(self.root, ".agentic-team", "rkit-manager-session"), "w") as fh:
             fh.write(session + "\n")
         return dict(self.env, CLAUDE_CODE_SESSION_ID=session)
 

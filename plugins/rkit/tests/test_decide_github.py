@@ -269,7 +269,7 @@ class GitHubDecisionTest(unittest.TestCase):
         (again,) = [e for e in self.named(self.record(), "decision") if e["task"] == did]
         self.assertRegex(again["detail"], rf"^needs re-plan since .*; blocks #{task}$")
         self.assertNotIn(task, self.ready(self.manager))
-        with open(os.path.join(self.root, ".agentic-team", "manager-session"), "w") as fh:
+        with open(os.path.join(self.root, ".agentic-team", "rkit-manager-session"), "w") as fh:
             fh.write("mgr-1\n")
         manager = dict(self.manager, CLAUDE_CODE_SESSION_ID="mgr-1")
         done = self.run_cmd(manager, "decide", str(did), "--replanned", "--note-file", self.file("p.md", "Task now exports first.\n"),

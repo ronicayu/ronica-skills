@@ -590,7 +590,7 @@ def file_replan(node, ops: AnswerOps, winner, replanned, req):
     session = ops.own_session()
     if not session or session != ops.manager_session():
         raise Refused("only the Manager's own session may file a re-plan: $CLAUDE_CODE_SESSION_ID must be the session in the "
-                      "run directory's manager-session file")
+                      "run directory's rkit-manager-session file")
     if not req.note:
         raise Refused("--replanned needs --note-file with the plan")
     with ops.repairable():
