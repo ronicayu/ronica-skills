@@ -25,6 +25,11 @@ test("screenshots of Decisions, Live and Plan", async ({ page, app }, info) => {
   await page.getByRole("button", { name: "Graph" }).click();
   await expect(page.locator("[data-sheet]")).toBeVisible();
   await shot("graph");
+  await page.getByLabel("Show only what a goal needs").selectOption({ index: 1 });
+  await expect(page.getByText(/of \d+ done/)).toBeVisible();
+  await page.waitForTimeout(500);
+  await shot("goal");
+  await page.getByLabel("Show only what a goal needs").selectOption("");
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await shot("done");
 });

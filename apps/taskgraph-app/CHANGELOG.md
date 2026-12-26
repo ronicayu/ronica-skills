@@ -7,6 +7,7 @@ Each entry says what a version changes and how to upgrade from the version befor
 Upgrading from 1.2.2: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change.
 
 - **The finished work is part of Plan.** A third view, Done, lists it by day, with search. A finished task opens beside it with its text, what it waited for and what it unlocked. The link to the old graph page is gone; its address `./graph?project=<name>` still works.
+- **A goal narrows the plan to what it needs**, in all three views, and says how much of it is done. A goal is a milestone, an objective, or the last task of a chain of open work.
 - **Two fingers zoom the graph on a tablet or a phone**, around the point between them. The buttons now zoom around the middle.
 - **Each state has a colour of its own.** The theme is Clear, not Ink. In the graph the whole card carries the colour of its state: orange needs you, green runs, blue is ready, white waits. Live marks its states the same way.
 - **The dependencies are easier to see.** The list names the tasks that a task waits for. A task shows the finished ones that it waited for. A task whose dependencies are all finished no longer stands under "No dependencies". A small tablet held upright opens the graph, not the list.

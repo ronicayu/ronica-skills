@@ -37,6 +37,26 @@ test("the list names what a task waits for, and a task names what is finished be
   await expect(page.getByRole("complementary", { name: "Task" })).toContainText("now finished导出模块的配额提示");
 });
 
+test("a goal narrows every view to what it needs", async ({ page, app }) => {
+  await page.goto(plan(app));
+  await page.getByRole("button", { name: "List" }).click();
+  const nodes = page.locator("[data-node]");
+  await expect(nodes.first()).toBeVisible();
+  const all = await nodes.count();
+  const goal = page.getByLabel("Show only what a goal needs");
+  await goal.selectOption({ label: "#5 队列监控面板" });
+  await expect(nodes).toHaveCount(3);
+  await expect(page.getByText("0 of 3 done")).toBeVisible();
+  await page.getByRole("button", { name: "Graph" }).click();
+  await expect(page.locator("[data-sheet] [data-node]")).toHaveCount(3);
+  await noSidewaysScroll(page);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(nodes).toHaveCount(0);
+  await page.getByRole("button", { name: "List" }).click();
+  await goal.selectOption("");
+  await expect(nodes).toHaveCount(all);
+});
+
 test("the search and the kinds narrow the list", async ({ page, app }) => {
   await page.goto(plan(app));
   await page.getByRole("button", { name: "List" }).click();

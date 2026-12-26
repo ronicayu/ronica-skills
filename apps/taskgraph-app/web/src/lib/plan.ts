@@ -10,6 +10,9 @@ export interface PlanNode {
   notes?: string | null;
   due?: string | null;
   done_at?: string | null;
+  parent?: number | null;
+  /** The open risks to it. */
+  threats?: number[];
   /** A decision that has its answer and waits for the Manager. */
   answered?: boolean;
 }
@@ -45,6 +48,8 @@ export interface Plan {
   finished: PlanNode[];
   /** Every line of the project, also those of finished tasks. */
   links: Edge[];
+  /** The task whose needs the plan shows, or null for the whole project. */
+  goal: number | null;
 }
 
 const CLOSED = new Set(["done", "dropped"]);
@@ -58,7 +63,49 @@ export function planOf(graph: Pick<GraphPayload, "nodes" | "edges">, project: st
     return graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target));
   };
   const finished = mine.filter((n) => CLOSED.has(n.status)).sort((a, b) => (b.done_at ?? "").localeCompare(a.done_at ?? "") || b.id - a.id);
-  return { nodes, edges: within(nodes), finished, links: within(mine) };
+  return { nodes, edges: within(nodes), finished, links: within(mine), goal: null };
+}
+
+const GOALS = new Set(["milestone", "objective"]);
+
+/** What a plan can be narrowed to: its milestones and objectives, and the open tasks that a chain of open work ends in. */
+export function goalsOf(plan: Plan): { goals: PlanNode[]; ends: PlanNode[] } {
+  const order = (n: PlanNode) => `${CLOSED.has(n.status) ? 1 : 0}${n.due ?? "9999"}`;
+  const goals = [...plan.nodes, ...plan.finished].filter((n) => GOALS.has(n.type) && n.status !== "dropped").sort((a, b) => order(a).localeCompare(order(b)) || a.id - b.id);
+  const [needed, waiting] = [new Set(plan.edges.map((e) => e.source)), new Set(plan.edges.map((e) => e.target))];
+  return { goals, ends: plan.nodes.filter((n) => !GOALS.has(n.type) && waiting.has(n.id) && !needed.has(n.id)) };
+}
+
+/** The part of a plan that a goal needs, all the way down: what it waits for, the tasks inside it, what a task inherits from its parents, and the risks. */
+export function planFor(plan: Plan, goal: number): Plan {
+  const all = [...plan.nodes, ...plan.finished];
+  const by = new Map(all.map((n) => [n.id, n]));
+  const needs = targets(plan.links.map((e) => ({ source: e.target, target: e.source })));
+  const inside = targets(all.flatMap((n) => (n.parent ? [{ source: n.parent, target: n.id }] : [])));
+  const found = new Set<number>();
+  const todo = [goal];
+  while (todo.length) {
+    const id = todo.pop()!;
+    const node = by.get(id);
+    if (!node || found.has(id)) continue;
+    found.add(id);
+    todo.push(...(needs.get(id) ?? []), ...(inside.get(id) ?? []), ...(node.threats ?? []));
+    const above = new Set<number>();
+    for (let p = node.parent; p && !above.has(p); p = by.get(p)?.parent) {
+      above.add(p);
+      todo.push(...(needs.get(p) ?? []));
+    }
+  }
+  const part = (edges: Edge[]) => edges.filter((e) => found.has(e.source) && found.has(e.target));
+  return { nodes: plan.nodes.filter((n) => found.has(n.id)), edges: part(plan.edges), finished: plan.finished.filter((n) => found.has(n.id)), links: part(plan.links), goal };
+}
+
+/** How much of the work is done. Milestones, tasks that only hold others, risks and dropped tasks are not work. */
+export function progress(plan: Plan): { done: number; all: number } {
+  const holds = new Set([...plan.nodes, ...plan.finished].map((n) => n.parent));
+  const work = (nodes: PlanNode[]) => nodes.filter((n) => !GOALS.has(n.type) && n.type !== "risk" && n.status !== "dropped" && !holds.has(n.id)).length;
+  const done = work(plan.finished);
+  return { done, all: done + work(plan.nodes) };
 }
 
 export interface Day {

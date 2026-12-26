@@ -5,11 +5,12 @@ import { EmptyState } from "@/components/empty-state";
 import { Link } from "@/components/Link";
 import { Notice } from "@/components/notice";
 import { Button } from "@/components/ui/registry-button";
+import { NativeSelect, NativeSelectOptGroup, NativeSelectOption } from "@/components/ui/registry-native-select";
 import { Input } from "@/components/ui/registry-input";
 import { getJson, type Card } from "@/lib/api";
 import { useNow, usePoll } from "@/lib/hooks";
 import { Markdown } from "@/lib/markdown";
-import { around, byDay, CARD, KINDS, kindOf, planOf, type Drawing, type GraphPayload, type Kind, type Plan, type PlanNode } from "@/lib/plan";
+import { around, byDay, CARD, goalsOf, planFor, progress, KINDS, kindOf, planOf, type Drawing, type GraphPayload, type Kind, type Plan, type PlanNode } from "@/lib/plan";
 import { problemText } from "@/lib/problem";
 import { href, navigate } from "@/lib/route";
 import { dayName, hhmm } from "@/lib/time";
@@ -76,7 +77,10 @@ function useDrawing(plan: Plan | null, wanted: boolean) {
 
 function ProjectPlan({ project, picked, decisions, answered }: { project: string; picked: number | null; decisions: Card[]; answered: string }) {
   const graph = useGraph(project);
-  const plan = useMemo(() => (graph.data ? planOf(graph.data, project, answered.split(",").map(Number)) : null), [graph.data, project, answered]);
+  const whole = useMemo(() => (graph.data ? planOf(graph.data, project, answered.split(",").map(Number)) : null), [graph.data, project, answered]);
+  const [goal, setGoal] = useState<number | null>(null);
+  // A goal that has left the store narrows nothing.
+  const plan = useMemo(() => (whole && goal !== null && [...whole.nodes, ...whole.finished].some((n) => n.id === goal) ? planFor(whole, goal) : whole), [whole, goal]);
   const [view, setView] = useState<"graph" | "list" | "finished">(() => (window.matchMedia("(max-width: 39.99rem)").matches ? "list" : "graph"));
   const [query, setQuery] = useState("");
   const [only, setOnly] = useState<Kind | null>(null);
@@ -86,7 +90,7 @@ function ProjectPlan({ project, picked, decisions, answered }: { project: string
   const matches = (n: PlanNode) => (view === "finished" || !only || kindOf(n) === only) && (!words || `#${n.id} ${n.title}`.toLowerCase().includes(words));
   const pick = (id: number | null) => navigate(href({ project, view: "plan", id }));
 
-  if (!plan) {
+  if (!plan || !whole) {
     return graph.error ? (
       <Notice className="m-4 w-auto" tone="error" role="alert" title={problemText(graph.error) ?? s.error.server} actions={<Button variant="outline" size="sm" onClick={graph.reload}>{s.common.retry}</Button>} />
     ) : (
@@ -95,7 +99,9 @@ function ProjectPlan({ project, picked, decisions, answered }: { project: string
       </p>
     );
   }
-  const chosen = plan.nodes.find((n) => n.id === picked) ?? plan.finished.find((n) => n.id === picked);
+  const chosen = whole.nodes.find((n) => n.id === picked) ?? whole.finished.find((n) => n.id === picked);
+  const { goals, ends } = goalsOf(whole);
+  const { done, all } = progress(plan);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <h1 className="sr-only">{s.tab.plan}</h1>
@@ -104,6 +110,31 @@ function ProjectPlan({ project, picked, decisions, answered }: { project: string
           <SearchIcon aria-hidden className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input type="search" aria-label={s.plan.find} placeholder={s.plan.find} value={query} onChange={(e) => setQuery(e.target.value)} className="pl-8" />
         </div>
+        {goals.length + ends.length > 0 && (
+          <div className="flex items-center gap-2 max-md:order-last max-md:w-full">
+            <div className="w-52 max-md:min-w-0 max-md:flex-1">
+              <NativeSelect aria-label={s.plan.goal} value={plan.goal ?? ""} onChange={(e) => setGoal(Number(e.target.value) || null)}>
+                <NativeSelectOption value="">{s.plan.allGoals}</NativeSelectOption>
+                {[
+                  { label: s.plan.goals, nodes: goals },
+                  { label: s.plan.ends, nodes: ends },
+                ].map(
+                  ({ label, nodes }) =>
+                    nodes.length > 0 && (
+                      <NativeSelectOptGroup key={label} label={label}>
+                        {nodes.map((n) => (
+                          <NativeSelectOption key={n.id} value={n.id}>
+                            {n.status === "done" ? "✓ " : ""}#{n.id} {n.title}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelectOptGroup>
+                    ),
+                )}
+              </NativeSelect>
+            </div>
+            {plan.goal !== null && <span className="shrink-0 text-muted-foreground">{s.plan.progress(done, all)}</span>}
+          </div>
+        )}
         {view !== "finished" && plan.nodes.length > 0 && <div role="group" aria-label={s.plan.only} className="-mx-1 flex gap-1 overflow-x-auto p-1 max-md:order-last max-md:w-full">
           {KINDS.map((kind) => {
             const n = plan.nodes.filter((x) => kindOf(x) === kind).length;
@@ -134,14 +165,14 @@ function ProjectPlan({ project, picked, decisions, answered }: { project: string
           ) : view === "list" || (drawn && !drawn.drawing) ? (
             <PlanList plan={plan} matches={matches} failed={view === "graph"} onPick={pick} />
           ) : drawn?.drawing ? (
-            <PlanGraph plan={drawn.plan} drawing={drawn.drawing} picked={chosen?.id ?? null} matches={matches} onPick={pick} />
+            <PlanGraph key={drawn.plan.goal} plan={drawn.plan} drawing={drawn.drawing} picked={drawn.plan.nodes.some((n) => n.id === picked) ? picked : null} matches={matches} onPick={pick} />
           ) : (
             <p role="status" className="p-6 text-muted-foreground">
               {s.common.loading}
             </p>
           )}
         </div>
-        {chosen && <TaskPanel project={project} plan={plan} node={chosen} text={chosen.notes || decisions.find((c) => c.id === chosen.id)?.description || null} key={chosen.id} onClose={() => pick(null)} />}
+        {chosen && <TaskPanel project={project} plan={whole} node={chosen} text={chosen.notes || decisions.find((c) => c.id === chosen.id)?.description || null} key={chosen.id} onClose={() => pick(null)} />}
       </div>
     </div>
   );
