@@ -17,6 +17,14 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.55.6
+
+No upgrade steps. The commands, their events and their texts are meant to stay as they were.
+
+- **`run.py` holds the command line only.** It went from 11,871 lines to 545. The commands and what they share are in modules, and each module imports only modules before it. A test holds that order, the length of the modules, and that no function is copied.
+- **The rules of decisions, stages, stage changes, cleanup, reports and status start no process**, like the rules that moved in 0.55.5. See [the design](docs/design/rules-without-processes.md).
+- **221 tests that ran whole commands are gone**, because rule tests and the tests that stay cover the same branches. On one machine one run of the suite uses 668 s of CPU instead of 747 s.
+
 ## 0.55.5
 
 No upgrade steps. The commands, their events and their texts are meant to stay as they were.

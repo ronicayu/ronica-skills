@@ -189,8 +189,20 @@ rules modules could pass the kept tests before that sample's own 4 went back, an
 - A line that very many tests run had its mutants tried on at most 150 kept and 150 deleted tests.
 - Tests that run a process were not measured, so no deletion relies on them.
 
-A later deletion needs the same kind of evidence. Most of the flow tests that remain either run a process or hold code of
-`run.py` that no rules module has: a further split of those parts is what lets more of them go.
+**The second reduction.** After the rules of decisions, stages, stage changes, cleanup, reports and status moved to rules
+modules, the same method ran again on the 856 flow tests that were left. 221 went and 635 stay. The kept tests run every branch
+arc outside the rules modules that the 856 ran. "Caught" here means by a kept or by a deleted test:
+
+| Sample | Mutants outside the rules modules | Caught | Of those, not by a kept test | Mutants in the rules modules | Caught | Of those, not by a kept test |
+| --- | --- | --- | --- | --- | --- | --- |
+| First | 420 | 317 | 7 | 200 | 195 | 1 |
+| Second | 300 | 232 | 6 | 60 | 58 | 0 |
+
+The 14 tests found this way stay. The second sample says that 3 in 100 caught mutants could pass the kept tests before its own 6
+tests went back. The limits above hold here too. One mutant of the first sample ran out of time in a deleted test: it counts as caught.
+
+A later deletion needs the same kind of evidence. It will not bring the CPU time down much: the flow tests that remain run a
+process, or prove the wiring of a command and real git operations.
 
 **Contract tests.** Each shell method that runs git has a test on a real repository, without Taskgraph and without a whole command:
 `same_change`, for one, on a rebase, on an amended change and on a missing commit. A test compares the shell class with the Protocol,
