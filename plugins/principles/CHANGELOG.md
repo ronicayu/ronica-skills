@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- `project-foundation`: what a new repository gets before its first feature. A half-page design, layers that a check enforces, unit tests that cannot start a process, one command for every fast check, and CI that runs the same command. `assets/` holds a tested set for Python and for TypeScript, and `scripts/plant.py` plants 14 to 16 faults in a copy of the project and says whether each was refused for the right reason.
+
 ## 1.3.1
 
 - `clean-code`: a test goes through the public interface of the module that owns the behaviour, at the lowest level that can show it. The entry point of the whole system is the right place only for a flow. Before, "the public interface" could be read as the outermost one, which puts every test at the top.

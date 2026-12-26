@@ -1,0 +1,56 @@
+{
+	"vcs": {
+		"enabled": true,
+		"clientKind": "git",
+		"useIgnoreFile": true
+	},
+	"linter": {
+		"domains": {
+			"types": "all"
+		},
+		"rules": {
+			"suspicious": {
+				"noExplicitAny": "error",
+				"noTsIgnore": "error"
+			},
+			"style": {
+				"noNonNullAssertion": "error"
+			},
+			"nursery": {
+				"noFloatingPromises": "error"
+			}
+		}
+	},
+	"files": {
+		"includes": [
+			"**",
+			"!**/*.md"
+		]
+	},
+	"overrides": [
+		{
+			"includes": [
+				"src/domain/**",
+				"tests/unit/**"
+			],
+			"linter": {
+				"rules": {
+					"style": {
+						"noRestrictedGlobals": {
+							"level": "error",
+							"options": {
+								"deniedGlobals": {
+									"fetch": "Reach the world from src/adapters, and pass the value in.",
+									"process": "Reach the world from src/adapters, and pass the value in.",
+									"WebSocket": "Reach the world from src/adapters, and pass the value in.",
+									"EventSource": "Reach the world from src/adapters, and pass the value in.",
+									"XMLHttpRequest": "Reach the world from src/adapters, and pass the value in."
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	]
+}

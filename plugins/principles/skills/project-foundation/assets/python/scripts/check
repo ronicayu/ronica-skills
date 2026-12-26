@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Every fast check. CI runs this file too, so a green run here is a green run there.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+uv sync --locked --quiet
+uv run ruff format --check .
+uv run ruff check .
+uv run mypy
+uv run lint-imports --no-logo
+uv run vulture src --min-confidence 80
+uv run pylint --disable=all --enable=duplicate-code --fail-on=duplicate-code src
+# The fast tests get 60 s of processor time. Over it, move a rule out of the slow test. Do not raise the limit.
+trap 'code=$?; if [ "$code" -gt 128 ]; then echo "the fast tests were stopped: over the limit of processor time (exit $code)"; fi' EXIT
+ulimit -t 60
+uv run pytest -q tests/unit --cov=shop.domain
