@@ -98,7 +98,7 @@ class AdjustOps(Protocol):
     def edit_task(self, tid: int, **meta: Any) -> None: ...
     def finish_task(self, tid: int) -> None: ...
     def take_out(self, tid: int, replaced_by: int) -> None: ...
-    def close_approval(self, decision: dict, text: str, state: str) -> None: ...
+    def end_approval(self, decision: dict, text: str, state: str) -> None: ...
     def drop_decision_notices(self, decisions: list[int]) -> None: ...
     def queue_notice(self, event: str, line: str, do: str) -> None: ...
     def event_count(self) -> int: ...
@@ -366,7 +366,7 @@ def downgrade(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     if approval:
         decision = ops.read_task(approval)
         if decision["status"] != "done":
-            ops.close_approval(decision, f"Skipped with stage {sid}: it was downgraded ({why}).", "skipped")
+            ops.end_approval(decision, f"Skipped with stage {sid}: it was downgraded ({why}).", "skipped")
     for tid in owners:
         for up in ref_ids(ops.read_task(tid).get("depends_on")):
             ops.remove_dependency(tid, up)  # tg done would warn about an upstream that is not done
@@ -481,7 +481,7 @@ def cancel(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
         if entry.get("approval_id"):
             decision = ops.read_task(entry["approval_id"])
             if decision["status"] != "done":
-                ops.close_approval(decision, f"Cancelled with instance #{inst.id}: {why}.", "cancelled")
+                ops.end_approval(decision, f"Cancelled with instance #{inst.id}: {why}.", "cancelled")
                 approvals.append(decision["id"])
     waiting = [b for b in ref_ids(ops.read_task(inst.id).get("blocks")) if ops.read_task(b)["status"] not in FINISHED]
     now = ops.now()

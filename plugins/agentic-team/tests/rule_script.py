@@ -31,9 +31,10 @@ report_ready report_tokens reset_worktree restore_head restore_lost_sessions res
 say_verified set_label settle_launch show_brief show_dry_command started_or_cleaned stash_leftovers stop_kept stop_live
 stop_session stop_verifiers stop_workers sync_orders wait warn_long_role commit_all commit_stopped commit_wip
 undo_rebase remember_check stash add_result withdraw_question
-abandon add_dependency close_approval drop_decision_notices drop_events drop_proof drop_scratch drop_task edit_task
-finish_task mark_cancelling queue_notice remove_dependency remove_task stop_attempt take_out withdraw_hold drop_scratch_base delete_scratch forget_reads drop_folder_base
-remove_proof""".split())
+abandon add_dependency end_approval drop_decision_notices drop_events drop_proof drop_scratch drop_task edit_task
+finish_task mark_cancelling queue_notice remove_dependency remove_task stop_attempt take_out withdraw_hold
+drop_scratch_base delete_scratch forget_reads drop_folder_base remove_proof set_meta open_approval write_notes ask_owner
+make_wait""".split())
 
 
 def methods(protocol):
@@ -219,6 +220,13 @@ class Script:
             "kind": kind, "attempt": attempt, "via": "pending", "filed": "now", "at": "now"}}
         ids = meta.get("mailbox_ids") or {}
         meta["mailbox_ids"] = {**ids, str(attempt): [*ids.get(str(attempt), []), answer["id"]]}
+
+    def _wrote_write_approval(self, decision, **meta):
+        self._meta(decision).update(copy.deepcopy(meta))
+
+    def _wrote_close_approval(self, decision, text, outcome, by):
+        self._meta(decision).update(approval_state="done", approval_outcome=outcome, approved_by=by)
+        decision["status"] = "done"
 
     def _wrote_mark_launching(self, entry):
         self._meta()["launching"] = {"attempt": entry.get("attempt"), "at": "now", "event": "verify",

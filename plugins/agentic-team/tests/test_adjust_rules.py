@@ -350,7 +350,7 @@ class DowngradeTest(Case):
                   "adjustments": [{"kind": "downgrade", "stage": "ux", "why": "not needed", "row": "812", "at": "NOW", "by": "manager", "trigger": "verifier"}]}
         self.assertEqual(ops.log, [
             read(10), ("rows", 2), read(10), read(10), read(12), read(20), ("add_dependency", 20, 2), ("remove_dependency", 20, 12), read(12),
-            ("close_approval", approval, "Skipped with stage ux: it was downgraded (not needed).", "skipped"),
+            ("end_approval", approval, "Skipped with stage ux: it was downgraded (not needed).", "skipped"),
             read(10), ("remove_dependency", 10, 2), ("edit_task", 10, {"stage_state": "skipped", "skipped_why": "not needed"}), ("finish_task", 10),
             ("now",), ("rows", 2), ("edit_task", 1, {"workflow_record": record}),
             ("say", "downgraded", "stage ux (#10) is skipped: not needed; #20 now wait for #2; adjustments used 1 of 2")])
@@ -359,7 +359,7 @@ class DowngradeTest(Case):
         graph = Graph(stage_task(10, "ux", stage_origin="with", approval_id=12), decision(12, "done"), stages=[entry("ux", 10)])
         ops = graph.ops("read_task", now="NOW")
         rules.downgrade(graph.inst, self.ASKED, context(), ops)
-        self.assertNotIn("close_approval", [c[0] for c in ops.log])
+        self.assertNotIn("end_approval", [c[0] for c in ops.log])
         self.assertEqual(ops.log[-1], ("say", "downgraded", "stage ux (#10) is skipped: not needed; nothing waited for it; adjustments used 1 of 2"))
 
     def test_a_first_stage_leaves_its_dependents_with_nothing(self):
@@ -459,7 +459,7 @@ class CancelTest(Case):
         self.assertEqual(ops.log, [
             read(14), read(10), read(12), read(8), ("mark_cancelling",), ("abandon", 12, "cancelled", because),
             ("edit_task", 14, {"stage_state": "skipped", "skipped_why": because}), ("finish_task", 14),
-            read(21), ("close_approval", graph.read_task(21), "Cancelled with instance #1: no use.", "cancelled"), read(22),
+            read(21), ("end_approval", graph.read_task(21), "Cancelled with instance #1: no use.", "cancelled"), read(22),
             read(1), read(40), read(41), ("now",),
             ("edit_task", 1, {"workflow_record": record, "abandoned": "cancelled", "abandoned_why": "no use"}), ("drop_decision_notices", [21]),
             ("queue_notice", "workflow-cancelled", "Workflow instance #1 Add export was cancelled: no use; #40 wait for it and never start",

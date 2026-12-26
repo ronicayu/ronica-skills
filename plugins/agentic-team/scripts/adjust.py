@@ -226,7 +226,7 @@ class AdjustShell:
     def take_out(self, tid, replaced_by):
         self.run.board.edit(tid, meta={"replaced_by": replaced_by}, parent=None)
 
-    def close_approval(self, decision, text, state):
+    def end_approval(self, decision, text, state):
         close_approval(self.run, decision, text, state=state)
 
     def drop_decision_notices(self, decisions):
