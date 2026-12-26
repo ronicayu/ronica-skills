@@ -30,6 +30,9 @@ def present_folders(run, tid):
     return [f for f in task_folders(run, tid) if os.path.isdir(os.path.join(run.wt_dir, f))]
 
 
+DOCKER_FRESH = 10  # seconds
+
+
 def docker_call(*args):
     """One docker command with a timeout: the finished process, or a short text that says why it did not run."""
     try:
@@ -57,9 +60,10 @@ def docker_read():
 
 
 def containers(run):
-    """docker_read(), asked at most once per run.py command."""
-    if run._docker is None:
-        run._docker = (docker_read(),)
+    """docker_read(), at most DOCKER_FRESH seconds old: a container may start while a long cleanup runs."""
+    if run._docker is None or time.monotonic() - run._docker[1] > DOCKER_FRESH:
+        asked = time.monotonic()
+        run._docker = (docker_read(), asked)
     return run._docker[0]
 
 

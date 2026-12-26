@@ -109,7 +109,7 @@ class Run:
         self.wt_dir = os.path.realpath(os.path.join(self.root, ".claude", "worktrees"))
         self._host = self._default = None
         self._fetched = set()
-        self._docker = None  # (what docker_read() returned,) once containers() has asked
+        self._docker = None  # (what docker_read() returned, when it was asked), once containers() has asked
         self.reset_command()
 
     def reset_command(self):

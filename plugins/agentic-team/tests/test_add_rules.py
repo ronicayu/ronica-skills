@@ -122,7 +122,7 @@ class CandidateTest(rule_script.Case):
 
     def test_the_line_of_a_candidate(self):
         plain = rules.Candidate(4, node(title="Export"), ["one", "two"], False)
-        for link, mark in ((None, ""), (True, "; linked"), (False, "; not linked"), (7, "; linked (via #7)")):
+        for link, mark in ((None, ""), (True, "; linked"), (False, "; not linked"), (7, "; linked (via #7)"), (1, "; linked (via #1)")):
             self.assertEqual(rules.candidate_detail(plain, link), f"Export [open]: one; two{mark}")
         weak = rules.Candidate(2, node(title="Export", type="external", status="in_progress", phase="running"), ["one"], True)
         self.assertEqual(rules.candidate_detail(weak, False), "Export [external, in_progress, running]: one; weak; not linked")

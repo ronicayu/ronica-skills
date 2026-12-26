@@ -13,7 +13,7 @@ from add_rules import check_catalog, check_stage_fields, highest_risk, listed_st
 from brief_reports import write_paths
 from briefs import parse_notes
 from lifecycle import FINISHED, Refused, meta_arg, ref_ids, task_phase
-from stage_rules import check_instance_scope, has_started, passed_on, tasks_of
+from stage_rules import check_instance_fields, has_started, passed_on, tasks_of
 
 NO_STAGE_ARG = ("recheck", "cancel", "expand")  # the actions whose command line has no stage, type or workflow name
 ADJUSTMENTS = ("escalate", "downgrade")
@@ -268,7 +268,7 @@ def escalate(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     new_id = escalated_id(kind, {e["id"] for e in record.get("stages") or []})
     stage = ops.library_stage(catalog, kind, new_id)
     scope, verify = str(record.get("scope") or ""), str(record.get("verify") or "")
-    check_instance_scope([stage], scope)
+    check_instance_fields([stage], scope, verify)
     part_ids = {p["id"] for p in parts}
     upstream: list[int] = []
     for part in parts:
@@ -523,11 +523,12 @@ def plan_source(inst, decider, asked: StageOptions, ops: AdjustOps):
     sid = decider["id"]
     if any(t["status"] != "done" for t in inst.found[sid]):
         raise Refused(f"stage {sid} is not merged yet; expand reads its report: run it at the approval of {sid}")
-    if bool(asked.workflow) == bool(asked.from_row):
+    from_row = (asked.from_row or "").strip()
+    if bool(asked.workflow) == bool(from_row):
         raise Refused("expand needs one of --from-row <result id> (the investigate report with the workflow-plan block) or --workflow <name>")
-    if not asked.from_row:
+    if not from_row:
         return PlanSource(None, "", asked.workflow, None)
-    row = check_from_row(inst, asked.from_row, ops)
+    row = check_from_row(inst, from_row, ops)
     wanted = int(row.partition("#")[0])
     result = next((r for t in inst.found[sid] for r in ops.rows(t["id"]) if r["id"] == wanted and r["kind"] == "task"), None)
     if result is None:
@@ -610,7 +611,7 @@ def expand(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
             created[stage.id] = ops.create_stage(stage, making, created, decisions, entries)
     except BaseException:
         ops.drop_events(mark)
-        failed = remove_tasks([*created.values(), *decisions.values()], ops)
+        failed = remove_tasks({*(e["task"] for e in entries), *created.values(), *decisions.values()}, ops)
         say_rolled_back(f"expand failed; the instance #{inst.id} is as it was", failed, ops)
         raise
     record_expansion(record, entries, applied, scope, verify, {

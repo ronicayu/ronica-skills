@@ -143,8 +143,9 @@ def candidate_link(tid: int, depends: list[int], blocks: list[int], independent:
 def candidate_detail(found: Candidate, link: bool | int | None) -> str:
     task, phase, kind = found.task, meta_of(found.task).get("phase"), found.task.get("type", "task")
     where = (kind + ", " if kind != "task" else "") + task["status"] + (f", {phase}" if phase else "")
-    marks: dict[Any, str] = {None: "", True: "; linked", False: "; not linked"}
-    return f"{task['title']} [{where}]: {'; '.join(found.reasons)}{'; weak' if found.weak else ''}" + marks.get(link, f"; linked (via #{link})")
+    # by identity: task #1 is equal to True
+    mark = "" if link is None else "; linked" if link is True else "; not linked" if link is False else f"; linked (via #{link})"
+    return f"{task['title']} [{where}]: {'; '.join(found.reasons)}{'; weak' if found.weak else ''}{mark}"
 
 
 # ------------------------------------------------------------------- `add`: one task

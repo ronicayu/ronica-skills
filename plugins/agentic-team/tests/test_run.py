@@ -2245,6 +2245,9 @@ class RunTest(Base):
         self.tg("add", "Pick a name", "--type", "decision", "--meta", "decider=operator", "--due", "2026-11-01",
                 "--blocks", str(held))
         self.tg("add", "Open question", "--type", "decision", "--meta", "decider=operator")
+        refused = self.run_cmd("status", "--mark", "--brief")
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("without --brief", refused.stdout + refused.stderr)
         sections = self.status_sections("--mark")
         row = next(line for line in sections["Done since last report"].splitlines() if "Shipped" in line)
         for word in ("11 / 3", "test-verified", "verify-1-1", "2026-10-26 08:00 UTC"):

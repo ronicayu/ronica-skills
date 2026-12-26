@@ -91,8 +91,10 @@ def status_facts(run, args):
 
 
 def cmd_status(run, args):
+    if args.mark and args.brief:
+        raise Refused("--mark saves the start of the next full report; run status --mark without --brief")
     run.text, run.payload = statrules.status_view(status_facts(run, args))
-    if args.mark and not args.brief:
+    if args.mark:
         os.makedirs(run.run_dir, exist_ok=True)
         with open(os.path.join(run.run_dir, "last-report"), "w") as fh:
             fh.write(now_utc().isoformat())
