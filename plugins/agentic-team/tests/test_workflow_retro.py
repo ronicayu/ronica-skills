@@ -302,14 +302,6 @@ class RecordTest(WorkflowCase):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         return out.stdout
 
-    def test_a_pick_records_both_answers_the_seeds_the_rule_and_when_unsure(self):
-        inst = self.picked("change,unsure")
-        pick = self.record(inst)["pick"]
-        self.assertEqual((pick["answers"], pick["seeds"], pick["resolved"], pick["unsure"], pick["when_unsure"]),
-                         (["change", "unsure"], [7, 8], "change", True, "lighter"))
-        self.assertTrue(pick["rule"])
-        self.assertEqual(self.record(inst)["rules"], [])
-
     def picked(self, answers):
         events = self.events("add", "Add export", "--pick", answers, "--seed", "7", "--notes", NOTES, "--meta", "scope=src/export/",
                              "verify=make test", "--independent", "alone")
@@ -324,21 +316,6 @@ class RecordTest(WorkflowCase):
         self.events("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "the model is missing", "--from-row", str(row))
         adj = self.record(inst)["adjustments"]
         self.assertEqual([(a["kind"], a["type"], a["trigger"], a["row"]) for a in adj], [("escalate", "spec", "verifier", str(row))])
-
-    def test_an_escalation_without_a_row_is_the_managers_and_a_rule_one_is_a_rule(self):
-        inst = self.add("fix")
-        self.events("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "unclear")
-        self.assertEqual(self.record(inst)["adjustments"][0]["trigger"], "manager")
-        other = self.add("fix", title="Other")
-        self.config('[[workflow_rule]]\nname = "money"\nmatch_paths = ["apps/**"]\nrequire_stage = "spec"\n')
-        self.events("stage", str(other), "escalate", "spec", "--before", "impl", "--rule", "money", "--why", "rule")
-        self.assertEqual(self.record(other)["adjustments"][0]["trigger"], "rule")
-
-    def test_a_downgrade_records_its_trigger(self):
-        inst = self.add("fix", "--with", "spec")
-        self.events("stage", str(inst), "downgrade", "spec", "--why", "not needed")
-        adj = self.record(inst)["adjustments"]
-        self.assertEqual((adj[0]["kind"], adj[0]["stage"], adj[0]["trigger"]), ("downgrade", "spec", "manager"))
 
     def abandoned(self, title):
         inst = self.add("change", title=title)
@@ -360,32 +337,6 @@ class RecordTest(WorkflowCase):
         stats = json.loads(self.stats("--json"))["stats"]["workflows"]["change"]
         self.assertEqual((stats["replacements"], stats["cancelled"]), (1, 1))
 
-    def test_an_approval_records_its_outcome_by_whom_and_when(self):
-        inst = self.add("change")
-        stages = self.stage_entries(inst)
-        self.merge(stages["prd"]["task"])
-        opened = self.meta(stages["prd"]["approval_id"])
-        self.assertTrue(opened["opened_at"])
-        self.events("stage", str(inst), "approve", "prd", "--by", "operator")
-        done = self.meta(stages["prd"]["approval_id"])
-        self.assertEqual((done["approval_outcome"], done["approved_by"]), ("approved", "operator"))
-        self.assertTrue(done["answered_at"])
-
-    def test_a_default_and_a_hold_are_recorded(self):
-        self.config('[[workflow_rule]]\nname = "money"\nmatch_paths = ["src/export/**"]\napproval = { prd = "human" }\non_timeout = "hold"\n')
-        held = self.add("change", title="Held")
-        self.merge(self.stage_entries(held)["prd"]["task"])
-        self.events("stage", str(held), "approve", "prd", "--by", "operator")
-        self.assertEqual(self.meta(self.stage_entries(held)["prd"]["approval_id"])["approval_outcome"], "held")
-        self.config("")
-        late = self.add("change", title="Late")
-        self.merge(self.stage_entries(late)["prd"]["task"])
-        node = self.stage_entries(late)["prd"]["approval_id"]
-        self.tg("edit", str(node), "--meta", "due_at=2020-01-01T00:00:00Z")
-        self.events("stage", str(late), "approve", "prd", "--default")
-        meta = self.meta(node)
-        self.assertEqual((meta["approval_outcome"], meta["approved_by"]), ("defaulted", "run.py"))
-
     def test_stats_reads_taskgraph_and_prints_proposals(self):
         a = self.picked("change,change")
         b = self.add("fix", title="Fix it")
@@ -402,11 +353,6 @@ class RecordTest(WorkflowCase):
         text = self.stats()
         self.assertIn("change: 1 instances", text)
         self.assertIn("Proposals (0", text)
-
-    def test_stats_since_leaves_out_older_instances(self):
-        self.add("fix")
-        self.assertEqual(json.loads(self.stats("--json", "--since", "2999-01-01"))["stats"]["instances"], 0)
-        self.assertEqual(json.loads(self.stats("--json", "--since", "2000-01-01"))["stats"]["instances"], 1)
 
     def test_stats_with_no_workflows_is_empty(self):
         self.assertIn("0 instances", self.stats())

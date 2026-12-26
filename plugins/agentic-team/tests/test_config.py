@@ -5,7 +5,6 @@ import io
 import json
 import os
 import subprocess
-import re
 import sys
 import tempfile
 import textwrap

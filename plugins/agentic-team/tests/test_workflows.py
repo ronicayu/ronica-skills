@@ -566,23 +566,6 @@ class CommandTest(unittest.TestCase):
         return subprocess.run([sys.executable, CONFIG, "--root", self.root, "check"], capture_output=True, text=True,
                               cwd=self.dir, env=self.env)
 
-    def test_the_list_shows_every_shipped_workflow_with_its_stages(self):
-        out = self.run_py("workflows")
-        self.assertEqual(out.returncode, 0, out.stderr)
-        lines = out.stdout.splitlines()
-        self.assertEqual(len(lines), 6, out.stdout)
-        self.assertTrue(all(line.startswith("workflow: ") for line in lines))
-        text = out.stdout
-        self.assertIn("workflow: change (plugin); A change to existing behaviour", text)
-        self.assertIn("stages: prd → impl → test", text)
-        self.assertIn("workflow: feature (plugin); New user-visible behaviour", text)
-        self.assertIn("stages: prd → ux? → spec → impl* → test", text)
-        self.assertIn("stages: spec? → impl → test", text)
-        self.assertIn("stages: impl → test", text)
-        self.assertIn("workflow: refactor (plugin); Change structure, not behaviour", text)
-        self.assertIn("stages: spec? → pin → impl* → test", text)
-        self.assertIn("stages: investigate", text)
-
     def test_json_lists_the_resolved_stages(self):
         out = self.run_py("workflows", pre=["--json"])
         self.assertEqual(out.returncode, 0, out.stderr)

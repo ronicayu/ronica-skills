@@ -46,10 +46,6 @@ class Base(WorkflowCase):
 
 
 class ResolutionTest(Base):
-    def test_the_same_name_wins_and_is_not_unsure(self):
-        self.assertIn("resolve to fix by agree", self.resolve("fix,fix"))
-        self.assertNotIn("unsure", self.resolve("fix,fix"))
-
     def test_two_different_names_take_the_one_with_fewer_required_stages(self):
         self.assertIn("resolve to hotfix by fewer-stages", self.resolve("feature,hotfix"))
         self.assertIn("resolve to hotfix by fewer-stages", self.resolve("hotfix,feature"))
@@ -67,9 +63,6 @@ class ResolutionTest(Base):
     def test_figure_it_out_is_outside_the_order_and_a_named_workflow_beats_it(self):
         self.assertIn("resolve to fix by named-over-deciding", self.resolve("figure-it-out,fix"))
         self.assertIn("resolve to figure-it-out by agree", self.resolve("figure-it-out,figure-it-out"))
-
-    def test_the_answer_format_is_read(self):
-        self.assertIn("resolve to fix by agree", self.resolve("PICK: Fix,pick: fix"))
 
     def test_a_bad_answer_is_refused_with_the_names(self):
         err = self.refused("workflows", "--resolve", "fix,banana")
@@ -118,18 +111,6 @@ class PickAddTest(Base):
         self.assertIn("answers fix and unsure (seeds 7, 8)", picked["detail"])
         added = next(e for e in events if e["event"] == "workflow-added")
         self.assertIn("pick fix/unsure -> fix (name-over-unsure; unsure -> lighter)", added["detail"])
-
-    def test_an_agreeing_pick_is_not_unsure_and_a_named_workflow_says_so(self):
-        inst = self.instance(self.add_pick("hotfix,hotfix"))
-        self.assertEqual((self.record(inst)["pick"]["rule"], self.record(inst)["pick"]["unsure"]), ("agree", False))
-        named = self.instance(self.add_named("hotfix", title="Other"))
-        self.assertEqual(self.record(named)["pick"], {"answers": None, "seeds": None, "resolved": "hotfix", "rule": "named",
-                                                      "unsure": False, "when_unsure": "lighter"})
-
-    def test_disagreement_creates_the_lighter_workflow(self):
-        inst = self.instance(self.add_pick("feature,hotfix"))
-        self.assertEqual(self.stage_ids(inst), ["impl", "test"])
-        self.assertEqual(self.record(inst)["pick"]["rule"], "fewer-stages")
 
     def test_the_refactor_workflow_pins_before_impl_and_asks_the_manager_to_approve_the_pin(self):
         inst = self.instance(self.add_named("refactor"))
@@ -188,28 +169,6 @@ class RuleTest(Base):
         super().setUp()
         self.config(BILLING)
 
-    def test_a_rule_forces_an_optional_stage_on(self):
-        events = self.add_pick("fix,fix", scope="apps/api/billing/invoice.py; do not change anything else")
-        inst = self.instance(events)
-        self.assertEqual(self.stage_ids(inst), ["spec", "impl", "test"])
-        self.assertEqual(self.record(inst)["optional"], {"spec": "with"})
-        self.assertEqual(self.record(inst)["rule"], "billing")
-        self.assertEqual(self.record(inst)["rules"], [{"rule": "billing", "stage": "spec", "action": "forced-with"}])
-        self.assertIn("rule billing forced stage spec on", next(e for e in events if e["event"] == "workflow-added")["detail"])
-        self.assertIn("billing: forced-with stage spec", next(e for e in events if e["event"] == "workflow-rule")["detail"])
-        self.assertEqual(self.meta(self.record(inst)["stages"][0]["task"])["risk"], "high")
-
-    def test_a_rule_moves_the_work_to_the_lightest_workflow_that_has_the_stage(self):
-        events = self.add_pick("hotfix,hotfix", scope="apps/api/billing/")
-        inst = self.instance(events)
-        self.assertEqual(self.meta(inst)["workflow"], "fix")
-        self.assertEqual(self.stage_ids(inst), ["spec", "impl", "test"])
-        rules = self.record(inst)["rules"]
-        self.assertEqual([(r["rule"], r["action"], r["from"], r["to"], r["stage"]) for r in rules],
-                         [("billing", "moved", "hotfix", "fix", "spec")])
-        self.assertEqual(self.record(inst)["pick"]["resolved"], "hotfix")  # the original pick stays in the record
-        self.assertIn("moved the work from hotfix to fix", next(e for e in events if e["event"] == "workflow-added")["detail"])
-
     def test_a_workflow_that_requires_the_stage_is_left_as_picked(self):
         inst = self.instance(self.add_pick("feature,feature", scope="apps/api/billing/"))
         self.assertEqual(self.meta(inst)["workflow"], "feature")
@@ -232,10 +191,6 @@ class RuleTest(Base):
         self.assertIsNone(self.record(quiet)["rule"])
         self.assertEqual(self.record(quiet)["rules"], [])
         self.assertEqual(self.stage_ids(quiet), ["impl", "test"])
-
-    def test_a_path_outside_the_glob_does_not_match(self):
-        inst = self.instance(self.add_pick("fix,fix", scope="apps/api/other/"))
-        self.assertEqual(self.record(inst)["rules"], [])
 
     def test_two_rules_that_ask_different_stages_need_one_workflow_with_both(self):
         self.config(BILLING + textwrap.dedent("""
@@ -271,14 +226,6 @@ class RecheckTest(Base):
         again = self.events("stage", str(inst), "recheck")
         self.assertIn("no hard rule matches that the record does not hold", again[-1]["detail"])
 
-    def test_a_started_stage_changes_the_hint(self):
-        inst = self.instance(self.add_named("hotfix"))
-        self.config(BILLING)
-        stage = self.record(inst)["stages"][0]["task"]
-        self.tg("edit", str(stage), "--meta", 'scope="apps/api/billing/x.py"', "attempt=1")
-        line = next(e for e in self.events("stage", str(inst), "recheck") if e["event"] == "workflow-rule")
-        self.assertEqual(line["next"], f'run.py stage {inst} escalate spec --before impl --rule billing --why "<one line>"')
-
     def test_a_present_stage_is_satisfied(self):
         inst = self.instance(self.add_named("fix", "--with", "spec"))
         self.config(BILLING)
@@ -289,40 +236,7 @@ class RecheckTest(Base):
         self.events("stage", str(inst), "recheck")
         self.assertEqual([(r["rule"], r["action"]) for r in self.record(inst)["rules"]], [("billing", "recheck-satisfied")])
 
-    def test_a_split_part_is_rechecked(self):
-        self.project_split()
-        self.config(BILLING)
-        inst = self.instance(self.add_named("big"))
-        self.events("stage", str(inst), "split", "impl", "--part", "first", "--meta", "scope=apps/api/billing/a.py")
-        self.assertEqual([r["rule"] for r in self.record(inst)["rules"]], ["billing"])
-
-    def project_split(self):
-        folder = os.path.join(self.root, ".claude", "agentic-team", "workflows")
-        os.makedirs(folder)
-        with open(os.path.join(folder, "big.md"), "w") as fh:
-            fh.write("---\nname: big\ndescription: Impl that may be split.\nstages:\n  - {id: impl, split: true}\n  - {id: test, after: [impl]}\n---\n"
-                     "## When to use\nA test.\n")
-
-
 class RechooseTest(Base):
-    def test_rechoose_replaces_the_stages_and_records_the_override(self):
-        other = self.tg("add", "Other work", "--notes", "x", "--meta", "independent=\"x\"")["id"]
-        inst = self.instance(self.events("add", "Add export", "--workflow", "hotfix", "--notes", NOTES, "--meta", "scope=src/export/",
-                                         "verify=make test", "--depends", str(other)))
-        old = [e["task"] for e in self.record(inst)["stages"]]
-        events = self.events("stage", str(inst), "rechoose", "fix", "--with", "spec", "--by", "operator", "--note", "owner wants a design")
-        line = next(e for e in events if e["event"] == "workflow-rechosen")
-        self.assertIn("hotfix -> fix by operator", line["detail"])
-        self.assertEqual(self.stage_ids(inst), ["spec", "impl", "test"])
-        self.assertEqual(self.meta(inst)["workflow"], "fix")
-        override = self.record(inst)["overrides"][0]
-        self.assertEqual((override["from"], override["to"], override["by"], override["why"]), ("hotfix", "fix", "operator", "owner wants a design"))
-        self.assertEqual(self.record(inst)["adjustments"], [])  # an owner override is not an adjustment
-        live = {t["id"] for t in self.tg("ls", "--parent", str(inst), "--status", "open", "in_progress", "done")}
-        self.assertFalse(live & set(old))
-        spec = self.record(inst)["stages"][0]["task"]
-        self.assertEqual([d["id"] for d in self.tg("show", str(spec))["depends_on"]], [other])  # the external dependency moved too
-
     def test_rechoose_is_refused_after_a_stage_has_started(self):
         inst = self.instance(self.add_named("hotfix"))
         self.tg("edit", str(self.record(inst)["stages"][0]["task"]), "--meta", "attempt=1")

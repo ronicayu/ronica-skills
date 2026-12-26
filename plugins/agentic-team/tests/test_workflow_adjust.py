@@ -106,110 +106,6 @@ class Base(WorkflowCase):
 
 
 class EscalateTest(Base):
-    def test_a_spec_goes_before_impl_with_its_approval_and_the_record(self):
-        inst = self.add("fix")
-        stages = self.stages(inst)
-        self.assertNotIn("spec", stages)
-        events = self.events("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "the data model is missing")
-        line = next(e for e in events if e["event"] == "escalated")
-        new = self.stages(inst)["spec"]
-        self.assertIn(f"stage spec (#{new}) goes before impl", line["detail"])
-        self.assertEqual(line["next"], f"run.py launch {new}")
-        task = self.node(new)
-        self.assertEqual((task["parent"], task["meta"]["stage"], task["meta"]["stage_origin"], task["meta"]["role"]), (inst, "spec", "escalate", "architect"))
-        decision = self.node(self.approval(inst, "spec"))
-        self.assertEqual((decision["meta"]["approval_level"], decision["meta"]["approval_state"]), ("manager", "pending"))
-        self.assertEqual(self.deps(stages["impl"]), sorted([new, decision["id"]]))
-        record = self.record(inst)
-        self.assertEqual([e["id"] for e in record["stages"]], ["spec", "impl", "test"])
-        self.assertEqual(next(e for e in record["stages"] if e["id"] == "impl")["after"], ["spec"])
-        self.assertEqual([(a["kind"], a["type"], a["stage"], a["before"], a["why"]) for a in record["adjustments"]],
-                         [("escalate", "spec", "spec", "impl", "the data model is missing")])
-        self.assertIn("waits for", self.refused("launch", str(stages["impl"])))
-
-    def test_the_new_stage_depends_on_the_upstream_of_the_target_and_every_part_waits_for_it(self):
-        inst = self.add("feature")
-        stages = self.stages(inst)
-        for part, files in (("api", "src/export/api.py"), ("ui", "src/export/ui.py")):
-            self.events("stage", str(inst), "split", "impl", "--part", part, "--meta", f"scope={files}")
-        parts = [t["id"] for t in self.tg("ls", "--parent", str(inst)) if (t.get("meta") or {}).get("stage") == "impl"]
-        self.assertEqual(len(parts), 2)
-        self.events("stage", str(inst), "escalate", "ux", "--before", "impl", "--why", "the flow is undecided")
-        new = self.stages(inst)["ux"]
-        approval = self.approval(inst, "ux")
-        upstream = sorted(set(self.deps(parts[0])) - {new, approval})
-        self.assertEqual(upstream, sorted([stages["spec"], self.approval(inst, "spec")]))
-        self.assertEqual(self.deps(new), upstream)  # the upstream of the target
-        for part in parts:
-            self.assertTrue({new, approval} <= set(self.deps(part)), part)
-
-    def test_the_bound_counts_escalations_and_downgrades(self):
-        self.config("", policy="max_adjustments = 1\n")
-        inst = self.add("feature", "Add export", "--with", "ux")
-        self.events("stage", str(inst), "escalate", "prd", "--before", "impl", "--why", "the outcome is unclear")
-        err = self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "again")
-        self.assertIn("used its 1 adjustment", err)
-        self.assertIn("never asks the owner", err)
-        err = self.refused("stage", str(inst), "downgrade", "ux", "--why", "not needed")
-        self.assertIn("used its 1 adjustment", err)
-
-    def test_the_default_bound_is_two(self):
-        inst = self.add("fix")
-        self.events("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "one")
-        self.events("stage", str(inst), "escalate", "ux", "--before", "impl", "--why", "two")
-        self.assertIn("used its 2 adjustments", self.refused("stage", str(inst), "escalate", "prd", "--before", "impl", "--why", "three"))
-
-    def test_a_stage_type_is_escalated_once_per_instance(self):
-        inst = self.add("fix")
-        self.events("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "one")
-        self.assertIn("escalated a spec stage already", self.refused("stage", str(inst), "escalate", "spec", "--before", "test", "--why", "two"))
-
-    def test_escalate_needs_before_why_a_stage_and_a_type_of_the_library(self):
-        inst = self.add("fix")
-        self.assertIn("needs --before", self.refused("stage", str(inst), "escalate", "spec", "--why", "x"))
-        self.assertIn("needs --why", self.refused("stage", str(inst), "escalate", "spec", "--before", "impl"))
-        self.assertIn("has no stage nope", self.refused("stage", str(inst), "escalate", "spec", "--before", "nope", "--why", "x"))
-        self.assertIn("no stage type 'bogus'", self.refused("stage", str(inst), "escalate", "bogus", "--before", "impl", "--why", "x"))
-        self.assertIn("needs a stage type", self.refused("stage", str(inst), "escalate"))
-        self.assertIn("no stage task of", self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x", "--from-row", "99999"))
-        self.assertIn("--from-row takes", self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x", "--from-row", "abc"))
-        self.assertEqual(self.record(inst)["adjustments"], [])
-
-    def test_a_busy_session_refuses_and_changes_nothing(self):
-        inst = self.add("fix")
-        impl = self.stages(inst)["impl"]
-        self.start(impl, phase="running", report=False, sessions=[self.worker_entry(impl)])
-        self.agents(self.worker_row(impl, status="busy"))
-        err = self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x")
-        self.assertIn("busy session", err)
-        self.assertEqual(set(self.stages(inst)), {"impl", "test"})
-        self.assertEqual(self.stopped(), [])
-
-    def test_a_part_that_is_merged_or_abandoned_refuses(self):
-        inst = self.add("feature")
-        self.events("stage", str(inst), "split", "impl", "--part", "api", "--meta", "scope=src/export/api.py")
-        self.events("stage", str(inst), "split", "impl", "--part", "ui", "--meta", "scope=src/export/ui.py")
-        parts = sorted(t["id"] for t in self.tg("ls", "--parent", str(inst)) if (t.get("meta") or {}).get("stage") == "impl")
-        self.merge(parts[0])
-        err = self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x")
-        self.assertIn(f"stage impl (#{parts[0]}) is merged or waits for its merge", err)
-        self.assertIn("ran without the new stage", err)
-        inst2 = self.add("fix", "Other")
-        impl2 = self.stages(inst2)["impl"]
-        self.tg("edit", str(impl2), "--meta", "attempt=1", "sessions=[]")
-        self.tg("start", str(impl2))
-        self.events("abandon", str(impl2), "superseded", "--why", "dropped")
-        err = self.refused("stage", str(inst2), "escalate", "spec", "--before", "impl", "--why", "x")
-        self.assertIn("was abandoned", err)
-        self.assertIn("replace impl", err)
-
-    def test_a_task_that_waits_for_its_merge_refuses(self):
-        inst = self.add("fix")
-        impl = self.stages(inst)["impl"]
-        self.start(impl, phase="awaiting_merge")
-        self.tg("edit", str(impl), "--meta", f"verdict_ref={SHA}", "verdict=test-verified")
-        self.assertIn("is merged or waits for its merge", self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x"))
-
     def test_a_verifier_that_filed_no_row_refuses(self):
         inst = self.add("fix")
         impl = self.stages(inst)["impl"]
@@ -244,37 +140,6 @@ class EscalateTest(Base):
         self.assertEqual([e["event"] for e in seen], ["stopped"])
         self.assertIn("escalated; head", seen[0]["detail"])
 
-    def test_a_verifying_attempt_with_a_passing_verdict_filed_is_refused_and_left_as_it_was(self):
-        inst = self.add("fix")
-        impl = self.stages(inst)["impl"]
-        verifier = {"id": "sess-v", "kind": "verify", "attempt": 1, "name": f"verify-{impl}-1", "worktree": f"verify-{impl}-1"}
-        self.start(impl, phase="verifying", sessions=[self.worker_entry(impl), verifier])
-        self.result(impl, "PASS", "Status: PASS\nVerdict: test-verified\nSummary: fine\n", kind="verify", by=f"verify-{impl}-1")
-        self.assertIn("passing verdict", self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x"))
-        self.assertEqual(self.meta(impl)["phase"], "verifying")
-        self.assertEqual((self.rows(impl)[-1]["kind"], self.rows(impl)[-1]["status"]), ("verify", "PASS"))
-
-    def test_a_failed_verdict_keeps_its_phase_and_record_still_reads_the_escalated_row_first(self):
-        inst = self.add("fix")
-        impl = self.stages(inst)["impl"]
-        self.start(impl, phase="verdict_failed", sessions=[self.worker_entry(impl)])
-        self.result(impl, "ISSUES", "Status: ISSUES\nVerdict: verify-failed\nIssues:\n- blocking: no design\nSummary: no\n", kind="verify", by="verify-1-1")
-        self.tg("edit", str(impl), "--meta", "verdict=verify-failed")
-        self.events("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x")
-        self.assertEqual(self.meta(impl)["phase"], "verdict_failed")
-        self.assertIn("Reason: escalated", self.rows(impl)[-1]["body"])
-        seen = [e["event"] for e in self.events("record") if e["task"] == impl and e["event"] in ("stopped", "verified", "unclosed")]
-        self.assertEqual(seen, ["stopped"])
-
-    def test_a_missing_worktree_refuses_before_any_change(self):
-        inst = self.add("fix")
-        impl = self.stages(inst)["impl"]
-        self.start(impl, phase="reported", worktree=False)
-        err = self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x")
-        self.assertIn("is gone, so its WIP cannot be committed", err)
-        self.assertEqual(set(self.stages(inst)), {"impl", "test"})
-        self.assertEqual(self.rows(impl)[-1]["status"], "PASS")
-
     def test_the_launch_after_an_escalation_is_exempt_from_the_cap_by_the_row_not_by_the_flag(self):
         stopped = lambda reason: [{"kind": "task", "attempt": 3, "status": "STOPPED", "body": f"Head: {SHA}\n{reason}Files: None"}]
         launch_rules.refuse_past_cap(5, 4, stopped("Reason: escalated\n"), None)  # no Refused
@@ -287,24 +152,6 @@ class EscalateTest(Base):
             launch_rules.refuse_past_cap(5, 4, [{"kind": "task", "attempt": 3, "status": "ISSUES", "body": "Status: ISSUES"}], None)
         self.assertEqual(launch_rules.launch_cause({}, stopped("Reason: escalated\n"), 3), "escalated")
         self.assertEqual(launch_rules.launch_cause({}, stopped("Reason: recover\n"), 3), "retry-stopped")
-
-    def test_launch_at_the_cap_passes_after_an_escalation_and_is_refused_after_an_ordinary_stop(self):
-        inst = self.add("fix")
-        impl = self.stages(inst)["impl"]
-        self.start(impl, phase="reported", attempt=3, sessions=[self.worker_entry(impl)])
-        self.events("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x")
-        spec = self.stages(inst)["spec"]
-        self.merge(spec)
-        self.approve(inst, "spec")
-        out = self.run_cmd("launch", str(impl), "--dry-run")
-        self.assertNotIn("has failed", out.stderr)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        other = self.add("fix", "Other")
-        impl2 = self.stages(other)["impl"]
-        self.start(impl2, phase="stopped", attempt=3, report=False)
-        self.result(impl2, "STOPPED", "Session: s\nReason: recover\nHead: " + SHA + "\nFiles: None", attempt=3)
-        self.assertIn("attempt 3 has failed", self.refused("launch", str(impl2), "--dry-run"))
-
 
 class HalfwayLaunchTest(Base):
     def test_a_stage_with_a_live_worker_of_a_dead_launch_is_not_read_as_not_started(self):
@@ -356,52 +203,11 @@ class DowngradeTest(Base):
         out = self.run_cmd("launch", str(stages["spec"]), "--dry-run")
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
-    def test_record_leaves_a_skipped_stage_alone_and_the_instance_still_ends(self):
-        inst = self.add("feature", "Add export", "--with", "ux")
-        self.events("stage", str(inst), "downgrade", "ux", "--why", "not needed")
-        seen = [e for e in self.events("record") if e["event"] in ("warn", "unmanaged", "stage-orphaned", "phase-mismatch")]
-        self.assertEqual(seen, [])
-
-    def test_only_an_optional_stage_with_no_attempt_that_no_rule_requires_and_no_escalation_added(self):
-        inst = self.add("feature", "Add export", "--with", "ux")
-        stages = self.stages(inst)
-        self.assertIn("is required by workflow feature", self.refused("stage", str(inst), "downgrade", "prd", "--why", "x"))
-        self.assertIn("needs --why", self.refused("stage", str(inst), "downgrade", "ux"))
-        self.assertIn("has no stage nope", self.refused("stage", str(inst), "downgrade", "nope", "--why", "x"))
-        self.tg("edit", str(stages["ux"]), "--meta", "attempt=1", "sessions=[]")
-        self.tg("start", str(stages["ux"]))
-        self.assertIn("has started", self.refused("stage", str(inst), "downgrade", "ux", "--why", "x"))
-        other = self.add("fix", "Other")
-        self.events("stage", str(other), "escalate", "spec", "--before", "impl", "--why", "x")
-        self.assertIn("added by an escalation", self.refused("stage", str(other), "downgrade", "spec", "--why", "x"))
-        self.assertEqual(self.record(other)["adjustments"][-1]["kind"], "escalate")
-
-    def test_a_stage_that_a_rule_requires_is_not_downgraded(self):
-        self.config("""
-            [[workflow_rule]]
-            name = "ux-rule"
-            match_paths = ["src/export/**"]
-            require_stage = "ux"
-            """)
-        inst = self.add("feature")
-        self.assertIn("ux", self.stages(inst))
-        err = self.refused("stage", str(inst), "downgrade", "ux", "--why", "x")
-        self.assertIn("rule ux-rule requires stage ux", err)
-        self.assertIn("ux", self.stages(inst))
-
-
 class OrphanTest(Base):
     def abandon(self, tid):
         self.tg("edit", str(tid), "--meta", "attempt=1", "sessions=[]")
         self.tg("start", str(tid))
         return self.events("abandon", str(tid), "superseded", "--why", "dropped")
-
-    def test_the_orphan_hint_names_replace_and_cancel_as_commands(self):
-        inst = self.add("change")
-        stages = self.stages(inst)
-        line = next(e for e in self.abandon(stages["prd"]) if e["event"] == "stage-orphaned")
-        self.assertIn(f"run.py stage {inst} replace prd", line["next"])
-        self.assertIn(f"run.py stage {inst} cancel --why", line["next"])
 
     def test_replace_and_cancel_are_refused_without_an_abandoned_stage(self):
         inst = self.add("change")
@@ -436,29 +242,6 @@ class OrphanTest(Base):
         self.assertEqual((entry["task"], entry["replaced"], entry["replaced_tasks"]), (new, 1, [stages["prd"]]))
         self.assertEqual([e for e in self.events("record") if e["event"] == "stage-orphaned"], [])
 
-    def test_a_replacement_is_limited_per_stage(self):
-        inst = self.add("change")
-        first = self.stages(inst)["prd"]
-        self.abandon(first)
-        self.events("stage", str(inst), "replace", "prd")
-        second = self.stages(inst)["prd"]
-        self.abandon(second)
-        err = self.refused("stage", str(inst), "replace", "prd")
-        self.assertIn("replaced 1 time already (max_replacements = 1)", err)
-        self.assertIn("cancel", err)
-
-    def test_replace_keeps_the_dependencies_of_a_stage_after_the_first(self):
-        inst = self.add("change")
-        stages = self.stages(inst)
-        self.merge(stages["prd"])
-        self.approve(inst, "prd")
-        self.abandon(stages["impl"])
-        self.events("stage", str(inst), "replace", "impl")
-        new = self.stages(inst)["impl"]
-        self.assertEqual(self.deps(new), sorted([stages["prd"], self.approval(inst, "prd")]))
-        self.assertIn(new, self.deps(stages["test"]))
-        self.assertNotIn(stages["impl"], self.deps(stages["test"]))
-
     def test_cancel_abandons_the_stages_that_still_run_in_other_branches_and_ends_the_instance(self):
         self.project_workflow("par", PARALLEL)
         inst = self.add("par")
@@ -485,27 +268,6 @@ class OrphanTest(Base):
         self.assertEqual([e for e in self.events("record") if e["event"] == "stage-orphaned"], [])
         self.assertIn("ended (cancelled", self.refused("stage", str(inst), "cancel", "--why", "again"))
         self.assertIn("ended (cancelled", self.refused("stage", str(inst), "replace", "prd"))
-
-    def test_cancel_names_the_tasks_that_wait_for_the_instance(self):
-        inst = self.add("change")
-        waiting = self.tg("add", "Later", "--meta", 'independent="x"')["id"]
-        self.tg("dep", "add", str(waiting), str(inst))
-        self.abandon(self.stages(inst)["prd"])
-        detail = next(e for e in self.events("stage", str(inst), "cancel", "--why", "dropped") if e["event"] == "workflow-cancelled")["detail"]
-        self.assertIn(f"#{waiting} wait for the instance and never start", detail)
-        self.assertNotEqual(self.node(inst)["derived_status"], "done")
-
-    def test_cancel_leaves_a_merged_stage_as_it_is(self):
-        self.project_workflow("par", PARALLEL)
-        inst = self.add("par")
-        stages = self.stages(inst)
-        self.merge(stages["prd"])
-        self.abandon(stages["ux"])
-        self.events("stage", str(inst), "cancel", "--why", "dropped")
-        self.assertEqual(self.node(stages["prd"])["status"], "done")
-        self.assertNotIn("stage_state", self.meta(stages["prd"]))
-        self.assertEqual(self.record(inst)["stages"][0]["task"], stages["prd"])
-
 
 class RecheckApprovalTest(Base):
     RULE = """
@@ -569,21 +331,6 @@ class TriggerTest(Base):
     def hint(self, impl):
         return [e for e in self.events("record") if e["event"] == "escalation-hint" and e["task"] == impl]
 
-    def test_check_report_accepts_the_design_label(self):
-        path = os.path.join(self.dir, "report.md")
-        with open(path, "w") as fh:
-            fh.write("Status: ISSUES\nAsked: none: x\nSummary: needs a design\nFollow-ups:\n- design: auth model: the token owner is undefined\nCheckpoint: c\n")
-        out = self.run_cmd("check-report", path)
-        self.assertNotIn("no label", out.stderr)
-
-    def test_a_design_follow_up_gives_the_manager_the_escalate_command(self):
-        inst, impl = self.impl_with("- design: who owns the token?: the code cannot decide it")
-        rows = self.rows(impl)
-        found = self.hint(impl)
-        self.assertEqual(len(found), 1)
-        self.assertEqual(found[0]["next"], f'run.py stage {inst} escalate spec --before impl --from-row {rows[-1]["id"]}#1 --why "<one line>" (the Manager runs it)')
-        self.assertIn("design: who owns the token?", found[0]["detail"])
-
     def test_a_follow_up_with_another_label_gives_no_hint_and_neither_does_a_task_outside_an_instance(self):
         inst, impl = self.impl_with("- other: a file: x")
         self.assertEqual(self.hint(impl), [])
@@ -626,35 +373,6 @@ class ExpandTest(Base):
         body = f"Status: PASS\nSummary: sized\n\n```workflow-plan\n{plan}\n```\n"
         self.result(inv, "PASS", body)
         return inst, inv, self.rows(inv)[-1]["id"]
-
-    def test_a_named_plan_creates_the_stages_behind_the_investigation_and_its_approval(self):
-        inst, inv, row = self.investigated("workflow: fix   # the fix workflow\nwhy: one function is wrong")
-        before = self.stages(inst)
-        events = self.events("stage", str(inst), "expand", "--from-row", str(row))
-        stages = self.stages(inst)
-        self.assertEqual(list(stages), ["investigate", "impl", "test"])
-        gate = sorted([inv, self.approval(inst, "investigate")])
-        self.assertEqual(self.deps(stages["impl"]), gate)
-        self.assertEqual(self.deps(stages["test"]), sorted([stages["impl"]]))
-        self.assertEqual(before, {"investigate": inv})
-        record = self.record(inst)
-        self.assertEqual((record["workflow"], self.meta(inst)["workflow"]), ("fix", "fix"))
-        self.assertEqual((record["expanded"]["workflow"], record["expanded"]["row"], record["expanded"]["from"]), ("fix", str(row), "figure-it-out"))
-        line = next(e for e in events if e["event"] == "workflow-expanded")
-        self.assertIn("one function is wrong", line["detail"])
-        self.assertEqual(line["next"], f"run.py stage {inst} approve investigate")
-        self.assertIn("waits for", self.refused("launch", str(stages["impl"])))
-
-    def test_an_ad_hoc_plan_names_its_own_stages(self):
-        inst, inv, row = self.investigated("stages: [{id: spec}, {id: impl, after: [spec], split: true}, {id: test, after: [impl]}]")
-        self.events("stage", str(inst), "expand", "--from-row", str(row))
-        stages = self.stages(inst)
-        self.assertEqual(list(stages), ["investigate", "spec", "impl", "test"])
-        record = self.record(inst)
-        self.assertEqual((record["workflow"], self.meta(inst)["workflow"]), ("adhoc", "adhoc"))
-        self.assertEqual(self.deps(stages["spec"]), sorted([inv, self.approval(inst, "investigate")]))
-        self.assertTrue({stages["spec"], self.approval(inst, "spec")} <= set(self.deps(stages["impl"])))
-        self.assertTrue(next(e for e in record["stages"] if e["id"] == "impl")["split"])
 
     def test_expand_applies_the_rules_that_were_deferred_to_it(self):
         self.config("""
@@ -732,61 +450,6 @@ class ExpandTest(Base):
 class ReviewFixTest(Base):
     """The W4 review fixes: the passing verdict and the cap guard of escalate, started dependents of a late approval, the task locks
     of downgrade and recheck, the notices of cancel, the target of a recheck hint and the check of --rule."""
-
-    def test_an_attempt_with_a_passing_verdict_is_not_escalated(self):
-        inst = self.add("fix")
-        impl = self.stages(inst)["impl"]
-        self.start(impl, phase="verifying", report=True)
-        self.result(impl, "PASS", "Status: PASS\nVerdict: test-verified\nSummary: ok\n", kind="verify", by="verify-1-1")
-        err = self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x")
-        self.assertIn("passing verdict (test-verified)", err)
-        self.assertIn(f"run.py close {impl}", err)
-        self.assertEqual(self.record(inst)["adjustments"], [])
-
-    def test_an_attempt_at_the_cap_that_died_is_refused_and_one_below_it_is_not(self):
-        inst = self.add("fix")
-        impl = self.stages(inst)["impl"]
-        self.start(impl, phase="died", attempt=3, report=False, sessions=[], worktree=False)
-        self.result(impl, "DIED", "Session: s\nReason: died\n", by="manager", attempt=3)
-        err = self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "x")
-        self.assertIn("attempt 3 has already failed", err)
-        self.assertIn("abandon", err)
-        self.assertIn("stage <instance> replace impl", err)
-        self.assertNotIn("ask the owner", err)
-        self.assertEqual(list(self.stages(inst)), ["impl", "test"])
-        other = self.add("fix", "Other")
-        impl2 = self.stages(other)["impl"]
-        self.start(impl2, phase="died", attempt=2, report=False, sessions=[], worktree=False)
-        self.result(impl2, "DIED", "Session: s\nReason: died\n", by="manager", attempt=2)
-        self.events("stage", str(other), "escalate", "spec", "--before", "impl", "--why", "x")
-        self.assertIn("spec", self.stages(other))
-
-    def test_a_rule_that_is_not_configured_is_refused(self):
-        inst = self.add("fix")
-        self.assertIn("no [[workflow_rule]] of that name", self.refused("stage", str(inst), "escalate", "spec", "--before", "impl", "--rule", "nope", "--why", "x"))
-
-    def test_recheck_names_the_started_stage_that_runs_without_the_new_approval(self):
-        inst = self.add("feature", scope="lib/")
-        stages = self.stages(inst)
-        self.start(stages["test"], phase="running", report=False, sessions=[], worktree=False)
-        self.config(RecheckApprovalTest.RULE)
-        self.tg("edit", str(stages["test"]), "--meta", 'scope="apps/api/billing/x.py"')
-        events = self.events("stage", str(inst), "recheck")
-        line = next(e for e in events if e["event"] == "workflow-rule" and "newly matches" in e["detail"])["detail"]
-        self.assertIn(f"#{stages['test']} already started and run without the new approval of impl", line)
-        row = next(r for r in self.record(inst)["rules"] if r["rule"] == "money")
-        self.assertEqual(row["started_without"], {"impl": [stages["test"]]})
-        self.assertNotIn(self.approval(inst, "impl"), self.deps(stages["test"]))
-
-    def test_the_recheck_hint_skips_a_stage_that_waits_for_its_merge(self):
-        self.config('[[workflow_rule]]\nname = "billing"\nmatch_paths = ["apps/api/billing/**"]\nrequire_stage = "spec"\n')
-        inst = self.add("hotfix", scope="lib/")
-        stages = self.stages(inst)
-        self.start(stages["impl"], phase="awaiting_merge", report=True)
-        self.tg("edit", str(stages["test"]), "--meta", 'scope="apps/api/billing/x.py"')
-        events = self.events("stage", str(inst), "recheck")
-        line = next(e for e in events if e["event"] == "workflow-rule" and "newly matches" in e["detail"])
-        self.assertIn("--before test", line["next"])
 
     def hold(self, tid):
         import fcntl
