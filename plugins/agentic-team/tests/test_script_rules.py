@@ -8,15 +8,17 @@ import unittest
 import rule_boundaries
 import rule_script
 
+import adjust_rules  # noqa: E402
 import close_rules  # noqa: E402
 import delivery_rules  # noqa: E402
+import ending_rules  # noqa: E402
 import launch_rules  # noqa: E402
 import record_rules  # noqa: E402
 import request_rules  # noqa: E402
 import verify_rules  # noqa: E402
 
-PROTOCOLS = (close_rules.CloseOps, close_rules.PrMergeOps, delivery_rules.DeliveryOps, launch_rules.LaunchOps,
-             record_rules.RecordOps, request_rules.RequestOps, verify_rules.VerifyOps)
+PROTOCOLS = (adjust_rules.StageOps, ending_rules.AttemptOps, ending_rules.CleanupOps, close_rules.CloseOps, close_rules.PrMergeOps,
+             delivery_rules.DeliveryOps, launch_rules.LaunchOps, record_rules.RecordOps, request_rules.RequestOps, verify_rules.VerifyOps)
 
 
 class PhaseWriteTest(unittest.TestCase):

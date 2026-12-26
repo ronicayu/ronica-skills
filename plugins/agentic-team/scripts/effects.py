@@ -11,7 +11,6 @@ from lifecycle import Refused, VERIFY_WT
 
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CANCELLED = "cancelled"  # the reason `stage cancel` abandons with; a command line does not take it, so no hint offers it
 TASK_WT = re.compile(r"^task-(\d+)$")
 
 

@@ -16,6 +16,7 @@ import re
 import shlex
 import sys
 
+from adjust_rules import adjustment_rows
 from briefs import parse_notes, quote
 from lifecycle import (abandon_placeholder, awaiting, CLOSED, GAP_FIX, in_round, is_sha, is_worker_result, latest_worker,
                        OWNER, recorded_sessions, redo_text, Refused, REVISE, revision_of, round_next, round_redo,
@@ -410,13 +411,8 @@ def rebase_round(run, task, head, p=None):
 
 
 ROUND_KINDS = {"rebase": rebase_round}
-ADJUSTMENTS = ("escalate", "downgrade")
 
 
 def ref_ids(rows):
     """The ids of `depends_on` or `blocks` entries, which are dicts or numbers."""
     return [r["id"] if isinstance(r, dict) else r for r in rows or []]
-
-
-def adjustment_rows(record):
-    return [a for a in record.get("adjustments") or [] if a.get("kind") in ADJUSTMENTS]

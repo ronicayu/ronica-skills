@@ -30,7 +30,9 @@ post_verdict prune_worktrees put merge_branch refresh_gate refuse_closed refuse_
 report_ready report_tokens reset_worktree restore_head restore_lost_sessions restore_sessions role_size_warning
 say_verified set_label settle_launch show_brief show_dry_command started_or_cleaned stash_leftovers stop_kept stop_live
 stop_session stop_verifiers stop_workers sync_orders wait warn_long_role commit_all commit_stopped commit_wip
-undo_rebase remember_check stash add_result withdraw_question""".split())
+undo_rebase remember_check stash add_result withdraw_question
+abandon add_dependency close_approval drop_decision_notices drop_events drop_mailbox drop_proof drop_scratch drop_task edit_task
+finish_task mark_cancelling queue_notice remove_dependency remove_task stop_attempt take_out withdraw_hold""".split())
 
 
 def methods(protocol):
