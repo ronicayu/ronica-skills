@@ -77,7 +77,7 @@ function useDrawing(plan: Plan | null, wanted: boolean) {
 function ProjectPlan({ project, picked, decisions, answered }: { project: string; picked: number | null; decisions: Card[]; answered: string }) {
   const graph = useGraph(project);
   const plan = useMemo(() => (graph.data ? planOf(graph.data, project, answered.split(",").map(Number)) : null), [graph.data, project, answered]);
-  const [view, setView] = useState<"graph" | "list" | "finished">(() => (window.matchMedia("(max-width: 47.99rem)").matches ? "list" : "graph"));
+  const [view, setView] = useState<"graph" | "list" | "finished">(() => (window.matchMedia("(max-width: 39.99rem)").matches ? "list" : "graph"));
   const [query, setQuery] = useState("");
   const [only, setOnly] = useState<Kind | null>(null);
   const drawn = useDrawing(plan, view === "graph");
@@ -173,7 +173,7 @@ function PlanList({ plan, matches, failed, onPick }: { plan: Plan; matches: (n: 
                         <span className="min-w-11 shrink-0 whitespace-nowrap text-muted-foreground">#{n.id}</span>
                         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{n.title}</span>
                         {n.due && <span className="shrink-0 text-xs leading-5 text-muted-foreground">{s.plan.due(n.due)}</span>}
-                        {kind === "blocked" && !n.answered && <span className="shrink-0 text-xs leading-5 text-muted-foreground">{s.plan.after(plan.edges.filter((e) => e.target === n.id).length)}</span>}
+                        {kind === "blocked" && !n.answered && <span className="shrink-0 text-xs leading-5 text-muted-foreground">{s.plan.after(plan.edges.filter((e) => e.target === n.id).map((e) => e.source))}</span>}
                       </button>
                     </li>
                   ))}
@@ -397,12 +397,15 @@ function TaskPanel({ project, plan, node, text, onClose }: { project: string; pl
   const closed = kind === "done" || kind === "dropped";
   const by = new Map([...plan.nodes, ...plan.finished].map((n) => [n.id, n]));
   const edges = closed ? plan.links : plan.edges;
+  const finished = new Set(plan.finished.map((n) => n.id));
   // The graph data leaves out the text of finished tasks.
   const details = usePoll<{ details: Record<string, { notes?: string | null }> }>((signal) => getJson(`details.json?${new URLSearchParams({ project, task: String(node.id) })}`, signal), null, `details-${project}-${node.id}`, closed && !text);
   const shown = text || details.data?.details[node.id]?.notes;
+  const before = closed ? [] : plan.links.filter((e) => e.target === node.id && finished.has(e.source)).map((e) => by.get(e.source)!);
   const links = [
     { title: closed ? s.plan.waitedFor : s.plan.waitsFor, nodes: edges.filter((e) => e.target === node.id).map((e) => by.get(e.source)!) },
     { title: closed ? s.plan.unlocked : s.plan.unlocks, nodes: edges.filter((e) => e.source === node.id).map((e) => by.get(e.target)!) },
+    { title: s.plan.doneBefore, nodes: before },
   ];
   return (
     <aside aria-label={s.plan.task} className="w-96 shrink-0 overflow-y-auto border-l bg-card max-md:w-full max-md:border-l-0" data-panel={node.id}>
@@ -440,7 +443,7 @@ function TaskPanel({ project, plan, node, text, onClose }: { project: string; pl
                   {nodes.map((n) => (
                     <li key={n.id}>
                       <Link to={{ project, view: "plan", id: n.id }} className="-mx-2 flex items-baseline gap-2 rounded-md px-2 py-1 hover:bg-muted focus-visible:outline-2 focus-visible:outline-focus-ring pointer-coarse:py-2.5">
-                        <span aria-hidden className={`size-2 shrink-0 rounded-full ${DOT[kindOf(n)]}`} />
+                        {finished.has(n.id) ? <CheckIcon aria-hidden className="size-3.5 shrink-0 self-center text-success" /> : <span aria-hidden className={`size-2 shrink-0 rounded-full ${DOT[kindOf(n)]}`} />}
                         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{n.title}</span>
                         <span className="text-xs text-muted-foreground">#{n.id}</span>
                       </Link>

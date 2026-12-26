@@ -27,6 +27,16 @@ test("a task shows what it waits for, and the way back closes it", async ({ page
   await expect(panel).toHaveCount(0);
 });
 
+test("the list names what a task waits for, and a task names what is finished before it", async ({ page, app }) => {
+  const { t430, t441, t460 } = app.ids.tasks;
+  spawnSync(python(), [PLUGIN_TG, "--db", app.file("tg.db"), "--project", "vmt", "dep", "add", String(t441), String(t460)]);
+  await page.goto(plan(app));
+  await page.getByRole("button", { name: "List" }).click();
+  await expect(page.locator("[data-node]", { hasText: "队列监控面板" })).toContainText(`#${t430}`);
+  await page.locator(`[data-node="${t441}"]`).click();
+  await expect(page.getByRole("complementary", { name: "Task" })).toContainText("now finished导出模块的配额提示");
+});
+
 test("the search and the kinds narrow the list", async ({ page, app }) => {
   await page.goto(plan(app));
   await page.getByRole("button", { name: "List" }).click();
@@ -61,6 +71,9 @@ test("two fingers zoom the graph around the point between them, and the page sta
   await page.goto(plan(app));
   await page.getByRole("button", { name: "Graph" }).click();
   await expect(page.locator("[data-node]").first()).toBeVisible();
+  // The header of a phone grows when the numbers on its tabs arrive.
+  await expect(page.getByRole("link", { name: /^Live.*2/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /^Decisions.*4/ })).toBeVisible();
   const [x, y] = [180, 400];
   const look = () =>
     page.evaluate(([px, py]) => {
