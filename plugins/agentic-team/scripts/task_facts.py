@@ -9,7 +9,7 @@ from attempts import escalation_hint, NO_PREMISE, ROUND_KINDS, unlabelled_failur
 from lifecycle import retry_next, task_branch, unlabelled_next, verdict_of, VERIFY_WT
 from runtime import request_branch, task_worktree
 from textutil import first_line
-from worktrees import commit_of, detached_or_wrong, registered_worktrees
+from worktrees import commit_of, detached_or_wrong, is_ancestor, registered_worktrees
 
 
 VERIFY_SKILL = os.path.join(".claude", "skills", "verify", "SKILL.md")
@@ -94,7 +94,7 @@ class CheckShell(TaskShell):
         return out.returncode == 0, first_line(out.stderr or out.stdout)
 
     def is_ancestor(self, commit, head):
-        return self.run.git("merge-base", "--is-ancestor", commit, head, check=False).returncode == 0
+        return is_ancestor(self.run, commit, head)
 
     def merge_base(self, head, ref):
         out = self.run.git("merge-base", head, ref, check=False)

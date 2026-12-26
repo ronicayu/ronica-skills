@@ -14,7 +14,8 @@ import model_watch as mwatch
 from attempts import verify_kind
 from config import resolve_model, TIERS
 from decisions import STAGE_STATUSES
-from lifecycle import (FINISHED, known_kind, newest_entry, recorded_sessions, Refused, REVISE, stamp_of, stored_choice,
+from clock import stamp_of
+from lifecycle import (FINISHED, known_kind, newest_entry, recorded_sessions, Refused, REVISE, stored_choice,
                        tokens_text, wanted_attempt)
 from runtime import find_transcript, task_worktree, transcript_folder
 from sessions import manager_session_id, task_lock

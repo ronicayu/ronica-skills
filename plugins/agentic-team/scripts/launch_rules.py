@@ -371,11 +371,15 @@ def last_head(rows, ops: LaunchOps, attempt=None):
     return None
 
 
+def refuse_plain_folder(ops: LaunchOps, rel):
+    if not ops.worktree_registered():
+        raise Refused(f"folder {rel} is a plain folder, not a git worktree; move or delete it yourself")
+
+
 def _continue_mode(task, args, ctx: LaunchContext, rows, current, wt_head, given, ops: LaunchOps):
     tid, branch = task["id"], task_branch(task["id"])
     rel = f".claude/worktrees/task-{tid}"
-    if not ops.worktree_registered():
-        raise Refused(f"folder {rel} is a plain folder, not a git worktree; move or delete it yourself")
+    refuse_plain_folder(ops, rel)
     on = ops.worktree_branch()
     if on != branch:
         raise Refused(ops.off_branch_refusal(on))
@@ -452,6 +456,18 @@ def restack_note(ops: LaunchOps, branch, base, then, notes):
     return moved
 
 
+def continued_brief(ops: LaunchOps, attempt: Attempt, base):
+    return ops.brief(attempt.number, attempt.session, base, True, attempt.cap, attempt.picked.role, attempt.picked.tier)
+
+
+def restack_attempt(task, ctx: LaunchContext, attempt: Attempt, base, text, notes, ops: LaunchOps):
+    """(base, brief text) after the task's commits moved onto the target, in pr mode; the brief names the new base."""
+    if not ctx.pr_mode:
+        return base, text
+    moved = restack_note(ops, task_branch(task["id"]), base, f"run.py launch {task['id']} --attempt {attempt.number}", notes)
+    return (base, text) if moved == base else (moved, continued_brief(ops, attempt, moved))
+
+
 def continue_worktree(task, ctx: LaunchContext, current, latest, attempt: Attempt, base, text, notes, ops: LaunchOps):
     """(base, brief text) for a worktree that stays. A dirty one never reaches a worker silently: commit what the last
     attempt left."""
@@ -464,13 +480,8 @@ def continue_worktree(task, ctx: LaunchContext, current, latest, attempt: Attemp
         shown = ", ".join(names[:5]) + (f", and {len(names) - 5} more" if len(names) > 5 else "")
         notes.insert(0, f"committed {len(porcelain)} uncommitted files of attempt {current} as {base[:7]} ({shown}); "
                         "this includes every untracked file that is not ignored, and in pr mode it is pushed with the branch")
-        text = ops.brief(attempt.number, attempt.session, base, True, attempt.cap, attempt.picked.role, attempt.picked.tier)
-    if ctx.pr_mode:
-        moved = restack_note(ops, branch, base, f"run.py launch {tid} --attempt {attempt.number}", notes)
-        if moved != base:
-            base = moved
-            text = ops.brief(attempt.number, attempt.session, base, True, attempt.cap, attempt.picked.role, attempt.picked.tier)
-    return base, text
+        text = continued_brief(ops, attempt, base)
+    return restack_attempt(task, ctx, attempt, base, text, notes, ops)
 
 
 def reattach_for_launch(task, ctx: LaunchContext, attempt: Attempt, base, text, notes, ops: LaunchOps):
@@ -478,16 +489,11 @@ def reattach_for_launch(task, ctx: LaunchContext, attempt: Attempt, base, text, 
     tid, branch = task["id"], task_branch(task["id"])
     reattach_branch(ops, f".claude/worktrees/task-{tid}")
     notes.append(f"reattached {branch} at {base[:7]}")
-    if ctx.pr_mode:
-        try:
-            moved = restack_note(ops, branch, base, f"run.py launch {tid} --attempt {attempt.number}", notes)
-        except Refused:
-            ops.remove_worktree_by_force()
-            raise
-        if moved != base:
-            base = moved
-            text = ops.brief(attempt.number, attempt.session, base, True, attempt.cap, attempt.picked.role, attempt.picked.tier)
-    return base, text
+    try:
+        return restack_attempt(task, ctx, attempt, base, text, notes, ops)
+    except Refused:
+        ops.remove_worktree_by_force()
+        raise
 
 
 def create_for_launch(ops: LaunchOps, planned, keep, base):
@@ -718,8 +724,7 @@ def round_worktree(task, start, ops: LaunchOps):
         raise Refused(f"#{tid} has a live session {live[0].describe()}; run.py close {tid} stops it")
     held = ops.commit_of(str(meta["caught_up_from"])) if meta.get("caught_up_from") else None
     if ops.worktree_there():
-        if not ops.worktree_registered():
-            raise Refused(f"folder {rel} is a plain folder, not a git worktree; move or delete it yourself")
+        refuse_plain_folder(ops, rel)
         on = ops.worktree_branch()
         if on != branch:
             raise Refused(ops.off_branch_refusal(on))

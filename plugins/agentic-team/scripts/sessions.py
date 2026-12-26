@@ -8,14 +8,13 @@ import shlex
 import shutil
 import subprocess
 import sys
-import time
 
 import host as codehost
 from config import manager_version
 from effects import effect, flush_at_release
 from lifecycle import (awaiting, files_text, idle_kept, is_worker_result, newest_entry, next_phase, recorded_sessions,
                        Refused, revision_of, task_rows, turn_ended, unmerged, wanted_attempt, work_filed)
-from runtime import (find_transcript, INBOX_DIR, ls_shape, MANAGER_SESSION, SANDBOX_HINT, STOPPED_FILE, TASK_NAME,
+from runtime import (find_transcript, INBOX_DIR, last_activity, ls_shape, MANAGER_SESSION, quiet_for, SANDBOX_HINT, STOPPED_FILE, TASK_NAME,
                      TRUST_HINT, VERIFIER_QUIET_MINUTES)
 from textutil import first_line, minutes_since, unquoted
 from worktrees import disposable, disposable_patterns, remove_worktree
@@ -510,11 +509,7 @@ def verifier_over(run, session):
         return True
     if not session.unknown:
         return False
-    path = find_transcript(run, session.worktree(run.root), session.sid, session.row)[0]
-    times = [os.path.getmtime(path)] if path else []
-    if isinstance(session.row.get("startedAt"), (int, float)):
-        times.append(session.row["startedAt"] / 1000)
-    return not times or time.time() - max(times) >= VERIFIER_QUIET_MINUTES * 60
+    return last_activity(run, session) is None or quiet_for(run, session, VERIFIER_QUIET_MINUTES)
 
 
 def kept_rows(run, task, attempt=None):

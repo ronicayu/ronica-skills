@@ -6,6 +6,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from clock import read_time
 from lifecycle import (CHECKPOINT_LINE, FINISHED, ids_text, in_round, is_instance, is_worker_result, Refused, task_rows, unmerged,
                        wanted_attempt)
 from report_rules import FOLLOW_UP_LABELS, follow_ups
@@ -62,10 +63,6 @@ class StatusFacts:
     choice_text: Callable
 
 
-def moment(stamp):
-    return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-
-
 def cell(value):
     text = "" if value is None else str(value)
     return text.replace("|", "\\|").replace("\n", " ") or "—"
@@ -110,7 +107,7 @@ def workflow_picks(instances, since, choice_text):
         record = (task.get("meta") or {}).get("workflow_record")
         if not (is_instance(task) and isinstance(record, dict) and record.get("picked_at")):
             continue
-        if moment(record["picked_at"]) < since:
+        if read_time(record["picked_at"]) < since:
             continue
         pick = record.get("pick") or {}
         changed = [a for a in record.get("rules") or [] if a.get("action") in ("moved", "forced-with")]
@@ -126,7 +123,7 @@ def done_since(facts):
     """(the rows of the tasks done in the period, the attempts that each took)"""
     rows, attempts = [], []
     for task in facts.done:
-        if not task.get("done_at") or moment(task["done_at"]) < facts.since:
+        if not task.get("done_at") or read_time(task["done_at"]) < facts.since:
             continue
         meta, attempt = task.get("meta") or {}, wanted_attempt(task)
         if attempt:
@@ -191,7 +188,7 @@ def follow_up_counts(results, since):
     counts: dict[str, int] = {}
     for rows in results.values():
         for row in rows:
-            if row.get("at") and is_worker_result(row) and moment(row["at"]) >= since:
+            if row.get("at") and is_worker_result(row) and read_time(row["at"]) >= since:
                 for label, _ in follow_ups(row.get("body")):
                     counts[label] = counts.get(label, 0) + 1
     return [(label, counts[label]) for label in (*FOLLOW_UP_LABELS, "unlabelled") if counts.get(label)]

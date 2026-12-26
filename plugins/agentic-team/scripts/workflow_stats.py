@@ -11,9 +11,10 @@ approval (None, or level, outcome, by, state, on_timeout, opened_at, answered_at
 attempt). A split stage has several stage dicts with one id in an instance (its parts); the figures count it once for each instance.
 """
 
-import datetime
 import statistics
 from typing import Any
+
+from clock import stamp_of
 
 # Thresholds of the proposal rules. A rule needs a minimum number of data points, so one unlucky instance never proposes a change.
 THRESHOLDS: dict[str, float] = {
@@ -34,16 +35,8 @@ THRESHOLDS: dict[str, float] = {
 FAILED = ("verify-failed", "verify-blocked")
 
 
-def parse_time(value: Any) -> datetime.datetime | None:
-    try:
-        stamp = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=datetime.timezone.utc)
-
-
 def hours_between(start: Any, end: Any) -> float | None:
-    a, b = parse_time(start), parse_time(end)
+    a, b = stamp_of(start), stamp_of(end)
     if a is None or b is None:
         return None
     return round((b - a).total_seconds() / 3600, 2)

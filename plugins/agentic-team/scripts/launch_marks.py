@@ -5,6 +5,7 @@ import datetime
 import math
 from typing import Any, ContextManager, Protocol
 
+from clock import read_time
 from lifecycle import Refused, meta_arg, recorded_sessions, task_branch, wanted_attempt
 from mailrows import ACK, ASK, mailbox_table
 
@@ -62,7 +63,7 @@ def launch_mark(mark):
             and entry.get("worktree") and entry.get("name") and mark.get("event") in SETTLE_EVENTS):
         return None
     try:
-        at = datetime.datetime.fromisoformat(str(mark.get("at")).replace("Z", "+00:00"))
+        at = read_time(mark.get("at"))
     except ValueError:
         return None
     return {**mark, "since": (at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)).timestamp()}

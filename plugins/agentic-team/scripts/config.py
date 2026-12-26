@@ -78,16 +78,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import merge_rules  # noqa: E402
+from vocabulary import APPROVAL_LEVELS, VERIFY_KINDS  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRACKED = ".agentic-team.toml"
 GIT_NEEDED = (2, 38)
 LOCAL = ".agentic-team.local.toml"
 TODO = "TODO"
-VERIFY_KINDS = ("code", "schema", "design-doc")
 TIERS = ("mechanical", "implementation", "judgement", "verifier")
 RULES = "workflow_rule"  # an optional array of tables, `[[workflow_rule]]`: the hard rules of the workflows; not in SCHEMA
-APPROVAL_LEVELS = ("auto", "manager", "human")
 RULE_KEYS = ("name", "match_paths", "match_area", "require_stage", "approval", "risk", "on_timeout")
 RISK_LEVELS = ("low", "medium", "high")
 ON_TIMEOUT = ("approve", "hold")

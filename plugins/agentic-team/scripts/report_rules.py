@@ -7,7 +7,7 @@ from typing import Protocol
 
 from brief_reports import PATH_EXTENSIONS, SCOPE_TOKEN
 from lifecycle import CHECKPOINT_LINE, files_text, STATUS_LINE, STATUS_VERDICT, strip_comments, VERDICT_LINE
-from report_summary import sections as report_parse, summary_problem
+from report_summary import LIST_MARK, sections as report_parse, summary_problem
 
 
 COMMENT_FIELDS = ("Proof", "Ran", "Issues", "Follow-ups", "Run", "Conclusion", "Overrides", "Reason")
@@ -28,7 +28,6 @@ COMMENT_LIMIT = 8000  # characters of evidence in the request comment
 PROOF_KINDS = ("test", "shot", "video", "cli", "before-after", "doc", "url")
 PROOF_KIND_LINE = re.compile(r"^(" + "|".join(PROOF_KINDS) + r"):(?:\s|$)")
 PROOF_MAX = 3
-PROOF_ITEM = re.compile(r"^(?:[-*]|\d+[.)])\s+")
 PROOF_URL = re.compile(r"https?://\S+")
 SUMMARY_PROBLEM = ("a {status} report needs a non-empty `Summary:` line, 1-3 lines of plain words: what behaviour changed, "
                    "as a user or developer would notice it (before -> now); or, for a report that found a problem, what is "
@@ -163,8 +162,8 @@ def proof_items(body):
         line = raw.strip()
         if not line:
             continue
-        marked = bool(PROOF_ITEM.match(line))
-        line = PROOF_ITEM.sub("", line)
+        marked = bool(LIST_MARK.match(line))
+        line = LIST_MARK.sub("", line)
         if items and not marked and not PROOF_KIND_LINE.match(line):
             items[-1] += " " + line
         else:

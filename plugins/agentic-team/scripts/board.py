@@ -15,9 +15,9 @@ The Board never starts a process itself: `call(args, input)` runs `tg` with the 
 
 import contextlib
 import copy
-import datetime
 import json
 
+from clock import utc_stamp
 from host import HostError
 
 # Meta keys whose new value a command builds from the value it read.
@@ -134,12 +134,8 @@ def gates_after(gates, key, label=None, ref=UNSET, clear=False):
     else:
         old = gates.get(key) if isinstance(gates.get(key), dict) else {}
         gates[key] = {"label": label if label is not None else old.get("label") or key,
-                      "ref": old.get("ref") if ref is UNSET else ref, "since": old.get("since") or _now()}
+                      "ref": old.get("ref") if ref is UNSET else ref, "since": old.get("since") or utc_stamp()}
     return gates
-
-
-def _now():
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Board:
@@ -415,7 +411,7 @@ class Board:
             op["key"] = key
         pending = self._queue(op)
         if self.loaded and int(tid) in self.known_results:
-            pending.local = {"id": None, "task_id": int(tid), "at": _now(), "status": status, "kind": kind, "attempt": attempt,
+            pending.local = {"id": None, "task_id": int(tid), "at": utc_stamp(), "status": status, "kind": kind, "attempt": attempt,
                              "author": by, "body": body, "summary": summary}
             self.results.setdefault(int(tid), []).append(pending.local)
         return pending

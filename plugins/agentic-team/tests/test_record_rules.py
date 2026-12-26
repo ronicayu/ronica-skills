@@ -17,6 +17,7 @@ import rule_boundaries  # noqa: E402
 import rule_script  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
+import clock  # noqa: E402
 import lifecycle  # noqa: E402
 import mailrows  # noqa: E402
 import record_rules as rules  # noqa: E402
@@ -226,9 +227,9 @@ class LifecycleReadersTest(unittest.TestCase):
         self.assertEqual(lifecycle.hits_text(["a", "b", "c", "d"]), "a; b; c; and 1 more")
         self.assertEqual(lifecycle.hits_text(["a"]), "a")
         noon = datetime.datetime(2026, 1, 1, 12, tzinfo=datetime.timezone.utc)
-        self.assertEqual(lifecycle.stamp_of("2026-01-01T12:00:00Z"), noon)
-        self.assertEqual(lifecycle.stamp_of("2026-01-01T12:00:00"), noon)
-        self.assertIsNone(lifecycle.stamp_of("soon"))
+        self.assertEqual(clock.stamp_of("2026-01-01T12:00:00Z"), noon)
+        self.assertEqual(clock.stamp_of("2026-01-01T12:00:00"), noon)
+        self.assertIsNone(clock.stamp_of("soon"))
         marks = [row(kind="revise", author="manager", at="2026-01-01T12:00:00Z")]
         self.assertEqual(lifecycle.revise_start(marks, 2), noon)
         self.assertIsNone(lifecycle.revise_start(marks, 1))

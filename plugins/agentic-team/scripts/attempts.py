@@ -26,7 +26,7 @@ from report_rules import BLOCKING_LINE, design_lines, follow_ups, issue_lines, r
 from roles import choose
 from runtime import stop_order
 from sessions import attempt_file, fill_session_ids, kept_reason, revision_cap
-from worktrees import commit_of, conflicts_with_target, same_change
+from worktrees import commit_of, conflicts_with_target, is_ancestor, same_change
 
 
 def unlabelled_failure(row):
@@ -232,7 +232,7 @@ def refuse_unmerged_deps(run, task, holds, way):
             found = run.show(dep["id"])
             dmeta = found.get("meta") or {}
             if unmerged(found):
-                if holds and run.git("merge-base", "--is-ancestor", str(dmeta["verdict_ref"]), holds, check=False).returncode == 0:
+                if holds and is_ancestor(run, str(dmeta["verdict_ref"]), holds):
                     continue  # the work builds on the dependency's branch
                 dep_branch = (dmeta.get("pr_branch") if run.pr_mode else None) or task_branch(dep["id"])
                 raise Refused(f"#{task['id']} depends on #{dep['id']}, whose branch {dep_branch} is not merged; merge it and run "

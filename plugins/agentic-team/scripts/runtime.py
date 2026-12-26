@@ -1,6 +1,5 @@
 """Run: what one command needs (paths, config, Taskgraph, claude, git, output), the Session rows it reads, and the text of the standing orders."""
 
-import datetime
 import glob
 import json
 import mailbox as mbx
@@ -13,6 +12,7 @@ from zoneinfo import ZoneInfo
 import board as brd
 import host as codehost
 from briefs import SCRATCH_DIR
+from clock import read_time
 from config import load, plain_checkout, problems as config_problems, taskgraph_store
 from effects import host_sh, outside, PLUGIN_ROOT, ReadOnlyWrite, sh, TASK_WT, TG_READS, use_board, written_ids
 from events import EVENTS
@@ -429,7 +429,7 @@ class Run:
         tz = self.config["sessions"]["timezone"]
         label = self.config["sessions"]["timezone_label"] or tz
         try:
-            moment = datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            moment = read_time(stamp)
         except ValueError:
             return str(stamp)
         if moment.tzinfo is None:
@@ -552,14 +552,21 @@ def ls_shape(task):
     return out
 
 
-def quiet_for(run, session, minutes):
-    """True when the session's newest sign of activity, its transcript's last write or its start, is at least
-    `minutes` old. False when the row gives neither time."""
+def last_activity(run, session):
+    """The newest sign of activity of a session (epoch seconds), its transcript's last write or its start, or None when its row
+    gives neither."""
     path = find_transcript(run, session.worktree(run.root), session.sid, session.row)[0] if session.wtname else None
     times = [os.path.getmtime(path)] if path else []
     if isinstance(session.row.get("startedAt"), (int, float)):
         times.append(session.row["startedAt"] / 1000)
-    return bool(times) and time.time() - max(times) >= minutes * 60
+    return max(times, default=None)
+
+
+def quiet_for(run, session, minutes):
+    """True when the session's newest sign of activity, its transcript's last write or its start, is at least
+    `minutes` old. False when the row gives neither time."""
+    last = last_activity(run, session)
+    return last is not None and time.time() - last >= minutes * 60
 
 
 def transcript_folder(cwd):

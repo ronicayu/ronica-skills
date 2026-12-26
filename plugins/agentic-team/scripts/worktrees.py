@@ -79,6 +79,10 @@ def registered_worktrees(run, cached=False):
     return {os.path.realpath(line[len("worktree "):]) for line in out.splitlines() if line.startswith("worktree ")}
 
 
+def is_ancestor(run, commit, of):
+    return run.git("merge-base", "--is-ancestor", commit, of, check=False).returncode == 0
+
+
 def commit_of(run, ref):
     out = run.git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}", check=False)
     return out.stdout.strip() if out.returncode == 0 else None
@@ -168,7 +172,7 @@ def detached_or_wrong(run, wt, rel, on, branch):
     tip = commit_of(run, f"refs/heads/{branch}")
     if not tip:
         return f"{rel} is on a detached HEAD at {head[:7]} and {branch} does not exist; run git -C {rel} switch -c {branch}"
-    if head == tip or run.git("merge-base", "--is-ancestor", tip, head, check=False).returncode == 0:
+    if head == tip or is_ancestor(run, tip, head):
         return (f"{rel} is on a detached HEAD at {head[:7]}, which holds {branch} (at {tip[:7]}); "
                 f"run git -C {rel} switch -C {branch} (this keeps the commits)")
     return (f"{rel} is on a detached HEAD at {head[:7]}, which is not built on {branch} (at {tip[:7]}). Both hold "
@@ -208,7 +212,7 @@ def same_change(run, task, old_head, new_head, ref=None):
     # branch) whose dependency was merged and dropped by the rebase. Either may match the new span.
     bases = [run.git("merge-base", old_head, ref, check=False).stdout.strip()]
     meta_base = (task.get("meta") or {}).get("base")
-    if meta_base and run.git("merge-base", "--is-ancestor", meta_base, old_head, check=False).returncode == 0:
+    if meta_base and is_ancestor(run, meta_base, old_head):
         bases.append(meta_base)
     bases = [b for i, b in enumerate(bases) if b and b not in bases[:i]]
     if not bases:
@@ -283,7 +287,7 @@ def merged_into(run, task, commit):
     rebase or cherry-pick merge gives the change a new SHA). `git cherry <ref> <commit> <commit>^` prints
     `- <sha>` when <ref> holds an equivalent patch."""
     for ref in merge_refs(run, task):
-        if run.git("merge-base", "--is-ancestor", commit, ref, check=False).returncode == 0:
+        if is_ancestor(run, commit, ref):
             return True
         parent = run.git("rev-parse", "--verify", "-q", f"{commit}^", check=False).stdout.strip()
         if parent:
@@ -342,7 +346,7 @@ def dependency_state(run, task, base):
         found = run.show(dep["id"])
         meta = found.get("meta") or {}
         heads = [h for h in (commit_of(run, str(meta.get(k) or "")) for k in ("pushed", "verdict_ref")) if h]
-        if not any(run.git("merge-base", "--is-ancestor", base, h, check=False).returncode == 0 for h in heads):
+        if not any(is_ancestor(run, base, h) for h in heads):
             continue
         if found["status"] == "done" or meta.get("merged_at"):
             return "merged"
@@ -360,7 +364,7 @@ def stale_base(run, task, head, warn=False):
     `warn`, a base that no open dependency holds and that none of these found merged gets a warn line."""
     tid, attempt = task["id"], wanted_attempt(task) or 1
     base = commit_of(run, str((task.get("meta") or {}).get("base") or ""))
-    if not base or run.git("merge-base", "--is-ancestor", base, head, check=False).returncode != 0:
+    if not base or not is_ancestor(run, base, head):
         return None
     try:
         target = run.target_ref(task)
@@ -368,7 +372,7 @@ def stale_base(run, task, head, warn=False):
         if warn:
             run.emit("warn", tid, attempt, None, f"stacked base {base[:7]} not checked against the target: {first_line(str(exc))}")
         return None
-    if run.git("merge-base", "--is-ancestor", base, target, check=False).returncode == 0:
+    if is_ancestor(run, base, target):
         return None
     stale = run.git("rev-list", f"{target}..{base}", check=False).stdout.split()
     if not stale:
@@ -513,7 +517,7 @@ def in_target(run, task, sha=None, by_tree=False):
     if not commit_of(run, sha):
         return False, f"{sha[:7]} is not in this clone"
     if by_tree:
-        if run.git("merge-base", "--is-ancestor", sha, ref, check=False).returncode == 0:
+        if is_ancestor(run, sha, ref):
             return True, f"{sha[:7]} is in {ref}"
     elif merged_into(run, task, sha):
         return True, f"{sha[:7]} is in {ref}"

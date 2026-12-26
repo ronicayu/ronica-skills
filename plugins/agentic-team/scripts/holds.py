@@ -14,7 +14,7 @@ from standing_orders import ask_owner, current_orders, owner_answer, owner_quest
 from task_facts import drop_ci_refs
 from textutil import first_line
 from usage import checks_due, try_cost
-from worktrees import change_id, commit_of, read_diff, target_name
+from worktrees import change_id, commit_of, is_ancestor, read_diff, target_name
 
 
 def unclosed_next(task_id, verdict, attempt, kind="code", task=None, run=None):
@@ -228,7 +228,7 @@ class RepoShell:
         return commit_of(self.run, ref)
 
     def is_ancestor(self, commit, of):
-        return self.run.git("merge-base", "--is-ancestor", commit, of, check=False).returncode == 0
+        return is_ancestor(self.run, commit, of)
 
     def read_task(self, tid):
         return self.run.show(tid)

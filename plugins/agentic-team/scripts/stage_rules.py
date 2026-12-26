@@ -12,9 +12,9 @@ from typing import Any, NamedTuple, Protocol
 from add_rules import (LEVEL, RISK_RANK, approval_notes, asked_level, choice_text, is_file_path, listed_stages, matching_rules, meta_of,
                        numbers, root_reason, scope_overlaps)
 from brief_reports import NOT_WRITE, write_paths
+from clock import stamp_of
 from lifecycle import (CLOSED, FINISHED, OWNER, REVISE, Refused, is_instance, meta_arg, ref_ids, task_phase, verdict_of,
                        wanted_attempt)
-from workflow_stats import parse_time
 from workflows import Plan, Stage, Workflow
 
 
@@ -99,7 +99,7 @@ def instance_facts(tasks: list[dict], rows: list[dict], decisions: list[dict], s
         record = meta_of(t).get("workflow_record")
         if not (is_instance(t) and isinstance(record, dict)):
             continue
-        made = parse_time(t.get("created_at"))
+        made = stamp_of(t.get("created_at"))
         if since is not None and (made is None or made < since):
             continue
         found.append({"id": t["id"], "title": t["title"], "created_at": t.get("created_at"), "record": record,

@@ -9,9 +9,10 @@ from typing import Any, NamedTuple
 from brief_reports import PATH_EXTENSIONS, write_paths
 from briefs import parse_notes
 from lifecycle import DECISION_CARD, Refused, meta_arg, ref_ids
+from vocabulary import APPROVAL_LEVELS
 from workflows import Catalog, Plan, Resolution, Stage, Workflow, apply_rules, build_plan, rule_matches, stage_notes
 
-LEVEL = {level: rank for rank, level in enumerate(("auto", "manager", "human"))}
+LEVEL = {level: rank for rank, level in enumerate(APPROVAL_LEVELS)}
 RISK_RANK = {level: rank for rank, level in enumerate(("low", "medium", "high"))}
 
 
