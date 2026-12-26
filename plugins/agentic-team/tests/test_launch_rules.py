@@ -22,7 +22,6 @@ import host as codehost  # noqa: E402
 import launch_marks as marks  # noqa: E402
 import launch_rules as rules  # noqa: E402
 import lifecycle  # noqa: E402
-import launching  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
 BASE, NEW = "c" * 40, "d" * 40
@@ -1763,8 +1762,6 @@ class OrderTest(Case):
 
 # ------------------------------------------------------------------ boundaries
 
-RULE_MODULES = ("launch_rules.py", "launch_marks.py")
-OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile", "time"}
 # The shell methods that still reach an unchanged helper of run.py that prints, and those whose helper decides what to
 # write, ask or answer (some of these print through a call that is not seen here: restack through the request rules,
 # round_needed through ROUND_KINDS). Both only get shorter. `say` is the one method that prints events for the rules.
@@ -1777,34 +1774,8 @@ SHELL_STDOUT = {"show_brief", "show_dry_command"}
 
 
 class BoundaryTest(unittest.TestCase):
-    def test_a_rule_module_imports_nothing_that_reaches_outside_and_takes_no_run(self):
-        for name in RULE_MODULES:
-            with open(os.path.join(SCRIPTS, name)) as fh:
-                tree = ast.parse(fh.read())
-            for node in ast.walk(tree):
-                names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                         else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-                self.assertFalse({n.split(".")[0] for n in names} & OUTSIDE, f"{name} imports {names}")
-                if isinstance(node, ast.FunctionDef):
-                    self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{name}: {node.name} takes run")
-
     def shell(self):
         return rule_boundaries.shell_methods("LaunchShell")
-
-    def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
-        ops = Script(task(), **{name: None for name in OPS if name not in ("say", "next_phase", "phase_after")})
-        self.assertTrue(all(callable(getattr(ops, name)) for name in OPS))
-        with self.assertRaises(AttributeError):
-            ops.fetch
-        with self.assertRaises(AssertionError):
-            Script(task(), fetch=None)
-        with self.assertRaises(TypeError):
-            ops.commit_of()
-
-    def test_no_rule_module_is_long(self):
-        for name in RULE_MODULES:
-            with open(os.path.join(SCRIPTS, name)) as fh:
-                self.assertLessEqual(sum(1 for _ in fh), 900, name)
 
     def test_only_listed_shell_methods_print_or_decide(self):
         methods_of_shell = self.shell()

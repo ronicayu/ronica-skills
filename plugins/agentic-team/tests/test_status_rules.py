@@ -1,12 +1,10 @@
 """The rules of `status` and `notify-queue` (scripts/status_rules.py), from facts written here: no test here starts a process.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
-import ast
 import datetime
 import unittest
 from zoneinfo import ZoneInfo
 
-import rule_boundaries
 import rule_script
 
 import status_rules as rules  # noqa: E402
@@ -248,18 +246,6 @@ class DigestTest(unittest.TestCase):
                          "\n".join([*lines, "Workflow picks and rule changes: 1 (#7 w: c)"]))
         rows = [{"Task": f"#{n}"} for n in range(11)]
         self.assertIn("#9; and 1 more)", rules.digest_text("day", {"done": rows, "in_flight": [], "decisions": []}))
-
-
-class BoundaryTest(unittest.TestCase):
-    def test_the_module_imports_nothing_that_reaches_outside_takes_no_run_and_is_not_long(self):
-        tree = rule_boundaries.tree("status_rules")
-        for node in ast.walk(tree):
-            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                     else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-            self.assertFalse(set(names) & rule_boundaries.OUTSIDE, names)
-            if isinstance(node, ast.FunctionDef):
-                self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{node.name} takes run")
-        self.assertLessEqual(tree.body[-1].end_lineno, 900)
 
 
 if __name__ == "__main__":

@@ -19,7 +19,6 @@ sys.path.insert(0, SCRIPTS)
 import delivery_rules as rules  # noqa: E402
 import lifecycle  # noqa: E402
 import mailrows  # noqa: E402
-import delivery  # noqa: E402
 
 
 OPS = rule_script.methods(rules.DeliveryOps)
@@ -1194,25 +1193,6 @@ class EdgeTest(Case):
 
 class BoundaryTest(unittest.TestCase):
     """What keeps the rule module apart from the shell."""
-
-    def tree(self, name):
-        with open(os.path.join(SCRIPTS, name)) as fh:
-            return ast.parse(fh.read())
-
-    def test_the_rules_reach_nothing_outside_their_arguments(self):
-        banned = {"run", "board", "subprocess", "os", "socket", "shutil", "config", "mailbox", "sqlite3"}
-        for name in ("delivery_rules.py", "mailrows.py"):
-            for node in ast.walk(self.tree(name)):
-                if isinstance(node, (ast.Import, ast.ImportFrom)):
-                    found = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
-                    self.assertEqual(banned & set(found), set(), name)
-                elif isinstance(node, ast.FunctionDef):
-                    self.assertNotIn("run", [a.arg for a in node.args.args + node.args.kwonlyargs], f"{name}.{node.name}")
-
-    def test_no_rule_module_is_long(self):
-        for name in ("delivery_rules.py", "mailrows.py"):
-            with open(os.path.join(SCRIPTS, name)) as fh:
-                self.assertLessEqual(sum(1 for _ in fh), 900, name)
 
     def test_only_listed_shell_methods_print_or_decide(self):
         found = rule_boundaries.shell_methods("DeliveryShell", inherited=False)

@@ -620,18 +620,6 @@ class CleanupTest(Case):
 
 
 class BoundaryTest(unittest.TestCase):
-    def test_the_module_imports_nothing_that_reaches_outside_and_takes_no_run(self):
-        for node in ast.walk(rule_boundaries.tree("cleanup_rules")):
-            imported = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                        else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-            self.assertFalse({n.split(".")[0] for n in imported} & rule_boundaries.OUTSIDE, f"imports {imported}")
-            if isinstance(node, ast.FunctionDef):
-                self.assertNotIn("run", [a.arg for a in node.args.args + node.args.kwonlyargs], f"{node.name} takes run")
-
-    def test_the_module_is_not_long(self):
-        with open(os.path.join(rule_boundaries.SCRIPTS, "cleanup_rules.py")) as fh:
-            self.assertLessEqual(sum(1 for _ in fh), 900)
-
     def test_no_shell_method_prints_or_refuses(self):
         found = rule_boundaries.shell_methods("CleanupShell", inherited=False)
         for method in found:

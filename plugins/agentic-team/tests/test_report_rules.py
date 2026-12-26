@@ -2,14 +2,11 @@
 commands and Taskgraph: no test here starts a process.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
-import ast
 import unittest
 
-import rule_boundaries
 import rule_script
 
 import report_rules as rules  # noqa: E402
-import reports  # noqa: E402
 
 GOOD = "Status: PASS\nSummary: It works now.\nCheckpoint: done\n"
 KINDS = "test, shot, video, cli, before-after, doc, url"
@@ -321,19 +318,6 @@ class ReportProblemsTest(Case):
         self.assertEqual(found, rules.verifier_problems(body, "ISSUES") + rules.verdict_problems(body, "ISSUES"))
         self.assertEqual((len(found), log), (2, [("unacked_steers", "ctx")]))
         self.assertEqual(self.judge(self.FULL, dict(unacked_steers=[]), verifier=True, **self.ALL), ([], [("unacked_steers", "ctx")]))
-
-
-class BoundaryTest(unittest.TestCase):
-    def test_the_module_imports_nothing_that_reaches_outside_takes_no_run_and_is_not_long(self):
-        tree = rule_boundaries.tree("report_rules")
-        for node in ast.walk(tree):
-            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                     else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-            self.assertFalse(set(names) & rule_boundaries.OUTSIDE, names)
-            if isinstance(node, ast.FunctionDef):
-                self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{node.name} takes run")
-        self.assertLessEqual(tree.body[-1].end_lineno, 900)
-
 
 
 if __name__ == "__main__":

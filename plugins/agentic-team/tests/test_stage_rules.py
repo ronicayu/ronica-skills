@@ -4,7 +4,6 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)""
 
 import ast
 import datetime
-import os
 import unittest
 import unittest.mock
 
@@ -13,7 +12,6 @@ import rule_script  # first: it puts scripts/ on the path
 
 import add_rules  # noqa: E402
 import stage_rules as rules  # noqa: E402
-import stages  # noqa: E402
 import workflows as wfl  # noqa: E402
 
 INST = 5
@@ -560,18 +558,6 @@ SHELL_PRINTS = {"create_approval", "open_approval"}
 
 class BoundaryTest(unittest.TestCase):
     MODULES = ("add_rules", "stage_rules")
-
-    def test_the_modules_reach_nothing_outside_take_no_run_and_are_not_long(self):
-        for module in self.MODULES:
-            self.assertIn(module, rule_boundaries.RULE_MODULES)
-            with open(os.path.join(rule_boundaries.SCRIPTS, f"{module}.py")) as fh:
-                self.assertLessEqual(len(fh.readlines()), 900, module)
-            for item in ast.walk(rule_boundaries.tree(module)):
-                names = ([alias.name for alias in item.names] if isinstance(item, ast.Import)
-                         else [item.module or ""] if isinstance(item, ast.ImportFrom) else [])
-                self.assertFalse({n.split(".")[0] for n in names} & rule_boundaries.OUTSIDE, f"{module} imports {names}")
-                if isinstance(item, ast.FunctionDef):
-                    self.assertNotIn("run", [arg.arg for arg in item.args.args], f"{module}: {item.name} takes run")
 
     def test_what_they_take_from_the_workflow_files_module_reads_no_file(self):
         functions = rule_boundaries.functions("workflows")

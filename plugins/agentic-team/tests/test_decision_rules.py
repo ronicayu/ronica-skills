@@ -848,17 +848,6 @@ SHELL_PRINTS = {"due_time", "apply_default"}
 
 
 class BoundaryTest(unittest.TestCase):
-    def test_the_rule_module_imports_nothing_that_reaches_outside_takes_no_run_and_is_not_long(self):
-        with open(os.path.join(rule_boundaries.SCRIPTS, "decision_rules.py")) as fh:
-            text = fh.read()
-        for found in ast.walk(ast.parse(text)):
-            names = ([alias.name for alias in found.names] if isinstance(found, ast.Import)
-                     else [found.module or ""] if isinstance(found, ast.ImportFrom) else [])
-            self.assertFalse({n.split(".")[0] for n in names} & rule_boundaries.OUTSIDE, names)
-            if isinstance(found, ast.FunctionDef):
-                self.assertNotIn("run", [arg.arg for arg in found.args.args], f"{found.name} takes run")
-        self.assertLessEqual(len(text.splitlines()), 900)
-
     def test_only_listed_shell_methods_print_or_decide(self):
         found = [method for cls in SHELLS for method in rule_boundaries.shell_methods(cls.__name__) if method.name != "say"]
         for method in found:

@@ -2,7 +2,6 @@
 workflow files and claude: no test here starts a process.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
-import ast
 import copy
 import types
 import unittest
@@ -11,7 +10,6 @@ import rule_boundaries
 import rule_script  # puts scripts/ on the path
 from rule_script import Case
 
-import adjust  # noqa: E402
 import adjust_rules as rules  # noqa: E402
 import lifecycle  # noqa: E402
 
@@ -630,16 +628,6 @@ class ExpandTest(Case):
 
 
 class BoundaryTest(unittest.TestCase):
-    def test_the_rule_module_imports_nothing_that_reaches_outside_takes_no_run_and_is_not_long(self):
-        for node in ast.walk(rule_boundaries.tree("adjust_rules")):
-            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                     else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-            self.assertFalse(set(names) & (rule_boundaries.OUTSIDE | {"workflows"}), names)
-            if isinstance(node, ast.FunctionDef):
-                self.assertNotIn("run", [arg.arg for arg in node.args.args + node.args.kwonlyargs], f"{node.name} takes run")
-        with open(rules.__file__) as fh:
-            self.assertLessEqual(sum(1 for _ in fh), 900)
-
     def test_only_listed_shell_methods_print(self):
         found = [m for m in rule_boundaries.shell_methods("AdjustShell") if m.name != "say"]
         self.assertFalse([m.name for m in found if rule_boundaries.emits(m)])

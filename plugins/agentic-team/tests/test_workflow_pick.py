@@ -10,22 +10,14 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import textwrap
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-PLUGIN = os.path.dirname(HERE)
-RUN = os.path.join(PLUGIN, "scripts", "launch.py")
-TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
-sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
-
-import test_run as T  # noqa: E402
+from workflow_case import NOTES, PLUGIN, WorkflowCase
 import workflows as wfl  # noqa: E402
 import brief_reports  # noqa: E402
 import status_rules  # noqa: E402
 
-NOTES = "Why: users need it.\n- [ ] first behaviour\n- [ ] second behaviour"
 BILLING = """
     [[workflow_rule]]
     name = "billing"
@@ -36,49 +28,7 @@ BILLING = """
 """
 
 
-class Base(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = os.path.realpath(tmp.name)
-        self.root, self.home, self.bin = (os.path.join(self.dir, n) for n in ("repo", "home", "bin"))
-        for path in (self.root, self.home, self.bin):
-            os.makedirs(path)
-        T.copy_repository(self.root)
-        with open(os.path.join(self.bin, "claude"), "w") as fh:
-            fh.write(T.FAKE_NO_SESSIONS)
-        os.chmod(os.path.join(self.bin, "claude"), 0o755)
-        self.config("")
-        self.env = {**os.environ, "HOME": self.home, "TASKGRAPH_DB": os.path.join(self.dir, "tasks.db"),
-                    "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""), "CLAUDE_CONFIG_DIR": os.path.join(self.home, "claude")}
-        self.env.pop("TASKGRAPH_TG", None)
-
-    def config(self, extra, policy=""):
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
-            fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n'
-                     f"[workflow_policy]\nenabled = true\n{policy}" + textwrap.dedent(extra))
-
-    def run_cmd(self, *args, pre=()):
-        return T.run_command(["--root", self.root, "--tg", TG, *pre, *args], self.env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"))
-
-    def events(self, *args):
-        out = self.run_cmd(*args, pre=["--json"])
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        return json.loads(out.stdout)
-
-    def refused(self, *args):
-        out = self.run_cmd(*args)
-        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
-        return out.stderr
-
-    def tg(self, *args):
-        code, stdout, stderr = T.tg_in_process(["--project", "demo", "--json", *args], self.env)
-        self.assertEqual(code, 0, stderr)
-        return json.loads(stdout)
-
-    def meta(self, tid):
-        return self.tg("show", str(tid))["meta"]
-
+class Base(WorkflowCase):
     def resolve(self, answers):
         events = self.events("workflows", "--resolve", answers)
         return next(e for e in events if e["event"] == "workflow-picked")["detail"]
@@ -90,13 +40,6 @@ class Base(unittest.TestCase):
     def add_named(self, workflow, *flags, scope="src/export/", title="Add export", extra=()):
         return self.events("add", title, "--workflow", workflow, "--notes", NOTES, "--meta", f"scope={scope}", "verify=make test", *extra,
                            "--independent", "alone", *flags)
-
-    @staticmethod
-    def instance(events):
-        return next(e["task"] for e in events if e["event"] == "workflow-added")
-
-    def record(self, inst):
-        return self.meta(inst)["workflow_record"]
 
     def stage_ids(self, inst):
         return [e["id"] for e in self.record(inst)["stages"]]
@@ -430,17 +373,9 @@ class LateRuleTest(Base):
     approval = { prd = "human", spec = "human" }
     """
 
-    def merge(self, tid):
-        self.tg("edit", str(tid), "--meta", "attempt=1", "verdict_ref=" + "a" * 40, "verdict=test-verified", "sessions=[]")
-        self.tg("done", str(tid))
-        self.events("merged", str(tid), "--by", "operator")
-
-    def stage_tasks(self, inst):
-        return {e["id"]: e for e in self.record(inst)["stages"]}
-
     def test_recheck_raises_the_approvals_that_are_not_done_and_the_risk_of_stages_that_have_not_started(self):
         inst = self.instance(self.add_named("feature", scope="lib/"))
-        stages = self.stage_tasks(inst)
+        stages = self.stage_entries(inst)
         self.config(self.RAISE)
         self.merge(stages["prd"]["task"])
         self.assertEqual(self.meta(stages["prd"]["approval_id"])["approval_state"], "open")
@@ -481,7 +416,7 @@ class LateRuleTest(Base):
     def test_rechoose_is_refused_while_a_task_outside_the_instance_depends_on_a_stage(self):
         inst = self.instance(self.add_named("hotfix"))
         outside = self.tg("add", "Downstream", "--meta", 'independent="x"')["id"]
-        stage = self.stage_tasks(inst)["impl"]["task"]
+        stage = self.stage_entries(inst)["impl"]["task"]
         self.tg("dep", "add", str(outside), str(stage))
         err = self.refused("stage", str(inst), "rechoose", "fix", "--by", "operator")
         self.assertIn(f"#{outside} depends on impl (#{stage})", err)

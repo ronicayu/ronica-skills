@@ -2,7 +2,6 @@
 and Taskgraph: no test here starts a process.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
-import ast
 import copy
 import os
 import re
@@ -22,8 +21,6 @@ import host as codehost  # noqa: E402
 import lifecycle  # noqa: E402
 import request_rules  # noqa: E402
 import verify_rules as rules  # noqa: E402
-import task_facts  # noqa: E402
-import verifying  # noqa: E402
 
 HEAD, OTHER, FULL = "a" * 40, "b" * 40, "c" * 40
 
@@ -1428,23 +1425,6 @@ class EdgeTest(Case):
 
 class BoundaryTest(unittest.TestCase):
     """What keeps the rule module apart from the shell."""
-
-    def tree(self, name):
-        with open(os.path.join(SCRIPTS, name)) as fh:
-            return ast.parse(fh.read())
-
-    def test_the_rules_reach_nothing_outside_their_arguments(self):
-        banned = {"run", "board", "subprocess", "os", "socket", "shutil", "config", "mailbox", "sqlite3"}
-        for node in ast.walk(self.tree("verify_rules.py")):
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                found = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
-                self.assertEqual(banned & set(found), set())
-            elif isinstance(node, ast.FunctionDef):
-                self.assertNotIn("run", [a.arg for a in node.args.args + node.args.kwonlyargs], node.name)
-
-    def test_no_rule_module_is_long(self):
-        with open(os.path.join(SCRIPTS, "verify_rules.py")) as fh:
-            self.assertLessEqual(sum(1 for _ in fh), 900)
 
     def test_only_listed_shell_methods_print_or_decide(self):
         found = [m for name in ("CheckShell", "VerifyShell") for m in rule_boundaries.shell_methods(name, inherited=False)]

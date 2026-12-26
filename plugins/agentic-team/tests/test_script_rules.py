@@ -91,6 +91,20 @@ def read(ops, gate):
                          ["m.keyword:6", "m.literal:3", "m.passed:9"])
 
 
+class ModuleTest(unittest.TestCase):
+    def test_a_rule_module_imports_nothing_that_reaches_outside_takes_no_run_and_is_not_long(self):
+        for module in rule_boundaries.RULE_MODULES:
+            tree = rule_boundaries.tree(module)
+            banned = rule_boundaries.OUTSIDE | ({"workflows"} if module == "adjust_rules" else set())  # it asks its ops for the files
+            for node in ast.walk(tree):
+                names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                         else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+                self.assertFalse({*names, *(name.split(".")[0] for name in names)} & banned, f"{module} imports {names}")
+                if isinstance(node, ast.FunctionDef):
+                    self.assertNotIn("run", [arg.arg for arg in node.args.args + node.args.kwonlyargs], f"{module}: {node.name} takes run")
+            self.assertLessEqual(tree.body[-1].end_lineno, 900, module)
+
+
 class ShellTest(unittest.TestCase):
     def test_every_shell_has_the_methods_of_its_protocol_with_their_signatures(self):
         def parameters(function):
@@ -105,6 +119,23 @@ class ShellTest(unittest.TestCase):
 
 
 class ScriptTest(rule_script.Case):
+    def test_the_script_accepts_exactly_the_methods_of_its_protocol(self):
+        task = {"id": 1, "status": "open", "meta": {}}
+        for protocol in PROTOCOLS:
+            with self.subTest(protocol.__name__):
+                declared = rule_script.methods(protocol)
+                ops = rule_script.Script(task, protocol)
+                self.assertTrue(all(callable(getattr(ops, name)) for name in declared))
+                with self.assertRaises(AttributeError):
+                    ops.fetch
+                with self.assertRaises(AssertionError):
+                    rule_script.Script(task, protocol, fetch=None)
+                asked = next(name for name, value in declared.items()
+                             if any(p.default is p.empty and p.name != "self" for p in inspect.signature(value).parameters.values()))
+                with self.assertRaises(TypeError):
+                    getattr(ops, asked)()
+        rule_script.SCRIPTS_MADE.clear()
+
     def test_every_act_of_every_protocol_is_mirrored_or_listed_as_writing_nothing(self):
         acts = set().union(*(rule_script.acts(protocol) for protocol in PROTOCOLS))
         mirrored = {name for name in acts if hasattr(rule_script.Script, f"_wrote_{name}")}

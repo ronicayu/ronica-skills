@@ -20,7 +20,6 @@ import clock  # noqa: E402
 import lifecycle  # noqa: E402
 import mailrows  # noqa: E402
 import record_rules as rules  # noqa: E402
-import recording  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
 
@@ -1760,30 +1759,6 @@ class SparseDataTest(Case):
 
 
 class BoundaryTest(unittest.TestCase):
-    OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "config", "mailbox", "sqlite3"}
-
-    def test_the_rule_module_imports_nothing_that_reaches_outside_takes_no_run_and_is_not_long(self):
-        with open(os.path.join(SCRIPTS, "record_rules.py")) as fh:
-            text = fh.read()
-        for node in ast.walk(ast.parse(text)):
-            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                     else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-            self.assertFalse({n.split(".")[0] for n in names} & self.OUTSIDE, names)
-            if isinstance(node, ast.FunctionDef):
-                self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{node.name} takes run")
-        self.assertLessEqual(len(text.splitlines()), 900)
-
-    def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
-        ops = Script(task(), **{name: None for name in OPS if name not in ("say", "next_phase", "phase_after")})
-        self.assertTrue(all(callable(getattr(ops, name)) for name in OPS))
-        with self.assertRaises(AttributeError):
-            ops.fetch
-        with self.assertRaises(AssertionError):
-            Script(task(), fetch=None)
-        with self.assertRaises(TypeError):
-            ops.read_request()
-        rule_script.SCRIPTS_MADE.clear()
-
     def test_only_listed_shell_methods_print_or_decide(self):
         methods_of_shell = rule_boundaries.shell_methods("RecordShell")
         for method in methods_of_shell:

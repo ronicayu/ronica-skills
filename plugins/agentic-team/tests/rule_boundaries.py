@@ -15,7 +15,7 @@ LAYERS = ("textutil", "effects", "notices", "runtime",
           "pulls", "delivery", "launching", "verifying", "closing", "rounds", "answers", "adding", "stages", "recording", "adjust",
           "advisor", "status", "session_view", "watching",
           "run")
-OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", *LAYERS}
+OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "tempfile", "time", "urllib.request", *LAYERS}
 
 
 @functools.lru_cache(maxsize=None)
