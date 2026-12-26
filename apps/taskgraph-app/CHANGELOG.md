@@ -2,6 +2,12 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.2.1
+
+Upgrading from 1.2.0: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. Behind page-gate, update page-gate too: before its version of 2026-12-26 it resets connections when a page asks for many things at once.
+
+- **One lost connection is no longer an error.** The page tries a read twice more, after 0.5 s and 2 s, before it says that the server does not answer. An answer to a decision is never sent again by itself.
+
 ## 1.2.0
 
 Upgrading from 1.1.1: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. Old links to `#/decisions/<id>` and `#/live/<id>` still work; the address without `?project=` now shows all projects.

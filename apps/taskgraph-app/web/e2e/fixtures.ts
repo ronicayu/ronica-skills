@@ -78,8 +78,19 @@ export class App {
   }
 
   async stop() {
-    this.proc.kill();
-    await new Promise((r) => this.proc.once("exit", r));
+    // The commands that the app runs are process groups of their own. One that outlives the app writes into the folder while it is deleted.
+    const pid = this.proc.pid!;
+    const gone = new Promise((r) => this.proc.once("exit", r));
+    this.proc.kill("SIGSTOP");
+    for (const child of spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)) {
+      try {
+        process.kill(-Number(child), "SIGKILL");
+      } catch {
+        // it has ended by itself
+      }
+    }
+    this.proc.kill("SIGKILL");
+    await gone;
     rmSync(this.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
