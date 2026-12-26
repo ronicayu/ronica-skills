@@ -10,6 +10,14 @@ sys.path.insert(0, str(HERE.parent / "scripts"))
 
 from fake_gh import Fake  # noqa: E402
 
+
+def no_browser(reason):
+    """Skip a test that needs a browser. CI sets TASKGRAPH_BROWSER_TESTS=required in the job that runs them, so there it fails."""
+    if os.environ.get("TASKGRAPH_BROWSER_TESTS") == "required":
+        pytest.fail(reason)
+    pytest.skip(reason, allow_module_level=True)
+
+
 CONFIG = """version = 1
 
 [projects.demo]

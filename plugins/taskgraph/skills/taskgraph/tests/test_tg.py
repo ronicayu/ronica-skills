@@ -1,3 +1,4 @@
+import http.client
 import json
 import os
 import re
@@ -340,7 +341,7 @@ def test_serve_live_updates(serve, tg):
     port = free_port()
     p = serve(port)
     assert p.stdout.readline().strip() == f"http://127.0.0.1:{port}/?project=demo"
-    page = fetch(port, "/graph")
+    page = fetch(port, "/")
     assert "Write the spec" in page and '"live": true' in page and "__DATA__" not in page
     v1 = json.loads(fetch(port, "/version"))
     assert v1["app"] == "taskgraph"
@@ -353,9 +354,29 @@ def test_serve_live_updates(serve, tg):
     nodes = {n["id"]: n for n in data["nodes"]}
     assert nodes[a]["derived_status"] == "done" and nodes[b]["derived_status"] == "ready"
     assert data["live"] is True and data["version"] == v2["version"]
-    with pytest.raises(urllib.error.HTTPError) as e:
-        fetch(port, "/nope")
-    assert e.value.code == 404
+    for path in ("/nope", "/graph", "/api/live", "/api/decisions", "/assets/x.js"):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            fetch(port, path)
+        assert e.value.code == 404
+
+
+def test_serve_answers_only_reads_that_name_this_host(serve):
+    port = free_port()
+    p = serve(port)
+    p.stdout.readline()
+
+    def status(method="GET", path="/version", host=f"127.0.0.1:{port}"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(method, path, headers={"Host": host})
+        with closing(conn), conn.getresponse() as r:
+            return r.status, dict(r.getheaders())
+
+    assert status()[0] == status(host=f"localhost:{port}")[0] == 200
+    for path in ("/", "/version", "/data.json"):
+        assert status(path=path, host="evil.example")[0] == 421
+    assert status("POST", "/api/decisions/1/answer")[0] == 501
+    headers = status(path="/")[1]
+    assert "default-src 'none'" in headers["Content-Security-Policy"] and headers["Cache-Control"] == "no-store"
 
 
 def test_serve_already_running(serve, raw):
