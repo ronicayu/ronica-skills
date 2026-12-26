@@ -45,13 +45,13 @@ Assume that coding agents write and change most of the code, unless the inputs s
 
 What a person still pays for stays in the comparison: hosting, licences, running it at night, and the time to review a decision.
 
-Then compare against the scenarios of `pattern-selection.md`, step 3, in rank order. **Performance is one of them only when an input gives a number.** An option that meets the number passes; being faster than needed earns nothing. Most business systems wait for their database, so a faster language changes little there: measure where the time goes first.
+Then compare against the scenarios of `pattern-selection.md`, step 3, in rank order. **Performance is one of them only when an input gives a number.** An option that meets the number passes; being faster than needed earns nothing. Where a system mostly waits for its database, a faster language changes little: measure where the time goes first.
 
 ## Step 3: Fill in the checks
 
 A technology without checks costs more than a table of features shows. For each option on the shortlist, name the tool for each row, or write "none":
 
-format · lint · types · static analysis and security · **architecture rules (which part may use which)** · dead code · copied code · vulnerable dependencies · unit tests · coverage · random-input tests · mutation tests · concurrency errors · queries checked against the schema · contract checked for breaking changes
+format · lint · types · static analysis and security · secrets in the code · **architecture rules (which part may use which)** · dead code · copied code · vulnerable dependencies and their licences · unit tests · coverage · random-input tests · mutation tests · concurrency errors · queries checked against the schema · contract checked for breaking changes
 
 Three more facts decide what a row is worth:
 
@@ -74,10 +74,11 @@ The rows chosen here are the list of what a new repository installs on its first
 - **Check the set** against `tech-stack/combinations.md`.
 - **Name the version.** Where a recent major version changed how code is written, say so in the repository's agent instructions, with a link to the migration page. Models write what they remember.
 - **Say what would change the answer**, as a check that can run and fail.
-- Hand it over as `pattern-selection.md`, step 7 says: the answer first, plain words, the user chooses, then the record.
+- **When an answer the choice rests on is missing** (how many agents, how much data may be lost), use a default, say what it is, and ask. The recommendation is firm only where no plausible answer would change it.
+- Hand it over as `pattern-selection.md`, step 7 says: the answer first, plain words, the user chooses, then the record. The reply shows, for each layer, the choice, what it loses, the closest rejected option with its reason, and the checks of the chosen option only. The comparison and the checks of the other options are your working: offer them, or put them in the record. When you cannot ask, give the short form first and the comparison after it.
 
 ## These files go out of date
 
-Shapes last for decades and versions for months. Each file says when it was checked. When that is more than six months ago, or an option had a major release since, open the official page before you recommend, and say that you did. Never state a version, a licence or a maintenance status from memory.
+Shapes last for decades and versions for months. A line marked *(judgement)* in a layer's file has no published source. Each file says when it was checked. When that is more than six months ago, or an option had a major release since, open the official page before you recommend, and say that you did. Never state a version, a licence or a maintenance status from memory.
 
 There is no fair measurement of "models know X better than Y" for most choices. Where a file has no source for such a claim, it says that it is a judgement. If the choice is large and close, test it: give the same small task to an agent several times in each option, and compare how often the first try passes, how long it takes and what it uses.

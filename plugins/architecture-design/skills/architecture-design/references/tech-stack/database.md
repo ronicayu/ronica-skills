@@ -7,9 +7,10 @@ Read `../tech-stack.md` first. Checked: 2026-12-26. A line marked *(judgement)* 
 Ask in this order:
 
 1. How are the data related, and what must be saved together or not at all?
-2. How many processes write, and from how many machines?
-3. How are the data read: by key, by relation, by text, by similarity, in large totals?
-4. How much is there now, and what number would show that one store is not enough?
+2. If the machine is lost, may the last seconds of saved data be lost too? "No" needs a second machine that confirms each save, whatever the database.
+3. How many processes write, and from how many machines?
+4. How are the data read: by key, by relation, by text, by similarity, in large totals?
+5. How much is there now, and what number would show that one store is not enough?
 
 ## Start here *(judgement)*
 
@@ -17,9 +18,9 @@ Ask in this order:
 | --- | --- | --- |
 | Business data, several users | PostgreSQL | Writes exceed one primary after tuning |
 | One device or one server, one process that writes | SQLite, with a continuous copy to other storage (Litestream) | A second application server |
-| MySQL is already there | Keep it | Not for preference |
+| MySQL, SQL Server or Oracle is already there | Keep it | Not for preference |
 | Fields that vary inside related data | A `jsonb` column in PostgreSQL | The whole document is always read and written as one |
-| Background jobs | A table in PostgreSQL, through a maintained library | A high rate together with long transactions |
+| Background jobs | A table in PostgreSQL, through a maintained library (River for Go, pg-boss for Node) | A high rate together with long transactions. Flows of many steps that run for days: a workflow engine |
 | Cache, sessions, rate limits | None; then Valkey | A measured delay or load |
 | Text search | PostgreSQL full text | Ranking to tune, typing errors to forgive, a very large index |
 | Search by similarity | pgvector | The index competes with the main load for memory |
@@ -30,16 +31,17 @@ Ask in this order:
 
 ## PostgreSQL
 
-- **Fits when:** the data are related and several users write. The database itself refuses wrong data, and it has the widest set of checks of all options here.
+- **Fits when:** the data are related and several users write. The database itself refuses wrong data, and most of the checks below support it.
 - **Costs:** a server to run; one primary takes all writes.
-- **Goes wrong when:** a schema change waits behind a long query and stops the table. Set a lock timeout: OpenAI [uses five seconds](https://openai.com/index/scaling-postgresql/).
+- **Goes wrong when:** a schema change waits behind a long query and stops the table. Set a lock timeout. OpenAI [stops any schema change after five seconds](https://openai.com/index/scaling-postgresql/).
 - **How far it goes:** the same post describes one primary with nearly 50 read copies for 800 million users, with write-heavy work moved elsewhere.
+- **No lost save:** a copy normally runs slightly behind. With `synchronous_commit` and a [synchronous standby](https://www.postgresql.org/docs/current/warm-standby.html#SYNCHRONOUS-REPLICATION), a save waits for the second machine, and stops while that machine is away.
 
 ## SQLite
 
 - **Fits when:** one process on one machine writes. No server, and the test database is the real engine.
 - **Costs:** [one writer at a time, and all processes on one machine](https://sqlite.org/wal.html).
-- **Goes wrong when:** a second application server or a serverless host appears.
+- **Goes wrong when:** a second application server or a serverless host appears, or no saved change may be lost: Litestream copies [about once a second](https://litestream.io/tips/), so a crash can lose the newest.
 - **Hidden behaviour:** a column takes text where a number is declared. Use [`STRICT` tables](https://sqlite.org/stricttables.html).
 
 ## MySQL
@@ -50,7 +52,7 @@ Ask in this order:
 ## Document store (MongoDB)
 
 - **Fits when:** one document is the unit of every read and write, and the load must be spread over servers.
-- **Costs:** the shape of the data lives in the code, so the database does not refuse a wrong field. The licence is SSPL.
+- **Costs:** by default the database accepts any field: turn on [schema validation](https://www.mongodb.com/docs/manual/core/schema-validation/). The licence is SSPL.
 - **Goes wrong when:** relations appear and are joined in code. Infisical [moved to PostgreSQL](https://infisical.com/blog/postgresql-migration-technical).
 
 ## Key-value store (Valkey, Redis)
@@ -70,12 +72,12 @@ Ask in this order:
 
 - **pgvector fits when:** the vectors belong to rows, with the same filters and the same transaction.
 - **Limits:** an index takes `vector` up to 2,000 dimensions and `halfvec` up to 4,000 ([README](https://github.com/pgvector/pgvector)). Many embedding models give more than 2,000.
-- **Goes wrong when:** a filtered search returns fewer rows than asked, without an error. Version 1.0 changed the default that caused it. Compare with an exact search in CI.
-- **A separate store fits when:** the volume is very large or very uneven, as at [Notion](https://www.notion.com/blog/two-years-of-vector-search-at-notion). No independent comparison gives a size at which to move.
+- **Goes wrong when:** a filtered search returns fewer rows than asked, without an error. Version 1.0 turned on the remedy by default for HNSW indexes, not for IVFFlat. Compare with an exact search in CI.
+- **A separate store fits when:** the volume is very large, as at [Notion](https://www.notion.com/blog/two-years-of-vector-search-at-notion). No independent comparison gives a size at which to move.
 
 ## Analytics (DuckDB, ClickHouse)
 
-- **DuckDB fits when:** one process reads files or exports. No server. One process may write, or [several may read](https://duckdb.org/docs/2.0/connect/concurrency.html).
+- **DuckDB fits when:** one process reads files or exports. No server. One process may write, or [several may read](https://duckdb.org/docs/2.0/connect/concurrency.html); version 2.0 adds a server mode in which several write.
 - **ClickHouse fits when:** data arrives all the time and totals run over billions of rows.
 - **Goes wrong when:** either is used for ordinary records, with small inserts, updates and unique keys.
 
@@ -88,7 +90,7 @@ Ask in this order:
 
 | Row | Tool |
 | --- | --- |
-| Migration is safe on a large table | Squawk (PostgreSQL); strong_migrations (Rails). Atlas moved `migrate lint` [out of its free plan](https://atlasgo.io/blog/2025/10/28/v038-analyzers-pii-and-migration-hooks) |
+| Migration is safe on a large table | Squawk (PostgreSQL); strong_migrations (Rails). Atlas moved `migrate lint` [out of its free plan](https://atlasgo.io/blog/2025/10/28/v038-analyzers-pii-and-migration-hooks); the open-source Community Edition keeps it |
 | Migration works | Apply all to an empty real engine, and the new one to a copy with realistic row counts |
 | **Queries checked against the schema** | sqlc (Go), SQLx (Rust), jOOQ (Java, Kotlin), Kysely with types generated from the database (TypeScript) |
 | Tests on the real engine | Testcontainers. Do not test on SQLite what runs on PostgreSQL |
@@ -99,7 +101,7 @@ Ask in this order:
 
 ## ORM or SQL
 
-It changes the kind of mistake more than the number. In the test above, requiring SQLAlchemy cost 4.8 points of passed checks, and requiring Sequelize gained 1.8; needing a real database at all cost 16 to 20. So:
+It changes the kind of mistake more than the number. In the test above, requiring SQLAlchemy cost 4.8 points of passed checks (± 2.6), and requiring Sequelize made no measurable difference; needing a real database at all cost 16 to 20. So:
 
 - prefer SQL that the build checks against the schema (sqlc, SQLx, jOOQ);
 - use the ORM when the framework is built around it (Rails, Django);
@@ -107,9 +109,9 @@ It changes the kind of mistake more than the number. In the test above, requirin
 
 ## Keep agents away from production
 
-In April 2026 an agent found a broad token in a file and [deleted a production database together with its backups](https://www.theregister.com/software/2026/04/27/cursor-opus-agent-snuffs-out-startups-production-database/5224442), which sat in the same volume.
+In April 2026 an agent found a broad token in a file and [deleted a production database together with its backups](https://www.theregister.com/software/2026/04/27/cursor-opus-agent-snuffs-out-startups-production-database/5224442), which sat in the same volume. The host later restored the data from copies of its own.
 
-- No production secret where an agent works.
+- No production secret where an agent works, and a check for secrets in the code (gitleaks) that blocks.
 - One backup outside the account and the volume of the database.
 - A restore that is tested, not assumed.
 
@@ -119,6 +121,6 @@ In April 2026 an agent found a broad token in a file and [deleted a production d
 | --- | --- |
 | MinIO for your own object storage | Its repository was [archived in April 2026](https://github.com/minio/minio) |
 | LiteFS for SQLite on several machines | Archived |
-| Prisma as learned | Version 8 (2026-12-25) has a new client and migration format, and supports only PostgreSQL fully |
+| Prisma as learned | Version 8 (December 2026) has a new client and migration format. Only PostgreSQL is ready; the others are early access |
 | Drizzle 1.0 | Still a release candidate; the current release is 0.45 |
 | An S3 object holds at most 5 TB | 48.8 TiB |

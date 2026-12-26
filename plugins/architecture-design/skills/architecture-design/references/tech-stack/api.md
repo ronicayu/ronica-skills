@@ -1,6 +1,6 @@
 # Tech stack: the interface
 
-Read `../tech-stack.md` first. Checked: 2026-12-26.
+Read `../tech-stack.md` first. Checked: 2026-12-26. A line marked *(judgement)* has no published source.
 
 These options answer three separate questions. Most systems need one answer to the first, and none or one to each of the others.
 
@@ -8,9 +8,9 @@ These options answer three separate questions. Most systems need one answer to t
 2. One side pushes to the other: Server-Sent Events, WebSocket, webhooks or message events.
 3. An AI agent is the caller at run time: MCP.
 
-**HTTP or REST is not a choice.** HTTP is the protocol and REST is a style on top of it. gRPC also runs on HTTP/2. The choice on HTTP is between resources ("an order") and operations ("recalculate the quote"). The backend language is a separate choice: all of these run in any common language, except shared types.
+**HTTP or REST is not a choice.** HTTP is the protocol and REST is a style on top of it. gRPC also runs on HTTP/2. The choice on HTTP is between resources ("an order") and operations ("recalculate the quote"). The backend language is a separate choice: most run in any common language. Connect is stable in a few, and shared types need TypeScript.
 
-## Start here
+## Start here *(judgement)*
 
 | Situation | Default | Leave it when |
 | --- | --- | --- |
@@ -23,7 +23,10 @@ These options answer three separate questions. Most systems need one answer to t
 | Both sides send all the time | WebSocket | One direction is enough |
 | Tell another organisation's system that something happened | Webhook, plus an endpoint to fetch what was missed | The receiver needs a guaranteed order |
 | Several of your own parts need the same fact, each in its own time | Message events | The caller needs the answer now |
+| Customers already have programs written for another vendor's interface | That vendor's format, kept apart from your own core by one adapter | They would accept yours |
 | AI agents use the product | An MCP server with a few task-level tools, on the same core functions as the API | The caller is ordinary code |
+
+Resources and operations may live in one contract: things as resources, and the one action that is not a thing as an operation. Name the rule in the repository, so that agents do not mix them at random.
 
 ## Resource-style HTTP (what is usually called a REST API)
 
@@ -49,7 +52,7 @@ These options answer three separate questions. Most systems need one answer to t
 ## gRPC
 
 - **Fits when:** calls between your own services have a measured latency limit, stream in both directions, or already use it. Uber's 99th-percentile write latency for one store fell from 34.1 to 13.6 ms, and it [kept REST beside it](https://www.uber.com/us/en/blog/high-performance-grpc/) "for compatibility and operational simplicity".
-- **Costs:** [a browser cannot call it directly](https://learn.microsoft.com/en-us/aspnet/core/grpc/comparison); messages are binary, so an agent needs extra tools to read them; gRPC-Web's roadmap [plans no new features](https://github.com/grpc/grpc-web/blob/master/doc/roadmap.md).
+- **Costs:** [a browser cannot call it directly](https://learn.microsoft.com/en-us/aspnet/core/grpc/comparison); messages are binary, so an agent needs extra tools to read them; gRPC-Web's roadmap [plans no new features](https://github.com/grpc/grpc-web/blob/master/doc/roadmap.md) and points to gRPC-Gateway.
 - **Goes wrong when:** the balancer works per connection. One long HTTP/2 connection then sends [every call to one copy](https://kubernetes.io/blog/2018/11/07/grpc-load-balancing-on-kubernetes-without-tears/).
 - **Check that the gain is gRPC's:** LinkedIn kept its HTTP framework, changed only JSON to Protobuf, and got [up to 60 % lower latency on large payloads](https://www.linkedin.com/blog/engineering/infrastructure/linkedin-integrates-protocol-buffers-with-rest-li-for-improved-m).
 
@@ -67,9 +70,10 @@ These options answer three separate questions. Most systems need one answer to t
 
 ## Server-Sent Events
 
-- **Fits when:** only the server sends. It is an ordinary HTTP answer, and the browser reconnects by itself.
+- **Fits when:** only the server sends. It is an ordinary HTTP answer. A browser's `EventSource` reconnects by itself; a program that sends a POST and reads the stream does not.
 - **Costs:** replay after a reconnect is your work. Without HTTP/2 a browser opens [at most six connections for each domain](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events).
 - **Goes wrong when:** a proxy holds the stream back, or closes it when idle. Turn buffering off, send a comment line about every 15 seconds, and test through the real proxy.
+- **Say how a stream ends:** send a last message that means "complete", and one that means "failed". A caller that sees neither knows that the answer broke off.
 
 ## WebSocket
 
@@ -118,5 +122,5 @@ These options answer three separate questions. Most systems need one answer to t
 
 - An interface with a separate or outside caller: write the contract first, in its own commit, and check it before any handler exists.
 - Inside one repository: code first is fine when CI exports the contract, commits it and compares it.
-- Generate the client. Do not let an agent write calls to your own API by hand: guessed endpoints and arguments are the measured weak point. No open model solved more than 40 % of such calls in [one benchmark](https://arxiv.org/abs/2509.20172), and output limited to what the OpenAPI file allows [had no illegal address, method or argument](https://arxiv.org/abs/2607.05936).
+- Generate the client. Do not let an agent write calls to your own API by hand: guessed endpoints and arguments are a measured weak point. No open model solved more than 40 % of the calls to public web interfaces in [one benchmark](https://arxiv.org/abs/2509.20172), and output limited to what the OpenAPI file allows [had no illegal address, method or argument](https://arxiv.org/abs/2607.05936). Neither tested an agent with your contract in its repository.
 - No controlled study compares contract first with code first for coding agents. The advice above is a judgement.
