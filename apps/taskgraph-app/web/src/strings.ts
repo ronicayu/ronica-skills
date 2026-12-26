@@ -100,7 +100,7 @@ export const s = {
     closed: "Closed without an answer",
     closedBody: (id: number) => `Decision #${id} is done or removed. Nothing was recorded.`,
     failed: "Not recorded. Try again. Your choice stays selected.",
-    network: "Not recorded. The server did not answer. Try again.",
+    network: "No reply came, but your answer may be recorded. A recorded one moves to Answered within a minute. If it stays here, send it again.",
     csrf: "The page token had expired and is renewed. Press send again.",
     announceRecorded: (id: number, tail: string) => `Decision ${id} recorded. ${tail}`,
   },

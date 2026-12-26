@@ -74,7 +74,7 @@ function excerpt(text: string, max = 120): string {
 
 function errorText(reply: AnswerReply): string {
   if (reply.code === "csrf") return s.result.csrf;
-  if (reply.code === "network" || reply.http_status === 0) return s.result.network;
+  if (reply.code === "network" || reply.code === "bad_reply" || reply.http_status === 0) return s.result.network;
   if (reply.state === "refused" && reply.message) return reply.message;
   return s.result.failed;
 }
