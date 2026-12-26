@@ -48,4 +48,4 @@ The design can be judged, but a reviewer will challenge these.
 
 ## Polish
 
-Hand to `writing-editor` when it is installed: structure, reader load, sourcing, sentences, and the tells of machine-drafted prose.
+Hand the prose to `writing-editor` when it is installed.
