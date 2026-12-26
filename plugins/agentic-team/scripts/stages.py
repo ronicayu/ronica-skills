@@ -2,50 +2,82 @@
 
 import argparse
 import datetime
-import re
 import sys
 import types
 
+import add_rules as arules
+import stage_rules as rules
 import workflow_stats as wst
 import workflows as wfl
-from adding import (approval_notes, choice_text, cmd_add, create_approval, create_stage, is_file_path, plan_with_rules,
-                    scope_overlaps, stage_dict)
+from adding import cmd_add, create_approval, create_stage
 from answers import decide_core
-from attempts import ref_ids
-from brief_reports import NOT_WRITE, write_paths
 from briefs import parse_notes
-from decisions import answers_of, close_approval, decision_line, LEVEL, meta_pairs, open_approval, RISK_RANK, STAGE_STATUSES
-from lifecycle import CLOSED, FINISHED, is_instance, meta_arg, Refused, task_phase, wanted_attempt
+from decisions import answers_of, close_approval, decision_line, meta_pairs, open_approval, STAGE_STATUSES
+from lifecycle import ref_ids, Refused
 from notices import queue_notice
-from report_rules import follow_ups
+from report_rules import BLOCKING_LINE, follow_ups, issue_lines
 from roles import load_workflows
 from textutil import due_time, first_line, minutes_since, parse_since
+
+
+class StageShell:
+    """What stage_rules asks of the tasks of an instance and does to them."""
+
+    def __init__(self, run):
+        self.run = run
+
+    def read_task(self, tid):
+        return self.run.show(tid)
+
+    def results(self, tid):
+        return self.run.results_for(tid)
+
+    def follow_ups(self, body):
+        return follow_ups(body)
+
+    def now(self):
+        return self.run.now()
+
+    def age_minutes(self, stamp):
+        return minutes_since(stamp)
+
+    def say(self, event, tid, detail, next=None):
+        self.run.emit(event, tid, None, None, detail, next)
+
+    def set_meta(self, tid, **meta):
+        self.run.edit_meta(tid, **meta)
+
+    def create_approval(self, instance, title, stage, tasks, level, hold):
+        return create_approval(self.run, instance, title, stage, tasks, level, hold)
+
+    def open_approval(self, stage):
+        open_approval(self.run, stage)
+
+    def close_approval(self, decision, text, outcome, by):
+        close_approval(self.run, decision, text, outcome=outcome, by=by)
+
+    def write_approval(self, decision, **meta):
+        self.run.write_meta(decision, **meta)
+
+    def write_notes(self, did, notes):
+        self.run.board.edit(did, notes=notes)
+
+    def ask_owner(self, decision, action, default, due):
+        queue_notice(self.run, "decision", decision["id"], None, decision_line(self.run, decision["id"], decision["title"]), action, default, due)
+
+    def make_wait(self, later, node):
+        self.run.tg("dep", "add", str(later), str(node))
+
+
+def blocking_categories(body):
+    """The category of each blocking finding in the Issues field of a report."""
+    return [m.group(1) or "uncategorised" for line in issue_lines(body) if (m := BLOCKING_LINE.match(line))]
 
 
 def collect_stats(run, since):
     """The instance dicts of `workflow_stats` for the instances created since `since` (None: all)."""
     rows = run.all_rows()
-    tasks = run.listing(statuses=STAGE_STATUSES)
-    decisions = {t["id"]: t for t in run.listing(("decision",), STAGE_STATUSES)}
-    children: dict = {}
-    for t in tasks:
-        if (t.get("meta") or {}).get("stage") and t.get("parent") is not None and t["type"] == "task":
-            children.setdefault(t["parent"], []).append(t)
-    results: dict = {}
-    for r in rows:
-        results.setdefault(r["task_id"], []).append(r)
-    found = []
-    for t in sorted(tasks, key=lambda x: x["id"]):
-        meta = t.get("meta") or {}
-        record = meta.get("workflow_record")
-        if not (is_instance(t) and isinstance(record, dict)):
-            continue
-        made = wst.parse_time(t.get("created_at"))
-        if since is not None and (made is None or made < since):
-            continue
-        found.append({"id": t["id"], "title": t["title"], "created_at": t.get("created_at"), "record": record,
-                      "stages": [stage_dict(c, results.get(c["id"], []), decisions) for c in sorted(children.get(t["id"], []), key=lambda x: x["id"])]})
-    return found
+    return rules.instance_facts(run.listing(statuses=STAGE_STATUSES), rows, run.listing(("decision",), STAGE_STATUSES), since, blocking_categories)
 
 
 def workflow_stats_command(run, args):
@@ -131,21 +163,16 @@ def approve_due(run, snap):
     if run.dry_run:
         return
     decisions = snap.decisions
-    if any((d.get("meta") or {}).get("approval_state") for d in decisions):
+    if any(arules.meta_of(d).get("approval_state") for d in decisions):
         decisions = snap.decisions = run.listing(("decision",), ("open", "in_progress"))
     for d in list(decisions):
-        meta = d.get("meta") or {}
-        stage = snap.by_id.get(meta.get("approval_for"))
-        if meta.get("approval_state") == "pending" and stage and stage["status"] == "done":
+        stage = snap.by_id.get(arules.meta_of(d).get("approval_for"))
+        if rules.opens_now(d, stage):
             open_approval(run, stage, run.show(d["id"]))
     decisions = snap.decisions = run.listing(("decision",), ("open", "in_progress"))
     now = datetime.datetime.now(datetime.timezone.utc)
     for d in list(decisions):
-        meta = d.get("meta") or {}
-        if meta.get("approval_state") != "open" or not meta.get("due_at") or meta.get("on_timeout") == "hold" and meta.get("approval_level") == "human":
-            continue
-        due = due_time(run, meta["due_at"], d["id"])
-        if due is None or now < due:
+        if not rules.takes_default(d) or not rules.is_due(due_time(run, d["meta"]["due_at"], d["id"]), now):
             continue
         # decide takes the locks and reads the node again: `stage approve` or the page may have answered it since the list was read
         try:
@@ -154,257 +181,33 @@ def approve_due(run, snap):
         except Refused as exc:  # a lock timeout or a failing tg: the approval waits for the next drain, the others go on
             run.emit("warn", d["id"], None, None, f"approval #{d['id']}: the default could not be applied: {first_line(str(exc))}")
             continue
-        answered = code != 0
         snap.decisions.remove(d)
-        if not answered:
+        if code == 0:
             run.edit_meta(d["id"], decided_seen=payload["row"])  # the approval-due line below is this drain's report of it
-            run.emit("approval-due", d["id"], None, None,
-                     f"the {meta.get('approval_level')} approval of {meta.get('approval_stage')} passed its due time {meta['due_at']}; "
-                     "applied the default: approve")
+            run.emit("approval-due", d["id"], None, None, rules.default_applied(d))
 
 
 def instance_stages(run, args):
     """(the instance node, its record, {stage id: [the tasks of the stage]}) for the id of `stage`."""
     node = run.show(args.id)
-    record = (node.get("meta") or {}).get("workflow_record")
-    if not isinstance(record, dict):
-        raise Refused(f"#{args.id} is not a workflow instance; run.py add --workflow creates one")
-    found = {}
-    for task in run.listing(statuses=STAGE_STATUSES, parent=args.id):
-        sid = (task.get("meta") or {}).get("stage")
-        if sid:
-            found.setdefault(sid, []).append(task)
-    return node, record, found
-
-
-def untriaged_decisions(run, tid):
-    """The `decision:` follow-up lines of the task's reports that no `triage` row names, as `<result>#<line>`."""
-    rows = run.results_for(tid)
-    triaged = {m.group(1) for r in rows if r["kind"] == "triage" and (m := re.search(r"(?m)^Row: (\S+)$", r.get("body") or ""))}
-    return [f"{r['id']}#{n}" for r in rows if r["kind"] in ("task", "verify")
-            for n, (label, _) in enumerate(follow_ups(r.get("body")), 1) if label == "decision" and f"{r['id']}#{n}" not in triaged]
-
-
-def stage_node(run, args, found):
-    if args.stage not in found:
-        raise Refused(f"#{args.id} has no stage {args.stage}; its stages are {', '.join(found) or 'none'}")
-    return found[args.stage][0]
+    record = rules.record_of(node)
+    return node, record, rules.by_stage(run.listing(statuses=STAGE_STATUSES, parent=args.id))
 
 
 def stage_approve(run, args):
-    node, record, found = instance_stages(run, args)
-    stage = stage_node(run, args, found)
-    did = (stage.get("meta") or {}).get("approval_id")
-    if not did:
-        raise Refused(f"stage {args.stage} of #{args.id} has no approval to answer: its approval is auto")
-    decision = run.show(did)
-    dmeta = decision.get("meta") or {}
-    if decision["status"] == "done":
-        run.emit("approved", did, None, None, f"{args.stage} of #{args.id} is approved already")
-        return
-    unmerged_parts = [t["id"] for t in found[args.stage] if t["status"] != "done"]
-    if unmerged_parts:
-        raise Refused(f"stage {args.stage} ({', '.join('#%d' % i for i in unmerged_parts)}) is not merged yet; its approval opens "
-                      "when every part of it has merged")
-    level = dmeta.get("approval_level")
-    if args.default:
-        if dmeta.get("approval_state") != "open":
-            raise Refused(f"the approval of {args.stage} is not open, so it is not due: run.py record opens it when it sees the merge")
-        if dmeta.get("on_timeout") == "hold" and level == "human":
-            raise Refused(f"the approval of {args.stage} holds until the owner answers (its rule sets on_timeout = \"hold\"); "
-                          f"run.py stage {args.id} approve {args.stage} --by operator once the owner has")
-        if minutes_since(dmeta.get("due_at") or "") <= 0:
-            raise Refused(f"the approval of {args.stage} is due {dmeta.get('due_at') or 'at an unknown time'}; --default applies after it")
-        close_approval(run, decision, f"Approved by default at {run.now()}: nobody answered by {dmeta['due_at']}.",
-                       outcome="defaulted", by="run.py")
-        run.emit("approved", did, None, None, f"{args.stage} of #{args.id}: approved by default")
-        return
-    if level == "human" and args.by != "operator":
-        raise Refused(f"the approval of {args.stage} is the owner's: run.py stage {args.id} approve {args.stage} --by operator "
-                      "once the owner has answered, or --default after the due time")
-    declined = False
-    if args.by == "operator" and level == "manager":
-        run.emit("warn", did, None, None, f"--by operator answers the manager approval of {args.stage} without the triage and split checks")
-    if args.by == "manager":
-        problems = [f"decision follow-up {row} is not triaged (run.py triage {part['id']} --row {row} --to ...)"
-                    for part in found[args.stage] for row in untriaged_decisions(run, part["id"])]
-        later = [b["id"] if isinstance(b, dict) else b for b in decision.get("blocks") or []]
-        entries = {e["id"]: e for e in record.get("stages") or []}
-        for tid in later:
-            sid = (run.show(tid).get("meta") or {}).get("stage")
-            if sid and entries.get(sid, {}).get("split") and not any((t.get("meta") or {}).get("stage_part") for t in found.get(sid, [])) \
-                    and not (found[sid][0].get("meta") or {}).get("split_declined"):
-                if args.decline_split:
-                    run.edit_meta(found[sid][0]["id"], split_declined=args.decline_split.strip())
-                    declined = True
-                else:
-                    problems.append(f"stage {sid} may be split and is not: run.py stage {args.id} split {sid} --part \"<title>\" "
-                                    f"--meta scope=..., or --decline-split \"<one line>\"")
-        if problems:
-            raise Refused(f"the approval of {args.stage} cannot be answered yet:\n  " + "\n  ".join(problems))
-    if args.decline_split and not declined:
-        run.emit("warn", did, None, None, f"--decline-split ignored: no stage after {args.stage} may be split and is not split yet")
-    note = (args.note or "").strip()
-    held = dmeta.get("on_timeout") == "hold" and level == "human"  # it had no deadline: it waited for the owner
-    close_approval(run, decision, f"Approved by {args.by} at {run.now()}" + (f": {note}" if note else "."),
-                   outcome="held" if held else "approved", by=args.by)
-    run.emit("approved", did, None, None, f"{args.stage} of #{args.id}: approved by {args.by}")
-
-
-def instance_scope_paths(node, record, found):
-    """The write paths of an instance now: the SCOPE of its record and the SCOPE of every stage task that is not skipped."""
-    paths = set(write_paths(record.get("scope")))
-    for tasks in found.values():
-        for task in tasks:
-            if (task.get("meta") or {}).get("stage_state") != "skipped":
-                paths |= write_paths((task.get("meta") or {}).get("scope"))
-    return paths
-
-
-def add_rule_approval(run, rule, entry, asked, found, started=None):
-    """A rule raised the approval of a stage that had none (`auto`): create its decision as `create_stage` would, a decision under
-    the instance that depends on every part of the stage, pending or, when every part has merged, open. The stages that wait
-    for the stage and have not started wait for it too. Returns its state (`created-pending` or `created-open`), or None
-    when the stage has no task that counts. A stage after it that has started gets no edge (it cannot wait for what it began
-    without); its id goes into `started` (stage id -> task ids) for the report."""
-    tasks = sorted((t for t in found.get(entry["id"], []) if (t.get("meta") or {}).get("stage_state") != "skipped"), key=lambda t: t["id"])
-    if not tasks:
-        return None
-    ids, instance = [t["id"] for t in tasks], tasks[0]["parent"]
-    node = create_approval(run, instance, run.show(instance)["title"], entry["id"], ids, asked, asked == "human" and rule.get("on_timeout") == "hold")
-    run.edit_meta(ids[0], approval_id=node)
-    entry["approval_id"] = node
-    for tid in ids:
-        for later in ref_ids(run.show(tid).get("blocks")):
-            follower = run.show(later) if later not in ids and later != node else None
-            if follower and wanted_attempt(follower) is None and follower["status"] == "open":
-                run.tg("dep", "add", str(later), str(node))
-            elif follower and started is not None:
-                started.setdefault(entry["id"], []).append(later)
-    if all(t["status"] == "done" for t in tasks):
-        open_approval(run, run.show(ids[0]))
-    state = (run.show(node).get("meta") or {}).get("approval_state")
-    run.emit("workflow-rule", node, None, None, f"{rule['name']}: created the {asked} approval decision #{node} of stage {entry['id']} ({state})")
-    return f"created-{state}"
-
-
-def raise_for_rule(run, rule, record, found, started=None):
-    """Apply what a rule that matched late asks of the stages the instance has: raise each approval that is not done to the
-    rule's level, and set the rule's `risk` on each stage that has not started. Returns (raised, risked) for the record: one
-    dict for each approval raised, and the stage ids that got the risk."""
-    raised, risked, no_node = [], [], []
-    by_id = {e["id"]: e for e in record.get("stages") or []}
-    for entry in by_id.values():
-        asked = (rule.get("approval") or {}).get(entry["id"]) or (rule.get("approval") or {}).get(entry.get("type"))
-        if not asked or LEVEL[asked] <= LEVEL.get(entry.get("approval"), 0):
-            continue
-        if not entry.get("approval_id"):
-            made = add_rule_approval(run, rule, entry, asked, found, started)  # an `auto` stage has no decision yet: a rule's approval takes effect
-            if made is None:
-                no_node.append(entry["id"])
-            else:
-                raised.append({"stage": entry["id"], "from": entry.get("approval"), "to": asked, "state": made})
-                entry["approval"] = asked
-            continue
-        node = run.show(entry["approval_id"])
-        nmeta = node.get("meta") or {}
-        state = nmeta.get("approval_state")
-        if node["status"] == "done" or state not in ("pending", "open"):
-            continue
-        hold = asked == "human" and rule.get("on_timeout") == "hold"
-        fields = {"approval_level": asked}
-        if state == "open":
-            if asked == "human":
-                fields["decider"] = "operator"
-        else:
-            fields.update(on_timeout="hold" if hold else nmeta.get("on_timeout") or "approve", default="hold" if hold else nmeta.get("default") or "approve")
-            run.board.edit(node["id"], notes=approval_notes(entry["id"], asked, hold))
-        run.write_meta(node, **fields)
-        if state == "open" and asked == "human":
-            queue_notice(run, "decision", node["id"], None, decision_line(run, node["id"], node["title"]),
-                         f"answer it with run.py stage {node.get('parent')} approve {entry['id']} --by operator (rule {rule['name']} raised it to human)",
-                         nmeta.get("default") or "approve", nmeta.get("due_at"))
-        raised.append({"stage": entry["id"], "from": entry.get("approval"), "to": asked, "state": state})
-        entry["approval"] = asked
-    if rule.get("risk"):
-        for sid, tasks in found.items():
-            for task in tasks:
-                held = (task.get("meta") or {}).get("risk")
-                if wanted_attempt(task) is None and task["status"] == "open" and (held is None or RISK_RANK[rule["risk"]] > RISK_RANK.get(held, 0)):
-                    run.edit_meta(task["id"], risk=rule["risk"])
-                    if sid not in risked:
-                        risked.append(sid)
-    return raised, risked, no_node
+    _, record, found = instance_stages(run, args)
+    rules.approve(args.id, record, found, rules.ApproveOptions(args.stage, args.by, args.default, args.note, args.decline_split), StageShell(run))
 
 
 def recheck_rules(run, tid):
-    """Match the hard rules again against the paths and the `area` of a running instance. A rule that matches and is not in the
-    record is written to it, with a `workflow-rule` line. A rule whose stage the instance lacks is reported with the way
-    out. A rule that asks a higher approval or sets a risk is applied to the approvals that are not done and the stages that
-    have not started (`raise_for_rule`). Returns the new applications."""
+    """Match the hard rules again against a running instance (stage_rules.recheck). Returns the new applications."""
     node, record, found = instance_stages(run, argparse.Namespace(id=tid))
-    paths = instance_scope_paths(node, record, found)
-    area = (node.get("meta") or {}).get("area")
-    known = {a["rule"] for a in record.get("rules") or []}
-    have = [e for e in record.get("stages") or []]
-    started = any(wanted_attempt(t) is not None or t["status"] != "open" for ts in found.values() for t in ts)
-    new = []
-    for rule in run.config.get("workflow_rule") or []:
-        if rule["name"] in known or not wfl.rule_matches(rule, paths, area):
-            continue
-        kind = rule.get("require_stage")
-        app = {"rule": rule["name"], "at": run.now(), "action": "matched"}
-        hint = None
-        if kind:
-            present = next((e["id"] for e in have if e["id"] == kind or e.get("type") == kind), None)
-            app.update(stage=present or kind, action="recheck-satisfied" if present else "recheck-missing")
-            if not present:
-                target = next((e["id"] for e in have if found.get(e["id"])
-                               and not any(t["status"] == "done" or (t.get("meta") or {}).get("merged_at") or task_phase(t) in CLOSED
-                                           or (t.get("meta") or {}).get("stage_state") == "skipped" or (t.get("meta") or {}).get("abandoned")
-                                           for t in found[e["id"]])), None)  # escalate refuses a merged, waiting, skipped or abandoned part
-                hint = ("no stage has started: run.py stage %d rechoose <workflow> --by operator re-expands it with the stage" % tid
-                        if not started else
-                        f"run.py stage {tid} escalate {kind} --before {target} --rule {rule['name']} --why \"<one line>\"" if target else
-                        f"every stage is merged; put the missing {kind} stage in the report")
-        late = {}
-        raised, risked, no_node = raise_for_rule(run, rule, record, found, late)
-        if raised:
-            app["raised"] = raised
-        if late:
-            app["started_without"] = late
-        if risked:
-            app["risk"] = {"to": rule["risk"], "stages": risked}
-        new.append(app)
-        record.setdefault("rules", []).append(app)
-        done = ("; raised " + ", ".join(f"{r['stage']} {r['from']} -> {r['to']}" for r in raised) if raised else "") + \
-               (f"; risk {rule['risk']} on {', '.join(risked)}" if risked else "") + \
-               (f"; {', '.join(no_node)} has no approval decision to raise (auto)" if no_node else "") + \
-               "".join(f"; {', '.join('#%d' % t for t in tasks)} already started and run without the new approval of {sid}"
-                       for sid, tasks in late.items())
-        run.emit("workflow-rule", tid, None, None,
-                 f"{rule['name']}: newly matches the SCOPE or area of #{tid}; " +
-                 (f"stage {app['stage']} {'is there' if app['action'] == 'recheck-satisfied' else 'is missing'}" if kind else
-                  "it asks no stage") + done, hint)
-    if new:
-        run.edit_meta(tid, workflow_record=record)
-    return new
+    return rules.recheck(tid, record, found, arules.meta_of(node).get("area"), run.config.get("workflow_rule"), StageShell(run))
 
 
 def stage_recheck(run, args):
     if not recheck_rules(run, args.id):
         run.emit("workflow-rule", args.id, None, None, "no hard rule matches that the record does not hold")
-
-
-def merge_scope(scope, extra):
-    """`scope` with the write paths `extra` added to the part before the first `;` or "do not change" marker."""
-    extra = sorted(extra - write_paths(scope))
-    if not extra:
-        return scope
-    cut = NOT_WRITE.search(scope)
-    head, tail = (scope[:cut.start()], scope[cut.start():]) if cut else (scope, "")
-    added = " ".join(p if is_file_path(p) else p + "/" for p in extra)
-    return (head.rstrip() + " " + added).strip() + ((" " if not tail.startswith((";", "；")) else "") + tail if tail else "")
 
 
 def stage_rechoose(run, args):
@@ -418,175 +221,84 @@ def stage_rechoose(run, args):
     are made first; only when every one exists are the old ones removed. A stage task outside the instance that depends on a
     stage of it is refused: the edge has to move to the instance first."""
     node, record, found = instance_stages(run, args)
-    policy = run.config["workflow_policy"]
     catalog = load_workflows(run)
-    if catalog.problems:
-        raise Refused("fix the workflow files first (`run.py workflows --check`):\n  " + "\n  ".join(catalog.problems))
-    wf = catalog.workflows.get(args.stage)
-    if wf is None:
-        raise Refused(f"no workflow named {args.stage!r}; available workflows: {', '.join(sorted(catalog.workflows)) or 'none'}")
-    for sid, tasks in found.items():
-        for task in tasks:
-            if wanted_attempt(task) is not None or task["status"] != "open":
-                raise Refused(f"stage {sid} (#{task['id']}) has started; rechoose replaces stages only before the first attempt")
+    arules.check_catalog(catalog.problems)
+    wf = arules.named_workflow(catalog, args.stage)
+    rules.check_not_started(found)
     children = run.listing(statuses=STAGE_STATUSES, parent=args.id)
     child_ids = {c["id"] for c in children}
-    stage_tasks = [t for ts in found.values() for t in ts]
-    external, independent = [], None
-    for child in children:
-        full = run.show(child["id"])
-        for later in [b["id"] if isinstance(b, dict) else b for b in full.get("blocks") or []]:
-            if later not in child_ids:
-                raise Refused(f"#{later} depends on {(full.get('meta') or {}).get('stage') or 'a stage'} (#{child['id']}) of #{args.id}, "
-                              f"and rechoose removes it: move the edge to the instance first (tg dep rm {later} {child['id']}; "
-                              f"tg dep add {later} {args.id})")
-    for task in stage_tasks:
-        full = run.show(task["id"])
-        outside = [d["id"] if isinstance(d, dict) else d for d in full.get("depends_on") or []]
-        outside = [d for d in outside if d not in child_ids]
-        external += [d for d in outside if d not in external]
-        independent = independent or (full.get("meta") or {}).get("independent")
+    rules.check_no_outside_waiter((run.show(c["id"]) for c in children), child_ids, args.id)
+    external, independent = rules.outside_links((run.show(t["id"]) for tasks in found.values() for t in tasks), child_ids)
     why, acceptance = parse_notes(node.get("notes"))
-    meta_node = node.get("meta") or {}
-    scope, verify = str(record.get("scope") or ""), str(record.get("verify") or "")
-    paths = instance_scope_paths(node, record, found)
-    area = meta_node.get("area")
-    recorded = {a["rule"] for a in record.get("rules") or []}
-    rules = [r for r in run.config.get("workflow_rule") or [] if r["name"] in recorded or wfl.rule_matches(r, paths, area)]
-    old_wf = catalog.workflows.get(record.get("workflow"))
-    own = {s.id for s in old_wf.stages if s.scope != "instance"} if old_wf else set()
-    lost = set()
-    for sid, tasks in found.items():
-        for task in tasks:
-            if sid not in own or (task.get("meta") or {}).get("stage_part"):
-                lost |= write_paths((task.get("meta") or {}).get("scope"))
-    scope = merge_scope(scope, lost)
-    wf, plan, applied = plan_with_rules(catalog, wf, rules, args.with_, args.skip)
-    if any(s.decides for s in plan.stages) and len(plan.stages) > 1:
-        raise Refused(f"workflow {wf.name} decides its remaining stages; run.py stage <instance> expand creates them")
-    for stage in plan.stages:
-        if stage.scope == "instance" and not scope:
-            raise Refused(f"stage {stage.id} writes the instance SCOPE, and the instance has none")
-    risk = max((r["risk"] for r in rules if r.get("risk")), key=lambda v: RISK_RANK[v], default=None)
-    passed = [meta_arg(k, v) for k, v in meta_node.items() if k not in ("workflow", "workflow_record", "risk", "independent", "stage")]
-    old = record.get("workflow")
+    meta = arules.meta_of(node)
+    verify = str(record.get("verify") or "")
+    hard = arules.matching_rules(run.config.get("workflow_rule"), rules.instance_scope_paths(record, found), meta.get("area"),
+                                 {a["rule"] for a in record.get("rules") or []})
+    scope = rules.rechosen_scope(record, found, catalog.workflows.get(record.get("workflow")))
+    wf, plan, applied = arules.plan_with_rules(catalog, wf, hard, args.with_, args.skip)
+    arules.check_decided(wf, plan)
+    rules.check_instance_scope(plan.stages, scope)
     created, decisions, entries = {}, {}, []
-    root_note = independent if independent is not None and not external else f"root stage of workflow instance #{args.id}"
+    root_note = independent if independent is not None and not external else arules.root_reason(args.id)
     maker = argparse.Namespace(title=node["title"], depends=external, priority=node.get("priority"))
     mark = len(run.events)
     try:
         for stage in plan.stages:
-            created[stage.id] = create_stage(run, maker, wf, stage, plan, args.id, created, decisions, entries, passed, risk, rules, scope,
-                                             verify, why, acceptance, policy["design_dir"], wfl.slug(node["title"]), root_note)
+            created[stage.id] = create_stage(run, maker, wf, stage, plan, args.id, created, decisions, entries, rules.passed_on(meta),
+                                             arules.highest_risk(hard), hard, scope, verify, why, acceptance,
+                                             run.config["workflow_policy"]["design_dir"], wfl.slug(node["title"]), root_note)
     except BaseException:
         del run.events[mark:]
         fresh = [c["id"] for c in run.tg("ls", "--parent", str(args.id)) or [] if c["id"] not in child_ids]
-        removed, failed = [], []
-        for tid in sorted(fresh, reverse=True):
-            try:
-                run.tg("rm", str(tid))
-                removed.append(tid)
-            except Refused as exc:
-                failed.append(f"#{tid} ({exc})")
-        run.emit("workflow-rollback", args.id, None, None,
-                 f"rechoose to {wf.name} failed; the old stages of #{args.id} are untouched; removed the new "
-                 + (", ".join(f"#{t}" for t in removed) or "nothing") + (f"; could not remove {', '.join(failed)}" if failed else ""),
-                 "remove them by hand: tg rm <id>" if failed else None)
+        removed, failed = remove_tasks(run, fresh)
+        run.emit("workflow-rollback", args.id, None, None, *rules.rechoose_rolled_back(wf.name, args.id, removed, failed))
         raise
-    stuck = []
-    for task in sorted(children, key=lambda c: -c["id"]):
-        try:
-            run.tg("rm", str(task["id"]))
-        except Refused as exc:
-            stuck.append(f"#{task['id']} ({exc})")
+    _, stuck = remove_tasks(run, child_ids)
     if stuck:
-        run.emit("workflow-rollback", args.id, None, None,
-                 f"rechoose to {wf.name} made the new stages " + ", ".join(f"#{e['task']}" for e in entries)
-                 + f", and could not remove the old ones: {', '.join(stuck)}; the record still names the old stages",
-                 "remove the old stages by hand (tg rm <id>), or the new ones, then run rechoose again")
+        run.emit("workflow-rollback", args.id, None, None, *rules.rechoose_stuck(wf.name, entries, stuck))
         raise Refused("rechoose stopped: some old stages could not be removed")
-    now = run.now()
-    rows = [dict(app, at=now, via="rechoose") for app in applied]
-    record.update(workflow=wf.name, version=wfl.file_version(wf.path), optional=plan.optional, rule=rules[0]["name"] if rules else None,
-                  rules=[*(record.get("rules") or []), *rows], stages=entries, scope=scope)
-    record.setdefault("overrides", []).append({"from": old, "to": wf.name, "by": args.by, "why": (args.note or "").strip(), "at": now})
-    run.edit_meta(args.id, workflow=wf.name, workflow_record=record)
-    run.emit("workflow-rechosen", args.id, None, None,
-             f"{old} -> {wf.name} by {args.by}; stages " + ", ".join(f"{e['id']} #{e['task']}" for e in entries) + choice_text({"answers": None}, applied),
-             f"run.py launch {created[plan.stages[0].id]}" if plan.stages else None)
+    new = rules.rechosen_record(record, wf, wfl.file_version(wf.path), plan, hard, applied, entries, scope, args.by, args.note, run.now())
+    run.edit_meta(args.id, workflow=wf.name, workflow_record=new)
+    run.emit("workflow-rechosen", args.id, None, None, *rules.rechosen_line(record.get("workflow"), wf.name, args.by, entries, applied))
+
+
+def remove_tasks(run, ids):
+    """Remove these tasks, the newest first: (the ids removed, `#id (why)` of each that could not be)."""
+    removed, failed = [], []
+    for tid in sorted(ids, reverse=True):
+        try:
+            run.tg("rm", str(tid))
+            removed.append(tid)
+        except Refused as exc:
+            failed.append(f"#{tid} ({exc})")
+    return removed, failed
 
 
 def stage_split(run, args):
     node, record, found = instance_stages(run, args)
-    stage = stage_node(run, args, found)
-    entry = next((e for e in record.get("stages") or [] if e["id"] == args.stage), {})
-    if not entry.get("split"):
-        raise Refused(f"stage {args.stage} cannot be split: its workflow does not set `split: true` on it")
-    if not args.part or not args.part.strip():
-        raise Refused('split needs --part "<title>" and --meta scope=<the files of the part>')
-    meta = meta_pairs(args.meta)
-    scope = str(meta.get("scope") or "").strip()
-    if not scope:
-        raise Refused("a part needs its own files: add --meta scope=\"<paths it may write; paths it may not>\"")
-    parts = found[args.stage]
-    first = run.show(parts[0]["id"])
-    if wanted_attempt(first) is not None or first["status"] != "open":
-        raise Refused(f"stage {args.stage} has started (#{first['id']}); a stage is split before its first attempt")
-    mine = write_paths(scope)
-    for sibling in parts:
-        if (sib := (sibling.get("meta") or {}).get("stage_part")) and sibling["id"] not in args.depends:
-            strong, _ = scope_overlaps(mine, write_paths((sibling.get("meta") or {}).get("scope")))
-            if strong:
-                raise Refused(f"part {sib} (#{sibling['id']}) writes {', '.join(strong[:3])} too; name it with --depends {sibling['id']} "
-                              "so that the two parts do not run side by side")
-    title = f"{node['title']} — {args.stage}: {args.part.strip()}"
-    others = [p for p in parts if (p.get("meta") or {}).get("stage_part")]
+    tasks = rules.tasks_of(found, args.stage, args.id)
+    scope = str(meta_pairs(args.meta).get("scope") or "").strip()
+    entry = rules.split_entry(record, args.stage, args.part, scope)
+    first = run.show(tasks[0]["id"])
+    rules.check_split(args.stage, first, tasks, scope, args.depends)
+    title = rules.part_title(node["title"], args.stage, args.part)
+    others = [p["id"] for p in rules.split_parts(tasks)]
     number = len(others) + 1
     if number == 1:
-        run.board.edit(first["id"], title=title, meta={"scope": scope, "stage_part": 1})
-        run.emit("split", first["id"], None, None, f"{args.stage} of #{args.id}: part 1 is #{first['id']}: {args.part.strip()}",
-                 f'run.py stage {args.id} split {args.stage} --part "<title>" --meta scope=...')
-        parts_ids = [first["id"]]
+        tid = first["id"]
+        run.board.edit(tid, title=title, meta={"scope": scope, "stage_part": 1})
     else:
-        upstream = [d["id"] if isinstance(d, dict) else d for d in first.get("depends_on") or []]
-        extra = [d for d in args.depends if d not in upstream]
-        keep = [meta_arg(k, (first.get("meta") or {})[k]) for k in ("stage", "role", "verify_kind", "verify", "estimate", "risk", "area", "workflow_notes")
-                if k in (first.get("meta") or {})]
+        part = rules.next_part(args.id, args.stage, first, number, args.part, scope, args.depends)
         tid = cmd_add(run, argparse.Namespace(
-            title=title, notes=(first.get("notes") or "") + f"\nPart {number} of stage {args.stage}: {args.part.strip()}.", depends=upstream + extra,
-            blocks=[], independent=None if upstream + extra else ((first.get("meta") or {}).get("independent")
-                                                                  or f"root stage of workflow instance #{args.id}"),
-            parent=args.id, type=None, start=None, due=None, promised=None, priority=None, workflow=None,
-            meta=[*keep, meta_arg("scope", scope), meta_arg("stage_part", number), meta_arg("stage_origin", "split")]))
-        followers = [b["id"] if isinstance(b, dict) else b for b in first.get("blocks") or []]
-        for later in followers:
-            if (run.show(later).get("meta") or {}).get("stage") != args.stage:
-                run.tg("dep", "add", str(later), str(tid))
-        parts_ids = [p["id"] for p in others] + [tid]
-        run.emit("split", tid, None, None, f"{args.stage} of #{args.id}: part {number} is #{tid}: {args.part.strip()}")
-    entry["parts"] = parts_ids
+            title=title, notes=part.notes, depends=part.depends, blocks=[], independent=part.independent, parent=args.id, type=None,
+            start=None, due=None, promised=None, priority=None, workflow=None, meta=part.meta))
+        for later in rules.later_stages((run.show(b) for b in ref_ids(first.get("blocks"))), args.stage):
+            run.tg("dep", "add", str(later), str(tid))
+    run.emit("split", tid, None, None, *rules.split_line(args.id, args.stage, number, tid, args.part))
+    entry["parts"] = [*others, tid]
     run.edit_meta(args.id, workflow_record=record)
     recheck_rules(run, args.id)  # a part may write paths that a rule matches and the instance SCOPE did not
 
 
 def orphan_note(run, task):
-    """(detail, next) for an abandoned stage task of an instance that is not done, or None. The instance cannot finish while
-    a stage is abandoned, whether or not another task waits for it; the dependents that wait are named too. The next step is
-    `stage replace` (a new task for the stage, once per `max_replacements`) or `stage cancel` (end the instance)."""
-    meta = task.get("meta") or {}
-    if not (meta.get("abandoned") and meta.get("stage") and task.get("parent") is not None):
-        return None
-    if task["parent"] in getattr(run, "cancelling", ()):
-        return None  # `stage cancel` is abandoning the stages of this instance: the orphan is its doing
-    instance = run.show(task["parent"])
-    if instance["status"] == "done" or (((instance.get("meta") or {}).get("workflow_record") or {}).get("ended")):
-        return None
-    waiting = []
-    for b in run.show(task["id"]).get("blocks") or []:
-        node = run.show(b["id"] if isinstance(b, dict) else b)
-        if node["status"] not in FINISHED:
-            waiting.append(f"#{node['id']} ({(node.get('meta') or {}).get('stage') or 'approval of ' + str((node.get('meta') or {}).get('approval_stage'))})")
-    return (f"stage {meta['stage']} of #{task['parent']} (#{task['id']}) was abandoned; instance #{task['parent']} cannot finish"
-            + (f", and {', '.join(waiting)} wait for it and never start" if waiting else ""),
-            f"run.py stage {task['parent']} replace {meta['stage']} (a new task for the stage, with its dependents), or "
-            f"run.py stage {task['parent']} cancel --why \"<one line>\" (end the instance: skip what has not started, abandon what runs)")
+    return rules.orphan_note(task, getattr(run, "cancelling", ()), StageShell(run))

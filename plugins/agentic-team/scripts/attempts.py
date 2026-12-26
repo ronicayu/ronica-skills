@@ -411,8 +411,3 @@ def rebase_round(run, task, head, p=None):
 
 
 ROUND_KINDS = {"rebase": rebase_round}
-
-
-def ref_ids(rows):
-    """The ids of `depends_on` or `blocks` entries, which are dicts or numbers."""
-    return [r["id"] if isinstance(r, dict) else r for r in rows or []]

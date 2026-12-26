@@ -6,13 +6,14 @@ The TLA+ model checked the order of the acts (model/NOTES.md, "The workflow mode
 changes anything, and gives every part its new edges before it stops an attempt; a downgrade moves the edges of a stage to its
 dependents before it marks the stage skipped; a cancel ends the stages that still run in parallel branches too."""
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
 
+from add_rules import check_catalog, check_stage_fields, highest_risk, root_reason
 from brief_reports import write_paths
 from briefs import parse_notes
-from lifecycle import FINISHED, Refused, meta_arg, task_phase, wanted_attempt
+from lifecycle import FINISHED, Refused, meta_arg, ref_ids, task_phase, wanted_attempt
+from stage_rules import passed_on
 
 NO_STAGE_ARG = ("recheck", "cancel", "expand")  # the actions whose command line has no stage, type or workflow name
 ADJUSTMENTS = ("escalate", "downgrade")
@@ -21,7 +22,6 @@ RULE_STAGE_ACTIONS = ("satisfied", "forced-with", "moved", "recheck-satisfied")
 CANCELLED = "cancelled"  # the reason `stage cancel` abandons with; a command line does not take it, so no hint offers it
 KEEP_ON_REPLACE = ("stage", "stage_part", "stage_origin", "role", "verify_kind", "scope", "verify", "estimate", "risk", "area", "workflow_notes",
                    "split_declined", "independent")
-OF_THE_INSTANCE = ("workflow", "workflow_record", "risk", "independent", "stage")  # its meta that a new stage does not inherit
 
 
 @dataclass(frozen=True)
@@ -29,8 +29,6 @@ class AdjustContext:
     max_adjustments: int
     max_replacements: int
     rules: tuple[dict, ...]  # the [[workflow_rule]] tables
-    risk_rank: dict[str, int]
-    ref_ids: Callable[[Any], list[int]]  # the ids of `depends_on` or `blocks` entries
 
 
 class Instance(NamedTuple):
@@ -72,7 +70,7 @@ class Making:
     extra: str = ""
 
 
-class StageOps(Protocol):
+class AdjustOps(Protocol):
     """What the rules ask about the instance and its tasks, and do to them."""
     def read_task(self, tid: int) -> dict: ...
     def rows(self, tid: int) -> list[dict]: ...
@@ -141,11 +139,6 @@ def refuse_unknown_stage(inst, sid):
         raise Refused(f"#{inst.id} has no stage {sid}; its stages are {', '.join(inst.found) or 'none'}")
 
 
-def refuse_broken_catalog(catalog):
-    if catalog.problems:
-        raise Refused("fix the workflow files first (`run.py workflows --check`):\n  " + "\n  ".join(catalog.problems))
-
-
 def refuse_past_limit(inst, limit, what):
     used = adjustment_rows(inst.record)
     if len(used) >= limit:
@@ -154,7 +147,7 @@ def refuse_past_limit(inst, limit, what):
                       "in the report: the Manager never asks the owner about it")
 
 
-def check_from_row(inst, from_row, ops: StageOps):
+def check_from_row(inst, from_row, ops: AdjustOps):
     """--from-row is `<result id>` or `<result id>#<line>`: a row of one of the instance's stage tasks."""
     row = (from_row or "").strip()
     if not row:
@@ -167,7 +160,7 @@ def check_from_row(inst, from_row, ops: StageOps):
     return row
 
 
-def trigger_of(inst, ops: StageOps, row, rule=None):
+def trigger_of(inst, ops: AdjustOps, row, rule=None):
     """The retro category of what made an adjustment: `rule` (a hard rule that matched late), `verifier` or `worker` (the kind of
     the --from-row result), else `manager` (the Manager's own reading)."""
     if rule:
@@ -185,15 +178,7 @@ def trigger_of(inst, ops: StageOps, row, rule=None):
 
 # ------------------------------------------------- what the actions share
 
-def highest_risk(rules, rank):
-    return max((r["risk"] for r in rules if r.get("risk")), key=lambda v: rank[v], default=None)
-
-
-def passed_meta(node, leave_out=OF_THE_INSTANCE):
-    return [meta_arg(k, v) for k, v in (node.get("meta") or {}).items() if k not in leave_out]
-
-
-def remove_tasks(ids, ops: StageOps):
+def remove_tasks(ids, ops: AdjustOps):
     """Remove tasks that a failed command created; returns the ones that could not be removed."""
     failed = []
     for tid in sorted(ids, reverse=True):
@@ -204,12 +189,12 @@ def remove_tasks(ids, ops: StageOps):
     return failed
 
 
-def say_rolled_back(what, failed, ops: StageOps):
+def say_rolled_back(what, failed, ops: AdjustOps):
     ops.say("workflow-rollback", what + (f"; could not remove {', '.join(failed)}" if failed else ""),
             "remove them by hand: tg rm <id>" if failed else None)
 
 
-def contract_edges(owners, approval, instance, ctx: AdjustContext, ops: StageOps):
+def contract_edges(owners, approval, instance, ctx: AdjustContext, ops: AdjustOps):
     """Move the upstream edges of a stage (its tasks `owners` and their approval decision) to the stages that wait for it, as `add`
     does for a stage it leaves out: each dependent gets every upstream task and approval, loses the stage and its approval.
     A dependent left with nothing to wait for says why it has no dependency. Returns (dependents, upstream)."""
@@ -217,23 +202,23 @@ def contract_edges(owners, approval, instance, ctx: AdjustContext, ops: StageOps
     shown = {t: ops.read_task(t) for t in owners}
     upstream: list[int] = []
     for tid in owners:
-        upstream += [d for d in ctx.ref_ids(shown[tid].get("depends_on")) if d not in inside and d not in upstream]
+        upstream += [d for d in ref_ids(shown[tid].get("depends_on")) if d not in inside and d not in upstream]
     waiting: list[int] = []
     for tid in [*owners, *([approval] if approval else [])]:
-        waiting += [b for b in ctx.ref_ids(ops.read_task(tid).get("blocks")) if b not in inside and b not in waiting]
+        waiting += [b for b in ref_ids(ops.read_task(tid).get("blocks")) if b not in inside and b not in waiting]
     for d in waiting:
-        have = set(ctx.ref_ids(ops.read_task(d).get("depends_on")))
+        have = set(ref_ids(ops.read_task(d).get("depends_on")))
         for u in upstream:
             if u not in have:
                 ops.add_dependency(d, u)
         for gone in inside & have:
             ops.remove_dependency(d, gone)
-        if not upstream and not ctx.ref_ids(ops.read_task(d).get("depends_on")):
-            ops.edit_task(d, independent=f"root stage of workflow instance #{instance}")
+        if not upstream and not ref_ids(ops.read_task(d).get("depends_on")):
+            ops.edit_task(d, independent=root_reason(instance))
     return waiting, upstream
 
 
-def skip_task(tid, why, ops: StageOps):
+def skip_task(tid, why, ops: AdjustOps):
     """End a task that never started: stage_state=skipped, then `tg done`. run.py treats a done task with no attempt and
     stage_state=skipped as terminal and never derives a merge for it."""
     ops.edit_task(tid, stage_state="skipped", skipped_why=why)
@@ -251,7 +236,7 @@ def escalated_id(kind, taken):
     return new_id
 
 
-def refuse_escalation(inst, asked: StageOptions, why, ctx: AdjustContext, ops: StageOps):
+def refuse_escalation(inst, asked: StageOptions, why, ctx: AdjustContext, ops: AdjustOps):
     """The gates on the command line and the record; returns the workflow catalog."""
     kind, target = asked.stage, asked.before
     if not target:
@@ -260,7 +245,7 @@ def refuse_escalation(inst, asked: StageOptions, why, ctx: AdjustContext, ops: S
         raise Refused('escalate needs --why "<one line: the design that is missing>"')
     refuse_unknown_stage(inst, target)
     catalog = ops.catalog()
-    refuse_broken_catalog(catalog)
+    check_catalog(catalog.problems)
     if kind not in catalog.library.types:
         raise Refused(f"no stage type {kind!r} in the stage library; the types are {', '.join(sorted(catalog.library.types))}")
     names = [r["name"] for r in ctx.rules]
@@ -273,7 +258,7 @@ def refuse_escalation(inst, asked: StageOptions, why, ctx: AdjustContext, ops: S
     return catalog
 
 
-def escalate(inst, asked: StageOptions, ctx: AdjustContext, ops: StageOps):
+def escalate(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     """`stage <inst> escalate <type> --before <stage> --why "..."`: put a new stage (normally spec) in front of a stage that is not
     done. Refused past `max_adjustments`, for a second escalation of the same type, and in front of a stage with a busy,
     merged, abandoned or skipped part. Every part of the target gets the new stage and its approval as dependencies; the
@@ -293,12 +278,12 @@ def escalate(inst, asked: StageOptions, ctx: AdjustContext, ops: StageOps):
     part_ids = {p["id"] for p in parts}
     upstream: list[int] = []
     for part in parts:
-        upstream += [d for d in ctx.ref_ids(part.get("depends_on")) if d not in part_ids and d not in upstream]
+        upstream += [d for d in ref_ids(part.get("depends_on")) if d not in part_ids and d not in upstream]
     goal, acceptance = parse_notes(node.get("notes"))
     known = {a["rule"] for a in record.get("rules") or []}
     rules = [r for r in ctx.rules if r["name"] in known]
     workflow = catalog.workflows.get(record.get("workflow")) or ops.unlisted_workflow(str(record.get("workflow") or "adhoc"))
-    making = Making(workflow, None, [], highest_risk(rules, ctx.risk_rank), rules, scope, verify, passed_meta(node), goal, acceptance,
+    making = Making(workflow, None, [], highest_risk(rules), rules, scope, verify, passed_on(node.get("meta") or {}), goal, acceptance,
                     upstream=upstream, origin="escalate", extra=f"Added by an escalation before stage {target}: {why}")
     entries: list[dict] = []
     mark = ops.event_count()
@@ -361,7 +346,7 @@ def refuse_downgrade(inst, sid, parts):
             raise Refused(f"stage {sid} (#{part['id']}) has started; a stage is downgraded only before its first attempt")
 
 
-def downgrade(inst, asked: StageOptions, ctx: AdjustContext, ops: StageOps):
+def downgrade(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     """`stage <inst> downgrade <stage> --why "..."`: leave out an optional stage that has not started. Only a stage made by `--with`
     (never a required one, one a rule requires, or one an escalation added); it counts in `max_adjustments`. The edges of the
     stage, tasks and approval decisions, move to its dependents first (contract_edges); only then is it marked skipped and its
@@ -383,7 +368,7 @@ def downgrade(inst, asked: StageOptions, ctx: AdjustContext, ops: StageOps):
         if decision["status"] != "done":
             ops.close_approval(decision, f"Skipped with stage {sid}: it was downgraded ({why}).", "skipped")
     for tid in owners:
-        for up in ctx.ref_ids(ops.read_task(tid).get("depends_on")):
+        for up in ref_ids(ops.read_task(tid).get("depends_on")):
             ops.remove_dependency(tid, up)  # tg done would warn about an upstream that is not done
         skip_task(tid, why, ops)
     leave_out(record, sid)
@@ -409,7 +394,7 @@ def leave_out(record, sid):
 
 # ------------------------------------------------- replace
 
-def replace(inst, asked: StageOptions, ctx: AdjustContext, ops: StageOps):
+def replace(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     """`stage <inst> replace <stage>`: a new task takes the place of an abandoned stage task (the hint of `stage-orphaned`): the same
     stage, dependencies and approval decision, and the tasks that waited for the old one wait for it. The old task leaves the
     instance. At most `max_replacements` times per stage."""
@@ -426,14 +411,14 @@ def replace(inst, asked: StageOptions, ctx: AdjustContext, ops: StageOps):
         raise Refused(f"stage {sid} was replaced {entry.get('replaced')} time{'s' * (entry.get('replaced') != 1)} already (max_replacements = {limit}): "
                       f"run.py stage {inst.id} cancel --why \"<one line>\", or put the need in the report")
     meta = old.get("meta") or {}
-    upstream, approval = ctx.ref_ids(old.get("depends_on")), meta.get("approval_id")
+    upstream, approval = ref_ids(old.get("depends_on")), meta.get("approval_id")
     kept = [meta_arg(k, meta[k]) for k in KEEP_ON_REPLACE if k in meta and k != "independent"] + [meta_arg("replaced_from", old["id"])]
     mark = ops.event_count()
     new = None
     try:
         new = ops.create_replacement(
-            old, upstream, None if upstream else (meta.get("independent") or f"root stage of workflow instance #{inst.id}"), kept)
-        for later in ctx.ref_ids(old.get("blocks")):
+            old, upstream, None if upstream else (meta.get("independent") or root_reason(inst.id)), kept)
+        for later in ref_ids(old.get("blocks")):
             ops.remove_dependency(later, old["id"])
             ops.add_dependency(later, new)
         if approval:
@@ -470,7 +455,7 @@ def cancel_fate(task):
     return "abandon" if task["status"] == "in_progress" else "skip"
 
 
-def cancel(inst, asked: StageOptions, ctx: AdjustContext, ops: StageOps):
+def cancel(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     """`stage <inst> cancel --why "..."`: end the instance after an orphan. Every stage that has not started is skipped, every stage
     that still runs, in a parallel branch too, is abandoned (its sessions stop), every approval decision ends, and the instance
     is marked ended. The instance is not marked done: a task that waits for it never starts, as after an abandon."""
@@ -498,7 +483,7 @@ def cancel(inst, asked: StageOptions, ctx: AdjustContext, ops: StageOps):
             if decision["status"] != "done":
                 ops.close_approval(decision, f"Cancelled with instance #{inst.id}: {why}.", "cancelled")
                 approvals.append(decision["id"])
-    waiting = [b for b in ctx.ref_ids(ops.read_task(inst.id).get("blocks")) if ops.read_task(b)["status"] not in FINISHED]
+    waiting = [b for b in ref_ids(ops.read_task(inst.id).get("blocks")) if ops.read_task(b)["status"] not in FINISHED]
     now = ops.now()
     record["ended"] = {"kind": "cancelled", "why": why, "at": now, "abandoned": fates["abandon"], "skipped": fates["skip"], "approvals": approvals}
     record.setdefault("adjustments", []).append({"kind": "cancel", "stage": None, "why": why, "row": None, "at": now,
@@ -539,7 +524,7 @@ def deciding_stage(inst, catalog):
     return base, decider
 
 
-def plan_source(inst, decider, asked: StageOptions, ops: StageOps):
+def plan_source(inst, decider, asked: StageOptions, ops: AdjustOps):
     """Read --workflow, or the `workflow-plan` block of the report that --from-row names."""
     sid = decider["id"]
     if any(t["status"] != "done" for t in inst.found[sid]):
@@ -560,7 +545,7 @@ def plan_source(inst, decider, asked: StageOptions, ops: StageOps):
     return PlanSource(row, plan.get("why") or "", plan.get("workflow"), plan.get("stages"))
 
 
-def planned_workflow(source: PlanSource, catalog, ops: StageOps):
+def planned_workflow(source: PlanSource, catalog, ops: AdjustOps):
     if source.named is None:
         workflow = ops.adhoc_workflow(catalog, source.listed)
         if workflow.errors:
@@ -575,7 +560,7 @@ def planned_workflow(source: PlanSource, catalog, ops: StageOps):
     return workflow
 
 
-def rules_on_adhoc(workflow, rules, ops: StageOps):
+def rules_on_adhoc(workflow, rules, ops: AdjustOps):
     """What each hard rule does to an ad-hoc plan: the plan must already have the stage that a rule requires."""
     applied = []
     for r in rules:
@@ -592,21 +577,17 @@ def refuse_expanded_plan(plan, taken, scope, verify):
     clash = [s.id for s in plan.stages if s.id in taken]
     if clash:
         raise Refused(f"the plan has a stage named {clash[0]}, which the instance has already")
-    for stage in plan.stages:
-        if stage.scope == "instance" and not scope:
-            raise Refused(f'stage {stage.id} writes the instance SCOPE: add --meta scope="<paths it may write; paths it may not>"')
-        if stage.verify != "design-doc" and not (verify or stage.verify_cmd):
-            raise Refused(f'stage {stage.id} needs a VERIFY: add --meta verify="<exact commands or checks>"')
+    check_stage_fields(plan.stages, scope, verify)
 
 
-def expand(inst, asked: StageOptions, ctx: AdjustContext, ops: StageOps):
+def expand(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     """`stage <inst> expand --from-row <result> | --workflow <name>`: the investigate stage of a `figure-it-out` instance decided the
     rest. The `workflow-plan` block of its report names a workflow, or lists stages (an ad-hoc plan). The hard rules are applied
     now (the `deferred-to-expand` rows of the record); every new root stage depends on the investigate stage and its approval."""
     refuse_ended(inst)
     node, record = inst.node, inst.record
     catalog = ops.catalog()
-    refuse_broken_catalog(catalog)
+    check_catalog(catalog.problems)
     base, decider = deciding_stage(inst, catalog)
     source = plan_source(inst, decider, asked, ops)
     workflow = planned_workflow(source, catalog, ops)
@@ -624,8 +605,8 @@ def expand(inst, asked: StageOptions, ctx: AdjustContext, ops: StageOps):
     refuse_expanded_plan(plan, {e["id"] for e in record.get("stages") or []}, scope, verify)
     goal, acceptance = parse_notes(node.get("notes"))
     approval = decider.get("approval_id")
-    making = Making(workflow, plan, [decider["task"], *([approval] if approval else [])], highest_risk(rules, ctx.risk_rank), rules, scope, verify,
-                    passed_meta(node, (*OF_THE_INSTANCE, "scope", "verify", "estimate")), goal, acceptance)
+    making = Making(workflow, plan, [decider["task"], *([approval] if approval else [])], highest_risk(rules), rules, scope, verify,
+                    passed_on(node.get("meta") or {}, "scope", "verify", "estimate"), goal, acceptance)
     created: dict[str, int] = {}
     decisions: dict[str, int] = {}
     entries: list[dict] = []

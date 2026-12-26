@@ -31,10 +31,6 @@ def meta_pairs(pairs):
     return meta
 
 
-LEVEL = {level: rank for rank, level in enumerate(("auto", "manager", "human"))}
-RISK_RANK = {level: rank for rank, level in enumerate(("low", "medium", "high"))}
-
-
 @contextlib.contextmanager
 def workflow_lock(run):
     """Hold the workflow lock (flock) for the block. It is re-entrant within one command: `stage recheck` may open an approval,

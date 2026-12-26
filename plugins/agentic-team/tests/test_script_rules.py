@@ -18,7 +18,7 @@ import record_rules  # noqa: E402
 import request_rules  # noqa: E402
 import verify_rules  # noqa: E402
 
-PROTOCOLS = (adjust_rules.StageOps, ending_rules.AttemptOps, ending_rules.SweepOps, cleanup_rules.CleanupOps, close_rules.CloseOps,
+PROTOCOLS = (adjust_rules.AdjustOps, ending_rules.AttemptOps, ending_rules.SweepOps, cleanup_rules.CleanupOps, close_rules.CloseOps,
              close_rules.PrMergeOps, delivery_rules.DeliveryOps, launch_rules.LaunchOps, record_rules.RecordOps, request_rules.RequestOps,
              verify_rules.VerifyOps)
 

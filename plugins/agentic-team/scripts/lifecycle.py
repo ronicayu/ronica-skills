@@ -497,6 +497,11 @@ def newest_entry(task, kind, attempt):
     return found[-1] if found else None
 
 
+def ref_ids(rows):
+    """The ids of `depends_on` or `blocks` entries, which are dicts or numbers."""
+    return [r["id"] if isinstance(r, dict) else r for r in rows or []]
+
+
 def ids_text(ids):
     return " ".join(f"#{i}" for i in ids) or "none"
 

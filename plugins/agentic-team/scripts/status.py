@@ -6,7 +6,7 @@ import os
 from zoneinfo import ZoneInfo
 
 import status_rules as rules
-from adding import choice_text
+from add_rules import choice_text
 from attempts import pending_verifier, readiness, unclosed
 from decisions import shown_decisions
 from lifecycle import Refused

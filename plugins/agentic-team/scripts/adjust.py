@@ -11,11 +11,12 @@ import board as brd
 import ending_rules as erules
 import host as codehost
 import workflows as wfl
-from adding import choice_text, cmd_add, create_stage, matching_rules_for_paths, plan_with_rules
-from attempts import pending_verifier, ref_ids
+from add_rules import choice_text, matching_rules, plan_with_rules, root_reason
+from adding import cmd_add, create_stage
+from attempts import pending_verifier
 from cleanup import (drop_proof, drop_scratch, drop_verifier_folders, remove_scratch, scratch_folders, scratch_root,
                      task_folders, tree_stats)
-from decisions import close_approval, meta_pairs, RISK_RANK, STAGE_STATUSES, workflow_lock
+from decisions import close_approval, meta_pairs, STAGE_STATUSES, workflow_lock
 from delivery import carry_thread
 from holds import clear_merge_gate, withdraw_hold
 from launching import settle_locked
@@ -133,7 +134,7 @@ class AttemptShell(SalvageShell):
         return orphan_note(self.run, self.run.show(self.tid))
 
 
-class StageShell:
+class AdjustShell:
     """What adjust_rules asks of Taskgraph and the workflow files for one workflow instance, and does to them."""
 
     def __init__(self, run, instance, node):
@@ -173,7 +174,7 @@ class StageShell:
         return plan_with_rules(catalog, workflow, rules, with_, skip)
 
     def matching_rules(self, paths, area):
-        return matching_rules_for_paths(self.run, paths, area)
+        return matching_rules(self.run.config.get("workflow_rule"), paths, area)
 
     def choice_text(self, applied):
         return choice_text({"answers": None}, applied)
@@ -198,7 +199,7 @@ class StageShell:
         return create_stage(self.run, maker, making.workflow, stage, making.plan, self.instance, created, decisions, entries, making.passed,
                             making.risk, making.rules, making.scope, making.verify, making.why, making.acceptance,
                             self.run.config["workflow_policy"]["design_dir"], wfl.slug(self.node["title"]),
-                            f"root stage of workflow instance #{self.instance}", depends=making.upstream, origin=making.origin,
+                            root_reason(self.instance), depends=making.upstream, origin=making.origin,
                             extra=making.extra)
 
     def create_replacement(self, old, depends, independent, meta):
@@ -283,8 +284,7 @@ class SweepShell:
 
 def adjust_context(run):
     policy = run.config["workflow_policy"]
-    return arules.AdjustContext(policy["max_adjustments"], policy["max_replacements"], tuple(run.config.get("workflow_rule") or []), RISK_RANK,
-                                ref_ids)
+    return arules.AdjustContext(policy["max_adjustments"], policy["max_replacements"], tuple(run.config.get("workflow_rule") or []))
 
 
 def end_context(run):
@@ -300,7 +300,7 @@ def adjust_stage(run, args):
     node, record, found = instance_stages(run, args)
     asked = arules.StageOptions(args.stage, args.before, args.why, args.rule, args.from_row, args.workflow, args.with_, args.skip,
                                 meta_pairs(args.meta))
-    ADJUSTMENTS[args.action](arules.Instance(args.id, node, record, found), asked, adjust_context(run), StageShell(run, args.id, node))
+    ADJUSTMENTS[args.action](arules.Instance(args.id, node, record, found), asked, adjust_context(run), AdjustShell(run, args.id, node))
 
 
 def cmd_stage(run, args):

@@ -14,17 +14,15 @@ from rule_script import Case
 
 import adjust  # noqa: E402
 import adjust_rules as rules  # noqa: E402
-import attempts  # noqa: E402
 import lifecycle  # noqa: E402
 
 INST = 1
-RISK = {"low": 0, "medium": 1, "high": 2}
 NOTES = "Why: users need it.\n- [ ] first behaviour"
 Options = rules.StageOptions
 
 
 def context(adjustments=2, replacements=1, rules_=()):
-    return rules.AdjustContext(adjustments, replacements, tuple(rules_), RISK, attempts.ref_ids)
+    return rules.AdjustContext(adjustments, replacements, tuple(rules_))
 
 
 def stage_task(tid, stage, status="open", depends_on=(), blocks=(), **meta):
@@ -69,7 +67,7 @@ class Graph:
         self.tasks[tid]["depends_on"] = [d for d in self.tasks[tid]["depends_on"] if d["id"] != on]
 
     def ops(self, names="read_task", **more):
-        return rule_script.Script({}, rules.StageOps, **{n: getattr(self, n) for n in names.split()}, **more)
+        return rule_script.Script({}, rules.AdjustOps, **{n: getattr(self, n) for n in names.split()}, **more)
 
 
 def read(tid):
@@ -140,16 +138,6 @@ class FromRowTest(Case):
 
 
 class ShapeTest(Case):
-    def test_the_highest_risk_of_the_rules(self):
-        self.assertEqual(rules.highest_risk([rule("a", risk="low"), rule("b", risk="high"), rule("c", risk="medium"), rule("d")], RISK), "high")
-        self.assertIsNone(rules.highest_risk([rule("d")], RISK))
-
-    def test_the_meta_a_new_stage_inherits(self):
-        node = {"meta": {"area": "web", "risk": "low", "stage": "x", "workflow": "fix", "workflow_record": {}, "independent": "y", "scope": "src/"}}
-        self.assertEqual(rules.passed_meta(node), ['area="web"', 'scope="src/"'])
-        self.assertEqual(rules.passed_meta(node, ("area",))[0], 'risk="low"')
-        self.assertEqual(rules.passed_meta({}), [])
-
     def test_the_id_of_an_escalated_stage(self):
         for taken, want in ((set(), "spec"), ({"spec"}, "spec-esc"), ({"spec", "spec-esc"}, "spec-esc2"), ({"spec", "spec-esc", "spec-esc2"}, "spec-esc3")):
             self.assertEqual(rules.escalated_id("spec", taken), want)
@@ -314,7 +302,7 @@ class ContractEdgesTest(Case):
         self.assertEqual(rules.contract_edges([10, 11], 12, INST, context(), ops), ([20], [2, 3]))
         self.assertEqual(ops.log, [read(10), read(11), read(10), read(11), read(12), read(20), ("add_dependency", 20, 2),
                                    ("remove_dependency", 20, 11), ("remove_dependency", 20, 12)])
-        self.assertEqual(attempts.ref_ids(graph.tasks[20]["depends_on"]), [3, 2])
+        self.assertEqual(lifecycle.ref_ids(graph.tasks[20]["depends_on"]), [3, 2])
 
     def test_a_dependent_left_with_nothing_to_wait_for_says_why(self):
         for others, more in (([], [("edit_task", 20, {"independent": "root stage of workflow instance #1"})]), ([30], [])):
@@ -656,14 +644,14 @@ class BoundaryTest(unittest.TestCase):
     def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
         def parameters(function):
             return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        shell, declared = rule_boundaries.members(adjust.StageShell), rule_script.methods(rules.StageOps)
+        shell, declared = rule_boundaries.members(adjust.AdjustShell), rule_script.methods(rules.AdjustOps)
         self.assertEqual(set(shell), set(declared))
         for name in declared:
             with self.subTest(name):
                 self.assertEqual(parameters(shell[name]), parameters(declared[name]))
 
     def test_only_listed_shell_methods_print(self):
-        found = [m for m in rule_boundaries.shell_methods("StageShell") if m.name != "say"]
+        found = [m for m in rule_boundaries.shell_methods("AdjustShell") if m.name != "say"]
         self.assertFalse([m.name for m in found if rule_boundaries.emits(m)])
         self.assertEqual(rule_boundaries.printing_methods(found), {"abandon", "create_replacement", "create_stage", "stop_attempt"})
 
