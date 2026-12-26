@@ -75,8 +75,8 @@ Projects also come from `taskgraph_config` in `~/.taskgraph/providers/<project>.
 
 ```bash
 cd apps/taskgraph-app
-python3.11 -m pip install pytest==9.2.0
-python3.11 -m pytest tests                  # the API, the tg client, the sources, install.sh and the end-to-end flow
+python3.11 -m pip install pytest==9.2.0 pytest-xdist==3.9.0
+python3.11 -m pytest -n 4 --dist loadgroup tests   # the API, the tg client, the sources, install.sh and the end-to-end flow
 cd web
 corepack enable && pnpm install --frozen-lockfile
 pnpm typecheck && pnpm test                 # Vitest

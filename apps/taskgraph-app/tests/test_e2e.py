@@ -158,6 +158,10 @@ class World:
         return self.get(f"/api/decisions?project={project.name}")
 
 
+# The tests that share `world` stay in one pytest-xdist worker (--dist loadgroup), so it is built once.
+shares_world = pytest.mark.xdist_group("world")
+
+
 @pytest.fixture(scope="module")
 def world():
     w = World()
@@ -172,6 +176,7 @@ def fresh():
     w.stop()
 
 
+@shares_world
 def test_the_registrations_name_the_plugin_and_the_github_one_records_its_config(world):
     for project in (world.local, world.hub):
         with open(os.path.join(world.home, ".taskgraph", "providers", f"{project.name}.json")) as fh:
@@ -181,12 +186,14 @@ def test_the_registrations_name_the_plugin_and_the_github_one_records_its_config
     assert json.load(open(os.path.join(world.home, ".taskgraph", "providers", "hub.json")))["taskgraph_config"] == os.path.join(world.hub.root, ".taskgraph.toml")
 
 
+@shares_world
 def test_the_switcher_lists_the_sqlite_project_and_the_github_project(world):
     assert world.get("/api/projects") == [{"name": "demo", "backend": "sqlite", "error": None}, {"name": "hub", "backend": "github", "error": None}]
     data = world.card(world.hub)
     assert data["store"]["backend"] == "github" and [p["name"] for p in data["projects"]] == ["demo", "hub"]
 
 
+@shares_world
 @pytest.mark.parametrize("which", ["local", "hub"])
 def test_live_calls_the_session_provider_of_the_project_with_its_environment(world, which):
     project = getattr(world, which)
@@ -213,6 +220,7 @@ def test_live_passes_the_proof_of_the_worker_report_through(fresh):
             "PASS", [("test", "tests/test_quota.py::test_over_limit_refused"), ("shot", "/abs/proof/task-1-1/banner.png"), ("url", "https://example.com/runs/1")])
 
 
+@shares_world
 def test_the_graph_page_of_each_project_is_served(world):
     for project in (world.local, world.hub):
         status, page = world.request("GET", f"/graph?project={project.name}")
