@@ -21,7 +21,7 @@ from lifecycle import (abandon_placeholder, awaiting, CLOSED, GAP_FIX, in_round,
                        OWNER, recorded_sessions, redo_text, Refused, REVISE, revision_of, round_next, round_redo,
                        STATUS_LINE, stored_choice, task_branch, task_phase, task_rows, unmerged, verdict_of, verifier_filed,
                        verifier_rank, VERIFY_KINDS, wanted_attempt)
-from reports import BLOCKING_LINE, design_lines, follow_ups, issue_lines, report_checks, verifier_problems
+from report_rules import BLOCKING_LINE, design_lines, follow_ups, issue_lines, report_checks, verifier_problems
 from roles import choose
 from runtime import stop_order
 from sessions import attempt_file, fill_session_ids, kept_reason, revision_cap

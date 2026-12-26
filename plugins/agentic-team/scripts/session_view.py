@@ -14,7 +14,7 @@ from delivery_rules import Thread
 from effects import PLUGIN_ROOT
 from lifecycle import is_worker_result, Refused, SESSION_LINE, tail_or_none, task_rows, wanted_attempt
 from mailfiles import manager_socket
-from reports import proof_items, PROOF_KIND_LINE, PROOF_MAX
+from report_rules import proof_items, PROOF_KIND_LINE, PROOF_MAX
 from runtime import find_transcript
 from sessions import manager_session_id, session_entries
 from textutil import utc_stamp

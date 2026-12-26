@@ -9,7 +9,7 @@ from briefs import parse_notes
 from decisions import answers_of, decision_fields, decision_line, default_text, LEVEL, meta_pairs, RISK_RANK, workflow_lock
 from lifecycle import DECISION_CARD, meta_arg, OWNER, Refused, REVISE, verdict_of
 from notices import queue_notice
-from reports import BLOCKING_LINE, issue_lines
+from report_rules import BLOCKING_LINE, issue_lines
 from roles import load_workflows
 from textutil import read_text_file
 

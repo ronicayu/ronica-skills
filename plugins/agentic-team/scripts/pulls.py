@@ -9,7 +9,7 @@ from cleanup import cleanup
 from effects import poll_pause
 from holds import check_hold, landed_of, mark_merged, request_gate, request_merge, sync_label, unclosed_next
 from lifecycle import held_hold, PASSING, strip_comments, task_rows, verdict_of, wanted_attempt
-from reports import COMMENT_FIELDS, COMMENT_LIMIT, report_field
+from report_rules import COMMENT_FIELDS, COMMENT_LIMIT, report_field
 from runtime import request_branch
 from sessions import own_sessions, stop_kept
 from standing_orders import current_orders

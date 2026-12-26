@@ -18,7 +18,7 @@ from effects import effect, PLUGIN_ROOT
 from lifecycle import (HEAD_LINE, in_round, is_sha, is_worker_result, latest_worker, Refused, stored_choice, strip_comments,
                        tail_or_none, verifier_rows, wanted_attempt)
 from mailfiles import report_path
-from reports import report_checks, short_field
+from report_rules import report_checks, short_field
 from roles import choose
 from runtime import HOOKS_DIR, INBOX_DIR, REPORT_DIR
 from sessions import advisor_mode, attempt_file, lock_file, revision_cap

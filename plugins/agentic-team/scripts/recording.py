@@ -25,7 +25,8 @@ from launching import settle_launch
 from lifecycle import awaiting, FINISHED, hold_of, ids_text, Refused, stamp_of, TransitionError, unmerged, wanted_attempt
 from mailfiles import report_path
 from pulls import request_context, RequestShell
-from reports import check_problems
+from report_rules import check_problems
+from reports import ReportShell
 from runtime import find_transcript, RECORD_SEEN, request_branch
 from sessions import (attempt_file, kept_rows, last_output, live_count, LockBusy, own_sessions, RECORD_LOCK_SECONDS,
                       record_row, restore_sessions, Snapshot, stop_kept, stop_session, task_lock, transition, verifier_over)
@@ -172,7 +173,7 @@ class RecordShell(SalvageShell):
                 fh.write(str(row))
 
     def check_problems(self, checks):
-        return check_problems(checks, self._worktree(), self.run.config["report"]["check_timeout_seconds"])
+        return check_problems(checks, self.run.config["report"]["check_timeout_seconds"], ReportShell(self._worktree()))
 
     def verifier_reasons(self, head):
         return verifier_reasons(self.run, self.task, head)

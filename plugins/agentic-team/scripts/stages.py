@@ -17,7 +17,7 @@ from briefs import parse_notes
 from decisions import answers_of, close_approval, decision_line, LEVEL, meta_pairs, open_approval, RISK_RANK, STAGE_STATUSES
 from lifecycle import CLOSED, FINISHED, is_instance, meta_arg, Refused, task_phase, wanted_attempt
 from notices import queue_notice
-from reports import follow_ups
+from report_rules import follow_ups
 from roles import load_workflows
 from textutil import due_time, first_line, minutes_since, parse_since
 

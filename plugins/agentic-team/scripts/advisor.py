@@ -9,7 +9,7 @@ from closing import TRIAGE_ROW, TRIAGE_TARGETS
 from decisions import decided_in_rows, decision_rows, parse_answer
 from effects import PLUGIN_ROOT
 from lifecycle import HEAD_ANY, is_worker_result, Refused, tail_or_none, verdict_of, wanted_attempt
-from reports import BLOCKING_LINE, follow_ups, issue_lines
+from report_rules import BLOCKING_LINE, follow_ups, issue_lines
 from runtime import find_transcript
 from sessions import advisor_mode, session_entries
 from textutil import read_text

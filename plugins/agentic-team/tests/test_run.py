@@ -62,7 +62,7 @@ import rule_boundaries  # noqa: E402
 import notices  # noqa: E402
 import pulls  # noqa: E402
 import recording  # noqa: E402
-import reports  # noqa: E402
+import report_rules  # noqa: E402
 import runtime  # noqa: E402
 import sessions  # noqa: E402
 import standing_orders  # noqa: E402
@@ -3944,7 +3944,7 @@ class RunTest(Base):
             fh.write(body)
         self.assertIn("needs a non-empty `Summary:` line", self.run_cmd("check-report", path).stderr)
         import report_summary
-        self.assertEqual(reports.report_field(body, "Summary"), "")
+        self.assertEqual(report_rules.report_field(body, "Summary"), "")
         self.assertEqual(report_summary.summarize("task", "PASS", body).split(" · ")[0], "✅ PASS")
 
     def test_107_check_report_names_a_missing_status_and_checkpoint(self):
@@ -4345,12 +4345,12 @@ class Issue89Test(Base):
     def test_every_issues_block_of_a_verifier_report_is_read(self):
         body = ("Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nIssues: blocking: src/a.py:1: one\n"
                 "Issues: blocking: src/b.py:2: two\nFollow-ups: None\nCheckpoint: x\n")
-        self.assertEqual(reports.issue_lines(body), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
+        self.assertEqual(report_rules.issue_lines(body), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
         mixed = ("Status: ISSUES\nIssues:\n- blocking: one\nFiles: None\nIssues: None\nIssues: blocking: two\n"
                  "Checkpoint: x\n")
-        self.assertEqual(reports.issue_lines(mixed), ["blocking: one", "blocking: two"])
-        self.assertEqual(reports.report_field(body, "Issues").splitlines(), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
-        self.assertEqual(reports.report_field(body, "Ran"), "")
+        self.assertEqual(report_rules.issue_lines(mixed), ["blocking: one", "blocking: two"])
+        self.assertEqual(report_rules.report_field(body, "Issues").splitlines(), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
+        self.assertEqual(report_rules.report_field(body, "Ran"), "")
 
     def test_a_verifier_report_with_two_issues_blocks_warns_and_stays_valid(self):
         path = os.path.join(self.dir, "report.md")
@@ -4701,23 +4701,23 @@ class Issue89Test(Base):
         self.assertNotIn("target.txt", err)
 
     def test_the_directory_hint_is_named_only_over_twenty_changed_files(self):
-        few = reports.files_problems("Files: None\n", ["a.py"])
+        few = report_rules.files_problems("Files: None\n", ["a.py"])
         self.assertNotIn("name a directory", few[0])
-        many = reports.files_problems("Files: None\n", [f"d/f{i}.py" for i in range(21)])
+        many = report_rules.files_problems("Files: None\n", [f"d/f{i}.py" for i in range(21)])
         self.assertIn("name a directory such as `src/` (more than 20 files changed)", many[0])
 
     def test_only_the_first_files_field_and_adjacent_repeats_count(self):
         report = "Files: `a.py`\nDeviations: none\nFiles: `b.py`\nCheckpoint: x\n"  # a Files line after other fields is text
-        self.assertEqual(reports.report_field(report, "Files"), "`a.py`")
-        self.assertEqual(len(reports.files_problems(report, ["b.py"])), 1)  # b.py is named only in the stray line
+        self.assertEqual(report_rules.report_field(report, "Files"), "`a.py`")
+        self.assertEqual(len(report_rules.files_problems(report, ["b.py"])), 1)  # b.py is named only in the stray line
         issues = "Issues: blocking: one\nIssues: blocking: two\nFollow-ups: None\nIssues: blocking: stray\n"
-        self.assertEqual(reports.report_field(issues, "Issues"), "blocking: one\nblocking: two")
+        self.assertEqual(report_rules.report_field(issues, "Issues"), "blocking: one\nblocking: two")
         inside = "Files: `a.py`\nDeviations: moved things\nFiles: `b.py` is also mentioned\nFollow-ups: None\n"
-        self.assertEqual(reports.report_field(inside, "Files"), "`a.py`")
+        self.assertEqual(report_rules.report_field(inside, "Files"), "`a.py`")
 
     def test_asked_takes_the_first_asked_field(self):
-        self.assertEqual(reports.asked_problems("Asked: #12\nAsked: junk\n", "ISSUES"), [])
-        self.assertEqual(len(reports.asked_problems("Asked: junk\nAsked: #12\n", "ISSUES")), 1)
+        self.assertEqual(report_rules.asked_problems("Asked: #12\nAsked: junk\n", "ISSUES"), [])
+        self.assertEqual(len(report_rules.asked_problems("Asked: junk\nAsked: #12\n", "ISSUES")), 1)
 
     # --- the path check
 
@@ -4897,7 +4897,7 @@ class ProofTest(Base):
         self.assertEqual(self.check(self.report(proof=wrapped), "--proof")[0], 0)
 
     def test_blocking_evidence_is_a_category_of_the_verifier(self):
-        self.assertIn("evidence", reports.BLOCKING_CATEGORIES)
+        self.assertIn("evidence", report_rules.BLOCKING_CATEGORIES)
         path = os.path.join(self.dir, "verify.md")
         with open(path, "w") as fh:
             fh.write(f"Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nSummary: not confirmed\nIssues: blocking[evidence]: the test also passes at base\n"
@@ -4906,9 +4906,9 @@ class ProofTest(Base):
         self.assertIn("`blocking[evidence]:`", briefs.VERIFIER_FINDINGS)
 
     def test_the_verdict_comment_shows_proof_first(self):
-        self.assertEqual(reports.COMMENT_FIELDS[0], "Proof")
+        self.assertEqual(report_rules.COMMENT_FIELDS[0], "Proof")
         self.assertEqual(brief_reports.PRIORITY.index("Proof") + 1, brief_reports.PRIORITY.index("Evidence"))
-        self.assertIn("Proof", reports.PATH_FIELDS)
+        self.assertIn("Proof", report_rules.PATH_FIELDS)
         task = {"id": 1, "title": "T"}
         source = {"id": 5, "author": "verifier", "body": "Status: PASS\nRan: make test\nProof:\n- cli: `x`: ok\n"}
         comment = pulls.verdict_comment(types.SimpleNamespace(), task, 1, "test-verified", "abc", "code", source)

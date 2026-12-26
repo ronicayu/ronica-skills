@@ -12,7 +12,7 @@ from lifecycle import (CHECKPOINT_LINE, FINISHED, ids_text, in_round, is_instanc
                        unmerged, wanted_attempt)
 from notices import (digest_moment, digest_text, notice_next, NOTIFY_DIGEST, NOTIFY_DIGEST_PENDING, notify_lock,
                      NOTIFY_QUEUE, NOTIFY_SENT, queue_notice, read_queue)
-from reports import FOLLOW_UP_LABELS, follow_ups
+from report_rules import FOLLOW_UP_LABELS, follow_ups
 from sessions import arrived, RECORD_KINDS, Snapshot
 from textutil import parse_since, table
 from usage import MODEL_CHANGED_NEXT, model_changes
