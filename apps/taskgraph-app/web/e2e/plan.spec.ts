@@ -45,9 +45,40 @@ test("a change in the store reaches the open plan", async ({ page, app }) => {
   await expect(page.locator("[data-node]", { hasText: "A new task" })).toBeVisible({ timeout: 20_000 });
 });
 
-test("the plan links to the page with the timeline and the finished work", async ({ page, app }, info) => {
-  test.skip(info.project.name.startsWith("phone"), "the link is not on a phone");
+test("the finished work is listed by day, and a finished task shows its text", async ({ page, app }) => {
   await page.goto(plan(app));
-  await page.getByRole("link", { name: "Timeline and finished work" }).click();
-  await expect(page).toHaveURL(/\/graph\?project=vmt/);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("heading", { name: /^Today/ })).toBeVisible();
+  await page.getByLabel("Find a task").fill("默认字体");
+  await expect(page.locator("[data-node]")).toHaveCount(1);
+  await page.locator(`[data-node="${app.ids.decisions.h52}"]`).click();
+  await expect(page.getByRole("complementary", { name: "Task" })).toContainText("新字体覆盖更多字符");
+  await noSidewaysScroll(page);
+});
+
+test("two fingers zoom the graph around the point between them, and the page stays as it is", async ({ page, app }, info) => {
+  test.skip(!info.project.name.startsWith("phone"), "needs a touch screen");
+  await page.goto(plan(app));
+  await page.getByRole("button", { name: "Graph" }).click();
+  await expect(page.locator("[data-node]").first()).toBeVisible();
+  const [x, y] = [180, 400];
+  const look = () =>
+    page.evaluate(([px, py]) => {
+      const at = document.querySelector("[data-sheet]")!.getBoundingClientRect();
+      return { width: at.width, x: (px - at.left) / at.width, y: (py - at.top) / at.height, page: window.visualViewport!.scale };
+    }, [x, y]);
+  // Away from the top left corner, where the drawing cannot move further.
+  await page.getByRole("region", { name: "Graph of the plan" }).evaluate((el) => el.scrollTo(200, 60));
+  const before = await look();
+  const touch = await page.context().newCDPSession(page);
+  const fingers = (apart: number) => [{ x: x - apart, y, id: 0 }, { x: x + apart, y, id: 1 }];
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: fingers(40) });
+  for (const apart of [50, 60, 70, 80]) await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: fingers(apart) });
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  const after = await look();
+  expect(after.width / before.width).toBeCloseTo(2, 1);
+  expect(after.x).toBeCloseTo(before.x, 2);
+  expect(after.y).toBeCloseTo(before.y, 2);
+  expect(after.page).toBe(before.page);
+  await expect(page.locator("[data-panel]")).toHaveCount(0);
 });

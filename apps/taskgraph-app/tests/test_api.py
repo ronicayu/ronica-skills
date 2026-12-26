@@ -377,6 +377,9 @@ def test_the_graph_is_slim_and_its_details_are_their_own_reply(server, world):
     assert status == 200 and head["content-type"].startswith("application/json") and head["cache-control"] == "no-store"
     assert details["details"] == {str(old): {"notes": "Long story", "meta": {"owner": "ann", "repo": "x/y"}}}
     assert details["token"] == data["version"] and details["store"]["project"] == "demo"
+    assert server.get(f"/details.json?project=demo&task={old}")[2]["details"] == details["details"]
+    assert server.get("/details.json?project=demo&task=999")[2]["details"] == {}
+    assert server.get("/details.json?project=demo&task=x")[0] == 400
     assert server.get("/details.json?project=nope")[0] == 404
     assert server.request("GET", "/details.json?project=demo", headers={"Host": "evil.example"})[0] == 421
 

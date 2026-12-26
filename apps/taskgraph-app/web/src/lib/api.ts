@@ -211,13 +211,6 @@ export function apiPath(path: string, project: string, extra: Record<string, str
   return `api/${path}?${new URLSearchParams({ ...extra, project })}`;
 }
 
-/** The page of the taskgraph plugin, with the timeline and the finished work. */
-export function graphUrl(project: string, task?: number): string {
-  const params = new URLSearchParams({ project });
-  if (task != null) params.set("task", String(task));
-  return `./graph?${params}`;
-}
-
 const RETRY_MS = [500, 2000];
 const GATEWAY = [502, 503, 504];
 

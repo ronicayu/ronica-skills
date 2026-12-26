@@ -16,10 +16,12 @@ test("Live, closed and open, has no serious accessibility violation", async ({ p
   expect(await serious(page)).toEqual([]);
 });
 
-test("Plan, as graph, as list and with a task open, has no serious accessibility violation", async ({ page, app }) => {
+test("Plan, as graph, as list, as finished work and with a task open, has no serious accessibility violation", async ({ page, app }) => {
   await page.goto(`${app.url}/?project=vmt#/plan`);
   await page.getByRole("button", { name: "Graph" }).click();
   await expect(page.locator("[data-node]").first()).toBeVisible();
+  expect(await serious(page)).toEqual([]);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
   expect(await serious(page)).toEqual([]);
   await page.getByRole("button", { name: "List" }).click();
   expect(await serious(page)).toEqual([]);

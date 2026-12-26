@@ -8,6 +8,8 @@ export interface PlanNode {
   type: string;
   priority?: string | null;
   notes?: string | null;
+  due?: string | null;
+  done_at?: string | null;
   /** A decision that has its answer and waits for the Manager. */
   answered?: boolean;
 }
@@ -23,10 +25,12 @@ export interface GraphPayload {
   version: string | null;
 }
 
-export type Kind = "you" | "running" | "ready" | "blocked" | "outside";
+export type Kind = "you" | "running" | "ready" | "blocked" | "outside" | "done" | "dropped";
+/** The kinds of open work, most urgent first. */
 export const KINDS: Kind[] = ["you", "running", "ready", "blocked", "outside"];
 
 export function kindOf(node: PlanNode): Kind {
+  if (node.status === "done" || node.status === "dropped") return node.status;
   if (node.derived_status === "blocked" || node.answered) return "blocked";
   if (node.type === "decision") return "you";
   if (node.type === "external") return "outside";
@@ -37,17 +41,41 @@ export interface Plan {
   nodes: PlanNode[];
   /** From what is needed to what needs it. */
   edges: Edge[];
-  done: number;
+  /** Done and dropped tasks, the last finished first. */
+  finished: PlanNode[];
+  /** Every line of the project, also those of finished tasks. */
+  links: Edge[];
 }
 
 const CLOSED = new Set(["done", "dropped"]);
 
-/** The open work of one project. A finished task holds nothing back, so it and its lines are left out. */
+/** The work of one project. A finished task holds nothing back, so the drawing leaves it and its lines out. */
 export function planOf(graph: Pick<GraphPayload, "nodes" | "edges">, project: string, answered: number[] = []): Plan {
   const mine = graph.nodes.filter((n) => n.project === project);
   const nodes = mine.filter((n) => !CLOSED.has(n.status)).map((n) => (answered.includes(n.id) ? { ...n, answered: true } : n));
-  const open = new Set(nodes.map((n) => n.id));
-  return { nodes, edges: graph.edges.filter((e) => open.has(e.source) && open.has(e.target)), done: mine.filter((n) => n.status === "done").length };
+  const within = (some: PlanNode[]) => {
+    const ids = new Set(some.map((n) => n.id));
+    return graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target));
+  };
+  const finished = mine.filter((n) => CLOSED.has(n.status)).sort((a, b) => (b.done_at ?? "").localeCompare(a.done_at ?? "") || b.id - a.id);
+  return { nodes, edges: within(nodes), finished, links: within(mine) };
+}
+
+export interface Day {
+  /** The start of the day where the reader is, or null for tasks without a time. */
+  start: number | null;
+  nodes: PlanNode[];
+}
+
+/** Puts finished tasks, which come sorted, under the day on which they were finished. */
+export function byDay(finished: PlanNode[]): Day[] {
+  const days: Day[] = [];
+  for (const n of finished) {
+    const start = n.done_at ? new Date(n.done_at).setHours(0, 0, 0, 0) : null;
+    if (days.at(-1)?.start !== start || !days.length) days.push({ start, nodes: [] });
+    days.at(-1)!.nodes.push(n);
+  }
+  return days;
 }
 
 function targets(edges: Edge[]): Map<number, number[]> {
@@ -94,7 +122,7 @@ export function around(edges: Edge[], id: number): Set<number> {
   return found;
 }
 
-export const CARD = { width: 236, height: 68 };
+export const CARD = { width: 236, height: 78 };
 const GAP = 20;
 const TITLE = 28;
 

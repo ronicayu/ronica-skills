@@ -18,6 +18,8 @@ const GROUPS: { key: Group; title: string; note: string }[] = [
   { key: "next", title: s.live.next, note: s.live.nextNote },
 ];
 
+const PILL: Record<Group, string> = { look: "bg-warning-subtle text-warning", working: "bg-success-subtle text-success", next: "bg-secondary text-secondary-foreground" };
+
 interface Row {
   project: string;
   task: LiveTask;
@@ -70,7 +72,7 @@ function TaskRow({ row: { project, task, state }, all, now, defaultOpen }: { row
           </span>
         </span>
         <span className="min-w-0 max-lg:order-last max-lg:col-span-2 max-lg:col-start-2">
-          <span className={`flex items-center gap-1.5 font-medium ${state.group === "look" ? "text-warning" : ""}`} data-state-text>
+          <span className={`-ml-2 flex w-fit items-center gap-1.5 rounded-md px-2 font-medium ${PILL[state.group]}`} data-state-text>
             {state.group === "look" && <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />}
             {state.group === "working" && <span aria-hidden className="size-2 shrink-0 rounded-full bg-success motion-safe:animate-pulse" />}
             {state.state}

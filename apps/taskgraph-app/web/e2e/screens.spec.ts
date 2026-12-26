@@ -22,4 +22,9 @@ test("screenshots of Decisions, Live and Plan", async ({ page, app }, info) => {
   await page.goto(`${app.url}/?project=vmt#/plan`);
   await expect(page.locator("[data-node]").first()).toBeVisible();
   await shot("plan");
+  await page.getByRole("button", { name: "Graph" }).click();
+  await expect(page.locator("[data-sheet]")).toBeVisible();
+  await shot("graph");
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await shot("done");
 });
