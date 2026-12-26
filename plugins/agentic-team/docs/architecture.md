@@ -94,10 +94,20 @@ run `npm install -g pele` once, then
 | `scripts/tg-path.sh` | Finds the installed Taskgraph CLI. `TASKGRAPH_TG` overrides it. |
 | `scripts/python-path.sh` | Finds a Python 3.11 or later. `AGENTIC_TEAM_PYTHON` overrides it. |
 | `scripts/config.py` | Reads, merges, and validates the project config; holds every default |
-| `scripts/mailbox.py` | The worker's mailbox commands (`ask`, `inbox`, `ack`, and the `checkin` and `hook` commands that the `--settings` hooks run) and the row helpers that `run.py` shares |
+| `scripts/mailbox.py` | The worker's mailbox commands (`ask`, `inbox`, `ack`, and the `checkin` and `hook` commands that the `--settings` hooks run) |
 | `scripts/host.py` | The code host seam: GitHub through `gh`, GitLab through `glab` |
 | `scripts/run.py` | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports |
 | `scripts/launch.py` | Starts `run.py` as an imported module, so that Python uses its cached bytecode. The `run` wrapper and the `check-report` command in a brief start it |
+| `scripts/verify_rules.py` | The rules of `verify` (a verifier session, a verifier resumed in a revision, or a CI run, with its scratch CI refs) and of `revise`. It reaches git, the host, claude and Taskgraph only through its `ops` argument, so its tests start no process |
+| `scripts/delivery_rules.py` | The rules of a task's message thread: what is unanswered, unacked or held, how a message reaches its worker, what `record` says about it, and the `answer` and `steer` commands. Everything outside its arguments goes through `ops` |
+| `scripts/mailrows.py` | The message rows of the mailbox, read from their text and from the task's meta, as functions of their arguments; `mailbox.py`, `run.py` and the message rules share them |
+| `scripts/briefs.py`, `scripts/brief_reports.py` | The text of a worker brief and of a verifier brief, as functions of the facts that `run.py` gathers, and how a brief carries the reports of earlier sessions. Their tests start no process |
+| `scripts/request_rules.py` | The rules for a task's request: publish, the push over a branch that moved, the catch-up with the target, what its state on the code host means, and when `run.py` merges it. A rule reaches git, the host and Taskgraph only through its `ops` argument, so its tests start no process |
+| `scripts/close_rules.py` | The rules of `close` and `pr-merge`: which verdict counts and what close records, the merge in the local checkout, and the hold that the merge rules put on a change. A rule reaches git, claude, the host and Taskgraph only through its `ops` argument, so its tests start no process |
+| `scripts/launch_rules.py` | The rules of `launch` and `round`: their gates, the worktree mode, the start of a worker and what it records. A rule reaches everything through its `ops` argument, so its tests start no process |
+| `scripts/launch_marks.py` | The `launching` mark: what a start writes before `claude --bg`, what records the start, and what a mark that was left behind settles to. Reached through `ops` in the same way |
+| `scripts/lifecycle.py` | What a task's stored and derived phase mean, the phase table, the readers of its rows, meta, sessions and report text that the rules need, the texts of the next steps and the refusal of a command, as functions of their arguments |
+| `scripts/record_rules.py` | The rules of `run.py record`: what the state of a task's sessions, rows and branch gives (salvage, stop, the next step), when a round's request is done, and what a closed task waits for. A rule reaches sessions, git, the host, Taskgraph and the output only through its `ops` argument |
 | `scripts/orders.py` | The standing-orders format as pure functions: the parse of a scoped line, the filter that a brief applies, and the checks of `config.py check` |
 | `scripts/cost_stats.py` | The figures of `run.py cost` as pure functions: groups, median, percentile, shares |
 | `scripts/model_watch.py` | Which model serves each tier, as pure functions: what counts as a change, and the tasks a verifier must check after one |

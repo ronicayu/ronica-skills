@@ -27,12 +27,15 @@ RUN = os.path.join(PLUGIN, "scripts", "launch.py")
 TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
+import test_run as T  # noqa: E402
 import transcript_tail as tt  # noqa: E402
 
 with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json")) as fh:
     VERSION = json.load(fh)["version"]
 FAKE_CLAUDE = ("#!/bin/sh\necho \"$@\" >> \"$FAKE_CLAUDE_LOG\"\n"
                "if [ \"$1\" = agents ]; then cat \"$FAKE_CLAUDE_AGENTS\" 2>/dev/null || echo '[]'; fi\nexit 0\n")
+T.register_fake(FAKE_CLAUDE, "import os, sys\nopen(os.environ['FAKE_CLAUDE_LOG'], 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "if sys.argv[1:2] == ['agents']:\n" + textwrap.indent(T.cat_sessions("FAKE_CLAUDE_AGENTS"), "    "))
 
 
 class Base(unittest.TestCase):
@@ -43,9 +46,7 @@ class Base(unittest.TestCase):
         self.root, self.home, self.bin = (os.path.join(self.dir, n) for n in ("repo", "home", "bin"))
         for path in (self.root, self.home, self.bin):
             os.makedirs(path)
-        for args in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@example.com"],
-                     ["commit", "-q", "--allow-empty", "-m", "base", "--no-gpg-sign"]):
-            subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True)
+        T.copy_repository(self.root)
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
             fh.write(".claude/worktrees/\n.agentic-team/\n.agentic-team.toml\n.env*\n")
         with open(os.path.join(self.bin, "claude"), "w") as fh:
@@ -65,14 +66,12 @@ class Base(unittest.TestCase):
             fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n' + textwrap.dedent(extra))
 
     def tg(self, *args, stdin=None):
-        out = subprocess.run([sys.executable, TG, "--project", "demo", "--json", *args], capture_output=True, text=True, env=self.env,
-                             input=stdin)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)
+        code, stdout, stderr = T.tg_in_process(["--project", "demo", "--json", *args], self.env, stdin)
+        self.assertEqual(code, 0, stderr)
+        return json.loads(stdout)
 
     def run_cmd(self, *args, input=None, env=None):
-        return subprocess.run([sys.executable, RUN, "--root", self.root, "--tg", TG, *args], capture_output=True, text=True,
-                              cwd=self.dir, env=env or self.env, input=input)
+        return T.run_command(["--root", self.root, "--tg", TG, *args], env or self.env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"), input=input)
 
     def ok(self, *args, **kw):
         out = self.run_cmd(*args, **kw)

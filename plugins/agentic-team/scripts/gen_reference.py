@@ -28,6 +28,8 @@ import json  # noqa: E402
 sys.path.insert(0, HERE)
 import config  # noqa: E402
 import events  # noqa: E402
+import launch_rules  # noqa: E402
+import lifecycle  # noqa: E402
 import reference_data as data  # noqa: E402
 import run  # noqa: E402
 
@@ -160,12 +162,12 @@ def run_section():
             f"`run.py` prints {len(events.EVENTS)} events. A name that is not in `scripts/events.py` is refused.", "",
             table(["Event", "Meaning"], [(f"`{n}`", d) for n, d in events.EVENTS.items()])]
     out += ["", "### Fixed values", "", table(["Name", "Values"], [
-        ("Verdict levels (`close --verdict`)", ", ".join(f"`{v}`" for v in run.VERDICTS)),
-        ("Launch causes (`launch --cause`)", ", ".join(f"`{v}`" for v in run.LAUNCH_CAUSES)),
+        ("Verdict levels (`close --verdict`)", ", ".join(f"`{v}`" for v in lifecycle.VERDICTS)),
+        ("Launch causes (`launch --cause`)", ", ".join(f"`{v}`" for v in launch_rules.LAUNCH_CAUSES)),
         ("Abandon reasons", ", ".join(f"`{v}`" for v in run.ABANDON_MODES)),
         ("Round kinds", ", ".join(f"`{v}`" for v in sorted(run.ROUND_KINDS))),
         ("Dependency check verdicts", ", ".join(f"`{v}`" for v in run.DEPCHECK_VERDICTS)),
-        ("Phases", ", ".join(f"`{v}`" for v in run.PHASES)),
+        ("Phases", ", ".join(f"`{v}`" for v in lifecycle.PHASES)),
         ("Verify kinds", ", ".join(f"`{v}`" for v in config.VERIFY_KINDS)),
         ("Model tiers", ", ".join(f"`{v}`" for v in config.TIERS)),
         ("Notification events", ", ".join(f"`{v}`" for v in config.NOTIFY_EVENTS)

@@ -2,6 +2,12 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see [SKILL.md](skills/taskgraph/SKILL.md) and [the CLI reference](skills/taskgraph/references/cli.md). Entries before 1.26.0 are in git history.
 
+## 1.30.2
+
+Upgrading from 1.30.1: nothing to do.
+
+- **No git process to look for `.taskgraph.toml` in a linked worktree.** `tg` reads the main checkout's place from the files that `git worktree add` writes. It still asks git when those files do not name it plainly (a submodule, a broken link) or when `GIT_DIR`, `GIT_COMMON_DIR` or `GIT_WORK_TREE` is set.
+
 ## 1.30.1
 
 Upgrading from 1.30.0: nothing to do.

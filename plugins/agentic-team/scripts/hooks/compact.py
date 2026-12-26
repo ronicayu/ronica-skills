@@ -49,8 +49,10 @@ def inbox_command(ctx_path):
 def finding_lines(ctx_path):
     """The F<n> lines of the open `finding` steers of the attempt, one block per steer. Empty when none, or on any error."""
     try:
-        spec = importlib.util.spec_from_file_location(
-            "agentic_team_mailbox", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mailbox.py"))
+        scripts = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if scripts not in sys.path:  # mailbox.py imports the modules beside it
+            sys.path.insert(0, scripts)
+        spec = importlib.util.spec_from_file_location("agentic_team_mailbox", os.path.join(scripts, "mailbox.py"))
         mbx = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mbx)
         steers, _ = mbx.unacked_steers(mbx.read_ctx(ctx_path))

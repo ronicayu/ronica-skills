@@ -22,6 +22,8 @@ RUN = os.path.join(PLUGIN, "scripts", "launch.py")
 TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
+import test_run as T  # noqa: E402
+import launch_rules  # noqa: E402
 import run as runner  # noqa: E402
 
 SHA = "a" * 40
@@ -31,6 +33,15 @@ if [ "$1" = agents ]; then cat "$FAKE_AGENTS" 2>/dev/null || echo '[]'; exit 0; 
 if [ "$1" = stop ]; then echo "$2" >> "$FAKE_STOPS"; exit 0; fi
 echo '[]'
 """
+T.register_fake(FAKE_CLAUDE, """\
+import os, sys
+if sys.argv[1:2] == ["stop"]:
+    open(os.environ["FAKE_STOPS"], "a").write((sys.argv[2] if len(sys.argv) > 2 else "") + "\\n")
+elif sys.argv[1:2] == ["agents"]:
+""" + textwrap.indent(T.cat_sessions("FAKE_AGENTS"), "    ") + """\
+else:
+    print("[]")
+""")
 PARALLEL = """\
     ---
     name: par
@@ -53,9 +64,7 @@ class Base(unittest.TestCase):
         self.root, self.home, self.bin = (os.path.join(self.dir, n) for n in ("repo", "home", "bin"))
         for path in (self.root, self.home, self.bin):
             os.makedirs(path)
-        for args in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@example.com"],
-                     ["commit", "-q", "--allow-empty", "-m", "base", "--no-gpg-sign"]):
-            subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True)
+        T.copy_repository(self.root)
         with open(os.path.join(self.bin, "claude"), "w") as fh:
             fh.write(FAKE_CLAUDE)
         os.chmod(os.path.join(self.bin, "claude"), 0o755)
@@ -78,8 +87,7 @@ class Base(unittest.TestCase):
             fh.write(textwrap.dedent(text))
 
     def run_cmd(self, *args, pre=()):
-        return subprocess.run([sys.executable, RUN, "--root", self.root, "--tg", TG, *pre, *args], capture_output=True, text=True,
-                              cwd=self.dir, env=self.env)
+        return T.run_command(["--root", self.root, "--tg", TG, *pre, *args], self.env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"))
 
     def events(self, *args):
         out = self.run_cmd(*args, pre=["--json"])
@@ -92,10 +100,9 @@ class Base(unittest.TestCase):
         return out.stderr
 
     def tg(self, *args, stdin=None):
-        out = subprocess.run([sys.executable, TG, "--project", "demo", "--json", *args], capture_output=True, text=True, env=self.env,
-                             input=stdin)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)
+        code, stdout, stderr = T.tg_in_process(["--project", "demo", "--json", *args], self.env, stdin)
+        self.assertEqual(code, 0, stderr)
+        return json.loads(stdout)
 
     def node(self, tid):
         return self.tg("show", str(tid))
@@ -342,16 +349,16 @@ class EscalateTest(Base):
 
     def test_the_launch_after_an_escalation_is_exempt_from_the_cap_by_the_row_not_by_the_flag(self):
         stopped = lambda reason: [{"kind": "task", "attempt": 3, "status": "STOPPED", "body": f"Head: {SHA}\n{reason}Files: None"}]
-        runner.refuse_past_cap(5, 4, stopped("Reason: escalated\n"), None)  # no Refused
-        runner.refuse_past_cap(5, 4, stopped("Reason: pause\n"), None)
+        launch_rules.refuse_past_cap(5, 4, stopped("Reason: escalated\n"), None)  # no Refused
+        launch_rules.refuse_past_cap(5, 4, stopped("Reason: pause\n"), None)
         with self.assertRaises(runner.Refused):
-            runner.refuse_past_cap(5, 4, stopped("Reason: recover\n"), None)
+            launch_rules.refuse_past_cap(5, 4, stopped("Reason: recover\n"), None)
         with self.assertRaises(runner.Refused):
-            runner.refuse_past_cap(5, 4, stopped(""), None)
+            launch_rules.refuse_past_cap(5, 4, stopped(""), None)
         with self.assertRaises(runner.Refused):
-            runner.refuse_past_cap(5, 4, [{"kind": "task", "attempt": 3, "status": "ISSUES", "body": "Status: ISSUES"}], None)
-        self.assertEqual(runner.launch_cause({}, stopped("Reason: escalated\n"), 3), "escalated")
-        self.assertEqual(runner.launch_cause({}, stopped("Reason: recover\n"), 3), "retry-stopped")
+            launch_rules.refuse_past_cap(5, 4, [{"kind": "task", "attempt": 3, "status": "ISSUES", "body": "Status: ISSUES"}], None)
+        self.assertEqual(launch_rules.launch_cause({}, stopped("Reason: escalated\n"), 3), "escalated")
+        self.assertEqual(launch_rules.launch_cause({}, stopped("Reason: recover\n"), 3), "retry-stopped")
 
     def test_launch_at_the_cap_passes_after_an_escalation_and_is_refused_after_an_ordinary_stop(self):
         inst = self.add("fix")
@@ -867,8 +874,7 @@ class ReviewFixTest(Base):
         self.hold(stages["impl"])
         env = dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="1")
         for args in (("downgrade", "ux", "--why", "x"), ("recheck",)):
-            out = subprocess.run([sys.executable, RUN, "--root", self.root, "--tg", TG, "stage", str(inst), *args], capture_output=True, text=True,
-                                 cwd=self.dir, env=env)
+            out = T.run_command(["--root", self.root, "--tg", TG, "stage", str(inst), *args], env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"))
             self.assertNotEqual(out.returncode, 0, args)
             self.assertIn("holds", out.stderr + out.stdout)
         self.assertNotIn("adjustments", {k for k, v in self.record(inst).items() if v})

@@ -134,6 +134,53 @@ def test_find_config_starts_no_git_in_a_main_checkout_and_asks_git_when_git_dir_
     assert find_config(main / "sub") == path.resolve() and len(asked) == 1
 
 
+def test_a_linked_worktree_starts_no_git_and_gets_the_answer_git_gives(tmp_path, monkeypatch):
+    import tgstore.config as module
+    monkeypatch.delenv("TASKGRAPH_CONFIG", raising=False)
+    main, bare = tmp_path / "main", tmp_path / "store.git"
+    main.mkdir()
+    git("init", "-q", cwd=main)
+    git("commit", "-q", "--allow-empty", "-m", "x", cwd=main)
+    git("clone", "-q", "--bare", str(main), str(bare), cwd=tmp_path)
+    git("worktree", "add", "-q", str(tmp_path / "wt"), cwd=main)
+    git("worktree", "add", "-q", "-b", "side", str(tmp_path / "of-bare"), cwd=bare)
+    want = {tmp_path / "wt": write(main).resolve(), tmp_path / "of-bare": write(bare).resolve()}
+    for wt in want:
+        (wt / "sub").mkdir()
+        assert module.linked_common_dir((wt / "sub").resolve(), {}) == module.git_common_dir(wt / "sub"), wt
+    asked = []
+    real = module.subprocess.run
+    monkeypatch.setattr(module.subprocess, "run", lambda argv, **kw: asked.append(argv) or real(argv, **kw))
+    for wt, path in want.items():
+        assert find_config(wt / "sub") == path
+    assert asked == []
+
+
+def test_links_that_do_not_plainly_name_a_worktree_are_left_to_git(tmp_path):
+    from tgstore.config import linked_common_dir
+    main, wt = tmp_path / "main", tmp_path / "wt"
+    main.mkdir()
+    git("init", "-q", cwd=main)
+    git("commit", "-q", "--allow-empty", "-m", "x", cwd=main)
+    git("worktree", "add", "-q", str(wt), cwd=main)
+    here, own = wt.resolve(), main / ".git" / "worktrees" / "wt"
+    assert linked_common_dir(here, {}) == (main / ".git").resolve()
+    for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
+        assert linked_common_dir(here, {name: "/x"}) is None, name
+    assert linked_common_dir(main.resolve(), {}) is None  # a main checkout
+    git("init", "-q", "--bare", "inner", cwd=wt)
+    assert linked_common_dir(here / "inner", {}) is None  # another repository, nearer than the link
+    (own / "HEAD").rename(own / "HEAD.off")
+    assert linked_common_dir(here, {}) is None  # git calls this worktree broken
+    (own / "HEAD.off").rename(own / "HEAD")
+    (own / "commondir").write_text("../nowhere\n", encoding="utf-8")
+    assert linked_common_dir(here, {}) is None
+    (own / "commondir").unlink()
+    assert linked_common_dir(here, {}) is None  # a submodule's git directory has no commondir file
+    (wt / ".git").write_text("something else\n", encoding="utf-8")
+    assert linked_common_dir(here, {}) is None
+
+
 def test_find_config_none_without_a_file(tmp_path, monkeypatch):
     monkeypatch.delenv("TASKGRAPH_CONFIG", raising=False)
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))

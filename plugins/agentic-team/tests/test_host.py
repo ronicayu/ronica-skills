@@ -415,6 +415,106 @@ class GitLabTest(unittest.TestCase):
         client, _ = gl((["api", "projects/g%2Fp/merge_requests/7"], {"exit": 1, "stderr": "404 Not found\n"}))
         self.assertIn("404 Not found", client.blockers(7))
 
+    def test_names_the_cli_and_its_environment(self):
+        self.assertEqual((host.GitLab.name, host.GitLab.cli), ("gitlab", "glab"))
+        client, sh = gl((["api"], ok(self.mr())))
+        client.pr(7)
+        env = sh.calls[0]["env"]
+        self.assertEqual((env["GLAB_CHECK_UPDATE"], env["NO_COLOR"], env["GIT_TERMINAL_PROMPT"]), ("false", "1", "0"))
+
+    def test_project_is_read_from_the_remote_when_no_url_is_given(self):
+        sh = FakeSh((["remote", "get-url"], ok("git@gitlab.com:g/s/p.git\n")))
+        self.assertEqual(host.GitLab(sh, "/repo", "upstream").project, "g%2Fs%2Fp")
+        self.assertEqual([c["cmd"] for c in sh.calls], [["git", "-C", "/repo", "remote", "get-url", "upstream"]])
+
+    def test_request_fields_and_lookup(self):
+        client, sh = gl((["api"], ok(self.mr(state="merged", merged_at="2026-10-26T11:00:00Z"))))
+        found = client.pr(7)
+        self.assertEqual(sh.calls[0]["cmd"], ["glab", "api", "projects/g%2Fp/merge_requests/7"])
+        self.assertEqual((found.url, found.base_branch, found.merged_at),
+                         ("https://gitlab.com/g/p/-/merge_requests/7", "main", "2026-10-26T11:00:00Z"))
+        self.assertEqual(gl((["api"], ok(self.mr(has_conflicts=False, detailed_merge_status="conflict"))))[0].pr(7).merge_state, "DIRTY")
+        found = gl((["api"], ok(self.mr(detailed_merge_status=None))))[0].pr(7)
+        self.assertEqual((found.merge_state, found.raw_state), ("UNKNOWN", "opened"))
+        client, sh = gl((["api"], ok([])))
+        self.assertIsNone(client.find_pr("feat/7"))
+        self.assertEqual(sh.calls[0]["cmd"], ["glab", "api", "projects/g%2Fp/merge_requests?source_branch=feat%2F7"
+                                              "&state=all&order_by=created_at&sort=desc&per_page=5"])
+        client, sh = gl((["api"], ok({"default_branch": "trunk"})))
+        client.default_branch()
+        self.assertEqual(sh.calls[0]["cmd"], ["glab", "api", "projects/g%2Fp"])
+
+    def test_failed_calls_raise_with_the_path_and_the_message(self):
+        failed = {"exit": 1, "stderr": "500 boom\n"}
+        for call, message in (
+                (lambda c: c.default_branch(), "glab api projects/<project> failed: 500 boom"),
+                (lambda c: c.find_pr("b"), "glab api projects/<project>/merge_requests failed: 500 boom"),
+                (lambda c: c.create_pr("b", "main", "T", "x"), "glab api projects/<project>/merge_requests failed: 500 boom")):
+            with self.assertRaises(host.HostError) as caught:
+                call(gl((["api"], failed))[0])
+            self.assertEqual(str(caught.exception), message)
+        for answer, why in (({"exit": 1, "stdout": json.dumps({"error": "insufficient_scope"})}, "insufficient_scope"),
+                            ({"exit": 1, "stderr": json.dumps({"message": "405 Method Not Allowed"})}, "405 Method Not Allowed"),
+                            ({"exit": 1, "stdout": "<html>", "stderr": "bad gateway\nmore\n"}, "bad gateway"),
+                            ({"exit": 1, "stdout": "proxy error\nmore\n"}, "proxy error"),
+                            ({"exit": 1}, "the merge request is not merged")):
+            self.assertEqual(gl((["api"], answer))[0].merge(7, "merge", "h"), (False, why))
+        merged = dict(ok(self.mr(state="merged")), exit=1)
+        self.assertFalse(gl((["api"], merged))[0].merge(7, "merge", "h")[0])
+        self.assertEqual(gl((["api"], {"exit": 1}))[0].update_branch(7), ("failed", "no answer"))
+
+    def test_labels_are_added_and_removed_on_the_request(self):
+        put = ["glab", "api", "-X", "PUT", "projects/g%2Fp/merge_requests/7", "-f"]
+        client, sh = gl((["api"], ok(self.mr())))
+        client.add_label(7, "hold")
+        client.remove_label(7, "hold")
+        self.assertEqual([c["cmd"] for c in sh.calls], [put + ["add_labels=hold"], put + ["remove_labels=hold"]])
+        for answer, why in (({"exit": 1, "stdout": json.dumps({"message": "403 Forbidden"})}, "403 Forbidden"), ({"exit": 1}, "no answer")):
+            with self.assertRaises(host.HostError) as caught:
+                gl((["api"], answer))[0].add_label(7, "hold")
+            self.assertEqual(str(caught.exception), f"glab api projects/<project>/merge_requests/7 failed: {why}")
+
+    def test_blockers_ask_for_the_head_pipeline_and_report_what_failed(self):
+        view = (["api", "projects/g%2Fp/merge_requests/7"], ok(self.mr(detailed_merge_status="ci_must_pass")))
+        client, sh = gl((["approvals"], ok({"approvals_left": 0})), view, (["pipelines?sha="], ok([])))
+        self.assertEqual(client.blockers(7), "ci_must_pass, no pipeline")
+        self.assertIn(["glab", "api", f"projects/g%2Fp/pipelines?sha={'a' * 40}&per_page=1"], [c["cmd"] for c in sh.calls])
+        client, _ = gl((["approvals"], ok({"approvals_left": 1})), view, (["pipelines?sha="], {"exit": 1, "stderr": "500 boom\n"}))
+        self.assertEqual(client.blockers(7), "ci_must_pass, glab api projects/<project>/pipelines failed: 500 boom, approvals left: 1")
+
+    def test_pipeline_run_and_job_fields(self):
+        head = "h" * 40
+        pipeline = {"id": 11, "status": "running", "web_url": "p11", "created_at": "t1", "sha": head}
+        client, sh = gl((["pipelines?sha="], ok([pipeline])))
+        run = client.runs("b", head, "pipeline")[0]
+        self.assertEqual((run.url, run.created), ("p11", "t1"))
+        self.assertEqual(sh.calls[0]["cmd"], ["glab", "api", f"projects/g%2Fp/pipelines?sha={head}&order_by=id&sort=desc&per_page=20"])
+        jobs = [{"id": 61, "name": "unit", "status": "success", "web_url": "j1", "created_at": "t3"},
+                {"id": 62, "name": "unit", "status": "failed", "web_url": "j2", "created_at": "t2"}]
+        client, sh = gl((["pipelines?sha="], ok([pipeline])), (["/jobs"], ok(jobs)))
+        run = client.runs("b", head, "unit")[0]
+        self.assertEqual((run.id, run.status, run.raw, run.url, run.created), ("11/62", "failure", "failed", "j2", "t2"))
+        self.assertEqual(sh.calls[1]["cmd"], ["glab", "api", "projects/g%2Fp/pipelines/11/jobs?per_page=100"])
+        client, _ = gl((["pipelines?sha="], ok([pipeline])), (["/jobs"], ok([dict(jobs[1], created_at=None)])))
+        self.assertEqual(client.runs("b", head, "unit")[0].created, "t1")
+        run = gl((["pipelines?sha="], ok([pipeline])), (["/jobs"], ok([])))[0].runs("b", head, "unit")[0]
+        self.assertEqual((run.url, run.created), ("p11", "t1"))
+
+    def test_dispatch_starts_a_pipeline_on_the_branch(self):
+        client, sh = gl((["api"], ok({})))
+        client.dispatch("task-7", "pipeline")
+        self.assertEqual(sh.calls[0]["cmd"], ["glab", "api", "-X", "POST", "projects/g%2Fp/pipeline", "-f", "ref=task-7"])
+        no_file = {"exit": 1, "stdout": json.dumps({"message": "400 no .gitlab-ci.yml on this ref"})}
+        self.assertEqual(gl((["api"], no_file))[0].dispatch("task-7", "pipeline"), (False, "no manual trigger"))
+
+    def test_notes_are_read_page_by_page(self):
+        client, sh = gl((["&page=1"], ok([{"id": i, "body": "x"} for i in range(100)])),
+                        (["&page=2"], ok([{"id": 200, "body": "marker"}])),
+                        (["-X", "PUT"], ok({"id": 200})))
+        self.assertEqual(client.comment(7, "marker", "new"), ("note 200", True))
+        self.assertEqual([c["cmd"][2] for c in sh.calls[:2]],
+                         [f"projects/g%2Fp/merge_requests/7/notes?per_page=100&page={page}" for page in (1, 2)])
+
 
 if __name__ == "__main__":
     unittest.main()

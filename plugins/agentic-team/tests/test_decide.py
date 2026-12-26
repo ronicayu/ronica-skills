@@ -25,8 +25,11 @@ RUN = os.path.join(PLUGIN, "scripts", "launch.py")
 TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
+import test_run as T  # noqa: E402
+
 OPTIONS = [{"key": "A", "label": "Migrate first"}, {"key": "B", "label": "Ship first"}]
 FAKE_CLAUDE = "#!/bin/sh\nif [ \"$1\" = agents ]; then cat \"$FAKE_CLAUDE_AGENTS\" 2>/dev/null || echo '[]'; fi\nexit 0\n"
+T.register_fake(FAKE_CLAUDE, "import os, sys\nif sys.argv[1:2] == ['agents']:\n" + textwrap.indent(T.cat_sessions("FAKE_CLAUDE_AGENTS"), "    "))
 
 
 class Doorbell:
@@ -82,9 +85,7 @@ class Base(unittest.TestCase):
         self.root, self.home, self.bin = (os.path.join(self.dir, n) for n in ("repo", "home", "bin"))
         for path in (self.root, self.home, self.bin):
             os.makedirs(path)
-        for args in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@example.com"],
-                     ["commit", "-q", "--allow-empty", "-m", "base", "--no-gpg-sign"]):
-            subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True)
+        T.copy_repository(self.root)
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
             fh.write(".claude/worktrees/\n.agentic-team/\n.agentic-team.toml\n")
         with open(os.path.join(self.bin, "claude"), "w") as fh:
@@ -101,15 +102,13 @@ class Base(unittest.TestCase):
         with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
             fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n' + textwrap.dedent(extra))
 
-    def tg(self, *args, env=None):
-        out = subprocess.run([sys.executable, TG, "--project", "demo", "--json", *args], capture_output=True, text=True,
-                             env=env or self.env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)
+    def tg(self, *args, env=None, stdin=None):
+        code, stdout, stderr = T.tg_in_process(["--project", "demo", "--json", *args], env or self.env, stdin)
+        self.assertEqual(code, 0, stderr)
+        return json.loads(stdout)
 
     def run_cmd(self, *args, tg=TG, env=None, input=None):
-        return subprocess.run([sys.executable, RUN, "--root", self.root, "--tg", tg, *args], capture_output=True, text=True,
-                              cwd=self.dir, env=env or self.env, input=input)
+        return T.run_command(["--root", self.root, "--tg", tg, *args], env or self.env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"), input=input)
 
     def events(self, *args, **kw):
         out = self.run_cmd("--json", *args, **kw)
@@ -213,10 +212,9 @@ class Base(unittest.TestCase):
         with open(self.agents_file, "w") as fh:
             json.dump([{"id": "sess-task-1-1", "name": "task-1-1", "cwd": os.path.join(self.root, ".claude", "worktrees", f"task-{task}"),
                         "status": "busy", "state": "working"}], fh)
-        ask = subprocess.run([sys.executable, TG, "--project", "demo", "--json", "result", "add", str(task), "--kind", "ask", "--attempt", "1",
-                              "--by", "task-1-1", "--status", "OPEN", "--body-file", "-"], input="Question: which?\nDefault: A\n",
-                             capture_output=True, text=True, env=self.env, check=True)
-        return task, json.loads(ask.stdout)["id"]
+        ask = self.tg("result", "add", str(task), "--kind", "ask", "--attempt", "1", "--by", "task-1-1", "--status", "OPEN",
+                      "--body-file", "-", stdin="Question: which?\nDefault: A\n")
+        return task, ask["id"]
 
 
 class DecideTest(Base):
