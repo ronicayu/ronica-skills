@@ -109,6 +109,12 @@ run `npm install -g pele` once, then
 | `scripts/launch_marks.py` | The `launching` mark: what a start writes before `claude --bg`, what records the start, and what a mark that was left behind settles to. Reached through `ops` in the same way |
 | `scripts/lifecycle.py` | What a task's stored and derived phase mean, the phase table, the readers of its rows, meta, sessions and report text that the rules need, the texts of the next steps and the refusal of a command, as functions of their arguments |
 | `scripts/record_rules.py` | The rules of `run.py record`: what the state of a task's sessions, rows and branch gives (salvage, stop, the next step), when a round's request is done, and what a closed task waits for. A rule reaches sessions, git, the host, Taskgraph and the output only through its `ops` argument |
+| `scripts/decision_rules.py` | The rules of a decision: its fields, who may answer it, the row that records an answer, the state that follows from the rows, the deadline default, and what `record` says about an answer. Reached through `ops` in the same way |
+| `scripts/add_rules.py` | The rules of `add`: which links a new task needs, which open tasks may be related, how a workflow is chosen, and the tasks, links and approvals of a workflow instance, as functions of their arguments |
+| `scripts/stage_rules.py`, `scripts/adjust_rules.py` | The rules of a running workflow instance: its approvals, what a hard rule that matches late raises, a split and another workflow; and when a stage is escalated, downgraded, replaced, cancelled or expanded. Reached through `ops` |
+| `scripts/ending_rules.py`, `scripts/cleanup_rules.py` | How an attempt ends outside a merge (`abandon`, `drop`, an escalation), and which sessions, worktrees, branches and scratch folders may go. Reached through `ops` |
+| `scripts/report_rules.py`, `scripts/status_rules.py` | What a session's report says and what is wrong with it (`check-report`); what `status` and `notify-queue` show |
+| `scripts/clock.py`, `scripts/vocabulary.py` | The one reader and writer of times, and the fixed words (verify kinds, approval levels) that the config, the workflow files and the rules accept |
 | `scripts/orders.py` | The standing-orders format as pure functions: the parse of a scoped line, the filter that a brief applies, and the checks of `config.py check` |
 | `scripts/cost_stats.py` | The figures of `run.py cost` as pure functions: groups, median, percentile, shares |
 | `scripts/model_watch.py` | Which model serves each tier, as pure functions: what counts as a change, and the tasks a verifier must check after one |
@@ -137,14 +143,17 @@ flowchart TB
 
 - **`effects`** starts every program that changes something, and sends the Board's queued writes first. During `prime` it refuses them.
 - **`runtime`** holds `Run`: the paths, the config, the Board, git and the output of one command.
-- **`task_facts`** holds the small shells (`TaskShell`, `CheckShell`, `SalvageShell`) that the shells of the commands extend.
+- **`task_facts`** holds `TaskShell`, which the shells of one task extend, and two small shells on it (`CheckShell`, `SalvageShell`). A method that
+  two shells need goes there, under one name in both Protocols.
+- **No copies.** `tests/test_duplicates.py` fails on two functions of `scripts/` with the same code, whatever their local names are.
 - **A rules module** imports none of these modules. It gets its shell as the argument `ops`.
 
 ## Extending
 
 - **A command.** Put its rule in a rules module and its shell and `cmd_<name>` in the module of its family, then add the parser entry and the
   name to `COMMANDS` in `run.py`. A new module takes a place in `LAYERS`. A helper that two families need goes in a module before both:
-  a layer never imports a later one, inside a function either.
+  a layer never imports a later one, inside a function either. Add the shell and its Protocol to `SHELLS` and `PROTOCOLS` in
+  `tests/test_script_rules.py`: that file checks the imports, the length, the signatures and the script of every rules module.
 
 - **A principle.** A principle that makes sense in any project goes in the
   `principles` plugin (`plugins/principles/skills/<name>/SKILL.md`, model-invocable,

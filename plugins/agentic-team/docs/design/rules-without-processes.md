@@ -81,6 +81,12 @@ never for a git command, so a change of git technique changes no rule test.
 | `close_rules.py` | The choice of a verdict, no-change, the local merge, holds |
 | `record_rules.py` | `record_in_progress`, `record_closed`, `settle_phase` |
 | `launch_rules.py` | The gates and modes of launch and round, what a launch mark settles to |
+| `verify_rules.py`, `delivery_rules.py` | `verify` and `revise`; the message thread of a task |
+| `decision_rules.py` | The fields, answers, state and default of a decision |
+| `add_rules.py`, `stage_rules.py`, `adjust_rules.py` | `add` and `--workflow`; the stages of an instance; the changes to one in flight |
+| `ending_rules.py`, `cleanup_rules.py` | `abandon`, `drop`, the stop of an escalation; what `cleanup` may remove |
+| `report_rules.py`, `status_rules.py` | `check-report`; what `status` and `notify-queue` show |
+| `clock.py`, `vocabulary.py` | Times; the words that several modules accept |
 | `briefs.py` | `render` over a `BriefFacts` value |
 | `run.py` | The parser, the table of commands, `main` |
 | 32 modules behind `run.py` | `Run`, the shell classes, the commands and their helpers, in layers |
@@ -89,7 +95,8 @@ The [architecture guide](../architecture.md#modules-behind-runpy) draws the laye
 754 top-level definitions before and after it. Two knots had to be untied first:
 
 - **The shells.** `VerifyShell`, `RequestShell` and `RecordShell` built each other to reach one method, which tied 32 functions into a cycle.
-  What they shared is now in small classes that each extends: `TaskShell`, `CheckShell`, `SalvageShell`, `HoldShell`.
+  What they shared is now in small classes that each extends: `TaskShell`, `CheckShell`, `SalvageShell`, `HoldShell`. One question
+  has one name in every Protocol that asks it, so one method answers it.
 - **The orders.** `Run.orders()` read the owner's decisions, so the base needed a module far above it. `standing_orders.current_orders(run)`
   replaced it, and `runtime.stop_order(run)` reads the STOP line alone.
 
@@ -100,6 +107,9 @@ Limits, each held by a test:
   `tests/test_layers.py` names.
 - A function rebinds (`global`) only a name of its own module, and no module imports such a name by value.
 - No rules module and no module behind `run.py` above 900 lines.
+- No two functions of the scripts with the same code, except the groups that `tests/test_duplicates.py` lists with their reason.
+- An alias of a rules module stands for one module in every file. The check that a shell method prints nothing of its own follows
+  the aliases, and it was blind to two modules while they shared one.
 - A rules module imports none of `run`, `board`, `host` (except its value types), `subprocess`, `os`, `socket`, and has no parameter
   named `run`.
 
