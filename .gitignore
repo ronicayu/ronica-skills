@@ -6,4 +6,4 @@
 node_modules/
 __pycache__/
 .agentic-team/
-plugins/agentic-team/tests/.durations.json
+plugins/rkit/tests/.durations.json
