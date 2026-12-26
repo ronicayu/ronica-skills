@@ -4,7 +4,8 @@
 #
 # Checks:
 #   1. .claude-plugin/marketplace.json parses and has the required fields.
-#   2. Every marketplace entry's source resolves to a real plugin directory.
+#   2. Every marketplace entry's source resolves to a real plugin directory,
+#      or is a remote source pinned to a full commit sha.
 #   3. Every plugin has a Claude Code manifest with a matching name and version.
 #   4. Every plugin ships at least one supported Claude Code component.
 #   5. Skills and agents have the required frontmatter; hook, MCP, and LSP
@@ -114,6 +115,8 @@ for i in $(seq 0 $((plugin_count - 1))); do
 
   source_type=$(jq -r ".plugins[$i].source | type" "$marketplace")
   if [[ $source_type != string ]]; then
+    [[ $(json_get "$marketplace" ".plugins[$i].source.sha") =~ ^[0-9a-f]{40}$ ]] ||
+      err "$entry_name: a remote source needs a full commit sha, so that upstream changes arrive only after a review"
     warn "$entry_name: remote source ($source_type), skipping local checks"
     continue
   fi

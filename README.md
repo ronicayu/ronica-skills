@@ -15,6 +15,7 @@ A marketplace of Claude Code plugins.
 | [`evidence-search`](plugins/evidence-search) | Finds and cites evidence in a project's code, requirements, design documents and configuration at low token cost. Searches in tiers (repo map, index pointers, line-range reads, bounded grep), makes a grep cross-check mandatory for enumeration and absence questions, and records an evidence ledger of `path:line` citations for design reviews, system design, and other skills that need evidence. Ships an optional local index: BM25 search with identifier-aware terms, tree-sitter method chunks for Java and JavaScript, heading sections for documents, related-chunk search across code and documents, and a fact table of SQL tables, URLs, JSP includes, queues, config keys and project ids; `/evidence-search:setup` builds it. Works on code that does not compile. |
 | [`statechart`](plugins/statechart) | Checks a TLA+ model of a system that moves between states with TLC, and draws it as a Mermaid statechart with the shortest path to each state that breaks a rule. Adapted from the statechart skill in poteto's pstack (Lauren Tan, MIT). Adds a setup script that needs no mise, a Pele render script, and a method for modelling code you maintain. Call it as `/statechart`, or let Claude or another agent pick it up when a change touches state logic. |
 | [`repo-healthcheck`](plugins/repo-healthcheck) | Measures how well an existing repository is guarded and where it needs work: lint, types, static analysis, tests, coverage, CI, setup, docs, agent instructions (does AGENTS.md or CLAUDE.md state the tech stack and point to the architecture decisions), dependencies, file sizes and git hotspots for Python, TypeScript/JavaScript, Rust, Java, Go and Kotlin. A documents repository (PRDs, a handbook) gets a Markdown lint and a check of its in-repository links instead of tests. Each dimension gets a level from absent to effective. Cheap checks run at once; running tools or tests and LLM code reading wait for your consent. Writes a ranked Markdown report and changes no project file. |
+| [`reframe`](https://github.com/cursor/plugins/tree/main/pstack) | Teaches the expert words for what you are building, borrows words from neighboring fields that solved the same problem, and rewrites your description with them. By Lauren Tan (poteto's pstack, MIT), not copied here: the catalog loads it unchanged from its own repository at a fixed commit. It runs only when you type `/reframe`. |
 
 ## Install
 
@@ -31,6 +32,7 @@ A marketplace of Claude Code plugins.
 /plugin install evidence-search@ronica-skills
 /plugin install statechart@ronica-skills
 /plugin install repo-healthcheck@ronica-skills
+/plugin install reframe@ronica-skills
 ```
 
 Skills then trigger on their own descriptions, or explicitly via
