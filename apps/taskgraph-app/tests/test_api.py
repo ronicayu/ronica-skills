@@ -1044,6 +1044,21 @@ def test_the_cards_are_built_from_the_decisions_reply(fake_server):
     assert 30 <= (datetime.now() - since).days + 1 <= 33
 
 
+def test_a_dropped_decision_is_not_open_and_a_dropped_task_does_not_wait(fake_server):
+    server, world, fake = fake_server
+    world.register()
+    world.gate()
+    fake.set(version={"project": "demo"}, commands={
+        "projects": [{"project": "demo", "backend": "sqlite"}],
+        "decisions": decisions_reply(
+            item(57, "Open one", blocks=[{"id": 412, "title": "Editor", "status": "open"}, {"id": 413, "title": "Given up", "status": "dropped"}]),
+            item(58, "Given up", status="dropped"))})
+    data = server.get("/api/decisions?project=demo", headers=IDENTITY)[2]
+    assert [c["id"] for c in data["open"]] == [57] and data["open"][0]["blocks_open"] == 1 and data["history"] == []
+    status, reply = server.post(58, {"choice": "A"})
+    assert status == 410 and reply["state"] == "closed" and world.calls("handler-calls.jsonl") == []
+
+
 def test_the_store_hint_reaches_the_page_and_a_failed_refresh_says_why(fake_server):
     server, world, fake = fake_server
     stale = {"backend": "github", "stale": True, "error": "gh: rate limit exceeded", "refreshed_at": "2026-12-02T09:20:04Z"}

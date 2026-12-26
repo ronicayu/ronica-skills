@@ -182,4 +182,6 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
 
 
 class ThreadedServer(ThreadingHTTPServer):
+    # "All projects" asks for every project at once; the default of 5 waiting connections resets the rest.
+    request_queue_size = 128
     daemon_threads = True

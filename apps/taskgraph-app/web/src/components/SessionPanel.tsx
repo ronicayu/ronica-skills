@@ -1,21 +1,21 @@
-import { Fragment, useEffect, useRef, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Proof, Session, TailItem } from "@/lib/api";
+import { spoken } from "@/lib/live";
+import { Markdown } from "@/lib/markdown";
 import { ago, hhmm } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { s } from "@/strings";
-import { ChevronRight, ExternalLink, FileText } from "lucide-react";
+import { ExternalLink, FileText } from "lucide-react";
 import { Badge } from "./ui/badge";
-import { Button } from "./ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible";
+import { Button } from "./ui/registry-button";
 
-export const termEmpty = "border-t border-term-line bg-term px-4 py-3 text-sm text-muted-foreground";
 const MARK = /(\[redacted:[A-Za-z-]+\]|\[file content hidden\])/g;
 
 // The provider redacts; the page only shows its markers in a quiet chip. Text is never HTML.
 function marked(text: string): ReactNode {
   return text.split(MARK).map((part, n) =>
     n % 2 ? (
-      <i key={n} className="red rounded-[4px] bg-accent px-1 text-muted-foreground not-italic">
+      <i key={n} className="red rounded-sm bg-accent px-1 text-muted-foreground not-italic">
         {part}
       </i>
     ) : (
@@ -29,7 +29,7 @@ const text = "min-w-0 [overflow-wrap:anywhere]";
 
 function Line({ item }: { item: TailItem }) {
   const time = (
-    <time dateTime={item.at} className="pt-px text-right font-mono text-[11px] text-faint">
+    <time dateTime={item.at} className="pt-px text-right font-mono text-xs text-muted-foreground">
       {hhmm(item.at)}
     </time>
   );
@@ -38,8 +38,8 @@ function Line({ item }: { item: TailItem }) {
       return (
         <div className={`${line} tool`}>
           {time}
-          <div className={`t ${text} font-mono text-[12.5px] text-muted-foreground`}>
-            <b className="font-semibold text-primary">{item.tool}</b> {marked(item.text)}
+          <div className={`t ${text} font-mono text-xs text-muted-foreground`}>
+            <b className="font-semibold text-foreground">{item.tool}</b> {marked(item.text)}
           </div>
         </div>
       );
@@ -47,7 +47,7 @@ function Line({ item }: { item: TailItem }) {
       return (
         <div className={`${line} res${item.error ? " err" : ""}`}>
           {time}
-          <div className={cn("t", text, "rounded-md px-2 py-1 font-mono text-xs whitespace-pre-wrap", item.error ? "bg-urgent-soft text-urgent" : "bg-muted text-muted-foreground")}>
+          <div className={cn("t", text, "rounded-md px-2 py-1 font-mono text-xs whitespace-pre-wrap", item.error ? "bg-destructive-subtle text-destructive-text" : "bg-muted text-muted-foreground")}>
             {marked(item.text)}
             {item.cut ? <span className="cut italic"> … {item.cut.toLocaleString("en")} chars cut</span> : null}
           </div>
@@ -57,14 +57,14 @@ function Line({ item }: { item: TailItem }) {
       return (
         <div className={`${line} usr`}>
           {time}
-          <div className={`t ${text} text-violet`}>{marked(item.text)}</div>
+          <div className={`t ${text} text-foreground`}>{marked(item.text)}</div>
         </div>
       );
     case "system":
       return (
         <div className={`${line} sys`}>
           {time}
-          <div className={`t ${text} text-xs text-faint italic`}>{marked(item.text)}</div>
+          <div className={`t ${text} text-xs text-muted-foreground italic`}>{marked(item.text)}</div>
         </div>
       );
     default:
@@ -88,7 +88,7 @@ function Tail({ items, label }: { items: TailItem[]; label: string }) {
   return (
     <div
       ref={box}
-      className="term max-h-[360px] overflow-auto border-t border-term-line bg-term pt-2.5 pb-3 text-[13px] leading-[19px]"
+      className="term max-h-90 overflow-auto rounded-lg border bg-card py-2 focus-visible:outline-2 focus-visible:outline-focus-ring"
       role="log"
       aria-live="off"
       aria-label={label}
@@ -105,7 +105,7 @@ function Tail({ items, label }: { items: TailItem[]; label: string }) {
   );
 }
 
-const refClass = "inline-flex items-center gap-1.5 font-mono text-[13px] [overflow-wrap:anywhere]";
+const refClass = "inline-flex items-center gap-1.5 [overflow-wrap:anywhere]";
 
 function fileName(ref: string): string {
   return ref.split("/").filter(Boolean).pop() ?? ref;
@@ -114,7 +114,7 @@ function fileName(ref: string): string {
 // A ref is a link only when it starts with https://. Any other ref is text: the page embeds nothing and serves no file.
 function ProofRef({ target }: { target: string }) {
   return /^https:\/\//.test(target) ? (
-    <a href={target} target="_blank" rel="noopener noreferrer" className={`${refClass} no-underline hover:underline`}>
+    <a href={target} target="_blank" rel="noopener noreferrer" className={`${refClass} text-link underline decoration-link/40 underline-offset-4 hover:decoration-link`}>
       <ExternalLink className="size-3.5 flex-none" />
       {target}
       <span className="sr-only"> ({s.live.openLink})</span>
@@ -129,15 +129,15 @@ function ProofRef({ target }: { target: string }) {
 
 export function ProofBlock({ proof }: { proof: Proof }) {
   return (
-    <section className="proof border-t px-4 py-3" aria-label={s.live.proof} data-proof>
-      <h2 className="mb-2 flex flex-wrap items-baseline gap-2 text-xs font-semibold text-foreground">
+    <section className="proof" aria-label={s.live.proof} data-proof>
+      <h3 className="mb-2 flex flex-wrap items-baseline gap-2 font-medium">
         {s.live.proof}
         <span className="font-normal text-muted-foreground">{s.live.proofFrom(proof.status, proof.row)}</span>
-      </h2>
-      <ul className="flex flex-col gap-2 text-sm">
+      </h3>
+      <ul className="flex flex-col gap-2">
         {proof.items.map((item, n) => (
           <li key={n} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <Badge variant="secondary" className="h-[22px] rounded-md px-2 font-mono text-[11px]" data-kind={item.kind}>
+            <Badge variant="secondary"  data-kind={item.kind}>
               {item.kind}
             </Badge>
             <span className="min-w-0 [overflow-wrap:anywhere]">{item.text}</span>
@@ -149,39 +149,44 @@ export function ProofBlock({ proof }: { proof: Proof }) {
   );
 }
 
-export function SessionPanel({ session, taskId, now, defaultOpen = false, showProof = true }: { session: Session; taskId: number; now: number; defaultOpen?: boolean; showProof?: boolean }) {
+/** What one session said, and its log on request. */
+export function SessionPanel({ session, taskId, now }: { session: Session; taskId: number; now: number }) {
+  const [open, setOpen] = useState(false);
   const tail = session.tail ?? [];
+  const said = spoken(session).slice(-3);
   const hidden = s.live.hidden(session.skipped?.sidechain ?? 0, session.skipped?.thinking ?? 0);
-  const who = [session.role, session.name].filter(Boolean).join(" ");
+  const facts = [session.name, session.started_at ? s.live.started(ago(session.started_at, now)) : null, session.model?.startsWith("<") ? null : session.model].filter(Boolean).join(" · ");
+  const gone = session.transcript === "none" ? s.live.otherMachine : session.transcript === "unreadable" ? s.live.unreadable : null;
   return (
-    <>
-    {showProof && session.proof && session.proof.items.length > 0 && <ProofBlock proof={session.proof} />}
-    <Collapsible className="border-t" defaultOpen={defaultOpen}>
-      <CollapsibleTrigger asChild>
-        <Button
-          variant="ghost"
-          className="group h-auto min-h-11 w-full flex-wrap justify-start gap-2 rounded-none px-4 py-1 text-left text-xs font-normal whitespace-normal text-muted-foreground focus-visible:ring-inset"
-        >
-          <ChevronRight className="transition-transform group-data-[state=open]:rotate-90" />
-          <b className="font-semibold text-foreground">{s.live.transcript}</b>
-          {who && <span>{who}</span>}
-          {tail.length > 0 && <span>{s.live.last(tail.length)}</span>}
-          {session.last_write && <span>{s.live.lastWrite(ago(session.last_write, now))}</span>}
-          {hidden && <span className="ml-auto">{hidden}</span>}
-        </Button>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        {session.transcript === "none" ? (
-          <div className={termEmpty}>{s.live.otherMachine}</div>
-        ) : session.transcript === "unreadable" ? (
-          <div className={termEmpty}>{s.live.unreadable}</div>
-        ) : tail.length === 0 ? (
-          <div className={termEmpty}>{s.live.emptyTail}</div>
-        ) : (
-          <Tail items={tail} label={s.live.log(taskId)} />
+    <section className="flex flex-col gap-2" data-session={session.id}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="min-w-0 font-medium [overflow-wrap:anywhere]">
+          {session.role === "verifier" ? s.live.checker : s.live.builder}
+          {facts && <span className="font-normal text-muted-foreground"> · {facts}</span>}
+        </h3>
+        {tail.length > 0 && !gone && (
+          <Button variant="outline" size="xs" className="pointer-coarse:h-10" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? s.live.hideLog : s.live.showLog}
+          </Button>
         )}
-      </CollapsibleContent>
-    </Collapsible>
-    </>
+      </div>
+      {session.detail && <p className="text-muted-foreground">{session.detail}</p>}
+      {gone ? (
+        <p className="text-muted-foreground">{gone}</p>
+      ) : open ? (
+        <>
+          <Tail items={tail} label={s.live.log(taskId)} />
+          {hidden && <p className="text-xs text-muted-foreground">{hidden}</p>}
+        </>
+      ) : said.length ? (
+        said.map((words, n) => (
+          <div key={n} className="border-l-2 pl-3 leading-relaxed *:last:mb-0">
+            <Markdown text={words} />
+          </div>
+        ))
+      ) : (
+        <p className="text-muted-foreground">{s.live.silent}</p>
+      )}
+    </section>
   );
 }

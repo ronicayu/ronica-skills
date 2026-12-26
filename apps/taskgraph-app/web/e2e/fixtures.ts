@@ -147,3 +147,18 @@ export async function noSidewaysScroll(page: Page) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
 }
+
+/** One decision with its answers. On a phone the list is a page of its own, so the address is the way that works at every size. */
+export async function openDecision(page: Page, app: App, id: number) {
+  await page.goto(`${app.url}/?project=vmt#/decisions/${id}`);
+  const decision = page.locator(`[data-decision="${id}"]`);
+  await expect(decision).toBeVisible();
+  return decision;
+}
+
+/** The parts of the page that a phone keeps in the menu. */
+export async function openProjects(page: Page) {
+  const menu = page.getByRole("button", { name: "Open projects" });
+  if (await menu.isVisible()) await menu.click();
+  return page.getByRole("navigation", { name: "Projects" });
+}

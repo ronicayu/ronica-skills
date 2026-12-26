@@ -58,7 +58,7 @@ operator = ["owner@example.com"]         # the logins that may answer decisions 
 
 ### Local trust
 
-`trust_localhost` is **on by default**: a request that comes straight to `http://127.0.0.1:7777/` (or `localhost`), with no page-gate header, may answer decisions as `local_login`, else as the first `[deciders] operator`; the page says "Answering as <login> (trusted localhost)". The login must still be a decider, and CSRF, the content type, the body limit and the `Origin` check (exactly the page's own address) still apply. A request with a page-gate header is never a local one.
+`trust_localhost` is **on by default**: a request that comes straight to `http://127.0.0.1:7777/` (or `localhost`), with no page-gate header, may answer decisions as `local_login`, else as the first `[deciders] operator`; the page says "You answer as <login> (trusted localhost)". The login must still be a decider, and CSRF, the content type, the body limit and the `Origin` check (exactly the page's own address) still apply. A request with a page-gate header is never a local one.
 
 This trusts **every process and every local user that can reach 127.0.0.1** on that Mac: anyone who can run `curl` there can answer a decision as that login. The app does not count accounts and does not check the OS. On a shared Mac, turn it off:
 
@@ -86,4 +86,8 @@ pnpm exec playwright install chromium && pnpm e2e   # Playwright and axe, at 375
 
 The tests run against the plugin's own `tg.py` (`TASKGRAPH_TEST_TG=<tg.py>` names another). `tests/fake_tg.py` is a scripted `tg` for the client and source tests. CI rebuilds the bundle and fails when it differs from `dist/`.
 
-UI components are the shadcn CLI's own (`pnpm dlx shadcn@4.23.0 add <name>`), not edited. The project switcher is shadcn's `native-select`: Radix `select` writes an inline `<style>` that the page's CSP blocks.
+The address says what is on screen: `./?project=<name>#/<view>/<id>`, where the view is `plan`, `live` or `decisions`. Without `project` the page shows all projects.
+
+The rules of the page are plain functions without a browser: what a task's state is (`src/lib/live.ts`), what a plan shows and how it is drawn (`src/lib/plan.ts`, `src/lib/layout.ts`), the address (`src/lib/route.ts`). ELK draws the plan. It is larger than the rest of the page, so it is a chunk of its own that loads only with the graph and has its own limit in `scripts/check-size.mjs`.
+
+UI components are copies: `components/ui/registry-*.tsx`, `app-shell.tsx`, `notice.tsx`, `empty-state.tsx`, `error-text.tsx`, `theme-menu.tsx` and the colours in `index.css` come from the owner's own component registry, the other files in `components/ui/` from shadcn, and `shadcn.css` from the `shadcn` package. Do not edit a copy: change it at its source and copy it again. Radix `select` writes an inline `<style>` that the page's CSP blocks, so do not use it.

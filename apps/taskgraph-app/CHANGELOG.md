@@ -2,6 +2,17 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.2.0
+
+Upgrading from 1.1.1: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. Old links to `#/decisions/<id>` and `#/live/<id>` still work; the address without `?project=` now shows all projects.
+
+- **The page is new.** The projects are in a sidebar with the number of decisions that wait, and "All projects" shows the decisions and the sessions of every project together. There is a light and a dark mode.
+- **Decisions is a list beside one decision.** The recommended answer is selected, and the button names the answer that it sends. What you wrote stays while you look at another decision.
+- **Live says one plain thing for each task**: what needs a look, what works, and what waits for the Manager. A session that stopped at a usage limit says so, and when the limit resets. The log opens on request.
+- **Plan is part of the page.** It shows the open tasks of one project as a graph from left to right, or as a list, with search. A task opens beside it. The page with the timeline and the finished work is one link away.
+- **A dropped decision is closed.** It was listed as open, and a dropped task counted as one that waits.
+- **Many requests at once are answered.** The server reset connections when more than five came together.
+
 ## 1.1.1
 
 Upgrading from 1.1.0: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. Update agentic-team to 0.55.3: an older one does not write the key.

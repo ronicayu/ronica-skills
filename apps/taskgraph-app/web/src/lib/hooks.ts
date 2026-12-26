@@ -7,7 +7,6 @@ export function isVisible(): boolean {
 export interface Polled<T> {
   data: T | null;
   error: Error | null;
-  updatedAt: number | null;
   reload: () => void;
 }
 
@@ -16,7 +15,6 @@ export interface Polled<T> {
 export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs: number | null, key: string, enabled = true): Polled<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<Error | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const loader = useRef(load);
   loader.current = load;
   const run = useRef<() => void>(() => {});
@@ -38,7 +36,6 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs
         if (alive && mine === seq) {
           setData(next);
           setError(null);
-          setUpdatedAt(Date.now());
         }
       } catch (e) {
         if (alive && mine === seq && !own.signal.aborted) setError(e instanceof Error ? e : new Error(String(e)));
@@ -71,7 +68,7 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs
   }, [intervalMs, key, enabled]);
 
   const reload = useCallback(() => run.current(), []);
-  return { data, error, updatedAt, reload };
+  return { data, error, reload };
 }
 
 export function useNow(everyMs: number): number {
@@ -83,12 +80,30 @@ export function useNow(everyMs: number): number {
   return now;
 }
 
-export function useHash(): string {
-  const [hash, setHash] = useState(window.location.hash);
-  useEffect(() => {
-    const on = () => setHash(window.location.hash);
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
-  return hash;
+export interface Many<T> {
+  data: Record<string, T>;
+  errors: Record<string, Error>;
+}
+
+/** Polls the same thing for several projects. Each one shows when it answers; one that fails keeps its last data. */
+export function usePollMany<T>(names: string[], load: (name: string, signal: AbortSignal) => Promise<T>, intervalMs: number | null, key: string): Many<T> & { reload: () => void } {
+  const [many, setMany] = useState<Many<T>>({ data: {}, errors: {} });
+  const { reload } = usePoll<null>(
+    async (signal) => {
+      const one = async (name: string) => {
+        try {
+          const found = await load(name, signal);
+          if (!signal.aborted) setMany(({ data, errors: { [name]: _, ...errors } }) => ({ data: { ...data, [name]: found }, errors }));
+        } catch (e) {
+          if (!signal.aborted) setMany(({ data, errors }) => ({ data, errors: { ...errors, [name]: e instanceof Error ? e : new Error(String(e)) } }));
+        }
+      };
+      await Promise.all(names.map(one));
+      return null;
+    },
+    intervalMs,
+    `${key}:${names.join("\n")}`,
+    names.length > 0,
+  );
+  return { ...many, reload };
 }
