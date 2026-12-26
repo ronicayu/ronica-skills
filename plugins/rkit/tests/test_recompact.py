@@ -28,7 +28,7 @@ class RecompactTest(unittest.TestCase):
         os.makedirs(self.run_dir)
         with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
             fh.write('[taskgraph]\nproject = "x"\n')
-        self.write("manager-session", MANAGER + "\n")
+        self.write("rkit-manager-session", MANAGER + "\n")
         self.write("standing-orders.md", "1. Never push to main.\n")
         self.write("manager-orders.md", "1. Report in Chinese.\n")
         self.sub = os.path.join(self.root, "src", "deep")
@@ -82,12 +82,17 @@ class RecompactTest(unittest.TestCase):
     def test_another_session_gets_nothing(self):
         self.silent(self.hook(self.event(session="22222222-other")))
 
+    def test_a_manager_of_the_plugin_that_rkit_replaced_gets_nothing(self):
+        os.remove(os.path.join(self.run_dir, "rkit-manager-session"))
+        self.write("manager-session", MANAGER + "\n")  # agentic-team wrote this file; its own hook speaks to that session
+        self.silent(self.hook(self.event()))
+
     def test_no_manager_session_file_gets_nothing(self):
-        os.remove(os.path.join(self.run_dir, "manager-session"))
+        os.remove(os.path.join(self.run_dir, "rkit-manager-session"))
         self.silent(self.hook(self.event()))
 
     def test_an_empty_manager_session_file_gets_nothing(self):
-        self.write("manager-session", "\n")
+        self.write("rkit-manager-session", "\n")
         self.silent(self.hook(self.event(session="")))
 
     def test_no_run_directory_gets_nothing(self):

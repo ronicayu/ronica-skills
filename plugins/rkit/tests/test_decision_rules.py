@@ -633,7 +633,7 @@ class ReplanTest(RecordCase):
 
     def test_only_the_session_of_the_manager_files_a_plan(self):
         text = ("only the Manager's own session may file a re-plan: $CLAUDE_CODE_SESSION_ID must be the session in the run directory's "
-                "manager-session file")
+                "rkit-manager-session file")
         waits = node(**self.WAITS)
         self.assertEqual(self.ends(waits, self.PLAN, [CUSTOM_ROW], own_session=""), (2, text, self.ASKED[:2]))
         self.assertEqual(self.ends(waits, self.PLAN, [CUSTOM_ROW], own_session="me", manager_session="mgr"), (2, text, self.ASKED))

@@ -192,7 +192,7 @@ def prime_fit(sections, room):
 def cmd_prime(run, args):
     """The restart read of a new Manager session: what it needs to carry on, state first, in under PRIME_MAX characters.
 
-    Run it in the Manager session only: main() writes that session's id to `manager-session` (the same call as `record
+    Run it in the Manager session only: main() writes that session's id to `rkit-manager-session` (the same call as `record
     --manager`; it is the only file or Taskgraph row `prime` writes) and tells which id it replaced. The per-task lines are
     `record`'s own: record_task and record_closed run with every write held back (Run.read_only), so they take no lock, fill no
     session id and file nothing. They read Taskgraph, local files, git (no fetch or ls-remote) and `claude agents`; they call
@@ -400,7 +400,7 @@ def seen_baseline(run, state):
 
 
 def in_manager_session(run):
-    """True when this process runs in the Manager's session: $CLAUDE_CODE_SESSION_ID is the id in `manager-session`,
+    """True when this process runs in the Manager's session: $CLAUDE_CODE_SESSION_ID is the id in `rkit-manager-session`,
     or, when that file is missing, $CLAUDE_CODE_MESSAGING_SOCKET is the socket in `manager.addr`."""
     session = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
     known = manager_session_id(run)

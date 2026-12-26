@@ -284,7 +284,7 @@ def test_a_custom_answer_keeps_the_task_blocked_until_the_manager_replans(fresh,
     assert "needs re-plan" in line["detail"]
     assert project.decided_lines() == []
 
-    with open(os.path.join(project.root, ".agentic-team", "manager-session"), "w") as fh:
+    with open(os.path.join(project.root, ".agentic-team", "rkit-manager-session"), "w") as fh:
         fh.write("mgr-1\n")
     plan = os.path.join(fresh.dir, f"plan-{which}.md")
     with open(plan, "w") as fh:

@@ -3071,7 +3071,7 @@ class RunTest(Base):
     def manager_wait(self, session, *args):
         """start_wait in a session with this id, the Manager being session `mgr-1`."""
         os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
-        with open(os.path.join(self.root, ".agentic-team", "manager-session"), "w") as fh:
+        with open(os.path.join(self.root, ".agentic-team", "rkit-manager-session"), "w") as fh:
             fh.write("mgr-1\n")
         saved = self.env
         self.env = dict(saved, CLAUDE_CODE_SESSION_ID=session)
@@ -6426,7 +6426,7 @@ class PhaseTest(Base):
         self.assertEqual(event["event"], "timeout")
 
     def manager_session_file(self):
-        return os.path.join(self.root, ".agentic-team", "manager-session")
+        return os.path.join(self.root, ".agentic-team", "rkit-manager-session")
 
     def with_session(self, session=None):
         env = {k: v for k, v in self.env.items() if k != "CLAUDE_CODE_SESSION_ID"}
@@ -9505,7 +9505,7 @@ def hook(event, args):
     if event == "open":
         path, mode, flags = args
         writes = set(mode or "") & set("wax+") or (flags or 0) & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)
-        if writes and not isinstance(path, int) and path != os.devnull and "manager-session" not in os.fsdecode(path):
+        if writes and not isinstance(path, int) and path != os.devnull and "rkit-manager-session" not in os.fsdecode(path):
             found.append(f"open for writing {{os.fsdecode(path)}}")
     elif event == "os.mkdir":
         if not os.path.isdir(args[0]) and os.path.basename(os.fsdecode(args[0])) != ".agentic-team":  # holds the session id
@@ -9514,7 +9514,7 @@ def hook(event, args):
         if args[1] != 0:
             found.append(f"kill {{args}}")
     elif event in CHANGES:
-        if not any("manager-session" in str(a) for a in args):
+        if not any("rkit-manager-session" in str(a) for a in args):
             found.append(f"{{event}} {{args}}")
     elif event == "subprocess.Popen":
         argv = [os.fsdecode(a) for a in args[1]]
@@ -9564,7 +9564,7 @@ class PrimeTest(Base):
             fh.write(text)
 
     def manager_session_file(self):
-        return os.path.join(self.root, ".agentic-team", "manager-session")
+        return os.path.join(self.root, ".agentic-team", "rkit-manager-session")
 
     def prime_line(self, out, tid):
         return next(l for l in out.splitlines() if l.startswith(f"#{tid} "))
@@ -9797,7 +9797,7 @@ class PrimeTest(Base):
         for folder, _, names in os.walk(os.path.join(self.root, ".agentic-team")):
             for name in names:
                 path = os.path.join(folder, name)
-                if name != "manager-session":
+                if name != "rkit-manager-session":
                     files[os.path.relpath(path, self.root)] = (os.path.getsize(path), os.stat(path).st_mtime_ns)
         export = self.tg("export")
         export.pop("exported_at", None)
@@ -9950,7 +9950,7 @@ class PrimeTest(Base):
             self.assertEqual(fh.read(), self.SESSION + "\n")
 
     def test_prime_names_the_session_it_replaced_and_leaves_the_file_without_a_variable(self):
-        self.write_run_file("manager-session", "sess-old\n")
+        self.write_run_file("rkit-manager-session", "sess-old\n")
         env = {k: v for k, v in self.env.items() if k != "CLAUDE_CODE_SESSION_ID"}
         out = self.ok("prime", env=env).stdout
         self.assertIn("sess-old", out)

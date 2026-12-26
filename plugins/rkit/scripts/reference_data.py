@@ -366,7 +366,7 @@ COMMAND_DOCS: dict[str, str] = {
      "old path, `launch` or `abandon`), under a STOP order (exit 3), while the verifier still works, and on a full "
      "session cap. Prints `revised`, and `verifier-leftovers` when it stashed the verifier's changes."),
     "prime": ("The restart read of a new Manager session; run it in the Manager session only, before `record --manager`. It writes this "
-     "session's id to `.agentic-team/manager-session` as `record --manager` does (and prints `replaced Manager session <old>` when it "
+     "session's id to `.agentic-team/rkit-manager-session` as `record --manager` does (and prints `replaced Manager session <old>` when it "
      "replaced another id), and nothing else: no row, no meta, no lock, no code host call. It then prints, state first and in under "
      "20,000 characters: the session id; each task in flight (or closed and waiting for its merge, abandoned ones left out) as `record` "
      "prints it, with the same events and `next:` steps, because it runs `record`'s own per-task code with every write held back (a "

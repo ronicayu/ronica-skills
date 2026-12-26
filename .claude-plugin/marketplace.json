@@ -64,7 +64,7 @@
       "name": "rkit",
       "source": "rkit",
       "description": "A Manager that assigns Taskgraph tasks to Claude sessions, monitors progress and verifies results, and sixteen engineering principles that you and the agents work by.",
-      "version": "0.56.0",
+      "version": "0.56.1",
       "author": {
         "name": "Yu Rong",
         "url": "https://github.com/ronicayu"
@@ -245,6 +245,57 @@
         "pstack"
       ],
       "category": "productivity"
+    },
+    {
+      "name": "agentic-team",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/ronicayu/ronica-skills.git",
+        "path": "plugins/agentic-team",
+        "sha": "2a59a2318298a762bdf86ffaaa8ec8821078aa48"
+      },
+      "description": "Replaced by rkit, and frozen at its last version so that a project which still runs on it keeps working. Do not install it anew.",
+      "version": "0.55.7",
+      "author": {
+        "name": "Yu Rong",
+        "url": "https://github.com/ronicayu"
+      },
+      "homepage": "https://github.com/ronicayu/ronica-skills/tree/main/plugins/rkit",
+      "repository": "https://github.com/ronicayu/ronica-skills",
+      "license": "MIT",
+      "keywords": [
+        "agents",
+        "project-management",
+        "taskgraph",
+        "delegation"
+      ],
+      "category": "productivity"
+    },
+    {
+      "name": "principles",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/ronicayu/ronica-skills.git",
+        "path": "plugins/principles",
+        "sha": "2a59a2318298a762bdf86ffaaa8ec8821078aa48"
+      },
+      "description": "Replaced by rkit, and frozen at its last version so that a project which still runs on it keeps working. Do not install it anew.",
+      "version": "1.4.0",
+      "author": {
+        "name": "Yu Rong",
+        "url": "https://github.com/ronicayu"
+      },
+      "homepage": "https://github.com/ronicayu/ronica-skills/tree/main/plugins/rkit",
+      "repository": "https://github.com/ronicayu/ronica-skills",
+      "license": "MIT",
+      "keywords": [
+        "principles",
+        "engineering",
+        "verification",
+        "design",
+        "method"
+      ],
+      "category": "development"
     }
   ]
 }
