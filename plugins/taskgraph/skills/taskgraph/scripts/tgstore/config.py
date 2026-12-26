@@ -58,12 +58,29 @@ def find_config(cwd=None, env=None):
     for folder in (here, *here.parents):
         if (folder / NAME).is_file():
             return folder / NAME
+    if not elsewhere(here, env):
+        return None
     common = git_common_dir(here)
     if common is not None:
         root = common.parent if common.name == ".git" else common
         if (root / NAME).is_file():
             return root / NAME
     return None
+
+
+def elsewhere(here, env):
+    """False when the main checkout of `here` is `here` or one of its parents, which find_config has searched already: the
+    nearest .git above is a folder, or there is none. A linked worktree has a .git file that names a checkout somewhere
+    else, and GIT_DIR and its like do too: only then is a git process needed to find it."""
+    if any(name in env for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")):
+        return True
+    for folder in (here, *here.parents):
+        dot = folder / ".git"
+        if dot.is_symlink() or dot.is_file():
+            return True
+        if dot.is_dir():
+            return False
+    return False
 
 
 def main_folder(folder):

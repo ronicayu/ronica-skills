@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -114,6 +115,23 @@ def test_a_relative_cache_is_read_from_the_config_folder_and_shared_by_worktrees
     write(plain, text)
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     assert cache_path(load_config(plain / ".taskgraph.toml").projects["demo"]) == plain.resolve() / ".cache" / "plan.db"
+
+
+def test_find_config_starts_no_git_in_a_main_checkout_and_asks_git_when_git_dir_is_set(tmp_path, monkeypatch):
+    import tgstore.config as module
+    monkeypatch.delenv("TASKGRAPH_CONFIG", raising=False)
+    main, elsewhere = tmp_path / "main", tmp_path / "elsewhere"
+    (main / "sub").mkdir(parents=True)
+    elsewhere.mkdir()
+    git("init", "-q", cwd=main)
+    git("init", "-q", cwd=elsewhere)
+    path = write(elsewhere)
+    asked = []
+    real = module.subprocess.run
+    monkeypatch.setattr(module.subprocess, "run", lambda argv, **kw: asked.append(argv) or real(argv, **kw))
+    assert find_config(main / "sub") is None and asked == []
+    monkeypatch.setenv("GIT_DIR", str(elsewhere / ".git"))
+    assert find_config(main / "sub") == path.resolve() and len(asked) == 1
 
 
 def test_find_config_none_without_a_file(tmp_path, monkeypatch):

@@ -8,9 +8,11 @@ logs every call and answers from files the test writes. Nothing here starts a
 real Claude session or reaches a real code host.
 """
 
+import atexit
 import contextlib
 import datetime
 import functools
+import io
 import json
 import os
 import re
@@ -27,6 +29,7 @@ import textwrap
 import threading
 import time
 import types
+import traceback
 import unittest
 import unittest.mock
 from urllib.parse import quote as urlquote
@@ -34,7 +37,7 @@ from urllib.parse import quote as urlquote
 os.environ.setdefault("AGENTIC_TEAM_TEST_EFFECT_CHECK", "1")  # run.py: a plain `sh` that changes state while writes are queued raises
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGINS = os.path.dirname(os.path.dirname(HERE))
-RUN = os.path.join(os.path.dirname(HERE), "scripts", "run.py")
+RUN = os.path.join(os.path.dirname(HERE), "scripts", "launch.py")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import config  # noqa: E402
@@ -364,7 +367,125 @@ OPERATOR_DECISION = ["--option", "A=Keep it", "--option", "B=Drop it", "--recomm
 POLL_SCALE = 0.02  # the share of each pause between polls that the tests keep
 
 
+_TEMPLATE = None
+
+
+def repository_template():
+    """(a repository with one empty commit on main, an empty bare repository) for a test to copy. Every test starts from the same
+    two, and seven git processes for each test cost more than the copy. Made once in a process, removed when it ends."""
+    global _TEMPLATE
+    if _TEMPLATE is None:
+        folder = tempfile.mkdtemp(prefix="agentic-team-template-")
+        atexit.register(shutil.rmtree, folder, ignore_errors=True)
+        repo, origin = os.path.join(folder, "repo"), os.path.join(folder, "origin.git")
+        for argv in (["init", "-q", "-b", "main", repo], ["-C", repo, "config", "user.name", "t"],
+                     ["-C", repo, "config", "user.email", "t@example.com"], ["-C", repo, "config", "commit.gpgsign", "false"],
+                     ["-C", repo, "commit", "-q", "--allow-empty", "-m", "base"], ["init", "-q", "--bare", "-b", "main", origin]):
+            subprocess.run(["git", *argv], check=True, capture_output=True)
+        for hooks in (os.path.join(repo, ".git", "hooks"), os.path.join(origin, "hooks")):
+            for sample in os.listdir(hooks):  # git's sample hooks: no test runs one
+                os.remove(os.path.join(hooks, sample))
+        _TEMPLATE = (repo, origin)
+    return _TEMPLATE
+
+
+def tg_main(argv, env, cwd, stdin):
+    """(exit code, stdout, stderr) of tg with `argv`, from tgcli.main in this process, under `env` and in `cwd`. The caller holds
+    _SWAP: os.environ, the working folder and the standard streams belong to every thread."""
+    if os.path.dirname(TG) not in sys.path:
+        sys.path.insert(0, os.path.dirname(TG))
+    import tgcli
+    out, err, before, code, opened, connect = io.StringIO(), io.StringIO(), os.getcwd(), 0, [], sqlite3.connect
+
+    def recorded(*args, **kw):
+        opened.append(connect(*args, **kw))
+        return opened[-1]
+
+    with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+            unittest.mock.patch.object(sqlite3, "connect", recorded), \
+            unittest.mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode("utf-8")), encoding="utf-8")):
+        os.chdir(cwd)
+        try:
+            code = tgcli.main(list(argv)) or 0
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+            if isinstance(e.code, str):
+                err.write(e.code + "\n")
+        except Exception:  # noqa: BLE001 - a process ends with the traceback on stderr and exit code 1
+            traceback.print_exc(file=err)
+            code = 1
+        finally:
+            os.chdir(before)
+            for conn in opened:  # a process closes its database when it ends
+                conn.close()
+    return code, out.getvalue(), err.getvalue()
+
+
+class TgInThisProcess:
+    """The `subprocess` that run.py sees while a test runs it in this process: a call of the real tg.py goes to tgcli.main here, and
+    every other call starts its process. run.py itself is unchanged: on its own it starts tg as a process."""
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+    @staticmethod
+    def run(cmd, *args, **kw):
+        cmd = list(cmd) if isinstance(cmd, (list, tuple)) else cmd
+        plain = not args and set(kw) <= {"cwd", "input", "capture_output", "text", "env"} and kw.get("capture_output") and kw.get("text")
+        if not (plain and isinstance(cmd, list) and cmd[:2] == [sys.executable, TG]):
+            return subprocess.run(cmd, *args, **kw)
+        code, out, err = tg_main(cmd[2:], kw.get("env") or dict(os.environ), kw.get("cwd") or os.getcwd(), kw.get("input"))
+        return subprocess.CompletedProcess(cmd, code, out, err)
+
+
+def run_in_process(argv, env, cwd, transitions):
+    """What `python run.py ARGV` gives (exit code, stdout, stderr), from run.main in this process, under `env` and in `cwd`. Each
+    (phase, event, phase) that next_phase looks up goes to the file `transitions`, as with the wrapper of logged_run."""
+    import run
+    lookup = run.next_phase
+
+    def logged(task, event):
+        step = [run.stored_phase(task), event, None]
+        try:
+            step[2] = lookup(task, event)
+            return step[2]
+        finally:
+            with open(transitions, "a") as fh:
+                fh.write(json.dumps(step) + "\n")
+
+    os.makedirs(os.path.dirname(transitions), exist_ok=True)
+    out, err, before, code = io.StringIO(), io.StringIO(), os.getcwd(), 0
+    with _SWAP, unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(run, "next_phase", logged), \
+            unittest.mock.patch.object(run, "ACTIVE_BOARD", None), unittest.mock.patch.object(sys, "argv", ["run.py", *argv]), \
+            unittest.mock.patch.object(run, "subprocess", TgInThisProcess()), \
+            unittest.mock.patch.object(sys, "stdin", io.StringIO("")), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        os.chdir(cwd)
+        try:
+            run.main(list(argv))
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+            if isinstance(e.code, str):
+                err.write(e.code + "\n")
+        except Exception:  # noqa: BLE001 - a process ends with the traceback on stderr and exit code 1
+            traceback.print_exc(file=err)
+            code = 1
+        finally:
+            os.chdir(before)
+    return subprocess.CompletedProcess(["run.py", *argv], code, out.getvalue(), err.getvalue())
+
+
+_SWAP = threading.Lock()
+
+
+def tg_in_process(argv, env, stdin=None):
+    """(exit code, stdout, stderr) of tg with `argv`, run in this process under `env`, one call at a time."""
+    with _SWAP:
+        return tg_main(argv, env, os.getcwd(), stdin)
+
+
 class Base(unittest.TestCase):
+    in_a_process = os.environ.get("AGENTIC_TEAM_TEST_PROCESSES", "0") not in ("", "0")  # True: every run.py command of the class is a process
+
     host = "github"
 
     def setUp(self):
@@ -376,15 +497,14 @@ class Base(unittest.TestCase):
         self.logs = os.path.join(self.dir, "logs")
         for path in (self.root, self.home, self.bin, self.logs):
             os.makedirs(path)
-        self.git("init", "-q", "-b", "main")
-        for key, value in (("user.name", "t"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
-            self.git("config", key, value)
-        self.git("commit", "-q", "--allow-empty", "-m", "base")
+        repo, origin = repository_template()
+        self.origin = os.path.join(self.dir, "origin.git")
+        shutil.copytree(os.path.join(repo, ".git"), os.path.join(self.root, ".git"))
+        shutil.copytree(origin, self.origin)
+        with open(os.path.join(self.root, ".git", "config"), "a") as fh:  # what `git remote add origin` writes
+            fh.write(f'[remote "origin"]\n\turl = {self.origin}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
             fh.write(".claude/worktrees/\n.agentic-team/\n.agentic-team.toml\n")
-        self.origin = os.path.join(self.dir, "origin.git")
-        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True)
-        self.git("remote", "add", "origin", self.origin)
         for name, text in (("claude", FAKE_CLAUDE), ("gh", FAKE_HOST), ("glab", FAKE_HOST), ("docker", FAKE_DOCKER)):
             fake = os.path.join(self.bin, name)
             with open(fake, "w") as fh:
@@ -469,10 +589,11 @@ class Base(unittest.TestCase):
         return [d["id"] for d in found if (d.get("meta") or {}).get("hold_for") == "orders"]
 
     def tg(self, *args, stdin=None, env=None):
-        out = subprocess.run([sys.executable, TG, "--project", "demo", "--json", *args],
-                             input=stdin, capture_output=True, text=True, env=env or self.env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        return json.loads(out.stdout)
+        """A Taskgraph command that arranges or reads the state of a test. It runs in this process: a test makes about ten of these
+        calls, and a new interpreter for each one cost more than everything else in the test."""
+        code, stdout, stderr = tg_in_process(["--project", "demo", "--json", *args], env or self.env, stdin)
+        self.assertEqual(code, 0, stderr)
+        return json.loads(stdout)
 
     def add_task(self, title="Sweep domains", notes="Why: reason.\n- [ ] done", scope="src/", verify="make test",
                  start=False, depends=(), env=None, **meta):
@@ -633,11 +754,14 @@ class Base(unittest.TestCase):
         return wrapper
 
     def run_cmd(self, *args, pre=(), tg=TG, env=None, root=None):
-        cmd = [sys.executable, self.logged_run(), "--root", root or self.root]
-        if tg:
-            cmd += ["--tg", tg]
-        return subprocess.run(cmd + list(pre) + list(args), capture_output=True, text=True,
-                              cwd=self.dir, env=env or self.env)
+        """One run.py command. It runs in this process, as tests of a module's interface do; `in_a_process` gives the
+        process that a Manager starts, for the tests of what only a process shows."""
+        argv = ["--root", root or self.root, *(["--tg", tg] if tg else []), *pre, *args]
+        env = env or self.env
+        dies = any("KILLS_CALLER" in name for name in env)  # a fake that kills the command that called it
+        if self.in_a_process or dies or threading.current_thread() is not threading.main_thread():
+            return subprocess.run([sys.executable, self.logged_run(), *argv], capture_output=True, text=True, cwd=self.dir, env=env)
+        return run_in_process(argv, env, self.dir, self.transitions)
 
     def ok(self, *args, **kw):
         out = self.run_cmd(*args, **kw)
@@ -18323,7 +18447,7 @@ class TransitionTest(unittest.TestCase):
 
     def test_every_phase_write_takes_its_value_from_the_table(self):
         import ast
-        with open(RUN) as fh:
+        with open(os.path.join(os.path.dirname(RUN), "run.py")) as fh:
             tree = ast.parse(fh.read())
 
         def from_table(node):

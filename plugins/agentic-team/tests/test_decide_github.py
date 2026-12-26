@@ -19,7 +19,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
-RUN = os.path.join(PLUGIN, "scripts", "run.py")
+RUN = os.path.join(PLUGIN, "scripts", "launch.py")
 TG_DIR = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph")
 TG = os.path.join(TG_DIR, "scripts", "tg.py")
 FAKE_GH = os.path.join(TG_DIR, "tests", "fake_gh.py")

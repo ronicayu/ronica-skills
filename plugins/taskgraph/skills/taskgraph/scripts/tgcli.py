@@ -1,21 +1,14 @@
 import argparse
 import glob
 import hashlib
-import html
 import json
 import os
 import re
-import secrets
 import sqlite3
-import shutil
 import subprocess
 import sys
-import tempfile
-import urllib.request
-import webbrowser
 from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 
@@ -50,7 +43,12 @@ CHANGE_BUCKETS = {
     "slipped": "Slipped", "pulled_in": "Pulled in", "rescoped": "Re-scoped", "gated": "Gated", "dropped": "Dropped", "removed": "Removed",
 }
 VENDOR = Path(__file__).parent / "vendor"
-DEFAULT_GRAPH = Path.home() / ".taskgraph" / "graph.html"
+
+
+def default_graph():
+    return Path.home() / ".taskgraph" / "graph.html"
+
+
 SUMMARY_MAX = 2000
 RESULT_COLUMNS = ("id", "task_id", "at", "status", "kind", "attempt", "author", "body", "summary", "key")
 
@@ -2076,6 +2074,7 @@ CHROME_PATHS = (
 
 
 def find_chrome():
+    import shutil
     override = os.environ.get("CHROME")
     if override:
         return override if os.access(override, os.X_OK) else None
@@ -2112,6 +2111,8 @@ def svg_from_playwright(url, width, height):
 
 
 def svg_from_chrome(url, width, height):
+    import html
+    import tempfile
     chrome = find_chrome()
     if not chrome:
         return None
@@ -2128,6 +2129,7 @@ def svg_from_chrome(url, width, height):
 
 
 def export_svg(conn, args):
+    import tempfile
     if args.view == "load":
         raise Fail("the Load view has no SVG export; use --view graph, lanes or timeline")
     query = urlsplit(args.state).query if args.state and "?" in args.state else (args.state or "").lstrip("?#")
@@ -2219,6 +2221,7 @@ def inline_vendor(html):
 
 
 def cmd_graph(store, conn, args):
+    import webbrowser
     if args.finished == "slim" and not args.live:
         raise Fail("--finished slim needs --live: a saved page has no server to load the notes from")
     token = contract_fields(store, conn)["token"] if args.live else None  # before the read: a write in between only costs one more fetch
@@ -2250,6 +2253,8 @@ LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
 
 def make_handler(store, db, args):
+    import secrets
+    from http.server import BaseHTTPRequestHandler
     from tgserve.api import Api
 
     identity = {"app": "taskgraph", "db": store.path()}
@@ -2351,11 +2356,8 @@ def make_handler(store, db, args):
     return Handler
 
 
-class ThreadedServer(ThreadingHTTPServer):
-    daemon_threads = True
-
-
 def probe(url):
+    import urllib.request
     try:
         with urllib.request.urlopen(url + "version", timeout=1) as r:
             return json.load(r)
@@ -2364,6 +2366,8 @@ def probe(url):
 
 
 def cmd_serve(store, conn, args):
+    import webbrowser
+    from http.server import ThreadingHTTPServer
     from tgserve.api import StoreThread, python_ok, python_version
 
     if not python_ok():
@@ -2371,7 +2375,7 @@ def cmd_serve(store, conn, args):
               "so every card is read-only" % python_version(), file=sys.stderr)
     base = f"http://127.0.0.1:{args.port}/"
     try:
-        server = ThreadedServer(("127.0.0.1", args.port), make_handler(store, StoreThread(store), args))
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, StoreThread(store), args))
     except OSError:
         other = probe(base)
         url = base if args.all_projects else f"{base}?project={quote(args.project, safe='')}"
@@ -3259,7 +3263,7 @@ def build_parser():
     p.add_argument("--children", action="store_true")
 
     p = command("graph")
-    p.add_argument("--out", default=str(DEFAULT_GRAPH))
+    p.add_argument("--out", default=str(default_graph()))
     p.add_argument("--all-projects", action="store_true")
     p.add_argument("--no-open", action="store_true")
     p.add_argument("--live", action="store_true", help="a page that polls ./version and ./data.json (served by the Taskgraph app or tg serve)")

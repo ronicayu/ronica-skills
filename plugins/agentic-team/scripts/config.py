@@ -926,6 +926,19 @@ def git_problems(config):
             f"{found.group(0) if found else 'no git'}"]
 
 
+GIT_ELSEWHERE = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")
+
+
+def plain_checkout(root, env=None):
+    """True when `root` is the top of a main git checkout: its .git is a folder of its own. Git's answers about such a
+    folder are known without a git process: the top level is `root` and the common directory is `root/.git`. A linked
+    worktree and a submodule have a .git file, and GIT_DIR and its like point elsewhere: git answers for those."""
+    env = os.environ if env is None else env
+    dot = os.path.join(root, ".git")
+    return (not any(name in env for name in GIT_ELSEWHERE) and not os.path.islink(dot) and os.path.isdir(dot)
+            and os.path.isfile(os.path.join(dot, "HEAD")) and os.path.isdir(os.path.join(dot, "objects")))
+
+
 def taskgraph_file(root, env=None):
     """The .taskgraph.toml that tg finds when it runs in `root`, or None. The same search as Taskgraph's
     tgstore/config.py find_config (which lives in the other plugin): $TASKGRAPH_CONFIG (an empty value turns it off),
@@ -943,6 +956,8 @@ def taskgraph_file(root, env=None):
         if parent == here:
             break
         here = parent
+    if plain_checkout(root, env):
+        return None  # the main checkout is `root`, and the search above began there
     try:
         out = subprocess.run(["git", "-C", root, "rev-parse", "--git-common-dir"], capture_output=True, text=True)
     except OSError:

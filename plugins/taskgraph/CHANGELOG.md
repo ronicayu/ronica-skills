@@ -2,6 +2,13 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see [SKILL.md](skills/taskgraph/SKILL.md) and [the CLI reference](skills/taskgraph/references/cli.md). Entries before 1.26.0 are in git history.
 
+## 1.30.1
+
+Upgrading from 1.30.0: nothing to do.
+
+- **Every `tg` call starts with less work.** The modules that only `serve`, `graph` and `export` need (the HTTP server and client, the browser launcher, temporary folders) are loaded when those commands run, not at every start. Measured on one machine: a `tg ls` uses about 56 ms of CPU, down from about 75 ms. No output changes.
+- **No git process to look for `.taskgraph.toml` in a main checkout.** `tg` asked git for the main checkout on every call that found no config file. It now asks only inside a linked worktree (a `.git` file) or when `GIT_DIR`, `GIT_COMMON_DIR` or `GIT_WORK_TREE` is set: in a main checkout the search through the parent folders has already looked there.
+
 ## 1.30.0
 
 Upgrading from 1.29.0: nothing to do. The Taskgraph app 1.1.0 needs this version.
