@@ -28,10 +28,10 @@ import textwrap
 import tomllib
 from typing import Any
 
+from vocabulary import APPROVAL_LEVELS, VERIFY_KINDS
+
 NAME = re.compile(r"[a-z0-9-]+")
 TOKEN = re.compile(r"[^\s,\[\]{}:#]+")
-VERIFY_KINDS = ("code", "schema", "design-doc")
-APPROVALS = ("auto", "manager", "human")
 WORKFLOW_KEYS = ("name", "description", "extends", "stages")
 STAGE_KEYS = ("id", "type", "role", "verify", "approval", "estimate", "after", "optional", "split", "decides")
 STAGE_FLAGS = ("optional", "split", "decides")
@@ -149,7 +149,7 @@ def library_value(key: str, value: Any, roles: dict[str, str | None]) -> str | N
     if key == "verify":
         return None if value in VERIFY_KINDS else f"must be one of {', '.join(VERIFY_KINDS)}, not {value!r}"
     if key == "approval":
-        return None if value in APPROVALS else f"must be one of {', '.join(APPROVALS)}, not {value!r}"
+        return None if value in APPROVAL_LEVELS else f"must be one of {', '.join(APPROVAL_LEVELS)}, not {value!r}"
     if key == "estimate":
         return None if number_ok(value) else f"must be a number of hours above 0, not {value!r}"
     if key == "own_acceptance":
@@ -230,7 +230,26 @@ class Stage:
         return dataclasses.asdict(self)
 
 
-class Workflow:
+class DefinitionFile:
+    """A file that defines a role or a workflow: the plugin's, or the project's, which may hide or extend the plugin's."""
+
+    path: str
+    source: str
+    overrides: bool
+    parent: Any
+
+    @property
+    def where(self) -> str:
+        if self.parent:
+            return f"project, extends {self.parent.source}:{self.parent.name}"
+        return "project, overrides plugin" if self.overrides else self.source
+
+    @property
+    def shown_path(self) -> str:
+        return f"{self.path}, extends {self.parent.path}" if self.parent else self.path
+
+
+class Workflow(DefinitionFile):
     """One workflow file. `source` is "plugin" or "project"; `overrides` marks a project file that hides a plugin file of
     the same name. read_workflow fills the rest and sets `errors` (each starts with `<file>:<line>:`) or `warnings`."""
 
@@ -245,16 +264,6 @@ class Workflow:
         self.body = ""
         self.errors: list[str] = []
         self.warnings: list[str] = []
-
-    @property
-    def where(self) -> str:
-        if self.parent:
-            return f"project, extends {self.parent.source}:{self.parent.name}"
-        return "project, overrides plugin" if self.overrides else self.source
-
-    @property
-    def shown_path(self) -> str:
-        return f"{self.path}, extends {self.parent.path}" if self.parent else self.path
 
     @property
     def chain(self) -> str:
@@ -424,8 +433,8 @@ def item_problem(fields: dict[str, Any], roles: dict[str, str | None]) -> str | 
         return f"role: {problem}"
     if "verify" in fields and fields["verify"] not in VERIFY_KINDS:
         return f"verify must be one of {', '.join(VERIFY_KINDS)}, not {fields['verify']!r}"
-    if "approval" in fields and fields["approval"] not in APPROVALS:
-        return f"approval must be one of {', '.join(APPROVALS)}, not {fields['approval']!r}"
+    if "approval" in fields and fields["approval"] not in APPROVAL_LEVELS:
+        return f"approval must be one of {', '.join(APPROVAL_LEVELS)}, not {fields['approval']!r}"
     return None
 
 

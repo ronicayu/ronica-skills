@@ -96,7 +96,8 @@ run `npm install -g pele` once, then
 | `scripts/config.py` | Reads, merges, and validates the project config; holds every default |
 | `scripts/mailbox.py` | The worker's mailbox commands (`ask`, `inbox`, `ack`, and the `checkin` and `hook` commands that the `--settings` hooks run) |
 | `scripts/host.py` | The code host seam: GitHub through `gh`, GitLab through `glab` |
-| `scripts/run.py` | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports |
+| `scripts/run.py` | The command line of the workflow: the parser, the table of commands and `main` |
+| The modules behind `run.py` | One module per command family, in layers: see [Modules behind run.py](#modules-behind-runpy) |
 | `scripts/launch.py` | Starts `run.py` as an imported module, so that Python uses its cached bytecode. The `run` wrapper and the `check-report` command in a brief start it |
 | `scripts/verify_rules.py` | The rules of `verify` (a verifier session, a verifier resumed in a revision, or a CI run, with its scratch CI refs) and of `revise`. It reaches git, the host, claude and Taskgraph only through its `ops` argument, so its tests start no process |
 | `scripts/delivery_rules.py` | The rules of a task's message thread: what is unanswered, unacked or held, how a message reaches its worker, what `record` says about it, and the `answer` and `steer` commands. Everything outside its arguments goes through `ops` |
@@ -108,6 +109,12 @@ run `npm install -g pele` once, then
 | `scripts/launch_marks.py` | The `launching` mark: what a start writes before `claude --bg`, what records the start, and what a mark that was left behind settles to. Reached through `ops` in the same way |
 | `scripts/lifecycle.py` | What a task's stored and derived phase mean, the phase table, the readers of its rows, meta, sessions and report text that the rules need, the texts of the next steps and the refusal of a command, as functions of their arguments |
 | `scripts/record_rules.py` | The rules of `run.py record`: what the state of a task's sessions, rows and branch gives (salvage, stop, the next step), when a round's request is done, and what a closed task waits for. A rule reaches sessions, git, the host, Taskgraph and the output only through its `ops` argument |
+| `scripts/decision_rules.py` | The rules of a decision: its fields, who may answer it, the row that records an answer, the state that follows from the rows, the deadline default, and what `record` says about an answer. Reached through `ops` in the same way |
+| `scripts/add_rules.py` | The rules of `add`: which links a new task needs, which open tasks may be related, how a workflow is chosen, and the tasks, links and approvals of a workflow instance, as functions of their arguments |
+| `scripts/stage_rules.py`, `scripts/adjust_rules.py` | The rules of a running workflow instance: its approvals, what a hard rule that matches late raises, a split and another workflow; and when a stage is escalated, downgraded, replaced, cancelled or expanded. Reached through `ops` |
+| `scripts/ending_rules.py`, `scripts/cleanup_rules.py` | How an attempt ends outside a merge (`abandon`, `drop`, an escalation), and which sessions, worktrees, branches and scratch folders may go. Reached through `ops` |
+| `scripts/report_rules.py`, `scripts/status_rules.py` | What a session's report says and what is wrong with it (`check-report`); what `status` and `notify-queue` show |
+| `scripts/clock.py`, `scripts/vocabulary.py` | The one reader and writer of times, and the fixed words (verify kinds, approval levels) that the config, the workflow files and the rules accept |
 | `scripts/orders.py` | The standing-orders format as pure functions: the parse of a scoped line, the filter that a brief applies, and the checks of `config.py check` |
 | `scripts/cost_stats.py` | The figures of `run.py cost` as pure functions: groups, median, percentile, shares |
 | `scripts/model_watch.py` | Which model serves each tier, as pure functions: what counts as a change, and the tasks a verifier must check after one |
@@ -118,7 +125,35 @@ run `npm install -g pele` once, then
 | `CHANGELOG.md` | What each version changed and how to upgrade from the one before |
 | `tests/` | Tests for the scripts, with a fake `claude`, a fake `gh`, and a fake `glab`. Run them in parallel, the normal gate (about two minutes): `python3.11 plugins/agentic-team/tests/run_parallel.py` (`-j N` sets the worker count, `-k PATTERN` and test names pick a subset, `--shard I/N` runs slice I of N: the sorted test ids are dealt out in turn, so the slices are disjoint and complete; CI runs six shards in parallel jobs). `tests/run_parallel.py` finds the same tests as the serial reference, `python3.11 -m unittest discover -s plugins/agentic-team/tests` (about 25 minutes), and gives the same result. Every test works in its own temporary folders, so tests may run in any order and at the same time; a new test must not use a fixed path, socket name or port. `tests/.durations.json` (git-ignored) keeps the time of each test, to start the slow ones first. The `pytest` command also works: `uv run --python 3.11 --with pytest python -m pytest plugins/agentic-team/tests -q`. |
 
+## Modules behind run.py
+
+`run.py` holds the parser and starts the command. The commands and what they share are in 32 modules under `scripts/`, in one order: a module
+imports only modules before it. `LAYERS` in `tests/rule_boundaries.py` is that order, and `tests/test_layers.py` holds it.
+
+```mermaid
+flowchart TB
+  run["run.py: parser, main"] --> cmd
+  cmd["Commands: launching, verifying, closing, rounds, answers, adding, stages, recording, adjust, advisor, status, session_view, watching"] --> facts
+  cmd -->|a shell as ops| rules["Rules: *_rules, launch_marks, lifecycle, briefs, orders, mailrows"]
+  facts["Shared by commands: attempts, task_facts, decisions, standing_orders, briefing, usage, holds, cleanup, pulls, delivery"] --> base
+  facts -->|a shell as ops| rules
+  base["Base: textutil, effects, notices, runtime, worktrees, reports, sessions, roles, mailfiles"] --> board["board.py, host.py, config.py"]
+  base --> world["git, claude, tg"]
+```
+
+- **`effects`** starts every program that changes something, and sends the Board's queued writes first. During `prime` it refuses them.
+- **`runtime`** holds `Run`: the paths, the config, the Board, git and the output of one command.
+- **`task_facts`** holds `TaskShell`, which the shells of one task extend, and two small shells on it (`CheckShell`, `SalvageShell`). A method that
+  two shells need goes there, under one name in both Protocols.
+- **No copies.** `tests/test_duplicates.py` fails on two functions of `scripts/` with the same code, whatever their local names are.
+- **A rules module** imports none of these modules. It gets its shell as the argument `ops`.
+
 ## Extending
+
+- **A command.** Put its rule in a rules module and its shell and `cmd_<name>` in the module of its family, then add the parser entry and the
+  name to `COMMANDS` in `run.py`. A new module takes a place in `LAYERS`. A helper that two families need goes in a module before both:
+  a layer never imports a later one, inside a function either. Add the shell and its Protocol to `SHELLS` and `PROTOCOLS` in
+  `tests/test_script_rules.py`: that file checks the imports, the length, the signatures and the script of every rules module.
 
 - **A principle.** A principle that makes sense in any project goes in the
   `principles` plugin (`plugins/principles/skills/<name>/SKILL.md`, model-invocable,

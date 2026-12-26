@@ -30,7 +30,11 @@ post_verdict prune_worktrees put merge_branch refresh_gate refuse_closed refuse_
 report_ready report_tokens reset_worktree restore_head restore_lost_sessions restore_sessions role_size_warning
 say_verified set_label settle_launch show_brief show_dry_command started_or_cleaned stash_leftovers stop_kept stop_live
 stop_session stop_verifiers stop_workers sync_orders wait warn_long_role commit_all commit_stopped commit_wip
-undo_rebase remember_check stash add_result withdraw_question""".split())
+ remember_check stash add_result withdraw_question
+abandon add_dependency end_approval drop_decision_notices drop_events drop_proof drop_scratch drop_task edit_task
+finish_task mark_cancelling queue_notice remove_dependency remove_task stop_attempt take_out withdraw_hold
+drop_scratch_base delete_scratch forget_reads drop_folder_base remove_proof set_meta open_approval write_notes ask_owner
+make_wait edit_notes mark_done mark_seen mark_warned record_state start_unless_closed""".split())
 
 
 def methods(protocol):
@@ -177,14 +181,15 @@ class Script:
     def _wrote_edit_args(self, args, unset):
         self._set({k: json.loads(v) for k, v in (a.split("=", 1) for a in args if "=" in a)}, unset)
 
+    def _wrote_drop_mailbox(self):
+        for key in ("mailbox", "mailbox_ids"):
+            self._meta().pop(key, None)
+
     def _wrote_record_tokens(self, value):
         self._meta()["tokens"] = value
 
     def _wrote_start_task(self):
         self.task["status"] = "in_progress"
-
-    def _wrote_advance(self, event, unset=(), **meta):
-        self._transition(event, unset, **meta)
 
     def _wrote_transition(self, event, unset=(), **meta):
         self._transition(event, unset, **meta)
@@ -212,6 +217,13 @@ class Script:
             "kind": kind, "attempt": attempt, "via": "pending", "filed": "now", "at": "now"}}
         ids = meta.get("mailbox_ids") or {}
         meta["mailbox_ids"] = {**ids, str(attempt): [*ids.get(str(attempt), []), answer["id"]]}
+
+    def _wrote_write_approval(self, decision, **meta):
+        self._meta(decision).update(copy.deepcopy(meta))
+
+    def _wrote_close_approval(self, decision, text, outcome, by):
+        self._meta(decision).update(approval_state="done", approval_outcome=outcome, approved_by=by)
+        decision["status"] = "done"
 
     def _wrote_mark_launching(self, entry):
         self._meta()["launching"] = {"attempt": entry.get("attempt"), "at": "now", "event": "verify",

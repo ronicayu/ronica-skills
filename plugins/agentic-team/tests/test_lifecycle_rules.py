@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
+import clock  # noqa: E402
 import lifecycle  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
@@ -141,7 +142,7 @@ class RowTest(unittest.TestCase):
 
     def test_a_report_counts_from_the_newest_revise_row(self):
         rows = [mark(1, at="2026-01-01T10:00:00Z"), mark(2, at="2026-01-02T10:00:00Z")]
-        self.assertEqual(lifecycle.revise_start(rows, 2), lifecycle.stamp_of("2026-01-02T10:00:00Z"))
+        self.assertEqual(lifecycle.revise_start(rows, 2), clock.stamp_of("2026-01-02T10:00:00Z"))
 
     def test_a_row_with_no_body_or_author_is_read_as_empty(self):
         self.assertIsNone(lifecycle.stop_reason(row(body=None)))

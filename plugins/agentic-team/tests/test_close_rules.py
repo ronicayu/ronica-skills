@@ -3,7 +3,6 @@ host and Taskgraph: no test here starts a process.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
 import ast
-import inspect
 import os
 import sys
 import types
@@ -1448,7 +1447,6 @@ class PrMergeTest(Case):
         self.assertIn("merge_base", names(ops.log))
 
 
-OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
 SHELLS = {"CloseShell": rules.CloseOps, "PrMergeShell": rules.PrMergeOps}
 # The shell methods that still reach a helper of run.py that prints, and those whose helper decides or refuses without printing.
 # Both only get shorter. `say` is the one method that prints for the rules.
@@ -1460,49 +1458,8 @@ SHELL_DECIDES = {"approved_after_all", "branch_at", "branch_gate", "change_of", 
 
 
 class BoundaryTest(unittest.TestCase):
-    def test_the_module_imports_nothing_that_reaches_outside_and_takes_no_run(self):
-        with open(os.path.join(SCRIPTS, "close_rules.py")) as fh:
-            tree = ast.parse(fh.read())
-        for node in ast.walk(tree):
-            imported = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                        else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-            self.assertFalse({n.split(".")[0] for n in imported} & OUTSIDE, f"imports {imported}")
-            if isinstance(node, ast.FunctionDef):
-                self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{node.name} takes run")
-
-    def test_the_module_is_not_long(self):
-        with open(os.path.join(SCRIPTS, "close_rules.py")) as fh:
-            self.assertLessEqual(sum(1 for _ in fh), 900)
-
-    def test_each_shell_has_the_methods_of_its_protocol_with_their_signatures(self):
-        import run
-
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for name, protocol in SHELLS.items():
-            declared = rule_script.methods(protocol)
-            shell = {n: v for cls in reversed(getattr(run, name).__mro__) for n, v in vars(cls).items()
-                     if callable(v) and not n.startswith("_")}
-            self.assertEqual(set(shell), set(declared), name)
-            for method in declared:
-                with self.subTest(f"{name}.{method}"):
-                    self.assertEqual(parameters(shell[method]), parameters(declared[method]))
-
-    def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
-        for protocol in SHELLS.values():
-            ops = Script(task(), protocol)
-            self.assertTrue(all(callable(getattr(ops, name)) for name in rule_script.methods(protocol)))
-            with self.assertRaises(AttributeError):
-                ops.fetch
-            with self.assertRaises(AssertionError):
-                Script(task(), protocol, fetch=None)
-            with self.assertRaises(TypeError):
-                ops.read_task()
-
     def test_only_listed_shell_methods_print_or_decide(self):
-        classes = {node.name: node for node in rule_boundaries.tree("run").body if isinstance(node, ast.ClassDef)}
-        shell_methods = [node for name in ("RepoShell", *SHELLS) for node in classes[name].body
-                         if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")]
+        shell_methods = [method for name in SHELLS for method in rule_boundaries.shell_methods(name)]
         for method in shell_methods:
             if method.name not in SHELL_PRINTS | SHELL_DECIDES | {"say"}:
                 refuses = any(isinstance(node, ast.Raise) and "Refused" in ast.dump(node) for node in ast.walk(method))

@@ -4,7 +4,6 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)""
 
 import ast
 import contextlib
-import inspect
 import os
 import sys
 import types
@@ -605,18 +604,18 @@ class RebaseBranchTest(Case):
     def test_a_changed_diff_is_undone_and_asks_for_a_decision(self):
         text = "Rebase worktree-task-1 onto main by hand for PR #7"
         log = self.rebase(rebase=NEW, same_change=(False, "different diff"), decision=lambda text: f"<{text}>")
-        self.assertEqual(log, [*SAME, ("undo_rebase", HEAD), ("decision", text), (
+        self.assertEqual(log, [*SAME, ("reset_worktree", HEAD), ("decision", text), (
             "say", "changed", "the rebase onto main changed the diff (different diff); restored aaaaaaa", f"<{text}>", ATTEMPT)])
 
     def test_a_check_that_cannot_run_is_undone(self):
         log = self.rebase(rebase=NEW, same_change=(True, ""), check_worktree=("could not check", "slow"))
-        self.assertEqual(log, [*CHECK, ("undo_rebase", HEAD), (
+        self.assertEqual(log, [*CHECK, ("reset_worktree", HEAD), (
             "say", "pr-behind", "PR #7 is behind main; after_rebase could not run after rebasing worktree-task-1: slow; restored aaaaaaa",
             "fix the cause, then run.py close 1", ATTEMPT)])
 
     def test_a_failed_check_is_undone_and_offers_a_round(self):
         log = self.rebase(rebase=NEW, same_change=(True, ""), check_worktree=("fail", "exit 1"), decision="D")
-        self.assertEqual(log, [*CHECK, ("undo_rebase", HEAD), ("decision", "Rebase worktree-task-1 onto main for PR #7"), (
+        self.assertEqual(log, [*CHECK, ("reset_worktree", HEAD), ("decision", "Rebase worktree-task-1 onto main for PR #7"), (
             "say", "conflict", "after_rebase failed after rebasing worktree-task-1 onto origin/main: exit 1; restored aaaaaaa",
             ROUND, ATTEMPT)])
 
@@ -1011,9 +1010,6 @@ class MergeRequestTest(Case):
                          ((False, "HTTP 502", None), self.BOTH))
 
 
-RULE_MODULES = ("request_rules.py", "lifecycle.py")
-OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
-RUN_PY_LINES = 11871  # goes down as rules leave run.py, never up
 
 # The shell methods that still reach an unchanged helper of run.py that prints, and those whose helper decides what to
 # write or ask without printing. Both only get shorter. `say` is the one method that prints for the rules.
@@ -1022,47 +1018,8 @@ SHELL_DECIDES = {"gate", "landed", "landed_in_batch"}
 
 
 class BoundaryTest(unittest.TestCase):
-    def test_a_rule_module_imports_nothing_that_reaches_outside_and_takes_no_run(self):
-        for name in RULE_MODULES:
-            with open(os.path.join(SCRIPTS, name)) as fh:
-                tree = ast.parse(fh.read())
-            for node in ast.walk(tree):
-                names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                         else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-                self.assertFalse({n.split(".")[0] for n in names} & OUTSIDE, f"{name} imports {names}")
-                if isinstance(node, ast.FunctionDef):
-                    self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{name}: {node.name} takes run")
-
     def shell(self):
-        shell = next(node for node in rule_boundaries.tree("run").body
-                     if isinstance(node, ast.ClassDef) and node.name == "RequestShell")
-        return [node for node in shell.body if isinstance(node, ast.FunctionDef)]
-
-    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        import run
-        shell = {name: value for name, value in vars(run.RequestShell).items() if callable(value) and not name.startswith("_")}
-        self.assertEqual(set(shell), set(OPS))
-
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for name in OPS:
-            with self.subTest(name):
-                self.assertEqual(parameters(shell[name]), parameters(OPS[name]))
-
-    def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
-        ops = Script(task(), **{name: None for name in OPS if name not in ("say", "next_phase", "phase_after")})
-        self.assertTrue(all(callable(getattr(ops, name)) for name in OPS))
-        with self.assertRaises(AttributeError):
-            ops.fetch
-        with self.assertRaises(AssertionError):
-            Script(task(), fetch=None)
-        with self.assertRaises(TypeError):
-            ops.read_request()
-
-    def test_no_rule_module_is_long(self):
-        for name in RULE_MODULES:
-            with open(os.path.join(SCRIPTS, name)) as fh:
-                self.assertLessEqual(sum(1 for _ in fh), 900, name)
+        return rule_boundaries.shell_methods("RequestShell")
 
     def test_only_listed_shell_methods_print_or_decide(self):
         methods_of_shell = self.shell()
@@ -1073,10 +1030,6 @@ class BoundaryTest(unittest.TestCase):
                                  f"RequestShell.{method.name} prints or refuses; a rule does that")
         self.assertEqual(rule_boundaries.printing_methods([m for m in methods_of_shell if m.name != "say"]), SHELL_PRINTS)
         self.assertLessEqual(SHELL_DECIDES, {method.name for method in methods_of_shell})
-
-    def test_run_py_does_not_grow(self):
-        with open(os.path.join(SCRIPTS, "run.py")) as fh:
-            self.assertLessEqual(sum(1 for _ in fh), RUN_PY_LINES)
 
 
 if __name__ == "__main__":

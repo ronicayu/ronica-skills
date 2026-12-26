@@ -62,7 +62,7 @@ class LaunchOps(SettleOps, Protocol):
     def ref_exists(self, ref: str) -> bool: ...
     def target_commit(self) -> str: ...
     def count_commits(self, base: str, head: str) -> str: ...
-    def worktree_is_folder(self) -> bool: ...
+    def has_worktree(self) -> bool: ...
     def worktree_head(self) -> str: ...
     def current_head(self) -> str: ...
     def worktree_registered(self) -> bool: ...
@@ -76,7 +76,7 @@ class LaunchOps(SettleOps, Protocol):
     def premise(self, args: Any) -> dict: ...
     def edit_meta(self, meta: dict[str, Any]) -> None: ...
     def plugin_field(self) -> dict: ...
-    def done_working(self, attempt: int, rows: list, session: Any) -> bool: ...
+    def idle_and_filed(self, attempt: int, rows: list, session: Any) -> bool: ...
     def stop_session(self, sid: str) -> None: ...
     def record_row(self, session: Any, attempt: int) -> None: ...
     def open_ask(self, rows: list, attempt: int) -> tuple[dict, dict | None] | None: ...
@@ -272,7 +272,7 @@ def resolve_base(ref, ctx: LaunchContext, ops: LaunchOps):
 def worktree_at(ops: LaunchOps, retry):
     """(the task's worktree path exists, its HEAD or "")."""
     there = retry and ops.worktree_there()
-    head = ops.worktree_head() if there and ops.worktree_is_folder() else ""
+    head = ops.worktree_head() if there and ops.has_worktree() else ""
     return there, head
 
 
@@ -303,7 +303,7 @@ def stop_idle_sessions(task, args, current, ops: LaunchOps):
     tid = task["id"]
     live = [s for s in ops.sessions() if s.task_id == tid and s.live]
     rows = ops.results()
-    if live and current and all(ops.done_working(current, rows, s) for s in live):
+    if live and current and all(ops.idle_and_filed(current, rows, s) for s in live):
         for s in live:
             if not args.dry_run:
                 ops.stop_session(s.sid)
@@ -350,7 +350,7 @@ def finish_pause(task, args, current, rows, wt_there, wt_head, ops: LaunchOps):
     ops.commit_stopped(current, rows)
     rows = ops.results()
     latest = task_rows(rows, current)
-    wt_head = ops.worktree_head() if wt_there and ops.worktree_is_folder() else ""  # the WIP commit moved it
+    wt_head = ops.worktree_head() if wt_there and ops.has_worktree() else ""  # the WIP commit moved it
     if not (latest and HEAD_ANY.search(latest[-1]["body"])):
         raise Refused(f"#{tid} attempt {current} is stopped and its WIP could not be committed; see the "
                       "stopped line above, fix it, then rerun")
@@ -371,11 +371,15 @@ def last_head(rows, ops: LaunchOps, attempt=None):
     return None
 
 
+def refuse_plain_folder(ops: LaunchOps, rel):
+    if not ops.worktree_registered():
+        raise Refused(f"folder {rel} is a plain folder, not a git worktree; move or delete it yourself")
+
+
 def _continue_mode(task, args, ctx: LaunchContext, rows, current, wt_head, given, ops: LaunchOps):
     tid, branch = task["id"], task_branch(task["id"])
     rel = f".claude/worktrees/task-{tid}"
-    if not ops.worktree_registered():
-        raise Refused(f"folder {rel} is a plain folder, not a git worktree; move or delete it yourself")
+    refuse_plain_folder(ops, rel)
     on = ops.worktree_branch()
     if on != branch:
         raise Refused(ops.off_branch_refusal(on))
@@ -452,6 +456,22 @@ def restack_note(ops: LaunchOps, branch, base, then, notes):
     return moved
 
 
+def continued_brief(ops: LaunchOps, attempt: Attempt, base):
+    return ops.brief(attempt.number, attempt.session, base, True, attempt.cap, attempt.picked.role, attempt.picked.tier)
+
+
+def restacked(task, ctx: LaunchContext, attempt: Attempt, base, notes, ops: LaunchOps):
+    """The base after the task's commits moved onto the target, in pr mode."""
+    if not ctx.pr_mode:
+        return base
+    return restack_note(ops, task_branch(task["id"]), base, f"run.py launch {task['id']} --attempt {attempt.number}", notes)
+
+
+def text_at(ops: LaunchOps, attempt: Attempt, base, moved, text):
+    """(moved, brief text): the brief names the base, so it is rendered again when the base moved."""
+    return moved, text if moved == base else continued_brief(ops, attempt, moved)
+
+
 def continue_worktree(task, ctx: LaunchContext, current, latest, attempt: Attempt, base, text, notes, ops: LaunchOps):
     """(base, brief text) for a worktree that stays. A dirty one never reaches a worker silently: commit what the last
     attempt left."""
@@ -464,13 +484,8 @@ def continue_worktree(task, ctx: LaunchContext, current, latest, attempt: Attemp
         shown = ", ".join(names[:5]) + (f", and {len(names) - 5} more" if len(names) > 5 else "")
         notes.insert(0, f"committed {len(porcelain)} uncommitted files of attempt {current} as {base[:7]} ({shown}); "
                         "this includes every untracked file that is not ignored, and in pr mode it is pushed with the branch")
-        text = ops.brief(attempt.number, attempt.session, base, True, attempt.cap, attempt.picked.role, attempt.picked.tier)
-    if ctx.pr_mode:
-        moved = restack_note(ops, branch, base, f"run.py launch {tid} --attempt {attempt.number}", notes)
-        if moved != base:
-            base = moved
-            text = ops.brief(attempt.number, attempt.session, base, True, attempt.cap, attempt.picked.role, attempt.picked.tier)
-    return base, text
+        text = continued_brief(ops, attempt, base)
+    return text_at(ops, attempt, base, restacked(task, ctx, attempt, base, notes, ops), text)
 
 
 def reattach_for_launch(task, ctx: LaunchContext, attempt: Attempt, base, text, notes, ops: LaunchOps):
@@ -478,16 +493,12 @@ def reattach_for_launch(task, ctx: LaunchContext, attempt: Attempt, base, text, 
     tid, branch = task["id"], task_branch(task["id"])
     reattach_branch(ops, f".claude/worktrees/task-{tid}")
     notes.append(f"reattached {branch} at {base[:7]}")
-    if ctx.pr_mode:
-        try:
-            moved = restack_note(ops, branch, base, f"run.py launch {tid} --attempt {attempt.number}", notes)
-        except Refused:
-            ops.remove_worktree_by_force()
-            raise
-        if moved != base:
-            base = moved
-            text = ops.brief(attempt.number, attempt.session, base, True, attempt.cap, attempt.picked.role, attempt.picked.tier)
-    return base, text
+    try:
+        moved = restacked(task, ctx, attempt, base, notes, ops)
+    except Refused:
+        ops.remove_worktree_by_force()
+        raise
+    return text_at(ops, attempt, base, moved, text)
 
 
 def create_for_launch(ops: LaunchOps, planned, keep, base):
@@ -718,8 +729,7 @@ def round_worktree(task, start, ops: LaunchOps):
         raise Refused(f"#{tid} has a live session {live[0].describe()}; run.py close {tid} stops it")
     held = ops.commit_of(str(meta["caught_up_from"])) if meta.get("caught_up_from") else None
     if ops.worktree_there():
-        if not ops.worktree_registered():
-            raise Refused(f"folder {rel} is a plain folder, not a git worktree; move or delete it yourself")
+        refuse_plain_folder(ops, rel)
         on = ops.worktree_branch()
         if on != branch:
             raise Refused(ops.off_branch_refusal(on))

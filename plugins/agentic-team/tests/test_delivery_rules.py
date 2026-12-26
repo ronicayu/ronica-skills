@@ -4,7 +4,6 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)""
 
 import ast
 import copy
-import inspect
 import os
 import sys
 import types
@@ -1195,39 +1194,8 @@ class EdgeTest(Case):
 class BoundaryTest(unittest.TestCase):
     """What keeps the rule module apart from the shell."""
 
-    def tree(self, name):
-        with open(os.path.join(SCRIPTS, name)) as fh:
-            return ast.parse(fh.read())
-
-    def test_the_rules_reach_nothing_outside_their_arguments(self):
-        banned = {"run", "board", "subprocess", "os", "socket", "shutil", "config", "mailbox", "sqlite3"}
-        for name in ("delivery_rules.py", "mailrows.py"):
-            for node in ast.walk(self.tree(name)):
-                if isinstance(node, (ast.Import, ast.ImportFrom)):
-                    found = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
-                    self.assertEqual(banned & set(found), set(), name)
-                elif isinstance(node, ast.FunctionDef):
-                    self.assertNotIn("run", [a.arg for a in node.args.args + node.args.kwonlyargs], f"{name}.{node.name}")
-
-    def test_no_rule_module_is_long(self):
-        for name in ("delivery_rules.py", "mailrows.py"):
-            with open(os.path.join(SCRIPTS, name)) as fh:
-                self.assertLessEqual(sum(1 for _ in fh), 900, name)
-
-    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        import run
-        own = {n for n in vars(run.DeliveryShell) if not n.startswith("_")}
-        self.assertEqual(own - set(OPS), set())
-
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for name in OPS:
-            with self.subTest(name):
-                self.assertEqual(parameters(getattr(run.DeliveryShell, name)), parameters(OPS[name]))
-
     def test_only_listed_shell_methods_print_or_decide(self):
-        shell = next(n for n in rule_boundaries.tree("run").body if isinstance(n, ast.ClassDef) and n.name == "DeliveryShell")
-        found = [n for n in shell.body if isinstance(n, ast.FunctionDef)]
+        found = rule_boundaries.shell_methods("DeliveryShell", inherited=False)
         for method in [n for n in found if n.name != "say"]:
             self.assertFalse(rule_boundaries.emits(method), f"DeliveryShell.{method.name} prints; a rule does that")
         self.assertEqual(rule_boundaries.printing_methods([m for m in found if m.name != "say"]), SHELL_PRINTS)

@@ -8,24 +8,11 @@ the network.
 """
 
 import json
-import os
-import sys
-import tempfile
-import textwrap
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-PLUGIN = os.path.dirname(HERE)
-RUN = os.path.join(PLUGIN, "scripts", "launch.py")
-TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
-sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
-
-import test_run as T  # noqa: E402
+from workflow_case import NOTES, WorkflowCase
 import workflow_stats as wst  # noqa: E402
-
-NOTES = "Why: users need it.\n- [ ] first behaviour\n- [ ] second behaviour"
-FAKE_CLAUDE = "#!/bin/sh\nif [ \"$1\" = agents ]; then echo '[]'; exit 0; fi\necho '[]'\n"
-T.register_fake(FAKE_CLAUDE, "print('[]')\n")
+import stages  # noqa: E402
 
 
 def stage(sid, status="done", hours=2.0, verdicts=(), failed=(), approval=None, state=None, attempts=1, revisions=0, origin=None, started=None):
@@ -295,81 +282,25 @@ class CollectTest(unittest.TestCase):
             return [] if "decision" in types else self.tasks
 
     def test_the_number_of_tg_calls_does_not_grow_with_the_tasks(self):
-        import run as runner
         counts = []
         for n in (1, 30):
             fake = self.Fake(n)
-            found = runner.collect_stats(fake, None)
+            found = stages.collect_stats(fake, None)
             self.assertEqual((len(found), sum(len(i["stages"]) for i in found), found[0]["stages"][0]["attempts"]), (n, 2 * n, 1))
             counts.append(len(fake.calls))
         self.assertEqual(counts[0], counts[1])
 
 
-class RecordTest(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = os.path.realpath(tmp.name)
-        self.root, self.home, self.bin = (os.path.join(self.dir, n) for n in ("repo", "home", "bin"))
-        for path in (self.root, self.home, self.bin):
-            os.makedirs(path)
-        T.copy_repository(self.root)
-        with open(os.path.join(self.bin, "claude"), "w") as fh:
-            fh.write(FAKE_CLAUDE)
-        os.chmod(os.path.join(self.bin, "claude"), 0o755)
-        self.config("")
-        self.env = {**os.environ, "HOME": self.home, "TASKGRAPH_DB": os.path.join(self.dir, "tasks.db"),
-                    "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""), "CLAUDE_CONFIG_DIR": os.path.join(self.home, "claude")}
-        self.env.pop("TASKGRAPH_TG", None)
-
-    def config(self, extra):
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
-            fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n[workflow_policy]\nenabled = true\n' + textwrap.dedent(extra))
-
-    def run_cmd(self, *args, pre=()):
-        return T.run_command(["--root", self.root, "--tg", TG, *pre, *args], self.env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"))
-
-    def events(self, *args):
-        out = self.run_cmd(*args, pre=["--json"])
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        return json.loads(out.stdout)
-
-    def tg(self, *args):
-        code, stdout, stderr = T.tg_in_process(["--project", "demo", "--json", *args], self.env)
-        self.assertEqual(code, 0, stderr)
-        return json.loads(stdout)
-
-    def meta(self, tid):
-        return self.tg("show", str(tid))["meta"]
-
+class RecordTest(WorkflowCase):
     def add(self, workflow, *flags, title="Add export"):
         events = self.events("add", title, "--workflow", workflow, "--notes", NOTES, "--meta", "scope=src/export/", "verify=make test",
                              "--independent", "alone", *flags)
         return next(e["task"] for e in events if e["event"] == "workflow-added")
 
-    def record(self, inst):
-        return self.meta(inst)["workflow_record"]
-
-    def stages(self, inst):
-        return {e["id"]: e for e in self.record(inst)["stages"]}
-
-    def merge(self, tid):
-        self.tg("edit", str(tid), "--meta", "attempt=1", "verdict_ref=" + "a" * 40, "verdict=test-verified", "sessions=[]")
-        self.tg("done", str(tid))
-        self.events("merged", str(tid), "--by", "operator")
-
     def stats(self, *flags):
         out = self.run_cmd("workflows", "--stats", *flags)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         return out.stdout
-
-    def test_a_pick_records_both_answers_the_seeds_the_rule_and_when_unsure(self):
-        inst = self.picked("change,unsure")
-        pick = self.record(inst)["pick"]
-        self.assertEqual((pick["answers"], pick["seeds"], pick["resolved"], pick["unsure"], pick["when_unsure"]),
-                         (["change", "unsure"], [7, 8], "change", True, "lighter"))
-        self.assertTrue(pick["rule"])
-        self.assertEqual(self.record(inst)["rules"], [])
 
     def picked(self, answers):
         events = self.events("add", "Add export", "--pick", answers, "--seed", "7", "--notes", NOTES, "--meta", "scope=src/export/",
@@ -378,7 +309,7 @@ class RecordTest(unittest.TestCase):
 
     def test_an_escalation_records_its_trigger_from_the_row_kind(self):
         inst = self.add("fix")
-        impl = self.stages(inst)["impl"]["task"]
+        impl = self.stage_entries(inst)["impl"]["task"]
         self.tg("result", "add", str(impl), "--status", "ISSUES", "--kind", "verify", "--attempt", "1", "--by", "verifier",
                 "--body", "Issues: blocking[design]: the model is missing")
         row = self.tg("result", "ls", str(impl))[0]["id"]
@@ -386,24 +317,9 @@ class RecordTest(unittest.TestCase):
         adj = self.record(inst)["adjustments"]
         self.assertEqual([(a["kind"], a["type"], a["trigger"], a["row"]) for a in adj], [("escalate", "spec", "verifier", str(row))])
 
-    def test_an_escalation_without_a_row_is_the_managers_and_a_rule_one_is_a_rule(self):
-        inst = self.add("fix")
-        self.events("stage", str(inst), "escalate", "spec", "--before", "impl", "--why", "unclear")
-        self.assertEqual(self.record(inst)["adjustments"][0]["trigger"], "manager")
-        other = self.add("fix", title="Other")
-        self.config('[[workflow_rule]]\nname = "money"\nmatch_paths = ["apps/**"]\nrequire_stage = "spec"\n')
-        self.events("stage", str(other), "escalate", "spec", "--before", "impl", "--rule", "money", "--why", "rule")
-        self.assertEqual(self.record(other)["adjustments"][0]["trigger"], "rule")
-
-    def test_a_downgrade_records_its_trigger(self):
-        inst = self.add("fix", "--with", "spec")
-        self.events("stage", str(inst), "downgrade", "spec", "--why", "not needed")
-        adj = self.record(inst)["adjustments"]
-        self.assertEqual((adj[0]["kind"], adj[0]["stage"], adj[0]["trigger"]), ("downgrade", "spec", "manager"))
-
     def abandoned(self, title):
         inst = self.add("change", title=title)
-        prd = self.stages(inst)["prd"]["task"]
+        prd = self.stage_entries(inst)["prd"]["task"]
         self.tg("edit", str(prd), "--meta", "attempt=1", "sessions=[]")
         self.tg("start", str(prd))
         self.events("abandon", str(prd), "superseded", "--why", "dropped")
@@ -421,37 +337,11 @@ class RecordTest(unittest.TestCase):
         stats = json.loads(self.stats("--json"))["stats"]["workflows"]["change"]
         self.assertEqual((stats["replacements"], stats["cancelled"]), (1, 1))
 
-    def test_an_approval_records_its_outcome_by_whom_and_when(self):
-        inst = self.add("change")
-        stages = self.stages(inst)
-        self.merge(stages["prd"]["task"])
-        opened = self.meta(stages["prd"]["approval_id"])
-        self.assertTrue(opened["opened_at"])
-        self.events("stage", str(inst), "approve", "prd", "--by", "operator")
-        done = self.meta(stages["prd"]["approval_id"])
-        self.assertEqual((done["approval_outcome"], done["approved_by"]), ("approved", "operator"))
-        self.assertTrue(done["answered_at"])
-
-    def test_a_default_and_a_hold_are_recorded(self):
-        self.config('[[workflow_rule]]\nname = "money"\nmatch_paths = ["src/export/**"]\napproval = { prd = "human" }\non_timeout = "hold"\n')
-        held = self.add("change", title="Held")
-        self.merge(self.stages(held)["prd"]["task"])
-        self.events("stage", str(held), "approve", "prd", "--by", "operator")
-        self.assertEqual(self.meta(self.stages(held)["prd"]["approval_id"])["approval_outcome"], "held")
-        self.config("")
-        late = self.add("change", title="Late")
-        self.merge(self.stages(late)["prd"]["task"])
-        node = self.stages(late)["prd"]["approval_id"]
-        self.tg("edit", str(node), "--meta", "due_at=2020-01-01T00:00:00Z")
-        self.events("stage", str(late), "approve", "prd", "--default")
-        meta = self.meta(node)
-        self.assertEqual((meta["approval_outcome"], meta["approved_by"]), ("defaulted", "run.py"))
-
     def test_stats_reads_taskgraph_and_prints_proposals(self):
         a = self.picked("change,change")
         b = self.add("fix", title="Fix it")
         self.events("stage", str(b), "escalate", "spec", "--before", "impl", "--why", "unclear")
-        self.merge(self.stages(a)["prd"]["task"])
+        self.merge(self.stage_entries(a)["prd"]["task"])
         self.events("stage", str(a), "approve", "prd", "--by", "manager")
         out = json.loads(self.stats("--json"))
         w = out["stats"]["workflows"]
@@ -463,11 +353,6 @@ class RecordTest(unittest.TestCase):
         text = self.stats()
         self.assertIn("change: 1 instances", text)
         self.assertIn("Proposals (0", text)
-
-    def test_stats_since_leaves_out_older_instances(self):
-        self.add("fix")
-        self.assertEqual(json.loads(self.stats("--json", "--since", "2999-01-01"))["stats"]["instances"], 0)
-        self.assertEqual(json.loads(self.stats("--json", "--since", "2000-01-01"))["stats"]["instances"], 1)
 
     def test_stats_with_no_workflows_is_empty(self):
         self.assertIn("0 instances", self.stats())

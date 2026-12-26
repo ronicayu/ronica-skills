@@ -1,10 +1,10 @@
 """The rules for the `launching` mark: what a start writes before it runs `claude --bg`, what records the start, and what
 a mark that was left behind settles to. run.py passes `ops`, the object that does the work; a test passes one that answers
 from a script."""
-import datetime
 import math
 from typing import Any, ContextManager, Protocol
 
+from clock import stamp_of
 from lifecycle import Refused, meta_arg, recorded_sessions, task_branch, wanted_attempt
 from mailrows import ACK, ASK, mailbox_table
 
@@ -29,7 +29,7 @@ class SettleOps(Protocol):
     def phase_after(self, event: str) -> str: ...
     def together(self) -> ContextManager[Any]: ...
     def start_task(self) -> None: ...
-    def write(self, meta: dict[str, Any], unset: tuple[str, ...] = ()) -> None: ...
+    def write(self, meta: dict[str, Any] | None = None, unset: tuple[str, ...] | None = None) -> None: ...
     def edit_args(self, args: list[str], unset: list[str]) -> None: ...
     def clear_mark(self) -> None: ...
     def flush(self) -> None: ...
@@ -61,11 +61,8 @@ def launch_mark(mark):
     if not (isinstance(entry, dict) and isinstance(mark.get("attempt"), int) and entry.get("kind") in ("task", "verify")
             and entry.get("worktree") and entry.get("name") and mark.get("event") in SETTLE_EVENTS):
         return None
-    try:
-        at = datetime.datetime.fromisoformat(str(mark.get("at")).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return {**mark, "since": (at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)).timestamp()}
+    at = stamp_of(mark.get("at"))
+    return {**mark, "since": at.timestamp()} if at else None
 
 
 def launch_sessions(mark, ops: SettleOps):

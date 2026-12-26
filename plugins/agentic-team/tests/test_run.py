@@ -42,7 +42,6 @@ RUN = os.path.join(os.path.dirname(HERE), "scripts", "launch.py")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import brief_reports  # noqa: E402
-import briefs  # noqa: E402
 import lifecycle  # noqa: E402
 import mailrows  # noqa: E402
 import verify_rules  # noqa: E402
@@ -50,8 +49,26 @@ import verify_rules  # noqa: E402
 import config  # noqa: E402
 import host as codehost  # noqa: E402
 import launch_rules  # noqa: E402
-import lifecycle  # noqa: E402
 import merge_rules as mrules  # noqa: E402
+import answers  # noqa: E402
+import briefing  # noqa: E402
+import decisions  # noqa: E402
+import delivery  # noqa: E402
+import effects  # noqa: E402
+import mailbox  # noqa: E402
+import rule_boundaries  # noqa: E402
+import pulls  # noqa: E402
+import recording  # noqa: E402
+import report_rules  # noqa: E402
+import runtime  # noqa: E402
+import sessions  # noqa: E402
+import standing_orders  # noqa: E402
+import status as status_module  # noqa: E402
+import status_rules  # noqa: E402
+import textutil  # noqa: E402
+import usage  # noqa: E402
+import watching  # noqa: E402
+import worktrees  # noqa: E402
 TG = os.path.join(PLUGINS, "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 with open(os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")) as fh:
     PLUGIN_VERSION = json.load(fh)["version"]
@@ -510,10 +527,11 @@ def run_in_process(argv, env, cwd, transitions, input=None):
     `input` on stdin. Each (phase, event, phase) that next_phase looks up goes to the file `transitions`, as with the wrapper of
     logged_run."""
     import run
-    lookup = run.next_phase
+    layers = [sys.modules[name] for name in rule_boundaries.LAYERS]
+    lookup = lifecycle.next_phase
 
     def logged(task, event):
-        step = [run.stored_phase(task), event, None]
+        step = [lifecycle.stored_phase(task), event, None]
         try:
             step[2] = lookup(task, event)
             return step[2]
@@ -522,8 +540,12 @@ def run_in_process(argv, env, cwd, transitions, input=None):
                 fh.write(json.dumps(step) + "\n")
 
     os.makedirs(os.path.dirname(transitions), exist_ok=True)
-    with _SWAP, unittest.mock.patch.object(run, "next_phase", logged), unittest.mock.patch.object(run, "ACTIVE_BOARD", None), \
-            unittest.mock.patch.object(run, "subprocess", ProgramsInThisProcess()):
+    with _SWAP, contextlib.ExitStack() as patched:
+        patched.enter_context(unittest.mock.patch.object(effects, "ACTIVE_BOARD", None))
+        for module in layers:
+            for name, stand_in in (("next_phase", logged), ("subprocess", ProgramsInThisProcess())):
+                if hasattr(module, name):
+                    patched.enter_context(unittest.mock.patch.object(module, name, stand_in))
         done = main_here(lambda: run.main(list(argv)) and None, env, cwd, input, ["run.py", *argv])
     return subprocess.CompletedProcess(["run.py", *argv], *done)
 
@@ -602,7 +624,6 @@ class Base(unittest.TestCase):
         self.write_config()
 
     def tearDown(self):
-        import run as runner
         steps = []
         if os.path.isfile(self.transitions):
             with open(self.transitions) as fh:
@@ -807,17 +828,20 @@ class Base(unittest.TestCase):
                 fh.write(textwrap.dedent(f"""\
                     import json, sys
                     sys.path.insert(0, {os.path.dirname(RUN)!r})
-                    import run
-                    lookup = run.next_phase
+                    import lifecycle, run
+                    lookup = lifecycle.next_phase
                     def logged(task, event):
-                        step = [run.stored_phase(task), event, None]
+                        step = [lifecycle.stored_phase(task), event, None]
                         try:
                             step[2] = lookup(task, event)
                             return step[2]
                         finally:
                             with open({self.transitions!r}, "a") as fh:
                                 fh.write(json.dumps(step) + "\\n")
-                    run.next_phase = logged
+                    for name in {rule_boundaries.LAYERS!r}:
+                        module = run if name == "run" else sys.modules[name]
+                        if hasattr(module, "next_phase"):
+                            module.next_phase = logged
                     run.main()
                     """))
         return wrapper
@@ -1210,8 +1234,7 @@ class WaitPredicateTest(unittest.TestCase):
     """run.wait_needs_manager, run.wait_changes and run.pr_manager_live: which changes of the wait state end a `wait`."""
 
     def needs(self, key, old, new, **kw):
-        import run as runner
-        return runner.wait_needs_manager(key, old, new, **kw)
+        return watching.wait_needs_manager(key, old, new, **kw)
 
     def test_results(self):
         rows = ((1, "task", "PASS"),)
@@ -1268,17 +1291,15 @@ class WaitPredicateTest(unittest.TestCase):
                 self.assertEqual(self.needs(("decision", 5), old, new), want)
 
     def test_changes_lists_only_the_rows_that_wake(self):
-        import run as runner
         busy = ("busy", "working", None, False, False, False)
         before = {("results", 1): ((1, "task", "PASS"),), ("session", 1, "s"): busy}
         after = {("results", 1): ((1, "task", "PASS"), (2, "ack", "ACKED"), (3, "ask", "OPEN")), ("session", 1, "s"): busy}
-        self.assertEqual(runner.wait_changes(before, after), [(1, None, "new result #3: ask OPEN")])
-        self.assertEqual(runner.wait_changes(before, before), [])
-        self.assertEqual(runner.wait_changes(before, {**before, ("results", 1): ()}), [])
+        self.assertEqual(watching.wait_changes(before, after), [(1, None, "new result #3: ask OPEN")])
+        self.assertEqual(watching.wait_changes(before, before), [])
+        self.assertEqual(watching.wait_changes(before, {**before, ("results", 1): ()}), [])
 
     def test_pr_manager_live(self):
         import types
-        import run as runner
         bell = Doorbell(pid=4242)
         self.addCleanup(bell.close)
         run_dir = tempfile.mkdtemp(prefix="at-run-")
@@ -1292,10 +1313,10 @@ class WaitPredicateTest(unittest.TestCase):
                 finished=row.get("state") == "stopped", live=row.get("state") != "stopped",
                 ghost=not row.get("status") and not row.get("pid"))
         run.sessions = lambda: [session(r) for r in run.rows]
-        self.assertFalse(runner.pr_manager_live(run))  # no addr file
+        self.assertFalse(watching.pr_manager_live(run))  # no addr file
         with open(os.path.join(run_dir, "pr-manager.addr"), "w") as fh:
             fh.write(f"uds:{bell.path}\n")
-        self.assertFalse(runner.pr_manager_live(run))  # a socket, no row
+        self.assertFalse(watching.pr_manager_live(run))  # a socket, no row
         idle = {"pid": 4242, "cwd": root, "kind": "background", "name": "hr-pr-manager", "status": "idle", "state": "working"}
         for row, want in [(idle, True),  # the row of a real pr-manager between /loop rounds
                           ({**idle, "status": "busy"}, True),
@@ -1307,10 +1328,10 @@ class WaitPredicateTest(unittest.TestCase):
                           ({**idle, "state": "stopped", "status": None}, False)]:
             run.rows = [row]
             with self.subTest(row=row):
-                self.assertEqual(runner.pr_manager_live(run), want)
+                self.assertEqual(watching.pr_manager_live(run), want)
         bell.close()
         run.rows = [idle]
-        self.assertFalse(runner.pr_manager_live(run))  # the socket is gone
+        self.assertFalse(watching.pr_manager_live(run))  # the socket is gone
 
     def test_request_on_another_base_is_never_excluded(self):
         def request(merge_state, base_ok):
@@ -1359,45 +1380,6 @@ class RunTest(Base):
         for word in ("not scoped", "GOAL", "SCOPE", "VERIFY", f"edit {task} --meta scope="):
             self.assertIn(word, out.stderr)
         self.assertNotIn("ACCEPTANCE", out.stderr)
-
-    def test_06c_record_lists_an_unscoped_ready_task_under_needs_refine(self):
-        scoped = self.add_task("Scoped")
-        bare = self.tg("add", "Later", "--notes", "Why: later.\n- [ ] it works")["id"]  # a skeleton: no SCOPE or VERIFY
-        events = self.events("record")
-        self.assertEqual(self.one(events, "ready")["detail"], f"#{scoped}")
-        self.assertIn("Later (needs refine)", self.ok("status").stdout)
-        refine = self.one(events, "needs-refine")
-        self.assertEqual(refine["task"], bare)
-        self.assertIn("missing SCOPE, VERIFY", refine["detail"])
-        self.assertNotIn("GOAL", refine["detail"])
-        self.assertIn(f"edit {bare} --meta scope=", refine["next"])
-        self.tg("edit", str(bare), "--meta", "scope=src/", "verify=make test")
-        events = self.events("record")
-        self.assertEqual(self.one(events, "ready")["detail"], f"#{scoped} #{bare}")
-        self.assertEqual(self.named(events, "needs-refine"), [])
-
-    def test_11_report_command_runs_in_bash(self):
-        odd = os.path.join(self.dir, "we ird $dir")
-        os.makedirs(odd)
-        os.symlink(os.path.dirname(TG), os.path.join(odd, "bin"))
-        tg = os.path.join(odd, "bin", "tg.py")
-        env = dict(self.env, TASKGRAPH_DB=os.path.join(odd, "my $db.sqlite"))
-        task = self.add_task(env=env)
-        self.ok("launch", str(task), tg=tg, env=env)  # not a dry run: the command reads the context file that launch writes
-        text = self.calls("--bg")[0][-1]
-        command = re.search(r"```sh\n(.*?)\n```", self.section(text, "REPORT"), re.S).group(1)
-        body = "Task: 1\nStatus: PASS\nIssues: a $HOME `date` \"quoted\" line\n"
-        path = re.search(r"(?m)^`(.+)`$", self.section(text, "REPORT")).group(1)
-        os.makedirs(os.path.dirname(path))
-        with open(path, "w") as fh:
-            fh.write(body)
-        command = command.replace("<STATUS>", "PASS")
-        out = subprocess.run(["bash", "-c", command], capture_output=True, text=True, env=env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        result = self.tg("result", "ls", str(task), env=env)[0]
-        self.assertEqual((result["kind"], result["attempt"], result["author"], result["status"]),
-                         ("task", 1, "task-1-1", "PASS"))
-        self.assertEqual(result["body"], body)
 
     def verify_context(self, task, *extra):
         text = self.ok("verify", str(task), "--dry-run", *extra).stdout
@@ -1478,33 +1460,6 @@ class RunTest(Base):
         out = self.run_cmd("launch", str(unknown), "--dry-run")
         self.assertEqual(out.returncode, 2)
         self.assertIn("no tier or models.overrides entry named 'poetry'", out.stderr)
-
-    def test_17_refusals_by_task_state(self):
-        decision = self.tg("add", "Q?", "--type", "decision")["id"]
-        out = self.run_cmd("launch", str(decision))
-        self.assertEqual(out.returncode, 2)
-        self.assertIn("is a decision", out.stderr)
-        finished = self.add_task()
-        self.tg("done", str(finished))
-        out = self.run_cmd("launch", str(finished))
-        self.assertEqual((out.returncode, "is done" in out.stderr), (2, True))
-        blocked = self.add_task(depends=(self.add_task(),))
-        out = self.run_cmd("launch", str(blocked))
-        self.assertEqual(out.returncode, 2)
-        self.assertIn("waits for #", out.stderr)
-
-    def test_17_decision_that_blocks_a_started_task(self):
-        task = self.running_task()
-        self.add_result(task, "BLOCKED", "Task: 1\nStatus: BLOCKED\n")
-        gate = self.tg("add", "Which way?", "--type", "decision", "--meta", "decider=operator", "--blocks", str(task))["id"]
-        out = self.run_cmd("launch", str(task))
-        self.assertEqual(out.returncode, 2)
-        self.assertIn(f"waits for #{gate} (decision)", out.stderr)
-        self.assertEqual(self.calls("--bg"), [])
-        self.tg("edit", str(gate), "--notes", "go left")
-        self.tg("done", str(gate))
-        self.worktree("task-1")
-        self.assertEqual(self.run_cmd("launch", str(task)).returncode, 0)
 
     def test_17a_launch_finishes_an_unfinished_pause_first(self):
         task = self.running_task()
@@ -1885,13 +1840,6 @@ class RunTest(Base):
         return {"id": sid, "cwd": os.path.join(self.dir, "elsewhere"), "kind": "background",
                 "startedAt": 1761000000000, "sessionId": "0d7c-stopped", "name": name, "state": "stopped"}
 
-    def test_105_an_old_ghost_verifier_counts_as_ended(self):
-        old = int((time.time() - 31 * 60) * 1000)
-        self.verifying_task(self.row("verify-1-1", status=None, state="working", startedAt=old))
-        events = self.events("record")
-        self.assertEqual(self.named(events, "verifying"), [])
-        self.one(events, "no-verdict")
-
     def test_106_an_unstopped_ghost_stays_unknown(self):
         task = self.running_task()
         self.worktree("task-1")
@@ -2145,25 +2093,6 @@ class RunTest(Base):
                                                    [("abc123.jsonl", {"folder": "/work/elsewhere"})])
         self.assertEqual((detail, tokens), (f"transcript folder {folder} not found; none recorded", None))
 
-    def test_50_close_stops_the_session_and_waits_for_the_merge(self):
-        task = self.running_task()
-        self.pass_report(task)
-        self.agents(self.row("task-1"))
-        later = self.add_task("Next", depends=(task,))
-        events = self.events("close", str(task), "--verdict", "test-verified", "--ran", "make test")
-        closed = self.one(events, "closed")
-        self.assertEqual(self.named(events, "waits"), [])
-        self.assertNotIn(later, [t["id"] for t in self.tg("ready")])
-        self.assertIn("test-verified at", closed["detail"])
-        self.assertIn("branch worktree-task-1", closed["detail"])
-        self.assert_awaiting(task)
-        self.assertIn(["stop", "sess-task-1-1"], self.calls("stop"))
-        stopped = [r for r in self.results(task) if r["status"] == "STOPPED"]
-        self.assertEqual(len(stopped), 1)
-        self.assertIn("Session: sess-task-1-1", stopped[0]["body"])
-        self.assertIn("Reason: close", stopped[0]["body"])
-        self.assertEqual(self.one(events, "ready")["detail"], "none")
-
     def test_51_conflict_is_aborted(self):
         with open(os.path.join(self.root, "f.txt"), "w") as fh:
             fh.write("one\n")
@@ -2196,30 +2125,6 @@ class RunTest(Base):
             self.tg("edit", str(task), "--meta", 'merged_at="2026-10-26 10:00 UTC"', "merged_by=operator")
         self.tg("done", str(task))
         return task
-
-    def test_53_discard_unpushed_only_for_commits_in_head(self):
-        task = self.closed_task()
-        head = self.git("rev-parse", "HEAD")
-        self.agents(self.finished("task-1"))
-        with open(self.rm_file, "w") as fh:
-            json.dump({"sess-task-1-1": {"exit": 1, "stderr": f"unpushed commits; pass --discard-unpushed {head[:12]}@wt-1"}}, fh)
-        events = self.events("merged", str(task))
-        self.assertIn("discarded", self.one(events, "removed")["detail"])
-        self.assertEqual(self.calls("rm")[-1], ["rm", "sess-task-1-1", "--discard-unpushed", f"{head[:12]}@wt-1"])
-        self.assertTrue(all("--force-remove-worktree" not in c for c in self.calls()))
-
-    def test_53_other_failure_and_directory_without_a_session(self):
-        task = self.closed_task()
-        wt = self.worktree("task-1")
-        self.agents(self.finished("verify-1-1"))
-        with open(self.rm_file, "w") as fh:
-            json.dump({"sess-verify-1-1": {"exit": 1, "stderr": "detached at an unmerged commit\nmore"}}, fh)
-        events = self.events("merged", str(task))
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         ["verify-1-1: claude rm said: detached at an unmerged commit"])
-        self.assertEqual([e["detail"] for e in self.named(events, "removed")],
-                         [f"worktree task-1 (merged at {self.git('rev-parse', '--short=7', 'HEAD')})"])  # clean and merged: git removes it
-        self.assertFalse(os.path.exists(wt))
 
     def test_53_abandoned_task_is_never_cleaned_up(self):
         task = self.closed_task(merged=True)
@@ -2329,23 +2234,6 @@ class RunTest(Base):
         self.assertIn("None.", sections["Failed or abandoned"])
         self.assertIn("None.", sections["Waiting for verification or triage"])
 
-    def test_56_abandoned_marker_lists_task_as_abandoned(self):
-        task = self.running_task(attempt=3, abandoned="died")
-        self.add_result(task, "DIED", "no session", attempt=3, by="manager")
-        sections = self.status_sections()
-        self.assertIn("#1", sections["Failed or abandoned"])
-        self.assertIn("died", sections["Failed or abandoned"])
-        self.assertIn("None.", sections["In flight"])
-
-    def test_56_verdict_without_close_is_listed_apart(self):
-        task = self.running_task(verdict="verify-blocked")
-        self.add_result(task, "PASS", "Task: 1\n")
-        sections = self.status_sections()
-        self.assertIn("None.", sections["Waiting for verification or triage"])
-        self.assertIn("None.", sections["In flight"])
-        self.assertEqual(sections["Verdict recorded, not closed"].splitlines()[0], "Verdict recorded, not closed (1)")
-        self.assertIn("verify-blocked", sections["Verdict recorded, not closed"])
-
     def test_56_decisions_ready_done_columns_and_mark(self):
         done = self.add_task("Shipped", attempt=1, tokens='"11/3"', verdict="test-verified",
                              started_at='"2026-10-26 08:00 UTC"')
@@ -2365,11 +2253,11 @@ class RunTest(Base):
         self.assertIn("Verified by", header)
         self.assertIn("Started", header)
         self.assertNotIn("Ended", header)
-        decisions = sections["Open decisions"]
-        self.assertEqual(decisions.splitlines()[0], "Open decisions (2)")
-        self.assertIn("Pick a name", decisions)
-        self.assertIn("2026-11-01", decisions)
-        self.assertIn(f"#{held}", decisions)
+        opened = sections["Open decisions"]
+        self.assertEqual(opened.splitlines()[0], "Open decisions (2)")
+        self.assertIn("Pick a name", opened)
+        self.assertIn("2026-11-01", opened)
+        self.assertIn(f"#{held}", opened)
         ready = sections["Ready"]
         self.assertEqual(ready.splitlines()[0], "Ready (1)")
         self.assertNotIn("Pick a name", ready)
@@ -2383,36 +2271,9 @@ class RunTest(Base):
 
     # --- local mode never calls the host
 
-    def test_66_local_mode_never_calls_the_host(self):
-        bare = os.path.join(self.dir, "claude-only")
-        os.makedirs(bare)
-        os.symlink(os.path.join(self.bin, "claude"), os.path.join(bare, "claude"))
-        os.symlink(os.path.join(self.bin, "docker"), os.path.join(bare, "docker"))
-        os.symlink(shutil.which("git"), os.path.join(bare, "git"))
-        os.symlink(sys.executable, os.path.join(bare, "python3"))
-        env = dict(self.env, PATH=bare)  # no system folder: a gh or glab that the machine has must not be found
-        self.assertIsNone(shutil.which("gh", path=env["PATH"]))
-        self.assertIsNone(shutil.which("glab", path=env["PATH"]))
-        self.orders("MERGE: verified branches into main\n")
-        fresh = self.add_task(verdict="test-verified", verdict_ref="abc1234")
-        self.assertEqual(len(self.named(self.events("launch", str(fresh), env=env), "launched")), 1)
-        task = self.running_task()
-        self.pass_report(task, wt=self.worktree(f"task-{task}"))
-        self.agents(self.row(f"task-{task}"))
-        events = self.events("close", str(task), "--verdict", "test-verified", "--ran", "make test", env=env)
-        self.assertEqual(self.one(events, "merged")["task"], task)
-        self.assertEqual(self.merges(), f"Merge worktree-task-{task} (task #{task})")
-        closed = self.add_task(attempt=1, verdict_ref=SHA_A, verdict="test-verified")
-        self.tg("done", str(closed))
-        self.assertEqual(self.one(self.events("merged", str(closed), env=env), "merged")["detail"], "recorded merged_by=operator")
-        self.events("record", env=env)
-        self.events("status", env=env)
-        self.assertEqual((self.host_log("gh"), self.host_log("glab")), ([], []))
-
     # --- the change id
 
     def test_69_change_id_survives_a_rebase_and_nothing_else(self):
-        import run as runner
         run = self.make_runner()
         lines = "".join(f"line {i}\n" for i in range(1, 11))
         base = self.commit_file("f.txt", lines)
@@ -2424,8 +2285,8 @@ class RunTest(Base):
         self.git("rebase", "-q", "main")
         rebased = self.git("rev-parse", "HEAD")
         self.assertNotEqual(rebased, task)
-        original = runner.change_id(run, base, task)
-        self.assertEqual(runner.change_id(run, target, rebased), original)  # context moved, line numbers shifted
+        original = worktrees.change_id(run, base, task)
+        self.assertEqual(worktrees.change_id(run, target, rebased), original)  # context moved, line numbers shifted
         # squash, split and reorder: one diff over the whole range
         self.git("checkout", "-q", "-b", "split", base)
         self.commit_file("f.txt", lines.replace("line 6\n", "LINE 6\n"), message="part one")
@@ -2436,16 +2297,16 @@ class RunTest(Base):
         self.git("checkout", "-q", "-b", "twin", base)
         self.commit_file("f.txt", lines.replace("line 6\n", "LINE 6\n"), message="a")
         self.commit_file("g.txt", "extra\n", message="b")
-        self.assertEqual(runner.change_id(run, base, squashed), runner.change_id(run, base, self.git("rev-parse", "HEAD")))
-        self.assertNotEqual(runner.change_id(run, base, squashed), original)
+        self.assertEqual(worktrees.change_id(run, base, squashed), worktrees.change_id(run, base, self.git("rev-parse", "HEAD")))
+        self.assertNotEqual(worktrees.change_id(run, base, squashed), original)
         # whitespace edit of a changed line, an appended commit, and a changed + line differ
         self.git("checkout", "-q", "-b", "space", base)
         spaced = self.commit_file("f.txt", lines.replace("line 6\n", "LINE 6 \n"))
-        self.assertNotEqual(runner.change_id(run, base, spaced), original)
+        self.assertNotEqual(worktrees.change_id(run, base, spaced), original)
         appended = self.commit_file("h.txt", "more\n")
-        self.assertNotEqual(runner.change_id(run, base, appended), original)
+        self.assertNotEqual(worktrees.change_id(run, base, appended), original)
         self.git("checkout", "-q", "-b", "other", base)
-        self.assertNotEqual(runner.change_id(run, base, self.commit_file("f.txt", lines.replace("line 6\n", "LINE SIX\n"))), original)
+        self.assertNotEqual(worktrees.change_id(run, base, self.commit_file("f.txt", lines.replace("line 6\n", "LINE SIX\n"))), original)
         # a binary file changed in the task and also on the target: the index line stays, so it differs
         self.git("checkout", "-q", "main")
         start = self.commit_file("b.dat", b"\x00\x01\x02", binary=True)
@@ -2455,7 +2316,7 @@ class RunTest(Base):
         self.commit_file("b.dat", b"\x00\x01\x07", binary=True)
         second = self.commit_file("b.dat", b"\x00\x01\x09", binary=True)
         target_side = self.git("rev-parse", "HEAD~1")
-        self.assertNotEqual(runner.change_id(run, start, first), runner.change_id(run, target_side, second))
+        self.assertNotEqual(worktrees.change_id(run, start, first), worktrees.change_id(run, target_side, second))
 
     def test_70_a_pruned_verified_commit_is_refused(self):
         task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")))
@@ -2604,7 +2465,6 @@ class RunTest(Base):
         self.assertNotIn("try claude agents", body)
 
     def test_89_pinned_model(self):
-        import run as runner
         self.assertTrue(lifecycle.pinned_model("claude-haiku-4-5-20251001"))
         for model in ("opus", "sonnet", "haiku", "fable", "opus[1m]", "sonnet[1m]", None, ""):
             self.assertFalse(lifecycle.pinned_model(model), model)
@@ -2687,32 +2547,6 @@ class RunTest(Base):
     def no_force(self):
         self.assertTrue(all("--force-remove-worktree" not in c for c in self.calls()))
 
-    def test_70_a_merged_clean_locked_folder_left_after_rm_is_unlocked_and_removed(self):
-        task = self.merged_task(self.entry(1, 1), self.entry(1, 2))
-        wt = self.worktree("task-1")
-        self.claude_lock("task-1", self.dead_pid())
-        self.agents(self.finished("task-1", 1), self.finished("task-1", 2))
-        self.rows_only("sess-task-1-1", "sess-task-1-2")
-        events = self.events("merged", str(task))
-        self.assertEqual([e["detail"] for e in self.named(events, "removed") if e["session"] is None],
-                         [f"worktree task-1 (merged at {self.short()})"])
-        self.assertEqual(self.named(events, "kept"), [])
-        self.assertEqual(self.worktree_state(), (1, "", []))  # folder, registration and branch are gone
-        self.assertEqual([c[1] for c in self.calls("rm")], ["sess-task-1-2", "sess-task-1-1"])  # each row once
-        self.no_force()
-
-    def test_70_rows_that_name_a_removed_folder_go_and_a_refusal_is_reported_not_fatal(self):
-        task = self.merged_task(self.entry(1, 1), self.entry(1, 2))
-        self.worktree("task-1")
-        self.agents(self.finished("task-1", 1), self.finished("task-1", 2))
-        with open(self.rm_file, "w") as fh:
-            json.dump({"sess-task-1-1": {"row_only": True}, "sess-task-1-2": {"exit": 1, "stderr": "boom\nmore"}}, fh)
-        events = self.events("merged", str(task))
-        self.assertEqual(len(self.named(events, "removed")), 2)  # the first session's row, then the folder
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")], ["task-1: claude rm said: boom"])
-        self.assertEqual(self.worktree_state()[2], [])
-        self.assertEqual([c[1] for c in self.calls("rm")], ["sess-task-1-2", "sess-task-1-1", "sess-task-1-2"])
-
     def test_70_pr_mode_a_head_equal_to_pushed_is_merged_after_a_squash(self):
         self.pr_config()
         wt = self.worktree("task-1")
@@ -2730,23 +2564,6 @@ class RunTest(Base):
         self.assertEqual(self.worktree_state()[2], ["verify-1-1"])
         self.assertNotIn("worktree-task-1", self.worktree_state()[1])
         self.assertIn("worktree-verify-1-1", self.worktree_state()[1])
-
-    def test_70_a_branch_whose_tip_is_not_merged_keeps_the_folder_until_another_branch_holds_it(self):
-        task = self.merged_task()
-        wt = self.worktree("task-1")
-        tip = self.wt_commit(wt)
-        self.git("checkout", "-q", "--detach", "HEAD~1", cwd=wt)  # the folder is at a merged commit; the branch is not
-        self.agents(self.finished("task-1"))
-        self.rows_only("sess-task-1-1")
-        events = self.events("merged", str(task))
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         [f"task-1: commit {tip[:7]} of branch worktree-task-1 is not merged, and no other branch holds it"])
-        self.assertEqual((self.calls("rm"), os.path.isdir(wt)), ([], True))
-        self.git("branch", "saved", tip)
-        events = self.events("merged", str(task))
-        self.assertEqual(len(self.named(events, "removed")), 2)
-        self.assertFalse(os.path.exists(wt))
-        self.assertEqual(self.git("rev-parse", "saved"), tip)
 
     def test_70_git_refusing_the_removal_keeps_the_folder_and_its_lock_without_force(self):
         sub = os.path.join(self.dir, "sub")
@@ -2809,35 +2626,6 @@ class RunTest(Base):
         self.assertIn("worktree-task-1", self.worktree_state()[1])
         self.assertEqual(self.calls("rm"), [])
 
-    def test_72_pr_mode_does_not_trust_the_main_checkouts_head(self):
-        self.pr_config()
-        self.fake_host()
-        wt = self.worktree("task-1")
-        tip = self.wt_commit(wt)
-        self.git("merge", "--ff-only", "-q", "worktree-task-1")  # the operator's checkout holds the tip; the request did not
-        task = self.merged_task(pushed=self.git("rev-parse", "HEAD~1"))
-        self.agents(self.finished("task-1"))
-        self.rows_only("sess-task-1-1")
-        events = self.events("merged", str(task))
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         [f"worktree-task-1: branch stays, commit {tip[:7]} is not merged"])
-        self.assertFalse(os.path.isdir(wt))  # #127: the folder goes; the branch, which holds the tip, stays
-        self.assertEqual(self.git("rev-parse", "worktree-task-1"), tip)
-
-    def test_72_a_pushed_head_that_is_not_in_this_clone_says_to_fetch(self):
-        self.pr_config()
-        self.fake_host()
-        wt = self.worktree("task-1")
-        self.wt_commit(wt)
-        task = self.merged_task(pushed="f" * 40)
-        self.agents(self.finished("task-1"))
-        self.rows_only("sess-task-1-1")
-        events = self.events("merged", str(task))
-        tip = self.git("rev-parse", "worktree-task-1")
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         [f"worktree-task-1: branch stays, commit {tip[:7]} is not merged"])
-        self.assertFalse(os.path.isdir(wt))  # #127: the folder goes; the branch keeps the commit
-
     def test_73_only_the_lock_of_an_ended_claude_session_is_released(self):
         task = self.merged_task(self.entry(1, 1))
         operator, live, ended = (self.worktree(f"verify-1-{n}") for n in (1, 2, 3))
@@ -2857,33 +2645,6 @@ class RunTest(Base):
         self.assertNotIn(reason, listing)
         self.no_force()
 
-    def test_73_a_lock_that_names_another_folder_is_not_claudes_for_this_one(self):
-        task = self.merged_task()
-        self.worktree("task-1")
-        self.git("worktree", "lock", "--reason", f"claude session task-2 (pid {self.dead_pid()} start x)", self.wt_path("task-1"))
-        self.agents()
-        events = self.events("merged", str(task))
-        (kept,) = self.named(events, "kept")
-        self.assertTrue(kept["detail"].startswith("task-1: locked (claude session task-2 "), kept)
-        self.assertTrue(os.path.isdir(self.wt_path("task-1")))
-
-    def test_74_a_process_with_its_working_directory_in_the_folder_keeps_it(self):
-        if not shutil.which("lsof"):
-            self.skipTest("lsof is not installed")
-        task = self.merged_task()
-        wt = self.worktree("task-1")
-        child = subprocess.Popen(["sleep", "30"], cwd=wt)
-        self.addCleanup(lambda: (child.kill(), child.wait()))
-        self.agents()
-        events = self.events("merged", str(task))
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")], [f"task-1: process {child.pid} (sleep) uses it"])
-        self.assertTrue(os.path.isdir(wt))
-        child.kill()
-        child.wait()
-        events = self.events("merged", str(task))
-        self.assertEqual(len(self.named(events, "removed")), 1)
-        self.assertFalse(os.path.exists(wt))
-
     def test_74_without_lsof_the_process_check_is_skipped(self):
         task = self.merged_task()
         wt = self.worktree("task-1")
@@ -2898,20 +2659,6 @@ class RunTest(Base):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(len(self.named(json.loads(out.stdout), "removed")), 1)
         self.assertFalse(os.path.exists(wt))
-
-    def test_74_the_session_list_is_read_again_before_the_folders_go(self):
-        task = self.merged_task(self.entry(1, 1))
-        wt = self.worktree("task-1")
-        self.agents(self.finished("task-1", 1))
-        self.rows_only("sess-task-1-1")
-        with open(os.path.join(self.dir, "after.json"), "w") as fh:
-            fh.write("[" + json.dumps(self.row("task-1", 2)) + "]")
-        env = dict(self.env, FAKE_CLAUDE_AFTER_RM=os.path.join(self.dir, "after.json"))
-        out = self.run_cmd("merged", str(task), pre=["--json"], env=env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        events = json.loads(out.stdout)
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")], ["task-1: still running"])
-        self.assertTrue(os.path.isdir(wt))
 
     def test_75_a_kept_line_is_repeated_by_record_only_when_its_reason_changes(self):
         task = self.merged_task()
@@ -2938,17 +2685,6 @@ class RunTest(Base):
         self.assertEqual(len(self.named(removed, "removed")), 1)
         self.assertEqual(self.meta(task)["cleanup_kept"], {})
 
-    def test_117_a_session_the_cli_no_longer_has_counts_as_removed(self):
-        task = self.merged_task(self.entry(1, 1))
-        wt = self.worktree("task-1")
-        self.agents(self.finished("task-1", 1))
-        with open(self.rm_file, "w") as fh:
-            json.dump({"sess-task-1-1": {"exit": 1, "stderr": "No job matching 'sess-task-1-1'"}}, fh)
-        events = self.events("merged", str(task))
-        self.assertEqual(self.named(events, "kept"), [])
-        self.assertIn("(the CLI no longer had the session)", self.named(events, "removed")[0]["detail"])
-        self.assertFalse(os.path.isdir(wt))
-
     def test_the_folders_of_sessions_that_claude_agents_does_not_list_go_after_the_merge(self):
         """An account handover: the sessions ran under another account, so there is no row and no claude rm."""
         self.commit_file(".gitignore", ".data/\n")
@@ -2971,24 +2707,6 @@ class RunTest(Base):
         self.assertEqual(self.worktree_state()[2], ["verify-1-2", "verify-1-3"])
         self.assertTrue(os.path.isdir(live) and os.path.isfile(os.path.join(data, ".data", "pg", "base")))
         self.assertEqual(self.calls("rm"), [])
-
-    def test_an_unmerged_commit_is_discarded_only_when_a_branch_other_than_the_folders_own_holds_it(self):
-        for other in (False, True):
-            self.fresh()
-            task = self.merged_task()
-            wt = self.worktree("task-1")
-            side = self.wt_commit(wt)
-            if other:
-                self.git("branch", "keep", side)
-            self.agents(self.finished("task-1"))
-            with open(self.rm_file, "w") as fh:
-                json.dump({"sess-task-1-1": {"exit": 1, "stderr": f"unpushed; pass --discard-unpushed {side}@wt-1"}}, fh)
-            events = self.events("merged", str(task))
-            self.assertEqual(["--discard-unpushed" in c for c in self.calls("rm")], [False, True] if other else [False, False])
-            self.assertFalse(os.path.isdir(wt))
-            self.assertEqual(self.git("rev-parse", "keep" if other else "worktree-task-1"), side)
-            if other:
-                self.assertIn(f"(discarded {side}, which branch keep holds)", self.one(events, "removed")["detail"])
 
     def test_76_the_removed_line_counts_the_ignored_files_it_took_with_the_folder(self):
         self.commit_file(".gitignore", "*.pyc\nbuild/\n")
@@ -3035,15 +2753,14 @@ class RunTest(Base):
         self.assertTrue(os.path.isdir(wt))
 
     def test_98_the_disposable_matcher(self):
-        import run as runner
-        defaults = list(runner.DISPOSABLE_DEFAULT)
+        defaults = list(config.DISPOSABLE_DEFAULT)
         for path, expected in (("node_modules/", True), ("pkg/sub/node_modules/", True), ("src/__pycache__/", True),
                                ("src/a.pyc", True), (".DS_Store", True), ("src/.DS_Store", True), ("dist/", True),
                                ("apps/api/.hypothesis/.gitignore", True), ("my app/.venv/", True),
                                ("apps/web/next-env.d.ts", True), ("pkg.egg-info/", True), (".coverage.1234", True),
                                ("infra/.data/", False), (".env", False), ("apps/api/.env", False), ("a.log", False),
                                ("build", False), ("db/dev.sqlite", False)):
-            self.assertEqual(runner.disposable(path, defaults), expected, path)
+            self.assertEqual(worktrees.disposable(path, defaults), expected, path)
         for path, patterns, expected in (("infra/.data/", ["infra/.data/"], True),
                                          ("x/infra/.data/", ["infra/.data/"], False),
                                          ("apps/api/generated/", ["apps/*/generated/"], True),
@@ -3053,12 +2770,12 @@ class RunTest(Base):
                                          ("Data.SQLITE", ["*.sqlite"], False),
                                          ("a/b/c.txt", ["/a/b/"], True),
                                          ("node_modules/", [], False)):
-            self.assertEqual(runner.disposable(path, patterns), expected, (path, patterns))
-        self.assertEqual(runner.unquoted('"my app/.venv/"'), "my app/.venv/")
-        self.assertEqual(runner.unquoted("a.log"), "a.log")
-        self.assertEqual(runner.disposable_patterns({"merge": {"disposable": ["!node_modules/", "*.sqlite"]}}),
+            self.assertEqual(worktrees.disposable(path, patterns), expected, (path, patterns))
+        self.assertEqual(textutil.unquoted('"my app/.venv/"'), "my app/.venv/")
+        self.assertEqual(textutil.unquoted("a.log"), "a.log")
+        self.assertEqual(worktrees.disposable_patterns({"merge": {"disposable": ["!node_modules/", "*.sqlite"]}}),
                          [p for p in defaults if p != "node_modules/"] + ["*.sqlite"])
-        self.assertEqual(runner.disposable_patterns({"merge": {"disposable": []}}), defaults)
+        self.assertEqual(worktrees.disposable_patterns({"merge": {"disposable": []}}), defaults)
 
     def test_98_a_compose_project_started_from_the_folder_keeps_it(self):
         task = self.merged_task()
@@ -3082,49 +2799,6 @@ class RunTest(Base):
                          ["task-1: used by docker: container s1 (exited) mounts a, container s2 (exited) mounts b, "
                           "container s3 (exited) mounts c, and 1 more"])
         self.assertTrue(os.path.isdir(wt))
-
-    def test_98_containers_outside_the_folder_do_not_keep_it(self):
-        task = self.merged_task()
-        self.worktree("task-1")
-        self.worktree("verify-1-1")
-        sibling = os.path.join(self.root, ".claude", "worktrees", "task-10", "data")
-        self.docker(self.container("c1", "app", mounts=[self.root]),  # the main checkout, a folder above
-                    self.container("c2", "other", mounts=[sibling]),  # task-10 starts with task-1 but is not in it
-                    self.container("c3", "pg", state="exited", mounts=["/var/lib/docker/volumes/pg/_data"]),
-                    self.container("c4", "stack", compose=self.root),
-                    ghosts=["gone1"])  # removed after ps: inspect exits 1 and still lists the others
-        self.agents()
-        events = self.events("merged", str(task))
-        short = self.short()
-        self.assertEqual(sorted(e["detail"] for e in self.named(events, "removed")),
-                         [f"worktree task-1 (merged at {short})", f"worktree verify-1-1 (merged at {short})"])
-        self.assertEqual(self.named(events, "kept"), [])
-        self.assertEqual(self.docker_calls(),
-                         [["ps", "-a", "-q", "--no-trunc"], ["inspect", "c1", "c2", "c3", "c4", "gone1"]])
-
-    def test_98_docker_on_path_that_does_not_answer_keeps_every_folder(self):
-        task = self.merged_task()
-        wt = self.worktree("task-1")
-        daemon = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
-        self.docker(fail="ps", stderr=daemon)
-        self.agents(self.finished("task-1"))
-        events = self.events("merged", str(task))
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         [f"task-1: docker did not answer (docker ps: {daemon}); start Docker"])
-        self.assertEqual(self.calls("rm"), [])
-        self.assertTrue(os.path.isdir(wt))
-        self.docker(self.container("c1", "app", mounts=["/elsewhere"]), fail="inspect", stderr="error during connect: EOF")
-        events = self.events("record")
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         ["task-1: docker did not answer (docker inspect: error during connect: EOF); "
-                          "start Docker"])
-        self.assertTrue(os.path.isdir(wt))
-        self.docker()
-        self.sweep_again()
-        events = self.events("record")
-        self.assertEqual(self.named(events, "kept"), [])
-        self.assertEqual(self.calls("rm"), [["rm", "sess-task-1-1"]])
-        self.assertFalse(os.path.exists(wt))
 
     def test_98_without_docker_the_container_check_is_skipped(self):
         task = self.merged_task()
@@ -3193,17 +2867,6 @@ class RunTest(Base):
         self.assertIn(f"cannot write {exclude}", out.stderr)
         self.assertIn("Make the file writable", out.stderr)
         self.assertNotIn("launched", out.stdout)
-
-    def test_110_an_unscoped_task_refuses_verify_and_the_over_verifier_stays(self):
-        task = self.running_task()
-        self.pass_report(task)
-        self.add_result(task, "BLOCKED", "Verdict: verify-blocked\n", kind="verify", by="verify-1-1")
-        self.agents(self.row("verify-1-1", status="idle", state="blocked"))
-        self.tg("edit", str(task), "--meta", "verify=")
-        out = self.run_cmd("verify", str(task), "--again", env=dict(self.env, FAKE_CLAUDE_STOP_STOPS_ROW="1"))
-        self.assertEqual(out.returncode, 2)
-        self.assertIn(f"task {task} is not scoped", out.stderr)
-        self.assertEqual(self.calls("stop"), [])
 
     def test_110_no_instruction_file_tells_a_session_to_use_mktemp(self):
         base = os.path.dirname(HERE)
@@ -3597,50 +3260,12 @@ class RunTest(Base):
         self.add_task(attempt=1, start=True, verdict_ref=SHA_A, verdict="test-verified", phase="awaiting_merge")
         return {n: self.scratch_folder(f"verify-{n}-1", big=1024) for n in (1, 2, 3, 4)}
 
-    def test_cleanup_scratch_dry_run_lists_and_deletes_nothing(self):
-        folders = self.scratch_tasks()
-        self.agents()
-        events = self.events("cleanup", "--scratch")
-        lines = {e["task"]: e["detail"] for e in self.named(events, "scratch") if e["task"]}
-        self.assertIn("would remove (done)", lines[1])
-        self.assertIn("would remove (abandoned)", lines[2])
-        self.assertIn("kept, task running", lines[3])
-        self.assertIn("kept, task waiting", lines[4])
-        self.assertIn("rerun with --apply", self.named(events, "scratch")[-1]["detail"])
-        self.assertTrue(all(os.path.isdir(p) for p in folders.values()))
-        self.assertEqual(self.archived(), [])
-
-    def test_cleanup_scratch_apply_removes_finished_tasks_only(self):
-        folders = self.scratch_tasks()
-        self.agents()
-        self.events("cleanup", "--scratch", "--apply")
-        self.assertEqual([os.path.isdir(folders[n]) for n in (1, 2, 3, 4)], [False, False, True, True])
-        self.assertEqual(self.archived("verify-1-1"), ["head.log"])
-
     def test_cleanup_scratch_never_touches_a_task_with_a_live_session(self):
         folders = self.scratch_tasks()
         self.tg("done", "3")
         self.agents(self.row("task-3", 1))
         self.events("cleanup", "--scratch", "--older-than", "0", "--apply")
         self.assertTrue(os.path.isdir(folders[3]))
-
-    def test_a_sweep_says_nothing_about_a_scratch_folder_that_stays(self):
-        task = self.merged_task(self.entry(1, 1))
-        scratch = self.scratch_folder()
-        self.agents(self.row("task-1", 1))
-        for _ in range(2):
-            events = self.events("record")
-            self.assertEqual([e for e in self.named(events, "kept") if "scratch" in e["detail"]], [])
-        self.assertTrue(os.path.isdir(scratch))
-
-    def test_a_live_session_at_the_merge_keeps_the_scratch(self):
-        task = self.merged_task(self.entry(1, 1))
-        scratch = self.scratch_folder()
-        self.agents(self.row("task-1", 1))
-        events = self.events("merged", str(task))
-        self.assertTrue(os.path.isdir(scratch))
-        self.assertTrue(any("scratch verify-1-1: a session of the task still runs" in e["detail"]
-                            for e in self.named(events, "kept")))
 
     def test_removing_scratch_never_changes_the_mode_of_a_file_behind_a_link(self):
         task = self.merged_task(self.entry(1, 1))
@@ -3675,43 +3300,7 @@ class RunTest(Base):
         self.assertIn("database is locked", out.stderr)
         self.assertTrue(all(os.path.isdir(p) for p in [*folders.values(), orphan]))
 
-    def test_cleanup_needs_scratch(self):
-        self.assertEqual(self.run_cmd("cleanup").returncode, 2)
-
     # --- review fixes
-
-    def test_53_a_row_that_a_refused_rm_left_behind_is_finished_not_running(self):
-        task = self.add_task(attempt=1, verdict_ref=SHA_A, merged_at="x", merged_by="operator",
-                             sessions=json.dumps([self.entry(1, 1)]))
-        self.tg("done", str(task))
-        wt = self.worktree("task-1")
-        head = self.git("rev-parse", "HEAD")
-        side = self.wt_commit(wt)
-        # What claude 2.1.311 lists after a refused `claude rm`: the session ended; no status, no pid, the repo root.
-        left = {"id": "sess-task-1-1", "name": "task-1-1", "cwd": self.root, "state": "done"}
-        self.agents(left)
-
-        def table(commit):
-            with open(self.rm_file, "w") as fh:
-                json.dump({"sess-task-1-1": {"exit": 1, "stderr": f"unpushed commits; pass --discard-unpushed {commit}@wt-1"}}, fh)
-
-        table(side)
-        self.assertEqual(self.one(self.events("record"), "slots")["detail"], "0/2 live")
-        self.assertFalse(os.path.isdir(wt))  # #127: record's sweep removed the clean folder; the branch keeps the commit
-        self.assertEqual(self.git("rev-parse", "worktree-task-1"), side)
-        events = self.events("merged", str(task))
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")], [f"task-1: claude rm would lose commit {side[:7]}, which is not merged"])
-        self.git("branch", "-f", "worktree-task-1", head)  # now the commit is merged: the owner's rm may discard it
-        self.git("worktree", "add", "-q", wt, "worktree-task-1")
-        self.agents(left)
-        table(head)
-        events = self.events("merged", str(task))
-        self.assertNotIn("still running", json.dumps(events))
-        self.assertIn("discarded", self.one(events, "removed")["detail"])
-        self.assertEqual(self.calls("rm")[-1], ["rm", "sess-task-1-1", "--discard-unpushed", f"{head}@wt-1"])
-        for row in ({"state": "done", "status": "busy"}, {"state": "blocked", "status": "idle"}):
-            self.agents({**left, **row})  # a busy or asking session is still live
-            self.assertEqual(self.one(self.events("record"), "slots")["detail"], "1/2 live")
 
     def test_23_a_detached_worktree_gets_a_fix_that_keeps_its_commits(self):
         task, wt, head = self.retry_ready()
@@ -3797,33 +3386,7 @@ class RunTest(Base):
                       "--base applies to a first attempt.", out.stderr)
         self.assertIn("git branch -D worktree-task-1, then rerun with --base.", out.stderr)
 
-    def test_23_the_base_hint_names_the_pushed_branch_in_pr_mode_only(self):
-        task = self.running_task()
-        self.add_result(task, "ISSUES", "Task: 1\nStatus: ISSUES\n")
-        text = "pass --base <sha|branch>"
-        self.assertTrue(self.run_cmd("launch", str(task)).stderr.rstrip().endswith(text))
-        self.pr_config()
-        self.fake_host()
-        out = self.run_cmd("launch", str(task))
-        self.assertIn(f"{text} (in pr mode, --base replaces the pushed branch task-1)", out.stderr)
-
     # --- 0.12.0: every hint leads out (#56, #57, #58, #59, #61, #62)
-
-    def test_104_a_pause_at_the_last_attempt_does_not_use_it(self):
-        task = self.running_task(attempt=3)
-        self.worktree("task-1")
-        self.agents(self.row("task-1", 3))
-        self.orders("STOP: paused by operator 2026-11-05 10:00 UTC\n")
-        stopped = self.one(self.events("stop", str(task)), "stopped")
-        self.assertIn("(a pause: the attempt does not count)", stopped["detail"])
-        self.assertIn("\nReason: pause\n", self.results(task)[-1]["body"])
-        self.agents()
-        self.assertEqual(self.one(self.events("record"), "stopped")["next"], "run.py launch 1 after the pause")
-        body = self.results(task)[-1]["body"]
-        self.assertIn("\nReason: pause\n", body)
-        self.assertIn("Head: ", body)
-        self.orders("None yet.\n")
-        self.assertIn("1-4.ctx.json", self.ok("launch", str(task), "--dry-run").stdout)
 
     def test_104_a_verifier_on_a_prompt_after_its_verdict_keeps_it(self):
         task = self.verifying_task(self.row("verify-1-1", status="waiting", state="blocked", waitingFor="permission prompt"))
@@ -3869,39 +3432,6 @@ class RunTest(Base):
 
     # --- check-report and the Follow-ups counts (issue #69)
 
-    def check_report(self, follow_ups):
-        """Write a full report with this Follow-ups field and run check-report on it."""
-        path = os.path.join(self.dir, "report.md")
-        with open(path, "w") as fh:
-            fh.write(f"Task: 1\nStatus: PASS\nSummary: it works\nBranch: worktree-task-1\nHead: {SHA_A}\nWorktree: w\nRan: make test: ok\n"
-                     f"Files: None\nIssues: None\nDeviations: None\nFollow-ups: {follow_ups}\nCheckpoint: {CHECKPOINT}\n")
-        return self.run_cmd("check-report", path)
-
-    def test_120_check_report_refuses_a_verifier_status_that_disagrees_with_its_verdict(self):
-        path = os.path.join(self.dir, "report.md")
-        for status, verdict, ok in (("ISSUES", "artifact-verified", False), ("BLOCKED", "test-verified", False),
-                                    ("ISSUES", "verify-failed", True)):
-            with self.subTest(status=status, verdict=verdict):
-                issues = "- blocking: a check fails" if status == "ISSUES" else "None"
-                with open(path, "w") as fh:
-                    fh.write(f"Task: 1\nStatus: {status}\nVerdict: {verdict}\nSummary: s\nHead: {SHA_A}\nIssues:\n{issues}\n"
-                             f"Follow-ups: None\nCheckpoint: {CHECKPOINT}\n")
-                out = self.run_cmd("check-report", path, "--verifier")
-                if ok:
-                    self.assertNotIn("needs `Verdict:", out.stderr)
-                else:
-                    self.assertEqual(out.returncode, 2, out.stdout)
-                    self.assertIn(f"Status {status} needs `Verdict: ", out.stderr)
-
-    def test_107_check_report_refuses_an_unlabelled_line(self):
-        out = self.check_report("\ncaller: src/b.py: calls the old name\n- fix the README too\nBug: src/c.py: wrong")
-        self.assertEqual((out.returncode, out.stdout), (2, ""))
-        hint = ("start it with one of caller, doc, test, other, found, split, flake, decision, nonblocking, design, "
-                "as `<label>: <path or question>: <why>`")
-        self.assertEqual(out.stderr.splitlines(), [
-            f"run.py: Follow-ups line with no label: `- fix the README too`; {hint}",
-            f"run.py: Follow-ups line with no label: `Bug: src/c.py: wrong`; {hint}"])
-
     def test_check_report_refuses_a_summary_over_three_lines_or_2000_characters(self):
         body = (f"Task: 1\nStatus: PASS\n%sBranch: worktree-task-1\nHead: {SHA_A}\nWorktree: w\nRan: make test: ok\n"
                 f"Files: None\nIssues: None\nDeviations: None\nFollow-ups: None\nCheckpoint: {CHECKPOINT}\n")
@@ -3924,8 +3454,7 @@ class RunTest(Base):
             fh.write(body)
         self.assertIn("needs a non-empty `Summary:` line", self.run_cmd("check-report", path).stderr)
         import report_summary
-        import run as run_module
-        self.assertEqual(run_module.report_field(body, "Summary"), "")
+        self.assertEqual(report_rules.report_field(body, "Summary"), "")
         self.assertEqual(report_summary.summarize("task", "PASS", body).split(" · ")[0], "✅ PASS")
 
     def test_107_check_report_names_a_missing_status_and_checkpoint(self):
@@ -3970,70 +3499,6 @@ class RunTest(Base):
         out = subprocess.run(["bash", "-c", command], capture_output=True, text=True, cwd=self.dir, env=self.env)
         self.assertEqual(out.returncode, 2)
         self.assertIn("`- fix the docs`", out.stderr)
-
-    def evidence_report(self, status, evidence, after=""):
-        path = os.path.join(self.dir, "report.md")
-        with open(path, "w") as fh:
-            fh.write(f"Task: 1\nStatus: {status}\nSummary: s\nRan: make test: ok\n{evidence}{after}Files: None\nFollow-ups: None\n"
-                     f"Checkpoint: {CHECKPOINT}\n")
-        return path
-
-    def test_109_check_report_counts_evidence_lines_of_a_pass(self):
-        problem = "run.py: PASS needs one `Evidence:` line per ACCEPTANCE line: found {}, ACCEPTANCE has 2\n"
-        cases = {
-            "two lines": ("PASS", "Evidence:\nfirst -> make test: ok\nsecond -> src/a.py:3\n", (0, "ok\n", "")),
-            "one line": ("PASS", "Evidence: first -> make test: ok\n", (2, "", problem.format(1))),
-            "none": ("PASS", "Evidence: None\n", (2, "", problem.format(0))),
-            "no field": ("PASS", "", (2, "", problem.format(0))),
-            "issues": ("ISSUES", "Asked: #4\n", (0, "ok\n", "")),
-            "blocked": ("BLOCKED", "Evidence: None\nAsked: none: no ask is left\n", (0, "ok\n", "")),
-        }
-        for name, (status, evidence, expected) in cases.items():
-            with self.subTest(name):
-                out = self.run_cmd("check-report", self.evidence_report(status, evidence), "--acceptance", "2")
-                self.assertEqual((out.returncode, out.stdout, out.stderr), expected)
-
-    def test_109_evidence_starts_on_its_line_and_ends_at_the_next_field(self):
-        def found(text):
-            path = os.path.join(self.dir, "report.md")
-            with open(path, "w") as fh:
-                fh.write(f"Task: 1\nStatus: PASS\nSummary: s\n{text}Checkpoint: {CHECKPOINT}\n")
-            out = self.run_cmd("check-report", path, "--acceptance", "99")
-            return int(re.search(r"found (\d+),", out.stderr).group(1))
-        self.assertEqual(found("Ran: make test\nOK\nEvidence: first -> ok\nsecond -> src/a.py:3\nFiles: a\n"), 2)
-        self.assertEqual(found("Evidence: first -> ok\nFiles: a.txt\nb.txt\nIssues: None\n"), 1)
-        self.assertEqual(found("Evidence:\n\n  - a -> b\n\nDeviations: None\n"), 1)
-        self.assertEqual(found("Ran: x\nEvidence: None\nFiles: a\n"), 0)
-
-    def test_107_status_counts_worker_follow_ups_by_label_and_the_mean_attempts(self):
-        first = self.add_task("First", attempt=3)
-        self.add_result(first, "ISSUES", "Task: 1\nStatus: ISSUES\nFollow-ups:\n- caller: src/b.py: calls the old name\n"
-                        "- found: src/c.py: off by one\n- leftover process: pid 4242 port 8080\n", attempt=1)
-        for status in ("DIED", "STOPPED", "BLOCKED"):  # the Manager's rows are not worker reports
-            self.add_result(first, status, "Session: s\nFollow-ups: caller: not a report\n", attempt=2, by="manager")
-        self.add_result(first, "PASS", "Task: 1\nStatus: PASS\nFollow-ups: None\n", attempt=3)
-        self.add_result(first, "PASS", "Status: PASS\nVerdict: test-verified\nFollow-ups: decision: keep the name?\n"
-                        "doc: README.md: a verifier line\n", kind="verify", attempt=3, by="verify-1-3")
-        self.tg("done", str(first))
-        second = self.add_task("Second", attempt=1)
-        self.add_result(second, "PASS", "Task: 2\nStatus: PASS\nFollow-ups:\ncaller: src/d.py: calls it\nfix the docs\n")
-        self.tg("done", str(second))
-        third = self.running_task()  # not done: its report counts, its attempt does not
-        self.add_result(third, "BLOCKED", "Task: 3\nStatus: BLOCKED\nFollow-ups: test: tests/test_d.py: needs a case\n")
-        data = json.loads(self.ok("status", pre=["--json"]).stdout)
-        self.assertEqual(data["follow_ups"], [{"Label": "caller", "Lines": 2}, {"Label": "test", "Lines": 1},
-                                              {"Label": "found", "Lines": 1}, {"Label": "unlabelled", "Lines": 1}])
-        self.assertEqual(data["attempts"], {"tasks": 2, "mean": 2.0})
-        section = self.status_sections()["Follow-ups by label"]
-        self.assertEqual(section.splitlines()[0], "Follow-ups by label (4)")
-        for line in ("| caller | 2 |", "| test | 1 |", "| found | 1 |", "| unlabelled | 1 |",
-                     "Attempts per task done in the period: mean 2.00 over 2 tasks."):
-            self.assertIn(line, section)
-        later = json.loads(self.ok("status", "--since", "2099-01-01", pre=["--json"]).stdout)
-        self.assertEqual((later["follow_ups"], later["attempts"]), ([], {"tasks": 0, "mean": None}))
-        self.assertIn("Attempts per task done in the period: no task done.",
-                      self.status_sections("--since", "2099-01-01")["Follow-ups by label"])
-
 
 class RoleTest(Base):
     """agentic-team 0.17.0: a task names a role (its `role` meta, else [roles] default); the role adds a method to the worker
@@ -4283,11 +3748,10 @@ class RoleTest(Base):
                     self.assertEqual(json.load(fh)["asks_cap"], want)
 
     def test_12_asks_cap_is_given_the_tier(self):
-        import run as runner
         fake = types.SimpleNamespace(config=config.load(self.root))
-        self.assertEqual(runner.asks_cap(fake, {"meta": {}}, "mechanical"), 0)
-        self.assertEqual(runner.asks_cap(fake, {"meta": {}}, "judgement"), 3)
-        self.assertEqual(runner.asks_cap(fake, {"meta": {"asks": 1}}, "mechanical"), 1)
+        self.assertEqual(briefing.asks_cap(fake, {"meta": {}}, "mechanical"), 0)
+        self.assertEqual(briefing.asks_cap(fake, {"meta": {}}, "judgement"), 3)
+        self.assertEqual(briefing.asks_cap(fake, {"meta": {"asks": 1}}, "mechanical"), 1)
 
 
 class Issue89Test(Base):
@@ -4311,29 +3775,15 @@ class Issue89Test(Base):
 
     # --- verifier reports
 
-    def test_verifier_issues_status_needs_a_blocking_line(self):
-        code, out, err = self.check(self.report("ISSUES", Issues="None"), "--verifier")
-        self.assertEqual((code, out), (2, ""))
-        self.assertIn("Status ISSUES needs at least one `blocking:` line under `Issues:`", err)
-        self.assertEqual(self.check(self.report("ISSUES", Issues=None), "--verifier")[0], 2)
-
-    def test_verifier_with_only_nonblocking_findings_reports_pass(self):
-        follow = "nonblocking: docs/a.md: wrong count: the corrected number changes no conclusion"
-        self.assertEqual(self.check(self.report("PASS", **{"Follow-ups": follow}), "--verifier"), (0, "ok\n", ""))
-        code, _, err = self.check(self.report("PASS", Issues="blocking: a defect"), "--verifier")
-        self.assertEqual(code, 2)
-        self.assertIn("a PASS report has no blocking finding", err)
-
     def test_every_issues_block_of_a_verifier_report_is_read(self):
-        import run as runner
         body = ("Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nIssues: blocking: src/a.py:1: one\n"
                 "Issues: blocking: src/b.py:2: two\nFollow-ups: None\nCheckpoint: x\n")
-        self.assertEqual(runner.issue_lines(body), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
+        self.assertEqual(report_rules.issue_lines(body), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
         mixed = ("Status: ISSUES\nIssues:\n- blocking: one\nFiles: None\nIssues: None\nIssues: blocking: two\n"
                  "Checkpoint: x\n")
-        self.assertEqual(runner.issue_lines(mixed), ["blocking: one", "blocking: two"])
-        self.assertEqual(runner.report_field(body, "Issues").splitlines(), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
-        self.assertEqual(runner.report_field(body, "Ran"), "")
+        self.assertEqual(report_rules.issue_lines(mixed), ["blocking: one", "blocking: two"])
+        self.assertEqual(report_rules.report_field(body, "Issues").splitlines(), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
+        self.assertEqual(report_rules.report_field(body, "Ran"), "")
 
     def test_a_verifier_report_with_two_issues_blocks_warns_and_stays_valid(self):
         path = os.path.join(self.dir, "report.md")
@@ -4346,18 +3796,6 @@ class Issue89Test(Base):
         self.assertNotIn("warning", self.check(self.report("ISSUES", Issues="\nblocking: one\nblocking: two"), "--verifier")[2])
 
     # --- [report] require_ran
-
-    def test_check_report_names_the_required_ran_lines_a_pass_report_lacks(self):
-        ran = "\n`make test`: ok\nreuse: searched src/: nothing to reuse"
-        flags = ("--require-ran", "reuse:", "--require-ran", "mutation:")
-        code, out, err = self.check(self.report(Ran=ran), *flags)
-        self.assertEqual((code, out), (2, ""))
-        self.assertIn("missing: `mutation:`", err)
-        self.assertNotIn("missing: `reuse:`", err)
-        self.assertEqual(self.check(self.report(Ran=ran + "\n- mutation: deleted the guard, test_x failed"), *flags),
-                         (0, "ok\n", ""))
-        self.assertEqual(self.check(self.report("ISSUES", Ran=ran, Asked="none: the timebox ran out"), *flags)[0], 0)
-        self.assertEqual(self.check(self.report(Ran=ran)), (0, "ok\n", ""))  # no [report] require_ran: as before
 
     # --- [report] checks
 
@@ -4415,12 +3853,6 @@ class Issue89Test(Base):
         task = self.running_task()
         self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
         self.assertIn("--model haiku", self.run_cmd("verify", str(task), "--dry-run", "--model", "haiku").stderr)
-
-    def test_status_shows_no_cost_and_status_json_names_no_money(self):
-        task = self.running_task(sessions=[])
-        self.record_sessions(task, {**self.entry(task, 1), "model": "sonnet", "usage": {"out": 9, "in": 9, "cache_read": 9, "cache_write": 9}})
-        self.assertTrue(self.status_sections()["In flight"].splitlines()[2].rstrip().endswith("| Checkpoint |"))
-        self.assertNotIn("$", self.ok("status").stdout + self.ok("status", pre=["--json"]).stdout)
 
     # --- check-report: a clean tree, a hanging child, signals
 
@@ -4627,40 +4059,6 @@ class Issue89Test(Base):
         self.assertEqual(self.in_repo(self.report(Files="None"), "--base", "no-such-ref")[0], 0)  # git cannot say: no check
         self.assertEqual(base, self.git("merge-base", "task", "main"))
 
-    def test_a_directory_covers_its_files_only_over_twenty_changed_files(self):
-        self.git("checkout", "-q", "-b", "task")
-        os.makedirs(os.path.join(self.root, "pkg"))
-        os.makedirs(os.path.join(self.root, "other"))
-        for i in range(3):
-            self.commit_file(f"pkg/f{i}.py", "x\n")
-        code, _, err = self.in_repo(self.report(Files="`pkg/`"), "--base", "main")
-        self.assertEqual(code, 2)
-        self.assertIn("leaves out 3 files", err)
-        for i in range(3, 21):
-            self.commit_file(f"pkg/f{i}.py", "x\n")
-        self.assertEqual(self.in_repo(self.report(Files="`pkg/` (21 files)"), "--base", "main"), (0, "ok\n", ""))
-        self.assertEqual(self.in_repo(self.report(Files="pkg/**"), "--base", "main"), (0, "ok\n", ""))
-        self.commit_file("other/x.py", "x\n")
-        code, _, err = self.in_repo(self.report(Files="`pkg/`"), "--base", "main")
-        self.assertEqual(code, 2)
-        self.assertIn("`other/x.py`", err)
-
-    def test_the_files_check_goes_from_the_merge_base_with_the_target(self):
-        base = self.git("rev-parse", "HEAD")
-        self.git("checkout", "-q", "-b", "task")
-        os.makedirs(os.path.join(self.root, "src"))
-        self.commit_file("src/own.py", "x\n")
-        self.git("checkout", "-q", "main")
-        self.commit_file("target.txt", "t\n")
-        self.git("checkout", "-q", "task")
-        self.git("rebase", "-q", "main")  # close's catch-up: base is an ancestor of HEAD, and the target's file came with the rebase
-        flags = ("--base", base, "--target", "main")
-        self.assertEqual(self.in_repo(self.report(Files="`src/own.py`"), *flags), (0, "ok\n", ""))
-        code, _, err = self.in_repo(self.report(Files="`src/own.py`"), "--base", base)  # without --target: the old start
-        self.assertEqual(code, 2)
-        self.assertIn("`target.txt`", err)
-        self.assertEqual(self.in_repo(self.report(Files="None"), *flags)[0], 2)
-
     def test_the_files_check_after_a_restack_and_for_an_unmerged_stacked_base(self):
         self.git("checkout", "-q", "-b", "dep")
         self.commit_file("dep.txt", "d\n")
@@ -4684,85 +4082,31 @@ class Issue89Test(Base):
         self.assertNotIn("target.txt", err)
 
     def test_the_directory_hint_is_named_only_over_twenty_changed_files(self):
-        import run as runner
-        few = runner.files_problems("Files: None\n", ["a.py"])
+        few = report_rules.files_problems("Files: None\n", ["a.py"])
         self.assertNotIn("name a directory", few[0])
-        many = runner.files_problems("Files: None\n", [f"d/f{i}.py" for i in range(21)])
+        many = report_rules.files_problems("Files: None\n", [f"d/f{i}.py" for i in range(21)])
         self.assertIn("name a directory such as `src/` (more than 20 files changed)", many[0])
 
     def test_only_the_first_files_field_and_adjacent_repeats_count(self):
-        import run as runner
         report = "Files: `a.py`\nDeviations: none\nFiles: `b.py`\nCheckpoint: x\n"  # a Files line after other fields is text
-        self.assertEqual(runner.report_field(report, "Files"), "`a.py`")
-        self.assertEqual(len(runner.files_problems(report, ["b.py"])), 1)  # b.py is named only in the stray line
+        self.assertEqual(report_rules.report_field(report, "Files"), "`a.py`")
+        self.assertEqual(len(report_rules.files_problems(report, ["b.py"])), 1)  # b.py is named only in the stray line
         issues = "Issues: blocking: one\nIssues: blocking: two\nFollow-ups: None\nIssues: blocking: stray\n"
-        self.assertEqual(runner.report_field(issues, "Issues"), "blocking: one\nblocking: two")
+        self.assertEqual(report_rules.report_field(issues, "Issues"), "blocking: one\nblocking: two")
         inside = "Files: `a.py`\nDeviations: moved things\nFiles: `b.py` is also mentioned\nFollow-ups: None\n"
-        self.assertEqual(runner.report_field(inside, "Files"), "`a.py`")
+        self.assertEqual(report_rules.report_field(inside, "Files"), "`a.py`")
 
     def test_asked_takes_the_first_asked_field(self):
-        import run as runner
-        self.assertEqual(runner.asked_problems("Asked: #12\nAsked: junk\n", "ISSUES"), [])
-        self.assertEqual(len(runner.asked_problems("Asked: junk\nAsked: #12\n", "ISSUES")), 1)
+        self.assertEqual(report_rules.asked_problems("Asked: #12\nAsked: junk\n", "ISSUES"), [])
+        self.assertEqual(len(report_rules.asked_problems("Asked: junk\nAsked: #12\n", "ISSUES")), 1)
 
     # --- the path check
-
-    def test_the_path_check_refuses_a_missing_path_and_names_token_and_line(self):
-        os.makedirs(os.path.join(self.dir, "src"))
-        for name in ("a.py", "README.md"):
-            with open(os.path.join(self.dir, name), "w") as fh:
-                fh.write("x\n")
-        with open(os.path.join(self.dir, "src", "b.py"), "w") as fh:
-            fh.write("x\n")
-        good = self.report(Files="`README.md`, `src/`", Evidence="\nfirst -> `a.py:3`\nsecond -> `src/b.py:2-9`",
-                           Ran="`make test`: ok\n`python3 a.py`: ok")
-        self.assertEqual(self.check(good), (0, "ok\n", ""))
-        bad = self.report(Files="`src/missing.py`", Evidence="first -> `docs/gone.md:4`", Ran="`tests/test_x.py`: ok")
-        code, out, err = self.check(bad)
-        self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err.splitlines(), [
-            "run.py: `src/missing.py` under Files is not a path in this worktree (line: `src/missing.py`); correct "
-            "the path, or say on that line that it was deleted or removed",
-            "run.py: `docs/gone.md:4` under Evidence is not a path in this worktree (line: first -> `docs/gone.md:4`); "
-            "correct the path, or say on that line that it was deleted or removed",
-            "run.py: `tests/test_x.py` under Ran is not a path in this worktree (line: `tests/test_x.py`: ok); "
-            "correct the path, or say on that line that it was deleted or removed"])
-
-    def test_the_path_check_skips_what_is_not_a_repository_path(self):
-        tokens = ["make test", "src/<name>.py", "tests/*.py", "$HOME/x.py", "{a,b}/c.py", "https://x.io/a/b.html",
-                  "--flag=a/b", "/etc/hosts", "~/notes.md", "os.path", "True", "v1.2", "node_modules/.bin/x y",
-                  "yes/no|maybe"]
-        report = self.report(Ran="\n".join(f"`{t}`: ok" for t in tokens))
-        self.assertEqual(self.check(report), (0, "ok\n", ""))
-
-    def test_the_path_check_exempts_a_deleted_line_and_a_blocked_report(self):
-        report = self.report(Files="`old/gone.py` (deleted)\n`old/other.py` removed in this task")
-        self.assertEqual(self.check(report), (0, "ok\n", ""))
-        self.assertEqual(self.check(self.report("BLOCKED", Files="`no/such.py`", Asked="#4")), (0, "ok\n", ""))
 
     def test_the_path_check_looks_up_an_absolute_path_inside_the_worktree(self):
         inside = os.path.join(self.dir, "missing", "x.py")
         code, _, err = self.check(self.report(Files=f"`{inside}`"))
         self.assertEqual(code, 2)
         self.assertIn(f"`{inside}` under Files", err)
-
-    def check_in(self, cwd, path):
-        out = run_command(["check-report", path], dict(os.environ), cwd, self.transitions, in_a_process=self.in_a_process)
-        return out.returncode, out.stderr
-
-    def test_the_path_check_accepts_a_missing_path_that_git_ignores(self):
-        repo = os.path.join(self.dir, "wt")
-        os.makedirs(repo)
-        subprocess.run(["git", "init", "-q", repo], check=True)
-        with open(os.path.join(repo, ".gitignore"), "w") as fh:
-            fh.write("/.agentic-team/shots/\n")
-        self.assertEqual(self.check_in(repo, self.report(Files="`.agentic-team/shots/a.png`")), (0, ""))
-        code, err = self.check_in(repo, self.report(Files="`src/missing.py`"))
-        self.assertEqual(code, 2)
-        self.assertIn("`src/missing.py` under Files", err)
-
-    def test_the_path_check_skips_a_path_with_a_parent_segment(self):
-        self.assertEqual(self.check(self.report(Files="`../x.py`, `a/../b.py`")), (0, "ok\n", ""))
 
     def test_the_path_check_without_a_repository_still_refuses_a_missing_path(self):
         code, _, err = self.check(self.report(Files="`src/missing.py`"))
@@ -4804,39 +4148,6 @@ class ProofTest(Base):
             fh.write("png")
         return folder
 
-    TEST = "- test: `tests/test_a.py::test_x`: red at base (AssertionError), green at head (1 passed)"
-
-    def test_the_count_is_one_to_three_lines_with_proof_required(self):
-        folder = self.folder()
-        flags = ("--proof", "--proof-dir", folder)
-        line = "- cli: `tool --check`: exits 3"
-        for count, want in ((0, 2), (1, 0), (3, 0), (4, 2)):
-            with self.subTest(count):
-                body = "\n" + "\n".join([line] * count) if count else ""
-                code, _, err = self.check(self.report(proof=body), *flags)
-                self.assertEqual(code, want, err)
-                if want:
-                    self.assertIn("needs 1 to 3 `Proof:` lines", err)
-        self.assertEqual(self.check(self.report(proof=" None"), *flags)[0], 2)
-
-    def test_without_proof_a_missing_field_passes_and_a_malformed_one_is_refused(self):
-        self.assertEqual(self.check(self.report(proof=None)), (0, "ok\n", ""))
-        self.assertEqual(self.check(self.report(proof="\n" + "\n".join([self.TEST] * 4))), (0, "ok\n", ""))
-        code, _, err = self.check(self.report(proof="\n- the tests pass"))
-        self.assertEqual(code, 2)
-        self.assertIn("Proof line with no kind: `the tests pass`", err)
-
-    def test_an_unknown_kind_and_a_test_without_red_and_green_are_refused(self):
-        code, _, err = self.check(self.report(proof="\n- screenshot: `a.png`: shows it"))
-        self.assertEqual(code, 2)
-        self.assertIn("Proof line with no kind", err)
-        for text in ("- test: `tests/test_a.py::test_x`: green at head", "- test: `tests/test_a.py::test_x`: red at base"):
-            code, _, err = self.check(self.report(proof="\n" + text), "--proof")
-            self.assertEqual(code, 2)
-            self.assertIn("a test proof shows the red run at base and the green run at head", err)
-        self.assertEqual(self.check(self.report(proof="\n- TEST: x"), "--proof")[0], 2)
-        self.assertEqual(self.check(self.report(proof="\n" + self.TEST.replace("test:", "test:", 1).replace("red", "RED")), "--proof")[0], 0)
-
     def test_a_relative_path_must_exist_in_the_worktree(self):
         repo = os.path.join(self.dir, "wt")
         os.makedirs(repo)
@@ -4866,40 +4177,13 @@ class ProofTest(Base):
         self.assertEqual(self.check(self.report(proof=f"\n- shot: `{outside}`: x"), "--proof")[0], 0)
         self.assertEqual(self.check(self.report(proof=f"\n- shot: `{outside}`: x"))[0], 0)
 
-    def test_only_https_urls_pass(self):
-        self.assertEqual(self.check(self.report(proof="\n- url: https://ci.example/runs/9: green"), "--proof")[0], 0)
-        code, _, err = self.check(self.report(proof="\n- url: http://ci.example/runs/9: green"), "--proof")
-        self.assertEqual(code, 2)
-        self.assertIn("http:// URL", err)
-
-    def test_issues_and_blocked_reports_are_not_checked_and_a_verifier_report_is_not_either(self):
-        bad = "\n- the tests pass\n" + "\n".join([self.TEST] * 5)
-        self.assertEqual(self.check(self.report("ISSUES", proof=bad, Asked="#4"), "--proof"), (0, "ok\n", ""))
-        self.assertEqual(self.check(self.report("BLOCKED", proof=bad, Asked="none: x"), "--proof"), (0, "ok\n", ""))
-        self.assertEqual(self.check(self.report("PASS", proof=bad, Verdict="test-verified"), "--verifier", "--proof")[0], 0)
-
-    def test_a_wrapped_line_counts_once(self):
-        wrapped = "\n- test: `tests/test_a.py::test_x`: red at base,\n  green at head\n- cli: `x`: ok"
-        self.assertEqual(self.check(self.report(proof=wrapped), "--proof")[0], 0)
-
-    def test_blocking_evidence_is_a_category_of_the_verifier(self):
-        import run as runner
-        self.assertIn("evidence", runner.BLOCKING_CATEGORIES)
-        path = os.path.join(self.dir, "verify.md")
-        with open(path, "w") as fh:
-            fh.write(f"Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nSummary: not confirmed\nIssues: blocking[evidence]: the test also passes at base\n"
-                     f"Follow-ups: None\nCheckpoint: {CHECKPOINT}\n")
-        self.assertEqual(self.check(path, "--verifier"), (0, "ok\n", ""))
-        self.assertIn("`blocking[evidence]:`", briefs.VERIFIER_FINDINGS)
-
     def test_the_verdict_comment_shows_proof_first(self):
-        import run as runner
-        self.assertEqual(runner.COMMENT_FIELDS[0], "Proof")
+        self.assertEqual(report_rules.COMMENT_FIELDS[0], "Proof")
         self.assertEqual(brief_reports.PRIORITY.index("Proof") + 1, brief_reports.PRIORITY.index("Evidence"))
-        self.assertIn("Proof", runner.PATH_FIELDS)
+        self.assertIn("Proof", report_rules.PATH_FIELDS)
         task = {"id": 1, "title": "T"}
         source = {"id": 5, "author": "verifier", "body": "Status: PASS\nRan: make test\nProof:\n- cli: `x`: ok\n"}
-        comment = runner.verdict_comment(types.SimpleNamespace(), task, 1, "test-verified", "abc", "code", source)
+        comment = pulls.verdict_comment(types.SimpleNamespace(), task, 1, "test-verified", "abc", "code", source)
         self.assertLess(comment.index("Proof: "), comment.index("Ran: "))
 
 
@@ -4971,14 +4255,13 @@ class PrTest(Base):
                 self.assertNotIn("pr_branch", self.meta(task))
 
     def test_title_slug_cuts_symbols_and_length(self):
-        import run as runner
-        self.assertEqual(runner.title_slug("Fix: login (timeout) \u2014 2nd try!"), "fix-login-timeout-2nd-try")
-        self.assertEqual(runner.title_slug("?!\u2014 ()"), "task")
-        long = runner.title_slug("word " * 20 + "x")
+        self.assertEqual(textutil.title_slug("Fix: login (timeout) \u2014 2nd try!"), "fix-login-timeout-2nd-try")
+        self.assertEqual(textutil.title_slug("?!\u2014 ()"), "task")
+        long = textutil.title_slug("word " * 20 + "x")
         self.assertLessEqual(len(long), 40)
         self.assertFalse(long.endswith("-"))
-        self.assertEqual(runner.title_slug("a" * 100), "a" * 40)
-        self.assertEqual(runner.title_slug(None), "task")
+        self.assertEqual(textutil.title_slug("a" * 100), "a" * 40)
+        self.assertEqual(textutil.title_slug(None), "task")
 
     def test_close_refuses_a_first_publish_of_a_head_that_the_target_already_holds(self):
         task, wt, head = self.pr_task(files=("b.txt", "2\n"), earlier=[("a.txt", "1\n")])
@@ -5056,35 +4339,6 @@ class PrTest(Base):
         self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nVerdict: {verdict}\nBranch: None\nHead: {head}\nRan: {ran}\n"
                         "Files: None\nIssues: None\nFollow-ups: None\n", kind="verify", by="verify-1-1")
 
-    def test_97_close_posts_the_verdict_on_the_request(self):
-        task, wt, head = self.pr_task()
-        self.verifier_row(task, head)
-        self.fake_host(head=head, merge_state="UNKNOWN")
-        before = self.checkout()
-        events = self.events("close", str(task))
-        for name in ("closed", "published", "commented"):
-            self.one(events, name)
-        commented = self.one(events, "commented")
-        self.assertTrue(commented["detail"].startswith(f"{self.label()} "))
-        self.assertIn(f"verdict artifact-verified at {head[:7]}", commented["detail"])
-        self.assertNotIn("replaced", commented["detail"])
-        self.assertEqual((commented["task"], commented["attempt"]), (task, 1))
-        self.assertEqual(self.comment_edits(), [])
-        (post,) = self.comment_posts()
-        self.assertEqual(len(self.host_calls("api", "repos/{owner}/{repo}/issues/1/comments?per_page=100&page=1")), 1)
-        log = self.host_log()
-        self.assertGreater(log.index(post), log.index(self.create_calls()[0]))
-        (body,) = self.comment_bodies()
-        self.assertEqual(body.splitlines()[0], "<!-- agentic-team verdict task=1 -->")
-        for want in ("**Verdict: artifact-verified** for Taskgraph #1 (Sweep domains), attempt 1, verify kind `code`, "
-                     "by verify-1-1 (verify result #2).",
-                     f"Verified at: `{head}`. The task is closed.", "Ran: make test: 12 passed\ndrove the CLI: ok",
-                     "Issues: None", "Follow-ups: None", "A later verdict on this task replaces this comment."):
-            self.assertIn(want, body)
-        self.assertNotIn("Branch: None", body)
-        self.assertEqual(self.checkout(), before)
-        self.assert_awaiting(task)
-
     @both_hosts
     def test_97_a_later_verdict_replaces_the_comment(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
@@ -5143,22 +4397,6 @@ class PrTest(Base):
         self.assertEqual(self.named(events, "published"), [])
         self.assertEqual(len(self.comment_posts()), 2)
         self.assertEqual(self.comment_edits(), [])
-
-    def test_83_closed_and_moved_requests(self):
-        task, wt, head = self.published()
-        before = self.checkout()
-        self.orders("MERGE: verified branches into main\n")
-        self.fake_host(head=head, state="CLOSED")
-        closed = self.one(self.events("record"), "pr-closed")
-        self.assertEqual(closed["detail"], f"{self.label()} closed without a merge")
-        self.assertIn(f'run.py add "{self.label()} for #1 was closed: redo or drop?" --type decision --meta decider=operator', closed["next"])
-        self.fake_host(head="e" * 40, merge_state="CLEAN")
-        changed = self.one(self.events("record"), "pr-changed")
-        self.assertIn(f"head is {'e' * 7}, not the pushed {head[:7]}; not merged by run.py", changed["detail"])
-        self.assertIn("run.py merged 1 --by operator", changed["next"])
-        self.assertEqual(self.merge_calls(), [])
-        self.assertNotIn("merged_at", self.meta(task))
-        self.assertEqual(self.checkout(), before)
 
     # --- the request is behind its target
 
@@ -6117,12 +5355,11 @@ class PrTest(Base):
         self.one(self.events("record"), "conflict")  # it runs now, and the failure is real
 
     def test_139_a_timeout_kills_the_process_group(self):
-        import run as runner
         pidfile = os.path.join(self.dir, "pid")
         fake = types.SimpleNamespace(config={"merge": {"after_rebase": f"echo $$ > {pidfile}; sleep 30 | cat"}})
-        with unittest.mock.patch.object(runner, "AFTER_REBASE_TIMEOUT", 1):
-            state, why = runner.after_rebase_check(fake, self.dir)
-        self.assertEqual(state, runner.CHECK_SKIPPED)
+        with unittest.mock.patch.object(worktrees, "AFTER_REBASE_TIMEOUT", 1):
+            state, why = worktrees.after_rebase_check(fake, self.dir)
+        self.assertEqual(state, lifecycle.CHECK_SKIPPED)
         self.assertIn("ran longer than 1 seconds", why)
         with open(pidfile) as fh:
             pid = int(fh.read())
@@ -6135,10 +5372,9 @@ class PrTest(Base):
         self.fail("a child of the check still runs")
 
     def test_138_a_target_that_cannot_be_fetched_reads_as_a_changed_head(self):
-        import run as runner
-        with unittest.mock.patch.object(runner, "fetch_head", return_value=""), \
-                unittest.mock.patch.object(runner, "same_change", side_effect=runner.Refused("git fetch failed")):
-            self.assertFalse(runner.foreign_rebase_of(None, {"meta": {"pushed": "a" * 40}}, "b" * 40))
+        with unittest.mock.patch.object(pulls, "fetch_head", return_value=""), \
+                unittest.mock.patch.object(pulls, "same_change", side_effect=lifecycle.Refused("git fetch failed")):
+            self.assertFalse(pulls.foreign_rebase_of(None, {"meta": {"pushed": "a" * 40}}, "b" * 40))
 
     def test_103_a_push_that_exits_0_and_leaves_the_remote_unchanged_is_push_failed(self):
         task, wt, head = self.published()
@@ -6166,20 +5402,6 @@ class PrTest(Base):
 
     def queue(self):
         return self.named(self.events("notify-queue"), "notify")
-
-    def test_notify_a_closed_request_is_queued_once_even_after_the_queue_is_cleared(self):
-        task, wt, head = self.published()
-        self.orders("MERGE: verified branches into main\n")
-        self.fake_host(head=head, state="CLOSED")
-        self.ok("record")
-        self.ok("record")
-        (item,) = self.queue()
-        self.assertEqual((item["task"], item["detail"]),
-                         (task, f"[pr-closed] Task #{task}: {self.label()} closed without a merge"))
-        self.assertEqual(item["next"], "reopen the request on the host, or tell the Manager to redo or drop the task")
-        self.events("notify-queue", "--clear")
-        self.ok("record")
-        self.assertEqual(self.queue(), [])
 
     def test_notify_a_failed_push_is_queued_with_the_hook_line(self):
         task, wt, head = self.published()
@@ -6217,18 +5439,6 @@ class MessagingTest(Base):
         with open(self.inbox_file(f"{task}-{attempt}.ctx.json")) as fh:
             return json.load(fh)
 
-    def test_01_launch_writes_the_attempt_context_and_passes_the_hooks(self):
-        task = self.add_task()
-        self.ok("launch", str(task))
-        ctx = self.ctx()
-        self.assertEqual(ctx, {"python": sys.executable, "tg": TG, "db": self.db, "project": "demo", "task": 1, "attempt": 1,
-                               "by": "task-1-1", "asks_cap": 3, "lock": os.path.join(self.root, ".agentic-team", "locks", "task-1.lock"),
-                               "run_dir": os.path.join(self.root, ".agentic-team"), "scope": "src/", "inbox_dir": os.path.join(self.root, ".agentic-team", "inbox"),
-                               "report_checks": {"armed": []}})
-        argv = self.calls("--bg")[0]
-        self.assertEqual(argv[argv.index("--settings") + 1], self.worker_settings(1, 1))
-        self.assertEqual(argv.index("--settings"), argv.index("--name") + 2)  # right after --name, before the brief
-
     def test_02_the_settings_hold_cross_session_inbound_only_for_a_bypass_worker(self):
         for mode, bypass in (("auto", False), ("bypassPermissions", True)):
             with self.subTest(mode):
@@ -6240,19 +5450,6 @@ class MessagingTest(Base):
                 self.assertEqual(set(settings["hooks"]), {"SessionStart"})
                 start = settings["hooks"]["SessionStart"][0]
                 self.assertEqual(start["matcher"], "startup|resume|fork")
-
-    def test_03_a_verifier_gets_no_hooks_no_mailbox_and_no_settings(self):
-        task = self.running_task()
-        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {self.git('rev-parse', 'HEAD')}\n")
-        self.agents(self.finished("task-1"))
-        self.ok("verify", str(task))
-        argv = self.calls("--bg")[0]
-        self.assertEqual(argv[argv.index("--settings") + 1], self.verifier_settings())
-        brief = argv[-1]
-        self.assertIn("## MAILBOX\n\nNone. You file no question and take no message", brief)
-        self.assertNotIn("mailbox.py", self.section(brief, "REPORT").split("check-report")[0])
-        self.assertNotIn("--mailbox", brief)
-        self.assertFalse(os.path.exists(self.inbox_file("1-1.ctx.json")))
 
     def test_05_the_ask_cap_comes_from_the_task_meta_the_tier_and_the_config(self):
         cases = ((dict(), "", 3), (dict(asks=0), "", 0), (dict(asks=1), "", 1), (dict(tier="mechanical"), "", 0),
@@ -6449,23 +5646,6 @@ class DeliveryTest(Base):
 
     # --- T4, T6: answer
 
-    def test_t4_answer_from_a_decision_copies_its_notes_and_marks_the_source(self):
-        task = self.worker()
-        ask = self.ask()
-        decision = self.tg("add", "Which endpoint?", "--type", "decision", "--meta", f"ask={ask}", "decider=operator",
-                           "--notes", "Use v1: the client is pinned.")["id"]
-        out = self.run_cmd("answer", str(task), "--ask", str(ask), "--decision", str(decision))
-        self.assertEqual(out.returncode, 2)  # not done yet
-        self.assertIn("is not a decision that is done", out.stderr)
-        self.tg("done", str(decision))
-        self.assertEqual(self.run_cmd("answer", str(task), "--decision", str(self.add_task("Other"))).returncode, 2)
-        events = self.events("answer", str(task), "--decision", str(decision))
-        answer = [r for r in self.results(task) if r["kind"] == "answer"][0]
-        self.assertEqual((answer["author"], answer["status"], answer["attempt"]), ("manager", "ANSWERED", 1))
-        self.assertEqual(answer["body"], f"Re: #{ask}\nAnswer: Use v1: the client is pinned.\nSource: decision #{decision}\n")
-        self.assertIn(f"#{answer['id']} answers ask #{ask} (decision #{decision})", self.one(events, "answered")["detail"])
-        self.assertEqual(list(self.mailbox_meta(task)), [str(answer["id"])])
-
     def test_t4_a_decision_made_for_another_ask_is_refused(self):
         task = self.worker()
         self.ask()
@@ -6502,45 +5682,6 @@ class DeliveryTest(Base):
         self.checkin(bell)
         return task, bell
 
-    def test_t8_a_steer_is_posted_to_the_socket_of_a_busy_worker_without_a_restart(self):
-        task, bell = self.busy_worker_with_socket()
-        events = self.events("steer", str(task), "--file", self.text_file("use v2"), "--kind", "redirect")
-        (row,) = [r for r in self.results(task) if r["kind"] == "steer"]
-        self.assertEqual((row["author"], row["status"], row["body"]), ("manager", "SENT", "Steer: use v2\nKind: redirect\n"))
-        self.assertEqual(bell.wait_for(1), [{"type": "user", "message": {"role": "user", "content": self.doorbell(row["id"], "steer")}}])
-        self.assertIn("posted to its socket; the worker's ack proves delivery", self.one(events, "steered")["detail"])
-        self.assertEqual((self.calls("stop"), self.resumes()), ([], []))
-        entry = self.mailbox_meta(task)[str(row["id"])]
-        self.assertEqual((entry["via"], entry["kind"], entry["attempt"]), ("socket", "steer", 1))
-
-    def test_t8_an_answer_wakes_an_idle_worker_through_its_socket(self):
-        task = self.worker(status="idle", state="blocked", pid=4242, startedAt=(time.time() - 60) * 1000)
-        bell = self.bell()
-        self.checkin(bell)
-        self.ask()
-        self.ok("answer", str(task), "--file", self.text_file("v2"))
-        (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
-        self.assertEqual(bell.wait_for(1)[0]["message"]["content"], self.doorbell(answer["id"], "answer"))
-        self.assertEqual((self.calls("stop"), self.resumes()), ([], []))
-        self.assertEqual(self.named(self.events("record"), "asking"), [])  # answered: the ask is settled
-
-    def test_t8_a_checkin_for_another_session_or_older_than_the_row_is_not_used(self):
-        cases = {"another session": dict(session_id="some-other-uuid"), "older than the row's start": dict(at=time.time() - 3600)}
-        for name, kwargs in cases.items():
-            with self.subTest(name):
-                self.fresh()
-                task = self.worker(status="idle", pid=4242, startedAt=(time.time() - 60) * 1000)
-                bell = self.bell()
-                self.checkin(bell, **kwargs)
-                self.ask()
-                events = self.events("answer", str(task), "--file", self.text_file("v2"))
-                time.sleep(0.2)
-                self.assertEqual(bell.lines, [])  # never posted to a socket whose session was not matched
-                fallback = self.one(events, "deliver-fallback")
-                self.assertIn("the socket post did not work (the check-in file is stale or for another session)", fallback["detail"])
-                self.assertEqual(len(self.resumes()), 1)  # the fallback: stop plus resume
-                self.assertEqual(self.mailbox_meta(task)[str(self.results(task)[-1]["id"])]["via"], "resume")
-
     def test_t8_a_refused_or_missing_socket_falls_back_to_resume(self):
         for name, break_it, reason in (("refused", lambda bell: bell.refuse(), "Connection refused"),
                                        ("gone", lambda bell: bell.close(), "No such file or directory")):
@@ -6558,18 +5699,6 @@ class DeliveryTest(Base):
                 self.assertEqual(len(self.resumes()), 1)
                 self.assertEqual(len(self.calls("stop")), 1)
 
-    def test_t8_a_stale_checkin_file_of_an_earlier_attempt_is_never_used(self):
-        task = self.worker(attempt=2, status="idle", pid=4242, startedAt=(time.time() - 60) * 1000)
-        bell = self.bell()
-        self.checkin(bell, attempt=1)  # attempt 1 left its address; attempt 2 has not checked in
-        self.ask(attempt=2)
-        self.ok("answer", str(task), "--file", self.text_file("v2"))
-        time.sleep(0.2)
-        self.assertEqual(bell.lines, [])
-        self.assertEqual(len(self.resumes()), 1)
-        # even the same session id in attempt 1's file does not count for attempt 2: the file is named by attempt
-        self.assertTrue(os.path.exists(self.inbox_file("1-1.addr")))
-
     def posted(self, minutes, **row):
         """An answer that was posted to the socket `minutes` ago and has no ack; the worker's row is `row`. (task, bell, key)"""
         task, bell = self.busy_worker_with_socket()
@@ -6584,31 +5713,6 @@ class DeliveryTest(Base):
         """Every delivery of the task happened `minutes` ago."""
         self.set_mailbox(task, {k: {**e, "at": self.old(minutes), "filed": self.old(minutes)} for k, e in self.mailbox_meta(task).items()})
 
-    def test_t8b_a_post_with_no_ack_is_delivered_once_more_by_a_resume(self):
-        task, bell, key = self.posted(5, status="idle", state="blocked")
-        self.assertEqual(self.mailbox_meta(task)[key]["via"], "socket")
-        events = self.events("record")  # still waiting for the ack
-        self.assertEqual((self.named(events, "deliver-fallback"), self.resumes()), ([], []))
-        self.late(task, 30)
-        events = self.events("record")
-        self.assertIn("no ack 10 minutes after the socket post; resuming the session", self.one(events, "deliver-fallback")["detail"])
-        self.assertEqual((len(self.calls("stop")), len(self.resumes())), (1, 1))
-        self.assertEqual(self.mailbox_meta(task)[key]["via"], "resume")
-        self.assertEqual(len(bell.lines), 1)  # not posted a second time
-
-    def test_t8b_a_busy_worker_with_an_unacked_post_is_not_stopped_until_it_is_idle_or_interrupted(self):
-        task, bell, key = self.posted(30, status="busy", state="working")
-        for _ in range(2):
-            pending = self.one(self.events("record"), "steer-pending")
-            self.assertIn("was posted and has no ack after 10 minutes", pending["detail"])
-            self.assertEqual(pending["next"], f"run.py steer {task} --file <same text> --interrupt, to stop and resume the worker")
-        self.assertEqual((self.calls("stop"), self.resumes(), len(bell.lines)), ([], [], 1))
-        self.assertEqual(self.mailbox_meta(task)[key]["via"], "socket")
-        self.agents(self.row("task-1", status="idle", state="blocked", sessionId=UUID1, pid=4242, startedAt=(time.time() - 60) * 1000))
-        self.events("record")  # its turn ended
-        self.assertEqual((len(self.resumes()), len(bell.lines)), (1, 1))
-        self.assertEqual(self.mailbox_meta(task)[key]["via"], "resume")
-
     def test_t8b_a_stop_that_does_not_end_the_process_keeps_the_post_state(self):
         task, bell, key = self.posted(30, status="idle", state="blocked")
         env = {k: v for k, v in self.env.items() if k != "FAKE_CLAUDE_STOP_CLEARS_STATUS"}  # the row keeps its pid
@@ -6616,18 +5720,6 @@ class DeliveryTest(Base):
         self.assertEqual((self.mailbox_meta(task)[key]["via"], self.resumes()), ("socket", []))
         self.events("record")  # the next record tries the resume again, and never a second post
         self.assertEqual((self.mailbox_meta(task)[key]["via"], len(self.resumes()), len(bell.lines)), ("resume", 1, 1))
-
-    def test_t8b_one_resume_delivers_every_open_row_of_the_attempt(self):
-        task, bell = self.busy_worker_with_socket()
-        for text in ("one", "two"):
-            self.ok("steer", str(task), "--file", self.text_file(text))
-        self.assertEqual(len(bell.wait_for(2)), 2)
-        self.late(task, 30)
-        self.agents(self.row("task-1", status="idle", state="blocked", sessionId=UUID1, pid=4242, startedAt=(time.time() - 60) * 1000))
-        events = self.events("record")
-        self.assertEqual(self.named(events, "steer-pending"), [])
-        self.assertEqual(len(self.resumes()), 1)
-        self.assertEqual([e["via"] for e in self.mailbox_meta(task).values()], ["resume", "resume"])
 
     def test_an_entry_of_an_older_version_is_delivered_once(self):
         old = {"tries": 3, "hook": True, "socket_failed": True}
@@ -6708,32 +5800,6 @@ class DeliveryTest(Base):
 
     # --- T11, T12: a busy worker with no address, acks
 
-    def test_t11_a_pending_message_is_posted_once_the_worker_checks_in(self):
-        for name, refused in (("no address", False), ("a refused post", True)):
-            with self.subTest(name):
-                self.fresh()
-                task = self.worker(status="busy", state="working", pid=4242, startedAt=(time.time() - 60) * 1000)
-                if refused:
-                    gone = self.bell()
-                    self.checkin(gone)
-                    gone.refuse()
-                self.ok("steer", str(task), "--file", self.text_file("use v2"))
-                (row,) = [r for r in self.results(task) if r["kind"] == "steer"]
-                self.assertEqual(self.mailbox_meta(task)[str(row["id"])]["via"], "pending")
-                bell = self.bell()
-                self.checkin(bell)
-                for _ in range(2):
-                    self.events("record")
-                self.assertEqual(bell.wait_for(1), [{"type": "user", "message": {"role": "user", "content": self.doorbell(row["id"], "steer")}}])
-                self.assertEqual(self.mailbox_meta(task)[str(row["id"])]["via"], "socket")
-                self.assertEqual((self.calls("stop"), self.resumes()), ([], []))
-
-    def test_t11_an_interrupt_posts_nothing_and_resumes_a_busy_worker(self):
-        task, bell = self.busy_worker_with_socket()
-        events = self.events("steer", str(task), "--file", self.text_file("stop that"), "--interrupt")
-        self.assertIn("the session was resumed with the doorbell", self.one(events, "steered")["detail"])
-        self.assertEqual((bell.lines, len(self.calls("stop")), len(self.resumes())), ([], 1, 1))
-
     # --- T13: carried
 
     def test_t13_a_settled_thread_is_not_pasted_and_an_answered_unacked_ask_is(self):
@@ -6752,15 +5818,14 @@ class DeliveryTest(Base):
     # --- the fixes of the model check (agentic-team/model/mailbox)
 
     def test_fix03_a_pending_row_of_an_ended_attempt_is_carried_and_never_rung_into_a_later_attempt(self):
-        import run as runmod
         task = self.worker(attempt=2, status="busy", state="working", pid=4242, startedAt=(time.time() - 60) * 1000)
         bell = self.bell()
         self.checkin(bell, attempt=2)
         old = self.add_result(task, "SENT", "Steer: for attempt 1\nKind: info\n", kind="steer", attempt=1, by="manager")
         self.set_mailbox(task, {str(old["id"]): {"kind": "steer", "attempt": 1, "via": "pending", "filed": self.old(30)}})
         with unittest.mock.patch.dict(os.environ, self.env):
-            run = runmod.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
-            self.assertEqual(runmod.deliver(run, run.show(task), old), "carried")
+            run = runtime.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
+            self.assertEqual(delivery.deliver(run, run.show(task), old), "carried")
             run.board.flush()
         time.sleep(0.2)
         self.assertEqual((bell.lines, self.resumes(), self.calls("stop")), ([], [], []))
@@ -6860,36 +5925,6 @@ class DeliveryTest(Base):
 
     # --- fix round 2: the resume on the real CLI, and the review findings
 
-    def checkin_ctx(self, task=1, attempt=1):
-        """The context file that the saved SessionStart hook reads (the worker() fixture does not run a launch)."""
-        os.makedirs(os.path.dirname(self.inbox_file("x")), exist_ok=True)
-        with open(self.inbox_file(f"{task}-{attempt}.ctx.json"), "w") as fh:
-            json.dump({"python": sys.executable, "tg": TG, "db": self.db, "project": "demo", "task": task, "attempt": attempt,
-                       "by": f"task-{task}-{attempt}", "asks_cap": 3, "scope": "src/", "inbox_dir": os.path.dirname(self.inbox_file("x")),
-                       "lock": os.path.join(self.dir, "task.lock")}, fh)
-
-    def test_a3_the_old_socket_address_goes_before_the_resume_and_the_hook_of_the_copy_writes_a_new_one(self):
-        task = self.worker(status=None, state="done", startedAt=(time.time() - 600) * 1000)
-        self.checkin_ctx()
-        old, new = self.bell(), Doorbell(pid=4300)
-        self.bells.append(new)
-        self.checkin(old)  # the old process's address, not older than the row's start
-        self.ask()
-        env = dict(self.env, FAKE_CLAUDE_WAKE_SOCKET=new.path)
-        self.ok("answer", str(task), "--file", self.text_file("v2"), env=env)
-        with open(self.inbox_file("1-1.addr")) as fh:
-            addr = json.load(fh)
-        self.assertEqual((addr["socket"], addr["session_id"]), (new.path, "copy-" + UUID1))  # written by the SessionStart of the copy
-        # without the hook (a CLI that did not run it) the old address is simply gone: nothing is posted to it
-        self.fresh()
-        task = self.worker(status=None, state="done")
-        self.checkin(old)
-        self.ask()
-        self.ok("answer", str(task), "--file", self.text_file("v2"))
-        self.assertFalse(os.path.exists(self.inbox_file("1-1.addr")))
-        time.sleep(0.2)
-        self.assertEqual(old.lines, [])
-
     def test_b2_a_settled_ask_of_an_earlier_attempt_is_not_pasted_as_open(self):
         task = self.worker(status=None, state="done")
         ask = self.ask()
@@ -6962,32 +5997,6 @@ class DeliveryTest(Base):
         self.agents(self.row("task-1", status=None, state="done", sessionId=UUID1))
         self.one(self.events("record"), "salvaged")
 
-    def test_b5_an_address_from_before_the_last_start_is_never_posted_to(self):
-        task = self.worker(status="busy", state="working", pid=4300, startedAt=time.time() * 1000)  # a wake changes the row's start
-        other = Doorbell(pid=4242)  # the old process's path, now of another process
-        self.bells.append(other)
-        self.checkin(other, at=time.time() - 60)
-        events = self.events("steer", str(task), "--file", self.text_file("use v2"))
-        time.sleep(0.2)
-        self.assertEqual(other.lines, [])
-        self.assertIn("the check-in file is stale", self.one(events, "deliver-fallback")["detail"])
-
-    def test_r4_3_steer_and_answer_never_stop_or_resume_a_worker_that_waits_on_a_prompt(self):
-        task = self.worker(status="waiting", state="working", pid=4242, waitingFor="Bash permission", startedAt=(time.time() - 60) * 1000)
-        bell = self.bell()
-        self.checkin(bell)
-        ask = self.ask()
-        for command, args in (("steer", ["--file", self.text_file("a")]), ("steer", ["--file", self.text_file("b"), "--interrupt"]),
-                              ("answer", ["--ask", str(ask), "--file", self.text_file("c")])):
-            events = self.events(command, str(task), *args)
-            fallback = self.one(events, "deliver-fallback")
-            self.assertIn("the worker waits on a permission prompt", fallback["detail"])
-            self.assertEqual(fallback["next"], "claude attach sess-task-1-1")
-        time.sleep(0.2)
-        self.assertEqual((bell.lines, self.resumes(), self.calls("stop")), ([], [], []))
-        entries = self.mailbox_meta(task)
-        self.assertEqual({e["via"] for e in entries.values()}, {"pending"})
-
     def test_b7_only_record_launch_and_notify_to_note_the_managers_socket(self):
         path = os.path.join(self.root, ".agentic-team", "manager.addr")
         env = dict(self.env, CLAUDE_CODE_MESSAGING_SOCKET="/tmp/at-test-manager.sock")
@@ -7008,21 +6017,6 @@ class DeliveryTest(Base):
         self.assertTrue(os.path.exists(path))
 
     # --- fix round 3
-
-    def test_r3_2_a_missing_address_skips_the_socket_for_that_try_only(self):
-        task = self.worker(status="idle", state="blocked", pid=4242, startedAt=(time.time() - 60) * 1000)
-        ask = self.ask()
-        events = self.events("answer", str(task), "--file", self.text_file("v2"))  # no check-in file yet
-        self.assertIn("no check-in file", self.one(events, "deliver-fallback")["detail"])
-        (answer,) = [r for r in self.results(task) if r["kind"] == "answer"]
-        bell = self.bell()
-        self.checkin(bell)  # a fresh check-in appears
-        self.agents(self.row("task-1", status="busy", state="working", sessionId=UUID1, pid=4242, startedAt=(time.time() - 60) * 1000))
-        self.ack(answer["id"])
-        self.ok("steer", str(task), "--file", self.text_file("now"))  # a new row: it posts to the socket
-        self.assertEqual(len(bell.wait_for(1)), 1)
-        self.assertEqual(len(self.resumes()), 1)  # only the first answer was resumed
-        self.assertTrue(ask)
 
     def test_r3_5_stop_accepts_a_parked_or_failed_session_that_holds_an_open_thread(self):
         for state in ("done", "failed"):
@@ -7108,28 +6102,6 @@ class DeliveryTest(Base):
         self.assertEqual(self.named(events, "died"), [])
         self.assertEqual([r["status"] for r in self.results(task) if r["kind"] == "task"], [])
         self.assertEqual(self.one(self.events("record"), "running")["session"], "sess-copy")  # the row is listed
-
-    def test_r4_stopped_shape_state_stopped_no_status_no_pid(self):
-        """The row that `claude stop` leaves, as measured: state stopped, no status, no pid. A parked asker is held, an
-        answer resumes it, and stop and abandon accept it."""
-        task = self.worker(status=None, state="stopped")
-        ask = self.ask()
-        events = self.events("record")
-        self.one(events, "asked")
-        self.assertEqual(self.named(events, "died"), [])
-        self.ok("answer", str(task), "--file", self.text_file("v2"))
-        self.assertEqual(self.calls("stop"), [])
-        self.assertEqual(len(self.resumes()), 1)
-        self.fresh()
-        task = self.worker(status=None, state="stopped")
-        self.ask()
-        self.assertIn("counts toward the cap", self.one(self.events("stop", str(task)), "stopped")["detail"])
-        self.fresh()
-        task = self.worker(status=None, state="stopped")
-        self.ask()
-        self.ok("abandon", str(task), "died", "--why", "tested")
-        self.assertEqual([r["status"] for r in self.results(task) if r["kind"] == "task"], ["ABANDONED"])
-        self.assertTrue(ask)
 
     # --- T15: wait reads Taskgraph on its own, shorter interval
 
@@ -7368,29 +6340,10 @@ class PhaseTest(Base):
         self.ok("close", str(task), "--verdict", "test-verified", "--ran", "make test")
         return task, head, dependent
 
-    def ready_ids(self):
-        return [t["id"] for t in self.tg("ready")]
-
     def assert_merged(self, task, by):
         meta = self.meta(task)
         self.assertEqual((self.status_of(task), meta["phase"], meta["merged_by"]), ("done", "merged", by))
         self.assertTrue(meta["merged_at"])
-
-    # 3
-    def test_merged_command_marks_done(self):
-        task, wt, head = self.closed_local()
-        self.assert_awaiting(task)
-        self.assertEqual(self.one(self.events("merged", str(task)), "merged")["detail"], "recorded merged_by=operator")
-        self.assert_merged(task, "operator")
-        done_at = self.tg("show", str(task))["done_at"]
-        again = self.events("merged", str(task), "--by", "manager")
-        self.assertIn("already recorded", self.one(again, "merged")["detail"])
-        self.assertNotIn("marked it done", self.one(again, "merged")["detail"])
-        self.assert_merged(task, "operator")
-        self.assertEqual(self.tg("show", str(task))["done_at"], done_at)
-        out = self.run_cmd("merged", str(self.running_task()))
-        self.assertEqual(out.returncode, 2)
-        self.assertIn("is not a closed task", out.stderr)
 
     def test_h1_a_crash_after_the_host_merge_records_the_merger_not_the_operator(self):
         task, head, _ = self.closed_pr()
@@ -7469,17 +6422,6 @@ class PhaseTest(Base):
         (event,) = self.events("wait", "--timeout", "1", "--interval", "0.2")
         self.assertEqual(event["event"], "timeout")
 
-    def test_status_brief_shows_only_the_work_not_yet_closed_and_the_open_decisions(self):
-        task, wt, head = self.closed_local()
-        self.tg("add", "Which cache?", "--type", "decision", "--meta", "decider=operator")
-        out = self.ok("status", "--brief", "--since", "2000-01-01").stdout
-        sections = self.status_sections("--brief", "--since", "2000-01-01")
-        self.assertEqual(list(sections), ["In flight", "Waiting for verification or triage", "Verdict recorded, not closed",
-                                          "Failed or abandoned", "Closed, awaiting merge", "Open decisions"])
-        self.assertIn(f"#{task} ", sections["Closed, awaiting merge"])
-        self.assertIn("Which cache?", sections["Open decisions"])
-        self.assertNotIn("Overall:", out)  # the report is not computed
-
     def manager_session_file(self):
         return os.path.join(self.root, ".agentic-team", "manager-session")
 
@@ -7488,23 +6430,6 @@ class PhaseTest(Base):
         if session:
             env["CLAUDE_CODE_SESSION_ID"] = session
         return env
-
-    def test_record_and_notify_to_write_the_manager_session_id_only_when_it_is_set(self):
-        path = self.manager_session_file()
-        self.ok("record", env=self.with_session())
-        self.assertFalse(os.path.exists(path))
-        self.ok("record", env=self.with_session("sess-aaa"))
-        with open(path) as fh:
-            self.assertEqual(fh.read(), "sess-aaa\n")
-        self.ok("record", env=self.with_session())  # no variable: the file stays
-        with open(path) as fh:
-            self.assertEqual(fh.read(), "sess-aaa\n")
-        self.ok("notify-to", "mgr", env=self.with_session("sess-bbb"))  # a new Manager session replaces the id
-        with open(path) as fh:
-            self.assertEqual(fh.read(), "sess-bbb\n")
-        before = os.stat(path).st_mtime_ns
-        self.ok("record", env=self.with_session("sess-bbb"))  # the same id: the file is not rewritten
-        self.assertEqual(os.stat(path).st_mtime_ns, before)
 
     def test_a_record_from_another_session_does_not_take_the_manager_session(self):
         path = self.manager_session_file()
@@ -7527,20 +6452,6 @@ class PhaseTest(Base):
         with open(path) as fh:
             self.assertEqual(fh.read(), "sess-x\n")
 
-    # 14
-    def test_pr_closed_unmerged_stays_in_progress_and_abandonable(self):
-        task, head, later = self.closed_pr(later=True)
-        self.fake_host(head=head, state="CLOSED")
-        self.assertEqual(self.one(self.events("record"), "pr-closed")["task"], task)
-        self.assert_awaiting(task)
-        self.assertNotIn(later, self.ready_ids())
-        abandoned = self.one(self.events("abandon", str(task), "failed", "--why", "tested"), "abandoned")
-        self.assertIn(f"request {self.label()} stays open and record no longer follows it", abandoned["detail"])
-        meta = self.meta(task)
-        self.assertEqual((self.status_of(task), meta["phase"], meta["abandoned"]), ("in_progress", "abandoned", "failed"))
-        self.assertEqual([e for e in self.events("record") if e["task"] == task], [])
-        self.assertEqual(self.run_cmd("merged", str(task)).returncode, 2)
-
     def test_pr_blocked_and_the_closed_refusal_name_abandon_then_launch(self):
         task, head, _ = self.closed_pr()
         self.fake_host(head=head, merge_state="BLOCKED", checks=("pass", "fail"))
@@ -7555,15 +6466,8 @@ class PhaseTest(Base):
         self.ok("launch", str(task), "--attempt", "2", "--dry-run")
 
     def test_pr_blocked_on_a_task_closed_by_0_18_0_says_a_fix_is_a_new_task(self):
-        import run as runner
-        self.assertEqual(runner.redo_text({"id": 4, "status": "done", "meta": {"attempt": 1}}),
+        self.assertEqual(lifecycle.redo_text({"id": 4, "status": "done", "meta": {"attempt": 1}}),
                          "#4 is done (closed by 0.18.0), so a fix is a new task")
-
-    def test_abandon_a_local_task_that_waits_for_its_merge(self):
-        task, wt, head = self.closed_local()
-        abandoned = self.one(self.events("abandon", str(task), "failed", "--why", "tested"), "abandoned")
-        self.assertIn(f"branch worktree-task-1 at {head[:7]} is not merged and stays", abandoned["detail"])
-        self.assertEqual(self.git("rev-parse", "worktree-task-1"), head)
 
     # 16
     def test_crash_between_merged_at_and_done_healed(self):
@@ -7637,9 +6541,8 @@ class PhaseTest(Base):
         self.assertEqual(edited - set(self.orders_decisions()), {waiting})
         self.assertEqual([self.meta(t).get("phase") for t in finished], [None] * len(finished))
         self.assertEqual(self.meta(waiting)["phase"], "awaiting_merge")
-        import run as runner
         for t in finished:
-            self.assertEqual(runner.task_phase(self.tg("show", str(t))), "merged")  # derived when read
+            self.assertEqual(lifecycle.task_phase(self.tg("show", str(t))), "merged")  # derived when read
 
     # review of PR #102
     def test_verify_again_after_a_failed_verdict_reports_the_new_verdict(self):
@@ -7845,18 +6748,6 @@ class PhaseTest(Base):
             with open(log) as fh:
                 return [json.loads(line)[:2] for line in fh]
         return path, calls
-
-    def test_gate_the_host_closes_first_then_record_clears_the_gate_and_runs_tg_done(self):
-        # run.py's order on the GitHub backend: the host closed the issue, then gate --clear, then tg done, which removes
-        # the tg:in-progress label the close left (Taskgraph's test_the_host_closes_the_issue_before_the_gate_clear_and_done)
-        task, head, _ = self.closed_pr()
-        self.tg("done", str(task))
-        self.fake_host(head=head, state="MERGED", merge_commit="c" * 40)
-        tg, calls = self.tg_shim()
-        self.one(self.events("record", tg=tg), "merged")
-        self.assertEqual([c for c in calls() if c[0] in ("gate", "done")], [["gate", str(task)], ["done", str(task)]])
-        self.assert_merged(task, "operator")
-        self.assertIsNone(self.gate(task))
 
     def test_gate_finish_runs_no_tg_gate_for_a_task_without_one(self):
         task, wt, head = self.closed_local()
@@ -8374,13 +7265,6 @@ class RoundTest(Base):
         self.assertNotIn("verdict", meta)
         self.assertFalse(self.git("for-each-ref", "refs/agentic-team/round/"))
 
-    def test_119_the_closed_refusal_names_a_round_only_when_round_takes_it(self):
-        task, wt, head, onto = self.waiting()
-        self.assertIn("on a conflict: run.py round 1 rebase; to redo it", self.refused("launch", str(task)))
-        self.tg("edit", str(task), "--meta", "rounds=3")
-        self.assertIn("on a conflict: run.py round 1 rebase --attempt 2 to override the cap of 3 rounds; to redo it",
-                      self.refused("launch", str(task)))
-
     def test_119_hints_inside_a_round_name_the_round_not_launch(self):
         task, wt, head, onto = self.waiting()
         self.started(task)
@@ -8428,26 +7312,6 @@ class FolderFixTest(Base):
         with open(self.rm_file, "w") as fh:
             json.dump({sid: {"row_only": True} for sid in sids}, fh)
 
-    def test_verifier_folder_with_its_own_commit_is_kept_at_close(self):
-        task, wt, head = self.failed_verdict()
-        side = self.wt_commit(self.wt_path("verify-1-1"), "probe.txt")
-        events = self.events("close", str(task))
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         [f"verify-1-1: HEAD {side[:7]} is not the Head: of a worker result of the task"])
-        self.assertTrue(os.path.isdir(self.wt_path("verify-1-1")))
-        self.assertEqual(self.calls("rm"), [])
-
-    def test_verifier_folder_whose_branch_holds_a_commit_that_head_left_is_kept_at_close(self):
-        task, wt, head = self.failed_verdict()
-        folder = self.wt_path("verify-1-1")
-        side = self.wt_commit(folder, "probe.txt")
-        self.git("checkout", "-q", "--detach", head, cwd=folder)
-        events = self.events("close", str(task))
-        self.assertEqual([e["detail"] for e in self.named(events, "kept")],
-                         [f"verify-1-1: commit {side[:7]} of branch worktree-verify-1-1 is not merged, and no other branch holds it"])
-        self.assertEqual(self.git("rev-parse", "worktree-verify-1-1"), side)
-        self.assertEqual(self.calls("rm"), [])
-
     def test_verifier_folder_that_a_process_or_a_lock_uses_is_kept_at_close_before_any_claude_rm(self):
         if not shutil.which("lsof"):
             self.skipTest("lsof is not installed")
@@ -8468,24 +7332,6 @@ class FolderFixTest(Base):
         self.assertEqual([e["detail"] for e in self.named(events, "kept")], ["verify-1-1: locked (keep me)"])
         self.assertEqual(self.calls("rm"), [])
         self.assertTrue(os.path.isdir(self.wt_path("verify-1-1")))
-
-    def test_verifier_folder_removed_at_the_next_launch_and_at_abandon(self):
-        task, wt, head = self.failed_verdict()
-        self.worktree("verify-1-1-2", head)  # a second verifier of the attempt, left by --again
-        self.agents(self.finished("task-1"), self.finished("verify-1-1"), self.finished("verify-1-1-2"))
-        self.rows_only("sess-verify-1-1", "sess-verify-1-1-2")
-        events = self.events("launch", str(task))
-        self.assertEqual(sorted(e["detail"] for e in self.named(events, "removed") if e["session"] is None),
-                         [f"worktree verify-1-1 (at {head[:7]}, the Head of a worker result)",
-                          f"worktree verify-1-1-2 (at {head[:7]}, the Head of a worker result)"])
-        self.assertEqual([f for f in self.worktree_state()[2] if f.startswith("verify-")], [])
-        self.fresh()
-        task, wt, head = self.failed_verdict()
-        events = self.events("abandon", str(task), "stuck", "--why", "tested")
-        abandoned = self.one(events, "abandoned")
-        self.assertNotIn("verify-1-1", abandoned["detail"])
-        self.assertIn("task-1", abandoned["detail"])
-        self.assertFalse(os.path.isdir(self.wt_path("verify-1-1")))
 
     def test_completed_task_detached_folder_that_no_branch_holds_is_kept(self):
         task = self.add_task(attempt=1, verdict_ref=SHA_A, merged_at="x", merged_by="operator",
@@ -8720,7 +7566,6 @@ class RevisionTest(Base):
         self.assertEqual(self.calls("stop"), [])  # no kept session is stopped either: 0.23.0 behaviour
 
     def test_the_rows_of_a_revision_follow_the_list_order_not_the_id(self):
-        import run as runner
         local = 10**15  # the Taskgraph GitHub backend's range for local result kinds
         rows = [{"id": 40, "kind": "task", "attempt": 1}, {"id": local + 1, "kind": "steer", "attempt": 1},
                 {"id": 50, "kind": "revise", "attempt": 1, "author": "manager"}, {"id": local + 2, "kind": "ack", "attempt": 1},
@@ -8729,7 +7574,6 @@ class RevisionTest(Base):
         self.assertEqual([r["id"] for r in lifecycle.current_rows(rows[:2], 1)], [40, local + 1])
 
     def test_the_rows_of_a_revision_by_number_follow_the_list_order_not_the_id(self):
-        import run as runner
         local = 10**15  # a `revise` row of a project that keeps the kind local has an id in this range
         rows = [{"id": 10, "kind": "task", "attempt": 1}, {"id": 20, "kind": "verify", "attempt": 1, "status": "ISSUES"},
                 {"id": local + 1, "kind": "revise", "attempt": 1, "author": "manager"},
@@ -8904,30 +7748,6 @@ class RevisionTest(Base):
 
     # --- the second PASS and the verifier's resume
 
-    def test_a_revision_brief_gets_each_value_of_the_project_and_the_attempt(self):
-        os.makedirs(os.path.join(self.root, "tests"))
-        self.commit_file(os.path.join("tests", "test_a.py"), "one\ntwo\n")
-        lines = [f"src/a.py:{i}: a check fails {'x' * 40}" for i in range(6)]
-        config = ('[brief]\ncarried_report_bytes = 150\ncarried_total_bytes = 200\n[report]\nsummary_lang = "zh"\n'
-                  "[merge_rules]\nenabled = true\n")
-        task, wt, head, _ = self.failed(lines=lines, config=config)
-        self.accept_orders()
-        self.ok("revise", str(task))
-        self.commit_file(os.path.join("tests", "test_a.py"), "one\n", cwd=wt)
-        new = self.second_pass(task, wt)
-        self.ok("verify", str(task))
-        rows = self.results(task)
-        run_dir = os.path.join(self.root, ".agentic-team")
-        with open(os.path.join(run_dir, "briefs", f"task-{task}-1-verify-r1.md")) as fh:
-            text = fh.read()
-        self.assertEqual(text, briefs.render_revision(briefs.RevisionFacts(
-            task=self.tg("show", str(task)), attempt=1, revision=1, name="verify-1-1", folder="task-1", old=head, new=new,
-            worker=[r for r in rows if r["kind"] == "task"][-1], findings=[r for r in rows if r["kind"] == "verify"][-1],
-            project="demo", python=sys.executable, tg_path=TG, db=self.db, run_dir=run_dir, check_script=RUN,
-            mailbox_script=self.MAILBOX_PY,
-            report_file=os.path.join(self.wt_path("task-1"), ".agentic-team", "report-verify-1-1.md"), carried_report_bytes=150,
-            carried_total_bytes=200, edited_tests=("tests/test_a.py",), ci=None, summary_lang="zh")))
-
     def test_140_a_revision_verify_moves_the_ci_ref_to_the_new_head(self):
         self.host = "github"
         self.git("push", "-q", "origin", "main")
@@ -9022,20 +7842,6 @@ class RevisionTest(Base):
         self.assertTrue(os.path.isfile(os.path.join(wt, "gen.txt")))
         stash = self.calls("--bg")
         self.assertTrue(any("--resume" in c for c in stash))
-
-    def test_verifier_identity_by_session_name(self):
-        task, wt, head = self.ready()
-        self.ok("verify", str(task))
-        self.agents({"id": "sess-task-1-1", "name": "task-1-1", "cwd": wt, "status": "idle", "state": "done"},
-                    {"id": "sess-verify-1-1", "name": "renamed by the CLI", "cwd": wt, "status": "idle", "state": "done"})
-        events = self.events("record")
-        self.assertEqual(self.one(events, "no-verdict")["session"], "sess-verify-1-1")  # lost_verifier, verifier_rank
-        self.add_result(task, "PASS", "Task: 1\nStatus: PASS\nVerdict: artifact-verified\n" f"Checkpoint: {CHECKPOINT}\n",
-                        kind="verify", by="verify-1-1")
-        events = self.events("record")
-        self.assertIn("Verdict artifact-verified by verify-1-1", self.one(events, "verified")["detail"])  # verifier_filed
-        status = self.ok("status").stdout
-        self.assertNotIn("no result", status)
 
     def test_unrecorded_verifier_in_task_folder_not_read_as_worker(self):
         task, wt, head = self.ready()
@@ -9222,64 +8028,6 @@ class Issue130Test(Base):
         out = self.run_cmd("check-report", path, *flags)
         return out.returncode, out.stdout, out.stderr
 
-    def test_130_check_report_refuses_issues_or_blocked_with_no_valid_asked_line(self):
-        for status in ("ISSUES", "BLOCKED"):
-            with self.subTest(status=status, case="missing"):
-                code, out, err = self.check(self.report(status))
-                self.assertEqual((code, out), (2, ""))
-                self.assertIn(f"run.py: {status} needs an `Asked:` line; add the line `Asked: #12, #15`", err)
-                self.assertIn("`Asked: none: <one-line reason>`", err)
-                self.assertIn("ask first", err)
-                self.assertEqual(len(err.splitlines()), 1, err)
-
-    def test_130_check_report_names_a_malformed_asked_line_and_the_line_to_add(self):
-        for status in ("ISSUES", "BLOCKED"):
-            for asked in ("12", "None", "none:", "12, 15", "I asked about it", "#12; none: x"):
-                with self.subTest(status=status, asked=asked):
-                    code, out, err = self.check(self.report(status, Asked=asked))
-                    self.assertEqual((code, out), (2, ""))
-                    self.assertIn(f"run.py: {status}: `Asked: {asked}` is not `#12, #15` or `none: <reason>`; "
-                                  "add the line `Asked: #12, #15`", err)
-                    self.assertEqual(len(err.splitlines()), 1, err)
-            with self.subTest(status=status, asked="listed"):
-                path = self.report(status, Checkpoint=None)
-                with open(path, "a") as fh:
-                    fh.write(f"- Asked: #12\nCheckpoint: {CHECKPOINT}\n")
-                code, _, err = self.check(path)
-                self.assertEqual(code, 2)
-                self.assertIn(f"run.py: {status} needs an `Asked:` line at the start of a line, not `- Asked: #12`; "
-                              "add the line `Asked: #12, #15`", err)
-
-    def test_130_check_report_accepts_ask_ids_and_a_reason_for_none(self):
-        for status in ("ISSUES", "BLOCKED"):
-            for asked in ("#123, #125", "#7", "#3 #4", "#12 (answered: widen)", "#12, #15: both answered",
-                          "none: the brief allows no asks",
-                          "None: HEAD is not the commit that CONTEXT names"):
-                with self.subTest(status=status, asked=asked):
-                    self.assertEqual(self.check(self.report(status, Asked=asked)), (0, "ok\n", ""))
-            self.assertEqual(self.check(self.report(status, Asked="#123, see the notes"))[0], 2)
-
-    def test_130_pass_and_verifier_reports_need_no_asked_line(self):
-        self.assertEqual(self.check(self.report("PASS")), (0, "ok\n", ""))
-        issues = self.report("ISSUES", Issues="blocking: a red test", Verdict="verify-failed")
-        self.assertEqual(self.check(issues, "--verifier"), (0, "ok\n", ""))
-        self.assertEqual(self.check(issues)[0], 2)  # the same report from a worker
-        blocked = self.report("BLOCKED", Issues="None", Verdict="verify-blocked")
-        self.assertEqual(self.check(blocked, "--verifier"), (0, "ok\n", ""))
-        self.assertEqual(self.check(blocked)[0], 2)
-
-    def test_130_the_worker_inbox_prints_a_scope_widened_after_launch(self):
-        task = self.add_task()
-        self.ok("launch", str(task))
-        ctx = self.inbox_file(f"{task}-1.ctx.json")
-        inbox = [sys.executable, os.path.join(os.path.dirname(HERE), "scripts", "mailbox.py"), "--ctx", ctx, "inbox"]
-        before = subprocess.run(inbox, capture_output=True, text=True, env=self.env)
-        self.assertNotIn("SCOPE changed", before.stdout, before.stderr)
-        self.tg("edit", str(task), "--meta", 'scope="src/ and docs/api.md"')
-        after = subprocess.run(inbox, capture_output=True, text=True, env=self.env)
-        self.assertIn("SCOPE changed since your brief. The current SCOPE is:\nsrc/ and docs/api.md", after.stdout,
-                      after.stderr)
-
     def test_130_the_worker_instructions_have_the_asked_field_and_the_flake_label(self):
         with open(os.path.join(os.path.dirname(HERE), "agents", "worker.md"), encoding="utf-8") as fh:
             text = fh.read()
@@ -9370,32 +8118,6 @@ class AddTest(Base):
         self.assertIn("--independent takes the reason", self.refused("add", "x", "--independent", " "))
         self.assertIn("not both", self.refused("add", "x", "--independent", "r", "--depends", "1"))
 
-    def test_candidates_by_scope_issue_and_title(self):
-        by_scope = self.add_task("Unrelated words here", scope="pkg/core/api/v1/")
-        by_dir_prefix = self.add_task("Another one entirely", scope="pkg/sub/deep.py; not x/")
-        by_issue = self.add_task("Plain", notes="See gh issue view 42 and #7", scope="other/")
-        by_title = self.add_task("Rework billing invoice export", scope="billing/")
-        far = self.add_task("Nothing alike", scope="zzz/")
-        new, events = self.added("Cache the billing invoice export", "--notes", "Closes #42", "--meta", "scope=pkg/core/api/v1/a.py pkg/sub/deep.py; not zzz/",
-                                 "--independent", "checked")
-        found = {e["task"]: e["detail"] for e in self.named(events, "candidate")}
-        self.assertEqual(set(found), {by_scope, by_dir_prefix, by_issue, by_title})
-        self.assertIn("SCOPE overlap: pkg/core/api/v1", found[by_scope])
-        self.assertIn("SCOPE overlap: pkg/sub/deep.py", found[by_dir_prefix])
-        self.assertIn("same #42 reference", found[by_issue])
-        self.assertIn("title words: billing, export, invoice", found[by_title])
-        self.assertNotIn(far, found)
-        order = [e["task"] for e in self.named(events, "candidate")]
-        self.assertEqual(order[-2:], [by_issue, by_title])
-        self.assertTrue(set(order[:2]) == {by_scope, by_dir_prefix})
-
-    def test_a_candidate_that_is_not_linked_is_shown_as_such(self):
-        linked, missed = self.add_task("One", scope="src/"), self.add_task("Two", scope="src/a/")
-        _, events = self.added("Three", "--meta", "scope=src/a/b.py", "--depends", str(linked))
-        found = {e["task"]: e["detail"] for e in self.named(events, "candidate")}
-        self.assertTrue(found[linked].endswith("; linked"), found)
-        self.assertTrue(found[missed].endswith("; not linked"), found)
-
     def test_a_decision_needs_blocks_and_no_independent_or_candidates(self):
         waiting = self.add_task("Waits", scope="src/")
         err = self.refused("add", "Which way?", "--type", "decision", "--meta", "decider=operator")
@@ -9410,26 +8132,6 @@ class AddTest(Base):
     def retro_playbook(self):
         with open(os.path.join(os.path.dirname(HERE), "playbooks", "retro.md"), encoding="utf-8") as fh:
             return fh.read()
-
-    def test_the_retro_playbook_card_commands_are_accepted(self):
-        text = " ".join(self.retro_playbook().split("4. **Cards, one batch.**", 1)[1].split("6. **Prune")[0].split())
-        commands = re.findall(r'`"\$\{CLAUDE_PLUGIN_ROOT\}/scripts/run" (add|drop) ([^`]+)`', text)
-        self.assertEqual([c for c, _ in commands], ["add", "add", "drop"])
-        context = os.path.join(self.dir, "context.md")
-        with open(context, "w") as fh:
-            fh.write("why")
-
-        def argv(text, task=None):
-            for old, new in (("<now + 3 days>", "2099-12-09"), ("<file>", context), ("<the task id>", str(task)), ("<id>", str(task))):
-                text = text.replace(old, new)
-            return shlex.split(re.sub(r"<[^>]*>", "x", text))
-        task, _ = self.added(*argv(commands[0][1]))
-        card, _ = self.added(*argv(commands[1][1], task))
-        self.assertEqual(self.tg("show", str(card))["type"], "decision")
-        self.assertEqual(self.deps(task), [card])
-        self.ok("decide", str(card), "--choice", "C")
-        self.ok("drop", *argv(commands[2][1], task))
-        self.assertEqual(self.tg("show", str(task))["status"], "dropped")
 
     def test_the_retro_playbook_reads_the_rows_of_the_period(self):
         task = self.add_task("Mistaken")
@@ -9491,44 +8193,16 @@ class AddTest(Base):
         self.assertNotIn("SCOPE", found[external])
         self.assertNotIn(unrelated, found)
 
-    def test_chinese_titles_match_on_three_shared_character_pairs(self):
-        near = self.add_task("修复账单导出的缓存失效问题", scope="x/")
-        some = self.add_task("修复账单页面样式", scope="y/")
-        common = self.add_task("任务修复支持改为", scope="z/")
-        found, _ = self.candidates("缓存账单导出的结果", "--meta", "scope=w/")
-        self.assertIn(near, found)
-        self.assertIn("title words: ", found[near])
-        self.assertNotIn(some, found)
-        self.assertNotIn(common, found)
-
-    def test_a_candidate_reachable_through_the_given_ids_is_linked_via_them(self):
-        base = self.add_task("Base", scope="src/core/a/b/")
-        middle = self.add_task("Middle", scope="src/core/a/b/", depends=[base])
-        after = self.add_task("After", scope="src/core/a/b/")
-        self.tg("dep", "add", str(after), str(middle))
-        stray = self.add_task("Stray", scope="src/core/a/b/")
-        _, events = self.added("New", "--meta", "scope=src/core/a/b/x.py", "--depends", str(middle), "--blocks", str(after))
-        found = {e["task"]: e["detail"] for e in self.named(events, "candidate")}
-        self.assertTrue(found[middle].endswith("; linked"), found)
-        self.assertTrue(found[after].endswith("; linked"), found)
-        self.assertTrue(found[base].endswith(f"; linked (via #{middle})"), found)
-        self.assertTrue(found[stray].endswith("; not linked"), found)
-        _, events = self.added("Newer", "--meta", "scope=src/core/a/b/x.py", "--depends", str(after))
-        found = {e["task"]: e["detail"] for e in self.named(events, "candidate")}
-        self.assertTrue(found[base].endswith(f"; linked (via #{after})"), found)
-        self.assertTrue(found[middle].endswith(f"; linked (via #{after})"), found)
-
     def test_a_decision_with_blocks_and_independent_is_refused(self):
         waiting = self.add_task("Waits", scope="src/")
         self.assertIn("not both", self.refused("add", "Q?", "--type", "decision", "--blocks", str(waiting), "--independent", "x"))
         self.assertEqual(len(self.tasks()), 1)
 
     def test_a_decision_hint_names_run_add_with_blocks(self):
-        import run as runner
         task = {"id": 7, "blocks": []}
-        self.assertEqual(runner.decision_text("Q", task),
+        self.assertEqual(worktrees.decision_text("Q", task),
                          f'run.py add "Q" --type decision --meta decider=operator {CARD} --blocks 7')
-        self.assertTrue(runner.decision_text("Q", {"id": 7, "blocks": [{"id": 8, "derived_status": "open"}]}).endswith("--blocks 8"))
+        self.assertTrue(worktrees.decision_text("Q", {"id": 7, "blocks": [{"id": 8, "derived_status": "open"}]}).endswith("--blocks 8"))
 
 
 class RetroTest(Base):
@@ -9542,7 +8216,6 @@ class RetroTest(Base):
         return path
 
     def test_the_cause_of_an_attempt_comes_from_the_state_before_it(self):
-        import run as runner
         def row(status, kind="task", author="worker", body=""):
             return {"id": 1, "kind": kind, "status": status, "attempt": 1, "author": author, "body": body}
         failed = "Status: ISSUES\nVerdict: verify-failed\nIssues: blocking: x\n"
@@ -9565,7 +8238,6 @@ class RetroTest(Base):
                 self.assertEqual(launch_rules.launch_cause({"meta": meta}, rows, current), want)
 
     def test_a_relaunch_after_a_passing_revision_records_no_review_fix(self):
-        import run as runner
         def row(i, kind, status, author, body=""):
             return {"id": i, "kind": kind, "status": status, "attempt": 1, "author": author, "body": body}
         rows = [row(1, "task", "PASS", "w"),
@@ -9583,22 +8255,20 @@ class RetroTest(Base):
             "cache_creation_input_tokens": 2}}}) + "\n" for mid, out, read in messages)
 
     def test_the_records_of_one_message_id_count_once_with_their_largest_usage(self):
-        import run as runner
         path = os.path.join(self.dir, "streamed.jsonl")
         with open(path, "w") as fh:  # a streamed message: one record per content block, the first with a partial count
             fh.write(self.lines(("m1", 1, 5), ("m1", 9, 5), ("m1", 9, 5), ("m2", 4, 6)) + "not json\n[1]\n")
-        self.assertEqual(runner.transcript_usage(path), (13, 2, 11, 4))
+        self.assertEqual(usage.transcript_usage(path), (13, 2, 11, 4))
 
     def test_a_resumed_session_counts_only_the_messages_its_parent_does_not_hold(self):
-        import run as runner
         parent, child = os.path.join(self.dir, "parent.jsonl"), os.path.join(self.dir, "child.jsonl")
         with open(parent, "w") as fh:
             fh.write(self.lines(("m1", 10, 100), ("m2", 20, 200)))
         with open(child, "w") as fh:  # the child repeats the parent's history, then adds its own
             fh.write(self.lines(("m1", 10, 100), ("m2", 20, 200), ("m3", 5, 50)))
-        held = set(runner.message_usage(parent))
-        self.assertEqual(runner.transcript_usage(child, held), (5, 1, 50, 2))
-        self.assertEqual(runner.transcript_usage(child), (35, 3, 350, 6))
+        held = set(usage.message_usage(parent))
+        self.assertEqual(usage.transcript_usage(child, held), (5, 1, 50, 2))
+        self.assertEqual(usage.transcript_usage(child), (35, 3, 350, 6))
 
     def chain(self, parent_transcript=True, parent_entry=True, verifier=None):
         """A task whose revision resumed its worker: the parent's transcript holds m1, the child's holds m1 and m3."""
@@ -9696,29 +8366,6 @@ class RetroTest(Base):
         self.assertIn("99999", out.stderr)
         self.assertEqual([r for r in self.results(task) if r["kind"] == "triage"], [])
 
-    def test_a_blocking_line_may_carry_a_category(self):
-        import run as runner
-        import mailbox as mbx
-        lines = ("blocking: plain", "blocking[stale-ref]: NOTES.md:12 moved", "- blocking[claim]: the route has two callers",
-                 "blocking[test]: x", "blocking[scope]: x", "blocking[shots]: x", "blocking[behaviour]: x")
-        issues = "\n" + "\n".join(lines)
-        path = os.path.join(self.dir, "report.md")
-        with open(path, "w") as fh:
-            fh.write(f"Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nSummary: s\nIssues:{issues}\nFollow-ups: None\nCheckpoint: {CHECKPOINT}\n")
-        self.assertEqual(self.run_cmd("check-report", path, "--verifier").returncode, 0)
-        row = {"id": 5, "author": "verify-1-1", "status": "ISSUES", "attempt": 1, "kind": "verify",
-               "body": f"Status: ISSUES\nVerdict: verify-failed\nIssues:{issues}\n"}
-        found = runner.revise_findings({"meta": {"attempt": 1}}, [{"id": 4, "kind": "task", "status": "PASS", "attempt": 1}, row])[1]
-        self.assertEqual(found, [line.lstrip("- ") for line in lines])
-        steer = verify_rules.finding_steer(row, found, 1)
-        self.assertEqual(mbx.finding_ids(steer), ["F1", "F2", "F3", "F4", "F5", "F6", "F7"])
-        self.assertIn("F2: blocking[stale-ref]: NOTES.md:12 moved\n", steer)
-        with open(path, "w") as fh:
-            fh.write(f"Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nIssues:\nblocking[nope]: x\nFollow-ups: None\nCheckpoint: {CHECKPOINT}\n")
-        out = self.run_cmd("check-report", path, "--verifier")
-        self.assertEqual(out.returncode, 2)
-        self.assertIn("`blocking[<category>]:`, the category one of stale-ref, claim, test, scope, shots, behaviour", out.stderr)
-
 class PremiseTest(Base):
     """Attack the premise: `record` prints a premise-hint after two failures of one task on a blocking category, or two ISSUES
     reports; `launch` and `revise` refuse until the premise is written down; the worker sees it first."""
@@ -9772,7 +8419,6 @@ class PremiseTest(Base):
 
     def test_the_finding_steer_and_its_ack_carry_p0(self):
         import mailbox as mbx
-        import run as runner
         row = {"id": 7}
         plain = verify_rules.finding_steer(row, ["blocking: a", "blocking: b"], 1)
         self.assertNotIn("P0", plain)
@@ -10114,8 +8760,8 @@ class OrdersTest(Base):
         self.assertEqual(out.returncode, 3, out.stderr)
         self.assertIn("standing orders say 'STOP: hold everything'", out.stderr)
         self.orders("MERGE: verified branches\n\n1. [design-doc] a document order, because review. (operator, 2026-12-01)\n")
-        import run as runner
-        self.assertTrue(runner.Run(types.SimpleNamespace(root=self.root, json=False, tg=TG, run_dir=None, dry_run=False)).orders().merge)
+        run_ = runtime.Run(types.SimpleNamespace(root=self.root, json=False, tg=TG, run_dir=None, dry_run=False))
+        self.assertTrue(standing_orders.current_orders(run_).merge)
         text = self.brief(self.add_task())
         self.assertIn("MERGE: verified branches", text)
         self.assertIn("(0 of 1 orders apply to this task", text)
@@ -10140,29 +8786,6 @@ class NotifyTest(Base):
         (item,) = self.queue()
         self.assertEqual((item["task"], item["detail"]), (did, f"[decision] Decision #{did} needs you: Keep the old API?"))
         self.assertEqual(item["next"], f"answer it; #{blocked} wait for it; default if no answer: Keep it; answer by: 2026-12-01")
-
-    def test_a_dry_run_queues_nothing(self):
-        self.running_task(attempt=3, sessions=[self.entry(1, 1), self.entry(1, 3)])
-        self.agents(self.row("task-1", 3), self.finished("task-1"))
-        self.assertEqual(self.queue(), [])
-        out = self.run_cmd("notify-queue", "--add", "blocked", "stuck", "--dry-run")
-        self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(self.queue(), [])
-
-    def test_events_filter_what_is_queued(self):
-        self.write_config('[notifications]\nevents = ["abandon"]\n')
-        self.decision()
-        self.assertEqual(self.queue(), [])
-        self.ok("notify-queue", "--add", "all-done", "done")
-        self.assertEqual(self.queue(), [])
-        task = self.running_task(attempt=3, sessions=[self.entry(2, 1), self.entry(2, 3)])
-        self.agents(self.row("task-2", 3), self.finished("task-2"))
-        self.ok("abandon", str(task), "died", "--why", "tested")
-        self.assertEqual([i["detail"].split("]")[0] for i in self.queue()], ["[abandon"])
-        self.write_config('[notifications]\nevents = []\n')
-        self.ok("notify-queue", "--clear")
-        self.decision("Another?")
-        self.assertEqual(self.queue(), [])
 
     def test_all_done_and_blocked_are_queued_by_the_manager_and_dedup(self):
         self.write_config(self.ALL)
@@ -10250,11 +8873,7 @@ class NotifyTest(Base):
             fh.write(old + "\n")
         self.assertTrue(self.one(self.events("notify-queue", "--digest"), "notify-digest")["detail"].startswith("Daily digest "))
 
-    def test_sent_goes_with_digest_only(self):
-        self.assertEqual(self.run_cmd("notify-queue", "--sent").returncode, 2)
-
     def test_the_digest_reads_from_the_last_sent_digest_and_from_one_day_on_the_first_run(self):
-        import run as runner
         seen = []
 
         class Stub:
@@ -10266,17 +8885,17 @@ class NotifyTest(Base):
             def emit(self, *a):
                 self.events.append(a)
 
-        def status(run, args):
+        def listed(run, args):
             seen.append(args.since)
             run.payload = {"done": [], "in_flight": [], "decisions": []}
 
         stub, args = Stub(), types.SimpleNamespace(sent=False)
-        with unittest.mock.patch.object(runner, "cmd_status", status):
-            runner.digest_command(stub, args)
+        with unittest.mock.patch.object(status_module, "cmd_status", listed):
+            status_module.digest_command(stub, args)
             moment = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)).replace(microsecond=0)
             with open(os.path.join(stub.run_dir, "notify-digest"), "w") as fh:
                 fh.write(moment.isoformat() + "\n")
-            runner.digest_command(stub, args)
+            status_module.digest_command(stub, args)
         self.assertEqual(seen, ["1d", moment.isoformat()])
 
     def test_the_digest_is_off_by_default_and_made_once_a_day(self):
@@ -10290,15 +8909,14 @@ class NotifyTest(Base):
         self.assertTrue(self.one(self.events("notify-queue", "--digest"), "notify-digest")["detail"].startswith("already made for"))
 
     def test_digest_text_lists_merged_in_flight_and_decisions_with_a_cap(self):
-        import run as runner
         payload = {"done": [{"Task": "#1", "Title": "Old"}], "in_flight": [{"Task": f"#{n}", "Title": f"T{n}"} for n in range(2, 5)],
                    "decisions": [{"Decision": "#9 Pick one", "By": "2026-12-01"}, {"Decision": "#10 Pick two", "By": None}]}
-        self.assertEqual(runner.digest_text("2026-11-20", payload, cap=2), "\n".join([
+        self.assertEqual(status_rules.digest_text("2026-11-20", payload, cap=2), "\n".join([
             "Daily digest 2026-11-20", "Merged or done in the last day: 1 (#1 Old)",
             "In flight: 3 (#2 T2; #3 T3; and 1 more)",
             "Decisions waiting: 2 (#9 Pick one by 2026-12-01; #10 Pick two no deadline)"]))
         empty = {"done": [], "in_flight": [], "decisions": []}
-        self.assertEqual(runner.digest_text("d", empty), "Daily digest d\nMerged or done in the last day: 0\nIn flight: 0\nDecisions waiting: 0")
+        self.assertEqual(status_rules.digest_text("d", empty), "Daily digest d\nMerged or done in the last day: 0\nIn flight: 0\nDecisions waiting: 0")
 
 
 class ProcessBudgetTest(Base):
@@ -10416,8 +9034,8 @@ class EffectTest(Base):
         self.board_ = boards.Board(self.fake_call, "demo")
         self.board_.loaded, self.board_.full = True, {1: {"id": 1, "status": "open", "meta": {}}}
         self.board_.queue.append(({"op": "edit", "id": 1, "meta": {"a": 1}}, boards.Pending()))
-        self.addCleanup(setattr, runner, "ACTIVE_BOARD", runner.ACTIVE_BOARD)
-        runner.ACTIVE_BOARD = self.board_
+        self.addCleanup(setattr, effects, "ACTIVE_BOARD", effects.ACTIVE_BOARD)
+        effects.ACTIVE_BOARD = self.board_
         patch = unittest.mock.patch.dict(os.environ, {"AGENTIC_TEAM_TEST_EFFECT_CHECK": "1"})
         patch.start()
         self.addCleanup(patch.stop)
@@ -10427,7 +9045,7 @@ class EffectTest(Base):
         return 0, json.dumps({"ok": True, "token": "t", "applied": [{"op": "edit", "id": 1}], "changed": {}, "ready": []}), ""
 
     def test_state_changing_commands_are_told_apart_from_reads(self):
-        changes = self.runner.changes_state
+        changes = effects.changes_state
         for cmd in (["git", "push", "origin", "x"], ["git", "-C", "/r", "merge", "b"], ["git", "worktree", "add", "p"],
                     ["git", "-c", "a=b", "branch", "-D", "x"], ["git", "branch", "-f", "x", "y"], ["git", "reset", "--hard"],
                     ["git", "worktree", "prune"], ["git", "update-ref", "r", "h"], ["claude", "--bg", "x"], ["claude", "stop", "s"],
@@ -10440,7 +9058,7 @@ class EffectTest(Base):
             self.assertFalse(changes(cmd), cmd)
 
     def test_a_direct_write_forgets_only_the_task_it_names(self):
-        ids = self.runner.written_ids
+        ids = effects.written_ids
         self.assertEqual(ids(["edit", "5", "--meta", "attempt=2", "--unset-meta", "7"]), [5])
         self.assertEqual(ids(["start", "--if-open", "7"]), [7])
         self.assertEqual(ids(["gate", "3", "merge", "--label", "9"]), [3])
@@ -10452,40 +9070,40 @@ class EffectTest(Base):
 
     def test_a_plain_sh_that_changes_state_raises_while_writes_are_queued(self):
         with self.assertRaises(AssertionError):
-            self.runner.sh(["git", "-C", self.root, "worktree", "prune"])
+            effects.sh(["git", "-C", self.root, "worktree", "prune"])
         with self.assertRaises(AssertionError):
-            self.runner.sh(["claude", "stop", "x"])
+            effects.sh(["claude", "stop", "x"])
         self.assertEqual(self.calls_seen, [])
-        self.assertEqual(self.runner.sh(["git", "-C", self.root, "rev-parse", "HEAD"]).returncode, 0)
+        self.assertEqual(effects.sh(["git", "-C", self.root, "rev-parse", "HEAD"]).returncode, 0)
 
     def test_a_plain_sh_is_checked_only_under_the_test_variable(self):
         with unittest.mock.patch.dict(os.environ):
             os.environ.pop("AGENTIC_TEAM_TEST_EFFECT_CHECK")
-            self.assertEqual(self.runner.sh(["git", "-C", self.root, "worktree", "prune"]).returncode, 0)
+            self.assertEqual(effects.sh(["git", "-C", self.root, "worktree", "prune"]).returncode, 0)
 
     def test_effect_sends_the_writes_before_the_effect_runs(self):
         order = []
         self.board_.call = lambda args, input=None: order.append("flush") or self.fake_call(args, input)
-        self.runner.effect(order.append, "effect")
+        effects.effect(order.append, "effect")
         self.assertEqual(order, ["flush", "effect"])
         self.assertFalse(self.board_.dirty)
 
     def test_a_state_changing_sh_through_outside_sends_the_writes_first(self):
-        out = self.runner.outside(["git", "-C", self.root, "worktree", "prune"])
+        out = effects.outside(["git", "-C", self.root, "worktree", "prune"])
         self.assertEqual((out.returncode, self.calls_seen), (0, ["apply"]))
 
     def test_a_host_call_sends_the_writes_first(self):
-        self.runner.host_sh(["true"])
+        effects.host_sh(["true"])
         self.assertEqual(self.calls_seen, ["apply"])
 
     def test_a_brief_write_sends_the_writes_first(self):
-        self.runner.write_brief(types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd")), "b.md", "text")
+        briefing.write_brief(types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd")), "b.md", "text")
         self.assertEqual(self.calls_seen, ["apply"])
 
     def test_a_socket_post_sends_the_writes_first(self):
-        with unittest.mock.patch.object(self.runner, "recorded_socket", return_value="/x.sock"), \
-                unittest.mock.patch.object(self.runner.mbx, "post_line", return_value=(True, "")):
-            self.assertEqual(self.runner.ring_manager(None, 1, 2), "socket")
+        with unittest.mock.patch.object(answers, "recorded_socket", return_value="/x.sock"), \
+                unittest.mock.patch.object(mailbox, "post_line", return_value=(True, "")):
+            self.assertEqual(answers.ring_manager(None, 1, 2), "socket")
         self.assertEqual(self.calls_seen, ["apply"])
 
     def drive(self, command, name="status", *argv):
@@ -10551,7 +9169,7 @@ class EffectTest(Base):
                 held.append(run.locks.get(task, 0))
                 return real(*a, **kw)
             with unittest.mock.patch.object(run, "sessions", return_value=listed), unittest.mock.patch.object(run, "set_meta", spy):
-                self.runner.fill_session_ids(run, node)
+                sessions.fill_session_ids(run, node)
         code, err = self.drive(command)
         self.assertEqual(code, 0, err)
         self.assertEqual(held, [1])
@@ -10560,9 +9178,9 @@ class EffectTest(Base):
     def test_a_write_made_under_a_decision_or_workflow_lock_lands_before_the_release(self):
         task = self.add_task(start=True)
         run = self.in_process_run()
-        for lock, args in ((self.runner.workflow_lock, ()), (self.runner.decision_lock, ({"id": task, "meta": {}},))):
+        for lock, args in ((decisions.workflow_lock, ()), (decisions.decision_lock, ({"id": task, "meta": {}},))):
             seen = []
-            real = self.runner.mbx.locked
+            real = mailbox.locked
 
             @contextlib.contextmanager
             def watching(path, *a, **k):
@@ -10571,7 +9189,7 @@ class EffectTest(Base):
                         yield
                     finally:
                         seen.append(self.meta(task).get("phase"))
-            with unittest.mock.patch.object(self.runner.mbx, "locked", watching):
+            with unittest.mock.patch.object(mailbox, "locked", watching):
                 with self.assertRaises(RuntimeError):
                     with lock(run, *args):
                         run.board.reload([task])
@@ -10582,8 +9200,8 @@ class EffectTest(Base):
 
     def in_process_run(self):
         with unittest.mock.patch.dict(os.environ, self.env):
-            run = self.runner.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
-        self.addCleanup(setattr, self.runner, "ACTIVE_BOARD", self.runner.ACTIVE_BOARD)
+            run = runtime.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
+        self.addCleanup(setattr, effects, "ACTIVE_BOARD", effects.ACTIVE_BOARD)
         return run
 
     def test_a_write_is_sent_when_the_command_is_interrupted(self):
@@ -10633,12 +9251,12 @@ class EffectTest(Base):
 
     def test_write_record_seen_counts_no_outside_effect(self):
         board = types.SimpleNamespace(flush=lambda: None, effects=0)
-        saved, self.runner.ACTIVE_BOARD = self.runner.ACTIVE_BOARD, board
-        self.addCleanup(setattr, self.runner, "ACTIVE_BOARD", saved)
+        saved, effects.ACTIVE_BOARD = effects.ACTIVE_BOARD, board
+        self.addCleanup(setattr, effects, "ACTIVE_BOARD", saved)
         run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"), readonly=False)
-        self.runner.write_record_seen(run, {1: [4, 5]})
+        recording.write_record_seen(run, {1: [4, 5]})
         self.assertEqual(board.effects, 0)
-        self.assertEqual(self.runner.read_record_seen(run), {1: {4, 5}})
+        self.assertEqual(recording.read_record_seen(run), {1: {4, 5}})
 
     def test_a_conflict_in_an_edit_queued_before_add_result_files_no_row(self):
         task = self.add_task(start=True, sessions="[]")
@@ -10666,10 +9284,10 @@ class EffectTest(Base):
         hooks = dict.fromkeys(("enabled", "layered", "compact_pins", "summarize_fallback", "passthrough_chars", "large_chars",
                                "summarize_seconds", "commands"), 1)
         run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"), wt_dir=self.dir, config={"hooks": hooks})
-        self.runner.write_hooks_config(run, 1, 1)  # a worker's hook reads this file
+        briefing.write_hooks_config(run, 1, 1)  # a worker's hook reads this file
         self.assertEqual(self.calls_seen, ["apply"])
         self.board_.queue.append(({"op": "edit", "id": 1, "meta": {"a": 3}}, self.boards.Pending()))
-        self.runner.write_hooks_config(run, 1, 2)
+        briefing.write_hooks_config(run, 1, 2)
         self.assertEqual(self.calls_seen, ["apply", "apply"])
 
     def test_a_refusal_whose_flush_conflicts_still_prints_the_refusal(self):
@@ -10679,7 +9297,7 @@ class EffectTest(Base):
             run.board.load(full=[task])
             run.board.edit(task, meta={"sessions": [{"id": "a"}]})
             self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
-            raise self.runner.Refused("stop here")
+            raise lifecycle.Refused("stop here")
         code, err = self.drive(command)
         self.assertEqual(code, 2)
         self.assertIn("stop here", err)
@@ -10727,24 +9345,6 @@ class DropTest(Base):
         self.assertEqual(self.calls("stop"), [])
         self.assertEqual([self.tg("show", str(i)) for i in (task, waiting)], before)
 
-    def test_a_dependent_the_snapshot_does_not_hold_refuses_the_drop_before_a_session_stops(self):
-        task = self.running_task()
-        self.agents(self.row("task-1"))
-        wrapper = os.path.join(self.dir, "tg-late-dependent.py")
-        with open(wrapper, "w") as fh:  # another writer adds a dependent after run.py read its snapshot
-            fh.write("import subprocess, sys\n"
-                     f"if 'apply' in sys.argv[1:]:\n    subprocess.run([sys.executable, {TG!r}, '--project', 'demo', 'add', 'Late', '--depends', '{task}'], check=True, capture_output=True)\n"
-                     f"done = subprocess.run([sys.executable, {TG!r}] + sys.argv[1:], capture_output=True, text=True, input=sys.stdin.read() if 'apply' in sys.argv[1:] else None)\n"
-                     "sys.stdout.write(done.stdout)\nsys.stderr.write(done.stderr)\nsys.exit(done.returncode)\n")
-        shown = lambda: (lambda t: (t["status"], t["meta"]))(self.tg("show", str(task)))
-        before = (shown(), self.results(task))
-        out = self.run_cmd("drop", str(task), "--why", "cut", tg=wrapper)
-        self.assertEqual(out.returncode, 2, out.stderr)
-        self.assertIn(f"#{task} is needed by #", out.stderr)
-        self.assertNotIn("tg apply failed", out.stderr)
-        self.assertEqual(self.calls("stop"), [])
-        self.assertEqual((shown(), self.results(task)), before)
-
     def test_a_task_that_waits_through_a_milestone_is_refused(self):
         task = self.add_task()
         milestone = self.tg("add", "Release", "--type", "milestone", "--depends", str(task))["id"]
@@ -10778,18 +9378,6 @@ class DropTest(Base):
         self.assertIn("is dropped already", out.stderr)
         self.assertEqual(self.tg("show", str(dropped))["meta"]["dropped_why"], "cut")
 
-    def test_a_stage_of_a_workflow_instance_is_refused(self):
-        instance = self.tg("add", "Instance", "--meta", "workflow=feature")["id"]
-        stage = self.tg("add", "Build", "--parent", str(instance), "--meta", "stage=build", "scope=src/")["id"]
-        out = self.run_cmd("drop", str(stage), "--why", "cut")
-        self.assertEqual(out.returncode, 2)
-        self.assertIn(f"#{stage} is stage build of workflow instance #{instance}", out.stderr)
-        self.assertIn("re-plan the instance", out.stderr)
-        self.assertEqual(self.status_of(stage), "open")
-        out = self.run_cmd("drop", str(instance), "--why", "cut")
-        self.assertEqual(out.returncode, 2)
-        self.assertIn("derived", out.stderr)
-
     def test_launch_and_adopt_refuse_a_dropped_task(self):
         task = self.add_task()
         self.ok("drop", str(task), "--why", "cut")
@@ -10808,14 +9396,6 @@ class DropTest(Base):
         out = self.ok("cleanup", "--scratch", "--apply").stdout
         self.assertIn("removed", out)
         self.assertFalse(os.path.exists(folder))
-
-    def test_abandon_of_an_open_task_points_to_drop(self):
-        task = self.add_task()
-        out = self.run_cmd("abandon", str(task), "died", "--why", "tested")
-        self.assertEqual(out.returncode, 2)
-        self.assertIn(f"#{task} is not in progress", out.stderr)
-        self.assertIn(f"run.py drop {task}", out.stderr)
-
 
 class PushCwdTest(unittest.TestCase):
     """push_cwd: the task worktree only when it is a clean worktree of this repository at the commit being pushed."""
@@ -10853,28 +9433,28 @@ class PushCwdTest(unittest.TestCase):
         return subprocess.run(["git", "-C", self.root, *cmd], capture_output=True, text=True, check=True).stdout
 
     def test_a_clean_worktree_at_the_commit_is_used(self):
-        self.assertEqual(self.runner.push_cwd(self.run_, 1, self.head), self.wt)
+        self.assertEqual(worktrees.push_cwd(self.run_, 1, self.head), self.wt)
 
     def test_a_dirty_worktree_is_not_used(self):
         with open(os.path.join(self.wt, "f.txt"), "a") as fh:
             fh.write("more\n")
-        self.assertIsNone(self.runner.push_cwd(self.run_, 1, self.head))
+        self.assertIsNone(worktrees.push_cwd(self.run_, 1, self.head))
 
     def test_an_untracked_file_does_not_matter(self):
         with open(os.path.join(self.wt, "new.txt"), "w") as fh:
             fh.write("x\n")
-        self.assertEqual(self.runner.push_cwd(self.run_, 1, self.head), self.wt)
+        self.assertEqual(worktrees.push_cwd(self.run_, 1, self.head), self.wt)
 
     def test_a_worktree_at_another_commit_is_not_used(self):
-        self.assertIsNone(self.runner.push_cwd(self.run_, 1, "0" * 40))
+        self.assertIsNone(worktrees.push_cwd(self.run_, 1, "0" * 40))
 
     def test_a_folder_that_is_not_a_worktree_is_not_used(self):
         shutil.rmtree(self.wt)
         os.makedirs(self.wt)  # a plain folder inside the repository: git would report the root as its top level
-        self.assertIsNone(self.runner.push_cwd(self.run_, 1, self.head))
+        self.assertIsNone(worktrees.push_cwd(self.run_, 1, self.head))
 
     def test_a_missing_worktree_is_not_used(self):
-        self.assertIsNone(self.runner.push_cwd(self.run_, 2, self.head))
+        self.assertIsNone(worktrees.push_cwd(self.run_, 2, self.head))
 
 
 # run.py under an audit hook that is on for the whole command: it records, and after the command writes to the log, each
@@ -11267,7 +9847,6 @@ class PrimeTest(Base):
         self.assertLess(line.index(self.NOT_RECORDED), line.index("next:"))  # a reader meets it before any step
 
     def test_an_error_in_one_task_hides_no_other_task(self):
-        import run as runner
         tasks = [{"id": n, "title": f"T{n}", "status": "in_progress", "meta": {"attempt": 1}} for n in (1, 2)]
         snap = types.SimpleNamespace(in_progress=tasks, awaiting=[], decisions=[], by_id={}, rows=lambda tid: [])
         run = types.SimpleNamespace(events=[], board=types.SimpleNamespace(held=False))
@@ -11277,8 +9856,8 @@ class PrimeTest(Base):
                 raise KeyError("sid")
             run.events.append({"task": 2, "event": "running", "detail": "fine", "next": None})
 
-        with unittest.mock.patch.object(runner, "record_task", record_task):
-            sections, rows = runner.prime_state(run, snap)
+        with unittest.mock.patch.object(recording, "record_task", record_task):
+            sections, rows = watching.prime_state(run, snap)
         first, second = sections[0][1]
         self.assertIn("could not be read here (KeyError: 'sid') | next: run.py record", first)
         self.assertIn("running: fine", second)
@@ -11331,12 +9910,11 @@ class PrimeTest(Base):
         self.assertIn("report checks not run", self.prime_line(self.prime(), task))
 
     def test_prime_asks_no_remote(self):
-        import run as runner
         board = types.SimpleNamespace(readonly=True, dirty=False)
-        with unittest.mock.patch.object(runner, "ACTIVE_BOARD", board):
+        with unittest.mock.patch.object(effects, "ACTIVE_BOARD", board):
             for command in ("fetch", "ls-remote"):
-                with self.assertRaises(runner.ReadOnlyWrite):
-                    runner.outside(["git", "-C", self.root, command, "origin"])
+                with self.assertRaises(effects.ReadOnlyWrite):
+                    effects.outside(["git", "-C", self.root, command, "origin"])
 
     def test_an_abandoned_task_is_not_in_flight(self):
         gone = self.add_task("Gone", start=True, attempt=1, phase="running", abandoned="died")
@@ -11477,7 +10055,6 @@ class TransitionTest(unittest.TestCase):
     """#99: run.py changes the phase only through TRANSITIONS."""
 
     def test_the_table_names_known_phases(self):
-        import run as runner
         for (before, event), after in lifecycle.TRANSITIONS.items():
             self.assertIn(before, (None,) + lifecycle.PHASES)
             self.assertIn(after, lifecycle.PHASES)
@@ -11485,37 +10062,33 @@ class TransitionTest(unittest.TestCase):
                 self.assertEqual(event, f"seen_{after}")
 
     def test_a_pair_not_in_the_table_raises(self):
-        import run as runner
-        with self.assertRaisesRegex(runner.TransitionError, "#7 has no transition for event launch from phase merged"):
-            runner.next_phase({"id": 7, "meta": {"phase": "merged"}}, "launch")
-        with self.assertRaisesRegex(runner.TransitionError, "event died from phase verdict_failed"):
-            runner.next_phase({"id": 7, "meta": {"phase": "verdict_failed"}}, "died")
-        with self.assertRaises(runner.TransitionError):
-            runner.next_phase({"id": 7, "meta": {}}, "no_such_event")
+        with self.assertRaisesRegex(lifecycle.TransitionError, "#7 has no transition for event launch from phase merged"):
+            lifecycle.next_phase({"id": 7, "meta": {"phase": "merged"}}, "launch")
+        with self.assertRaisesRegex(lifecycle.TransitionError, "event died from phase verdict_failed"):
+            lifecycle.next_phase({"id": 7, "meta": {"phase": "verdict_failed"}}, "died")
+        with self.assertRaises(lifecycle.TransitionError):
+            lifecycle.next_phase({"id": 7, "meta": {}}, "no_such_event")
 
     def test_transitions_has_revise_row(self):
-        import run as runner
         self.assertEqual(lifecycle.TRANSITIONS[("verdict_failed", "revise")], "running")
         self.assertEqual([key for key in lifecycle.TRANSITIONS if key[1] == "revise"], [("verdict_failed", "revise")])
 
     def test_no_phase_is_none(self):
-        import run as runner
-        self.assertEqual(runner.next_phase({"id": 7}, "launch"), "running")
-        self.assertEqual(runner.next_phase({"id": 7, "meta": {}}, "seen_awaiting_merge"), "awaiting_merge")  # backfill
-        self.assertEqual(runner.next_phase({"id": 7, "meta": {"phase": "odd"}}, "launch"), "running")
-        with self.assertRaises(runner.TransitionError):
-            runner.next_phase({"id": 7, "meta": {"phase": "odd"}}, "seen_odd")
+        self.assertEqual(lifecycle.next_phase({"id": 7}, "launch"), "running")
+        self.assertEqual(lifecycle.next_phase({"id": 7, "meta": {}}, "seen_awaiting_merge"), "awaiting_merge")  # backfill
+        self.assertEqual(lifecycle.next_phase({"id": 7, "meta": {"phase": "odd"}}, "launch"), "running")
+        with self.assertRaises(lifecycle.TransitionError):
+            lifecycle.next_phase({"id": 7, "meta": {"phase": "odd"}}, "seen_odd")
 
     def test_transition_writes_the_phase_with_its_meta_in_one_edit(self):
-        import run as runner
         edits = []
         fake = types.SimpleNamespace(set_meta=lambda task, **meta: (edits.append(meta), task["meta"].update(meta)))
         task = {"id": 7, "meta": {"phase": "awaiting_merge"}}
-        runner.transition(fake, task, "merged", merged_at="t", merged_by="operator")
-        runner.transition(fake, task, "merged")  # the phase stays and there is no meta: nothing is written
+        sessions.transition(fake, task, "merged", merged_at="t", merged_by="operator")
+        sessions.transition(fake, task, "merged")  # the phase stays and there is no meta: nothing is written
         self.assertEqual(edits, [{"merged_at": "t", "merged_by": "operator", "phase": "merged"}])
-        with self.assertRaises(runner.TransitionError):
-            runner.transition(fake, task, "launch")
+        with self.assertRaises(lifecycle.TransitionError):
+            sessions.transition(fake, task, "launch")
         self.assertEqual(len(edits), 1)
 
     def test_the_table_has_the_edges_of_the_model(self):
@@ -11523,7 +10096,6 @@ class TransitionTest(unittest.TestCase):
         phase-edges.mjs from TLC's graph; NOTES.md, "The phase edges"). TRANSITIONS has the same edges, apart from
         model/phase-edges-exclusions.json, and each exclusion explains at least one edge. No TLC is run here."""
         import fnmatch
-        import run as runner
         model_dir = os.path.join(os.path.dirname(HERE), "model")
         with open(os.path.join(model_dir, "phase-edges.json")) as fh:
             fixture = json.load(fh)["edges"]

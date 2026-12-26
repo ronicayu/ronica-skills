@@ -1,11 +1,12 @@
 """What a task's stored state means, the texts of the next steps that follow from it, and how a command refuses. Nothing
 here reaches outside its arguments."""
 
-import datetime
 import json
 import re
 
+from clock import read_time, stamp_of
 from host import HostError
+from vocabulary import VERIFY_KINDS
 
 ABANDON_HINT = "<{}>"  # the placeholder of an abandon hint, filled with the reason codes below
 ABANDON_MODES = ("died", "tool-error", "stuck", "failed", "scope-wrong", "superseded", "operator")  # why a task is dropped; --why adds the words
@@ -14,7 +15,6 @@ ABANDON_MODES = ("died", "tool-error", "stuck", "failed", "scope-wrong", "supers
 CHECK_PASS, CHECK_FAIL, CHECK_SKIPPED = "pass", "fail", "could not check"  # the outcomes of [merge] after_rebase
 
 CLOSING = ("artifact-verified", "test-verified")
-VERIFY_KINDS = ("code", "schema", "design-doc")
 PASSING = {"code": CLOSING, "schema": ("artifact-verified",), "design-doc": ("artifact-verified",)}
 COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
 MAX_ATTEMPTS = 3
@@ -221,12 +221,16 @@ def is_worker_result(r):
             and not (r["status"] == "BLOCKED" and r.get("author") == "manager"))
 
 
-def current_rows(rows, attempt):
-    """The rows of `attempt` after its newest `revise` row (a revision, #127), or all its rows when it has none. "After"
-    is the order of `tg result ls`, not the id: a result kind that the Taskgraph GitHub backend keeps local has ids of
-    its own range."""
+def revision_marks(rows, attempt):
+    """(the rows of `attempt`, the places in them of its `revise` rows). A place is the order of `tg result ls`, not the id: a
+    result kind that the Taskgraph GitHub backend keeps local has ids of its own range."""
     mine = [r for r in rows if r.get("attempt") == attempt]
-    marks = [i for i, r in enumerate(mine) if r["kind"] == REVISE and r.get("author") == "manager"]
+    return mine, [i for i, r in enumerate(mine) if r["kind"] == REVISE and r.get("author") == "manager"]
+
+
+def current_rows(rows, attempt):
+    """The rows of `attempt` after its newest `revise` row (a revision, #127), or all its rows when it has none."""
+    mine, marks = revision_marks(rows, attempt)
     return mine[marks[-1] + 1:] if marks else mine
 
 
@@ -299,6 +303,16 @@ def task_phase(task, rows=None):
     return stored_phase(task) or derive_phase(task, rows)
 
 
+def holds_for_owner(meta):
+    """A human approval that no due time answers."""
+    return meta.get("on_timeout") == "hold" and meta.get("approval_level") == "human"
+
+
+def refuse_merged(task):
+    if task_phase(task) == "merged":
+        raise Refused(f"#{task['id']} is merged and not yet done; run.py record finishes it")
+
+
 def awaiting(task):
     """In progress, closed, waiting for the merge: no session runs for it, and only a merge or abandon moves it on."""
     return task["status"] == "in_progress" and task_phase(task) in CLOSED
@@ -312,8 +326,7 @@ def tail_or_none(match):
 def revision_rows(rows, attempt, revision):
     """The rows of `attempt` filed in its revision `revision` (0: before the first `revise` row), or None when the
     attempt has no such revision."""
-    mine = [r for r in rows if r.get("attempt") == attempt]
-    marks = [i for i, r in enumerate(mine) if r["kind"] == REVISE and r.get("author") == "manager"]
+    mine, marks = revision_marks(rows, attempt)
     if revision > len(marks):
         return None
     start = marks[revision - 1] + 1 if revision else 0
@@ -345,7 +358,7 @@ def turn_ended(s, rows, attempt):
 def filed_since(row, moment):
     """True when the row was filed at or after `moment` (seconds; the row's time has whole seconds), or has no time."""
     try:
-        at = datetime.datetime.fromisoformat(str(row.get("at")).replace("Z", "+00:00")).timestamp()
+        at = read_time(row.get("at")).timestamp()
     except ValueError:
         return True
     return at + 1 > moment
@@ -497,6 +510,11 @@ def newest_entry(task, kind, attempt):
     return found[-1] if found else None
 
 
+def ref_ids(rows):
+    """The ids of `depends_on` or `blocks` entries, which are dicts or numbers."""
+    return [r["id"] if isinstance(r, dict) else r for r in rows or []]
+
+
 def ids_text(ids):
     return " ".join(f"#{i}" for i in ids) or "none"
 
@@ -521,11 +539,18 @@ def files_text(lines, limit=10):
     return ", ".join(shown) + (f", and {len(lines) - limit} more" if len(lines) > limit else "")
 
 
+def human_bytes(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
 def revise_start(rows, attempt):
     """When the attempt's newest `revise` row was filed (an aware datetime), or None: a report from before it is of an
     earlier revision."""
-    marks = [r for r in rows if r.get("attempt") == attempt and r["kind"] == REVISE and r.get("author") == "manager"]
-    return stamp_of(marks[-1].get("at")) if marks else None
+    mine, marks = revision_marks(rows, attempt)
+    return stamp_of(mine[marks[-1]].get("at")) if marks else None
 
 
 def verifier_rank(name):
@@ -561,15 +586,6 @@ def lost_verifier(verifiers, rows, attempt, revision=0):
 def carried_key(task, attempt):
     """The result key of the carried verdict row of a round: one row per attempt and round, however often the command runs."""
     return f"carried:{attempt}:{round_count(task)}"
-
-
-def stamp_of(text):
-    """An ISO time (with Z or an offset) as an aware datetime, or None."""
-    try:
-        moment = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
 
 
 def merge_gate(task):

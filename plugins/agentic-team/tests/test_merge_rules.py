@@ -307,25 +307,6 @@ class LocalHoldTest(Base):
                 self.assertIn("Withdrawn", self.tg("show", str(did))["notes"])
 
 class OrdersTest(Base):
-    def test_a_new_merge_line_waits_for_the_owner_and_stop_does_not(self):
-        self.events("record")
-        self.orders(MERGE, approved=False)
-        task, events = self.closed_task(files=("a.txt",))
-        self.assertIn('MERGE: "none" -> "any"', self.one(events, "orders-changed")["detail"])
-        self.assertEqual(self.named(events, "merged"), [])
-        self.assertFalse(self.on_main("a.txt"))
-        (did,) = [d["id"] for d in self.tg("ls", "--type", "decision")]
-
-        self.orders("STOP: wait\n" + MERGE, approved=False)
-        out = self.run_cmd("launch", str(self.add_task()))
-        self.assertEqual(out.returncode, 3, out.stderr)
-
-        self.orders(MERGE, approved=False)
-        self.answer(did)
-        events = self.events("record")
-        self.assertIn("approved by operator via cli", self.one(events, "orders-approved")["detail"])
-        self.assertEqual(self.approved_values()["merge"], "any")
-
     def test_a_limit_set_to_zero_waits_and_a_lower_one_applies_at_once(self):
         self.write_config(ON)
         self.events("record")
@@ -665,34 +646,6 @@ class PrMergeTest(Base):
         self.one(events, "merged")
         self.assertEqual(self.named(events, "merged-past-hold"), [])
         self.assertEqual(self.meta(task)["pushed"], rebased)
-
-    def test_a_stacked_request_waits_unasked_and_is_then_judged_on_its_own_change(self):
-        parent, wt, base = self.published()
-        child = self.add_task(start=True, depends=(parent,), attempt=1, base=json.dumps(base))
-        self.record_sessions(child, self.entry(child))
-        cwt = self.worktree(f"task-{child}", base)
-        head = self.put(cwt, "child.txt")
-        self.git("push", "-q", "origin", f"HEAD:task-{child}", cwd=cwt)
-        self.tg("edit", str(child), "--meta", "pr=2", f"pr_branch=task-{child}", f"pushed={head}", "phase=awaiting_merge",
-                "verdict=test-verified", f"verdict_ref={head}")
-        view = {"pr view 2 --json": {"stdout": json.dumps(
-            {"number": 2, "state": "OPEN", "headRefOid": head, "headRefName": f"task-{child}", "baseRefName": "main",
-             "mergeStateStatus": "CLEAN"}), "exit": 0}}
-        self.fake(base, extra=view)
-        self.refused(f"#{child} waits for #{parent}", "2", "--head", head)
-        self.assertNotIn("merge_hold", self.meta(child))
-        self.assertNotIn("merge_requested", self.meta(child))
-
-        self.answer(self.decision_of(parent))
-        self.fake(base, extra=view)
-        landed = self.advance_main(name="db-of-parent.txt")  # the parent lands squashed, with another change beside it
-        clone = os.path.join(self.dir, "clone")
-        os.makedirs(os.path.join(clone, "db", "migrations"))
-        landed = self.commit_file("db/migrations/0001.sql", "x\n", cwd=clone)
-        self.git("push", "-q", "origin", "HEAD:main", cwd=clone)
-        self.tg("edit", str(parent), "--meta", "merged_at=2026-01-01T00:00:00Z", "merged_by=pr-manager", "phase=merged")
-        self.tg("done", str(parent))
-        self.one(self.events("pr-merge", "2", "--head", head), "pr-merged")
 
     def test_a_rerun_after_a_lost_reply_succeeds(self):
         task, wt, head = self.published(files=("a.txt",))

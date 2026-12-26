@@ -1,4 +1,4 @@
-"""Contract tests of DeliveryShell (scripts/run.py): the methods that run claude or keep a file of the run, with `claude`
+"""Contract tests of DeliveryShell (scripts/delivery.py): the methods that run claude or keep a file of the run, with `claude`
 replaced in the process. No test starts Taskgraph, a session or a code host.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
@@ -10,13 +10,13 @@ import unittest.mock
 from test_request_shell import ShellCase
 
 import delivery_rules as rules  # noqa: E402
-import run as runner  # noqa: E402
+import delivery  # noqa: E402
 
 
 class DeliveryShellTest(ShellCase):
     def setUp(self):
         super().setUp()
-        self.shell = runner.DeliveryShell(self.run_, self.task)
+        self.shell = delivery.DeliveryShell(self.run_, self.task)
 
     def resume(self, returncode, stdout, stderr=""):
         out = types.SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)

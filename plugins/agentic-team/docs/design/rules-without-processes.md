@@ -1,19 +1,19 @@
 # Design: rules that run without processes
 
-Status: accepted direction, 2026-12-25. The owner asked for this refactoring; the steps in section 6 carry it out.
+Status: accepted direction, 2026-12-25; the split into modules (section 4) accepted 2026-12-26. The steps in section 6 carry it out.
 
 ## 1. Decision
 
 Each command's rules move out of `run.py` into modules that reach nothing outside themselves. A rule is a plain function. Everything
 it needs from the world, and everything it does to it, goes through one argument, `ops`: an object with methods named for the domain
-(`ops.same_change(old, new)`, `ops.say(event, ...)`, `ops.host_merge(number, method, head)`). In `run.py` the object is the shell: its methods
+(`ops.same_change(old, new)`, `ops.say(event, ...)`, `ops.host_merge(number, method, head)`). In the module of the command the object is the shell: its methods
 call git, the code host, `claude` and the Board, as the code does today. In a rule test the object is a script: it gives prepared
 answers and records what the rule did, so the test starts no process.
 
 ```mermaid
 flowchart LR
-  C[cmd_* in run.py: parser, locks, settle] --> R[rule function]
-  R -->|ops.method| S[Shell in run.py: git, host.py, claude, Board]
+  C[cmd_*: locks, settle] --> R[rule function]
+  R -->|ops.method| S[Shell of the command: git, host.py, claude, Board]
   T[rule test] --> R
   R -.->|ops.method| P[Script in tests: answers, record of acts]
   K[contract tests] --> S
@@ -22,7 +22,7 @@ flowchart LR
 Rules that need no step stay plain functions over values, as in `merge_rules.py`. Real git is tested once for each shell method, not
 once for each rule.
 
-## 2. How the code is shaped today
+## 2. How the code was shaped at the start
 
 `run.py` has 729 top-level functions, and 454 take `run`. 117 functions call git, `claude` or the host directly, and 55 of those also
 print an event or refuse. 283 functions (2,391 lines) already reach no I/O, but they live in `run.py`.
@@ -81,13 +81,35 @@ never for a git command, so a change of git technique changes no rule test.
 | `close_rules.py` | The choice of a verdict, no-change, the local merge, holds |
 | `record_rules.py` | `record_in_progress`, `record_closed`, `settle_phase` |
 | `launch_rules.py` | The gates and modes of launch and round, what a launch mark settles to |
+| `verify_rules.py`, `delivery_rules.py` | `verify` and `revise`; the message thread of a task |
+| `decision_rules.py` | The fields, answers, state and default of a decision |
+| `add_rules.py`, `stage_rules.py`, `adjust_rules.py` | `add` and `--workflow`; the stages of an instance; the changes to one in flight |
+| `ending_rules.py`, `cleanup_rules.py` | `abandon`, `drop`, the stop of an escalation; what `cleanup` may remove |
+| `report_rules.py`, `status_rules.py` | `check-report`; what `status` and `notify-queue` show |
+| `clock.py`, `vocabulary.py` | Times; the words that several modules accept |
 | `briefs.py` | `render` over a `BriefFacts` value |
-| `run.py` | The parser, `Run`, locks, the shell classes, output |
+| `run.py` | The parser, the table of commands, `main` |
+| 32 modules behind `run.py` | `Run`, the shell classes, the commands and their helpers, in layers |
+
+The [architecture guide](../architecture.md#modules-behind-runpy) draws the layers. The split was a move: a script compared each of the
+754 top-level definitions before and after it. Two knots had to be untied first:
+
+- **The shells.** `VerifyShell`, `RequestShell` and `RecordShell` built each other to reach one method, which tied 32 functions into a cycle.
+  What they shared is now in small classes that each extends: `TaskShell`, `CheckShell`, `SalvageShell`, `HoldShell`. One question
+  has one name in every Protocol that asks it, so one method answers it.
+- **The orders.** `Run.orders()` read the owner's decisions, so the base needed a module far above it. `standing_orders.current_orders(run)`
+  replaced it, and `runtime.stop_order(run)` reads the STOP line alone.
 
 Limits, each held by a test:
 
-- `run.py` at or below 9,000 lines at the end. The limit in the test goes down after each step and never up.
-- No rules module above 900 lines.
+- `run.py` holds `build_parser`, `execute` and `main`, and no other function.
+- A module behind `run.py` imports only modules before it in `LAYERS`, and no other script imports one, except the two uses that
+  `tests/test_layers.py` names.
+- A function rebinds (`global`) only a name of its own module, and no module imports such a name by value.
+- No rules module and no module behind `run.py` above 900 lines.
+- No two functions of the scripts with the same code, except the groups that `tests/test_duplicates.py` lists with their reason.
+- An alias of a rules module stands for one module in every file. The check that a shell method prints nothing of its own follows
+  the aliases, and it was blind to two modules while they shared one.
 - A rules module imports none of `run`, `board`, `host` (except its value types), `subprocess`, `os`, `socket`, and has no parameter
   named `run`.
 
@@ -167,8 +189,20 @@ rules modules could pass the kept tests before that sample's own 4 went back, an
 - A line that very many tests run had its mutants tried on at most 150 kept and 150 deleted tests.
 - Tests that run a process were not measured, so no deletion relies on them.
 
-A later deletion needs the same kind of evidence. Most of the flow tests that remain either run a process or hold code of
-`run.py` that no rules module has: a further split of those parts is what lets more of them go.
+**The second reduction.** After the rules of decisions, stages, stage changes, cleanup, reports and status moved to rules
+modules, the same method ran again on the 856 flow tests that were left. 221 went and 635 stay. The kept tests run every branch
+arc outside the rules modules that the 856 ran. "Caught" here means by a kept or by a deleted test:
+
+| Sample | Mutants outside the rules modules | Caught | Of those, not by a kept test | Mutants in the rules modules | Caught | Of those, not by a kept test |
+| --- | --- | --- | --- | --- | --- | --- |
+| First | 420 | 317 | 7 | 200 | 195 | 1 |
+| Second | 300 | 232 | 6 | 60 | 58 | 0 |
+
+The 14 tests found this way stay. The second sample says that 3 in 100 caught mutants could pass the kept tests before its own 6
+tests went back. The limits above hold here too. One mutant of the first sample ran out of time in a deleted test: it counts as caught.
+
+A later deletion needs the same kind of evidence. It will not bring the CPU time down much: the flow tests that remain run a
+process, or prove the wiring of a command and real git operations.
 
 **Contract tests.** Each shell method that runs git has a test on a real repository, without Taskgraph and without a whole command:
 `same_change`, for one, on a rebase, on an amended change and on a missing commit. A test compares the shell class with the Protocol,

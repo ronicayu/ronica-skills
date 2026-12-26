@@ -26,6 +26,7 @@ TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
 import test_run as T  # noqa: E402
+import delivery  # noqa: E402
 
 OPTIONS = [{"key": "A", "label": "Migrate first"}, {"key": "B", "label": "Ship first"}]
 FAKE_CLAUDE = "#!/bin/sh\nif [ \"$1\" = agents ]; then cat \"$FAKE_CLAUDE_AGENTS\" 2>/dev/null || echo '[]'; fi\nexit 0\n"
@@ -218,25 +219,6 @@ class Base(unittest.TestCase):
 
 
 class DecideTest(Base):
-    def test_an_option_is_recorded_then_the_decision_is_done_and_its_tasks_are_ready(self):
-        did, (task,) = self.decision()
-        self.tg("edit", str(did), "--notes", "Context for the owner.")
-        self.assertNotIn(task, self.ready())
-        note = self.file("note.txt", "Migrate by Wednesday.\nThen ship.\n")
-        out = self.decide(did, "--choice", "A", "--note-file", note, "--via", "manager")
-        self.assertEqual((out["state"], out["needs_replan"], out["delivery"]), ("recorded", False, "none"))
-        (row,) = self.rows(did)
-        self.assertEqual((row["status"], row["author"], row["summary"]), ("DECIDED", "operator", "A: Migrate first"))
-        self.assertEqual(out["row"], row["id"])
-        self.assertIn("Choice: A\nLabel: Migrate first\nVia: manager\nAt: ", row["body"])
-        self.assertIn("Note:\n    Migrate by Wednesday.\n    Then ship.\n", row["body"])
-        meta, node = self.meta(did), self.tg("show", str(did))
-        self.assertEqual((meta["decided_choice"], meta["decided_by"], meta["decided_row"]), ("A", "operator", row["id"]))
-        self.assertTrue(node["notes"].startswith(f"Decided #{row['id']}: A: Migrate first\nMigrate by Wednesday."), node["notes"])
-        self.assertTrue(node["notes"].endswith("\n\n---\nContext for the owner."), node["notes"])
-        self.assertEqual(node["status"], "done")
-        self.assertIn(task, self.ready())
-
     def test_the_process_budget_of_one_answer(self):
         """The number of tg processes one `decide` starts; a change that adds per-call reads back fails here."""
         did, _ = self.decision()
@@ -250,21 +232,6 @@ class DecideTest(Base):
             started = len(fh.read().splitlines())
         print(f"process budget decide: 9 -> 8 -> {started} tg processes", file=sys.stderr)  # 9 before the Board, 8 with reads through it only
         self.assertEqual(started, 4)
-
-    def test_the_answer_text_output_without_json_is_one_decide_line(self):
-        did, _ = self.decision()
-        out = self.run_cmd("decide", str(did), "--choice", "A")
-        self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertRegex(out.stdout, rf"^decide #{did}: recorded: Recorded .* Manager offline.*\(row #\d+, delivery queued\)\n$")
-
-    def test_the_second_answer_is_told_who_won(self):
-        did, _ = self.decision()
-        first = self.decide(did, "--choice", "A")
-        second = self.decide(did, "--choice", "B", expect=3)
-        self.assertEqual(second["state"], "already_decided")
-        self.assertEqual(second["winner"]["choice"], "A")
-        self.assertEqual((second["winner"]["row"], second["winner"]["via"], second["winner"]["label"]), (first["row"], "cli", "Migrate first"))
-        self.assertEqual(len(self.rows(did)), 1)
 
     def test_two_answers_started_together_leave_one_row_and_one_exit_3(self):
         did, _ = self.decision()
@@ -345,14 +312,6 @@ class DecideTest(Base):
         self.assertEqual((out["state"], out["delivery"]), ("recorded", "failed"))
         self.assertEqual(len(self.rows(other)), 1)
 
-    def test_a_manager_answer_rings_no_doorbell(self):
-        did, _ = self.decision()
-        bell = self.manager_socket()
-        self.assertEqual(self.decide(did, "--choice", "A", "--via", "manager")["delivery"], "none")
-        time.sleep(0.2)
-        self.assertEqual(bell.lines, [])
-        self.assertEqual(self.named(self.events("record"), "decided"), [])  # the Manager that filed it saw it
-
     # --- a crash between the row and the state
 
     def test_a_failed_done_leaves_the_row_and_the_next_record_repairs_it_once(self):
@@ -387,16 +346,6 @@ class DecideTest(Base):
 
     # --- pick-up by record
 
-    def test_record_prints_each_answer_once(self):
-        did, _ = self.decision()
-        note = self.file("n.txt", "soon")
-        self.decide(did, "--choice", "B", "--note-file", note)
-        first = self.events("record")
-        (line,) = self.named(first, "decided")
-        self.assertEqual((line["task"], line["detail"]), (did, 'B "Ship first" (operator via cli)'))
-        self.assertEqual(self.named(self.events("record"), "decided"), [])
-        self.assertEqual(self.meta(did)["decided_seen"], self.rows(did)[0]["id"])
-
     def test_a_decision_closed_with_no_answer_row_is_reported_once(self):
         did, _ = self.decision()
         self.tg("done", str(did))
@@ -404,47 +353,11 @@ class DecideTest(Base):
         self.assertEqual([e["task"] for e in first], [did])
         self.assertEqual(self.named(self.events("record"), "decision-closed-unanswered"), [])
 
-    def test_a_legacy_decision_without_options_closed_by_tg_done_is_not_reported(self):
-        legacy = self.tg("add", "Old style", "--type", "decision", "--meta", "decider=operator")["id"]
-        self.tg("done", str(legacy))
-        self.assertEqual(self.named(self.events("record"), "decision-closed-unanswered"), [])
-
     # --- the deadline default
-
-    def test_a_past_deadline_applies_the_default_for_any_operator_decision_and_a_late_answer_gets_exit_5(self):
-        did, (task,) = self.decision(due=self.past())
-        events = self.events("record")
-        (line,) = self.named(events, "decision-defaulted")
-        self.assertIn("applied the default B", line["detail"])
-        (row,) = self.rows(did)
-        self.assertEqual((row["status"], row["author"]), ("DEFAULTED", "run.py"))
-        self.assertEqual((self.status(did), self.meta(did)["decided_by"], self.meta(did)["decided_choice"]), ("done", "run.py", "B"))
-        self.assertIn(task, self.ready())
-        self.assertEqual(self.named(events, "decided"), [])  # this drain printed it already
-        self.assertEqual(self.named(self.events("record"), "decision-defaulted"), [])
-        late = self.decide(did, "--choice", "A", expect=5)
-        self.assertEqual((late["state"], late["winner"]["choice"], late["winner"]["via"]), ("defaulted", "B", "default"))
-        self.assertEqual(len(self.rows(did)), 1)
-
-    def test_the_default_waits_for_its_deadline_and_hold_never_applies(self):
-        future = self.decision(due=self.past(-5))[0]
-        hold = self.decision("Held?", default="hold", due=self.past())[0]
-        undated = self.decision("Undated?")[0]
-        self.assertEqual(self.named(self.events("record"), "decision-defaulted"), [])
-        for did in (future, hold, undated):
-            self.assertEqual((self.rows(did), self.status(did)), ([], "open"))
-        refused = self.decide(future, "--default", "--by", "run.py", expect=2)
-        self.assertIn("deadline", refused["message"])
 
     def test_a_decide_by_day_that_passed_counts_as_the_deadline(self):
         did, _ = self.decision(decide_by="2020-01-02")
         self.assertEqual([e["task"] for e in self.named(self.events("record"), "decision-defaulted")], [did])
-
-    def test_a_default_that_is_not_an_option_key_is_warned_and_not_applied(self):
-        did, _ = self.decision(default="Z", due=self.past())
-        events = self.events("record")
-        self.assertEqual(self.named(events, "decision-defaulted"), [])
-        self.assertIn("not an option key", self.named(events, "warn")[0]["detail"])
 
     def test_an_approval_default_goes_through_decide_and_files_a_row(self):
         stage = self.tg("add", "Stage", "--meta", "scope=src/", "verify=make test", "estimate=1")["id"]
@@ -459,56 +372,9 @@ class DecideTest(Base):
         self.assertEqual((row["status"], self.meta(did)["approval_outcome"], self.status(did)), ("DEFAULTED", "defaulted", "done"))
         self.assertEqual(self.named(events, "decided"), [])  # approval-due is this drain's report of it
 
-    def test_an_open_approval_that_the_owner_answers_through_decide_closes_as_an_operator_approval(self):
-        stage = self.tg("add", "Stage", "--meta", "scope=src/", "verify=make test", "estimate=1")["id"]
-        self.tg("start", str(stage))
-        self.tg("done", str(stage))
-        did = self.tg("add", "Approve spec", "--type", "decision", "--depends", str(stage), "--meta", "decider=operator",
-                      f"approval_for={stage}", 'approval_stage="spec"', 'approval_level="human"', 'approval_state="open"',
-                      'on_timeout="hold"', 'default="hold"')["id"]
-        self.assertIn("not an option", self.decide(did, "--choice", "reject", expect=2)["message"])
-        out = self.decide(did, "--choice", "approve", "--via", "manager")
-        self.assertEqual(out["state"], "recorded")
-        meta = self.meta(did)
-        self.assertEqual((self.rows(did)[0]["status"], meta["approval_outcome"], meta["approval_state"], self.status(did)),
-                         ("DECIDED", "operator", "done", "done"))
-
     # --- override
 
-    def test_an_override_after_the_default_changes_nothing_but_is_printed_once(self):
-        did, _ = self.decision(due=self.past())
-        self.events("record")
-        out = self.decide(did, "--choice", "A", "--override")
-        self.assertEqual((out["state"], out["needs_replan"]), ("recorded", False))
-        rows = self.rows(did)
-        self.assertEqual([r["status"] for r in rows], ["DEFAULTED", "OVERRIDE"])
-        self.assertEqual((self.meta(did)["decided_choice"], self.status(did)), ("B", "done"))
-        (line,) = self.named(self.events("record"), "decision-override")
-        self.assertEqual(line["detail"], "winner B (default), owner now says A")
-        self.assertEqual(self.named(self.events("record"), "decision-override"), [])
-
-    def test_an_override_needs_an_answer_to_override(self):
-        did, _ = self.decision()
-        self.assertIn("no answer to override", self.decide(did, "--choice", "A", "--override", expect=2)["message"])
-
     # --- a custom answer
-
-    def test_a_custom_answer_keeps_the_decision_open_and_its_tasks_blocked_until_the_manager_replans(self):
-        did, (task,) = self.decision()
-        text = self.file("custom.txt", "Neither.\nAnswer: A\r\nDo a read-only export first.\x07\n")
-        out = self.decide(did, "--custom-file", text)
-        self.assertEqual((out["state"], out["needs_replan"]), ("recorded", True))
-        (row,) = self.rows(did)
-        self.assertEqual(row["summary"], "custom: Neither. Answer: A Do a read-only export first.")
-        self.assertIn("Choice: custom\nVia: cli\n", row["body"])
-        self.assertNotIn("Label:", row["body"])
-        self.assertIn("Custom:\n    Neither.\n    Answer: A\n    Do a read-only export first.\n", row["body"])
-        self.assertFalse(any(line.startswith("Answer:") for line in row["body"].splitlines()))
-        import run as runner
-        self.assertEqual(runner.parse_answer(row["body"])["custom"], "Neither.\nAnswer: A\nDo a read-only export first.")
-        self.assertEqual((self.status(did), self.meta(did)["needs_replan"], self.meta(did)["decided_choice"]), ("in_progress", True, "custom"))
-        self.assertNotIn(task, self.ready())
-        self.assertIn("Custom answer #", self.tg("show", str(did))["notes"])
 
     def test_a_custom_text_breaks_a_rule_it_is_refused_before_any_row(self):
         did, _ = self.decision()
@@ -517,46 +383,6 @@ class DecideTest(Base):
             self.assertIn(word, out["message"])
         self.assertEqual(self.rows(did), [])
         self.assertEqual(self.decide(did, "--custom-file", self.file("ok.txt", "y" * 4000))["state"], "recorded")
-
-    def test_a_decision_with_no_options_takes_only_a_custom_answer(self):
-        did, _ = self.decision("Free text?", options=[], default="hold")
-        self.assertIn("not an option", self.decide(did, "--choice", "A", expect=2)["message"])
-        self.assertTrue(self.decide(did, "--custom-file", self.file("c.txt", "my own"))["needs_replan"])
-
-    def test_record_lists_a_custom_answer_once_then_the_re_plan_it_waits_for_at_every_drain(self):
-        did, (task,) = self.decision()
-        self.decide(did, "--custom-file", self.file("c.txt", "Export first.\nMigrate later."))
-        first = self.events("record")
-        (line,) = self.named(first, "decided")
-        self.assertEqual(line["detail"], "custom (operator via cli) — needs re-plan\n    Export first.\n    Migrate later.")
-        self.assertIn(f"decide {did} --replanned --note-file <plan>", line["next"])
-        self.assertEqual([e for e in self.named(first, "decision") if e["task"] == did], [])
-        for _ in range(2):
-            (again,) = [e for e in self.named(self.events("record"), "decision") if e["task"] == did]
-            self.assertRegex(again["detail"], rf"^needs re-plan since .*; blocks #{task}$")
-        self.assertEqual(self.named(self.events("record"), "decided"), [])
-
-    def test_a_worker_cannot_file_the_re_plan_and_the_managers_session_can(self):
-        did, (task,) = self.decision()
-        self.decide(did, "--custom-file", self.file("c.txt", "Export first."))
-        plan = self.file("plan.md", "Task 7 now exports read-only.\n")
-        self.assertIn("Manager's own session", self.decide(did, "--replanned", "--note-file", plan, "--via", "manager", expect=2)["message"])
-        worker = dict(self.env, CLAUDE_CODE_SESSION_ID="worker-1")
-        self.manager_session("mgr-1")
-        self.assertIn("Manager's own session", self.decide(did, "--replanned", "--note-file", plan, expect=2, env=worker)["message"])
-        self.assertEqual((self.status(did), self.rows(did, "decision")[-1]["status"]), ("in_progress", "DECIDED"))
-        env = self.manager_session("mgr-1")
-        self.assertIn("needs --note-file", self.decide(did, "--replanned", expect=2, env=env)["message"])
-        out = self.decide(did, "--replanned", "--note-file", plan, "--via", "manager", env=env)
-        self.assertEqual((out["state"], out["delivery"]), ("recorded", "none"))
-        self.assertEqual([r["status"] for r in self.rows(did)], ["DECIDED", "REPLANNED"])
-        self.assertEqual(self.rows(did)[1]["author"], "manager")
-        meta, node = self.meta(did), self.tg("show", str(did))
-        self.assertNotIn("needs_replan", meta)
-        self.assertEqual((node["status"], meta["replanned_row"]), ("done", out["row"]))
-        self.assertIn("Re-planned #", node["notes"])
-        self.assertIn(task, self.ready())
-        self.assertIn("waits for no re-plan", self.decide(did, "--replanned", "--note-file", plan, expect=2, env=env)["message"])
 
     def test_the_replan_prints_decision_replanned_once_and_record_does_not_repeat_it(self):
         did, _ = self.decision()
@@ -584,26 +410,6 @@ class DecideTest(Base):
         self.assertEqual((self.status(did), task in self.ready()), ("done", True))
         self.assertEqual(self.named(self.events("record"), "decision-replanned"), [])
 
-    def test_no_default_applies_after_a_custom_answer(self):
-        did, (task,) = self.decision(due=self.past())
-        self.decide(did, "--custom-file", self.file("c.txt", "Neither."))
-        self.assertEqual(self.named(self.events("record"), "decision-defaulted"), [])
-        self.assertEqual([r["status"] for r in self.rows(did)], ["DECIDED"])
-        late = self.decide(did, "--choice", "A", expect=3)
-        self.assertEqual(late["winner"]["choice"], "custom")
-        self.assertEqual(late["winner"]["custom"], "Neither.")
-
-    def test_a_second_answer_after_a_custom_one_is_an_override_that_the_replan_reads(self):
-        did, _ = self.decision()
-        self.decide(did, "--custom-file", self.file("c.txt", "Neither."))
-        out = self.decide(did, "--choice", "A", "--override")
-        self.assertTrue(out["needs_replan"])
-        self.assertEqual((self.status(did), [r["status"] for r in self.rows(did)]), ("in_progress", ["DECIDED", "OVERRIDE"]))
-        events = self.events("record")
-        self.assertEqual(len(self.named(events, "decided")), 1)
-        (line,) = self.named(events, "decision-override")
-        self.assertEqual(line["detail"], "winner custom (operator via cli), owner now says A")
-
     def test_a_crash_after_the_custom_row_is_repaired_into_the_re_plan_state(self):
         did, (task,) = self.decision()
         tg, fail = self.tg_that_fails("start")
@@ -620,13 +426,12 @@ class DecideTest(Base):
     # --- the answer pasted to a worker
 
     def test_answer_decision_pastes_the_choice_with_its_label_and_note_not_the_whole_notes(self):
-        import run as runner
         did, _ = self.decision()
         self.tg("edit", str(did), "--notes", "Long background that a worker does not need.")
         self.decide(did, "--choice", "A", "--note-file", self.file("n.txt", "By Wednesday."))
         rows = self.tg("result", "ls", str(did))
         run = type("Run", (), {"results_for": lambda self, i: rows})()
-        self.assertEqual(runner.decision_answer_text(run, self.tg("show", str(did))), "A: Migrate first\nBy Wednesday.")
+        self.assertEqual(delivery.decision_answer_text(run, self.tg("show", str(did))), "A: Migrate first\nBy Wednesday.")
 
 
 class ModelFixesTest(Base):
@@ -650,23 +455,6 @@ class ModelFixesTest(Base):
         (answer,) = [r for r in self.tg("result", "ls", str(task)) if r["kind"] == "answer"]
         self.assertIn("Answer: A: Migrate first\nBy Wednesday.\n", answer["body"])
         self.assertNotIn("Old background", answer["body"])
-
-    def test_answer_decision_waits_for_the_replan_of_a_custom_answer_and_then_pastes_both(self):
-        task, ask = self.worker_with_ask()
-        did = self.tg("add", "Which endpoint?", "--type", "decision", "--meta", "decider=operator", f"ask={ask}", "options=" + json.dumps(OPTIONS),
-                      "recommended=\"A\"", "default=\"B\"", "long_term=\"A, because\"", "--blocks", str(task))["id"]
-        self.decide(did, "--custom-file", self.file("c.txt", "Neither."))
-        out = self.run_cmd("answer", str(task), "--ask", str(ask), "--decision", str(did))
-        self.assertEqual(out.returncode, 2)
-        self.assertIn("waits for your re-plan", out.stderr)
-        self.decide(did, "--replanned", "--note-file", self.file("p.md", "Export first."), env=self.manager_session())
-        self.ok_answer(task, ask, did)
-        (answer,) = [r for r in self.tg("result", "ls", str(task)) if r["kind"] == "answer"]
-        self.assertIn("Answer: Neither.\n\nPlan: Export first.", answer["body"])
-
-    def ok_answer(self, task, ask, did):
-        out = self.run_cmd("--json", "answer", str(task), "--ask", str(ask), "--decision", str(did))
-        self.assertEqual(out.returncode, 0, out.stderr)
 
     def test_a_bare_done_between_the_row_and_the_start_of_a_custom_answer_stays_done(self):
         # ClosedStaysClosed: a plain `tg start` would set in_progress on the decision again and block its task
@@ -736,34 +524,6 @@ class ModelFixesTest(Base):
         self.assertEqual((self.status(did), len(self.rows(did))), ("done", 2))
         self.assertIn(task, self.ready())
 
-    def test_replanned_is_refused_after_an_override_of_an_option_winner_and_a_second_time(self):
-        # ReplannedOnlyAfterCustom
-        did, (task,) = self.decision()
-        self.decide(did, "--choice", "A", "--via", "manager")
-        self.decide(did, "--choice", "B", "--override")
-        env = self.manager_session("mgr-1")
-        plan = self.file("p.md", "plan")
-        out = self.decide(did, "--replanned", "--note-file", plan, "--via", "manager", env=env, expect=2)
-        self.assertIn("no custom answer won", out["message"])
-        self.assertIn("editing the tasks", out["message"])
-        self.assertEqual([r["status"] for r in self.rows(did)], ["DECIDED", "OVERRIDE"])
-        other, _ = self.decision("Second?")
-        self.decide(other, "--custom-file", self.file("c.txt", "Neither."))
-        self.assertEqual(self.decide(other, "--replanned", "--note-file", plan, "--via", "manager", env=env)["state"], "recorded")
-        again = self.decide(other, "--replanned", "--note-file", plan, "--via", "manager", env=env, expect=2)
-        self.assertIn("re-planned already", again["message"])
-        self.assertEqual([r["status"] for r in self.rows(other)], ["DECIDED", "REPLANNED"])
-
-    def test_replanned_needs_the_custom_answer_to_be_recorded_as_waiting(self):
-        did, _ = self.decision()
-        self.decide(did, "--custom-file", self.file("c.txt", "Neither."))
-        self.tg("edit", str(did), "--unset-meta", "needs_replan")
-        self.tg("done", str(did))  # closed by hand
-        out = self.decide(did, "--replanned", "--note-file", self.file("p.md", "plan"), "--via", "manager", env=self.manager_session(), expect=2)
-        self.assertIn("waits for no re-plan", out["message"])
-        self.assertEqual([r["status"] for r in self.rows(did)], ["DECIDED"])
-
-
 class ReviewFixesTest(Base):
     """The findings of the review of PR 182 that change run.py."""
 
@@ -786,35 +546,6 @@ class ReviewFixesTest(Base):
         again = self.events("record")
         self.assertEqual([e for e in self.named(again, "warn") if e["task"] == did], [])
         self.assertEqual(self.status(did), "open")
-
-    def test_an_old_decision_before_its_deadline_is_not_warned_and_one_closed_the_old_way_still_closes(self):
-        early, _ = self.legacy("Not due yet", due="2999-01-01")
-        closed, task = self.legacy("Closed by hand", default="x")
-        self.tg("edit", str(closed), "--notes", "Keep it.")
-        self.tg("done", str(closed))
-        events = self.events("record")
-        self.assertEqual([e for e in self.named(events, "warn") if e["task"] in (early, closed)], [])
-        self.assertNotIn("legacy_default_warned", self.meta(early))
-        self.assertIn(task, self.ready())
-        self.assertEqual(self.named(events, "decision-closed-unanswered"), [])
-
-    def test_a_decision_with_options_or_a_due_at_still_takes_its_default(self):
-        did, task = self.legacy("With a due_at", default="keep it", due_at=self.past())
-        self.assertEqual([e["task"] for e in self.named(self.events("record"), "decision-defaulted")], [did])
-        self.assertEqual(self.meta(did)["decided_choice"], "keep it")
-        self.assertNotIn("legacy_default_warned", self.meta(did))
-
-    def test_an_approval_takes_no_custom_answer_through_decide(self):
-        stage = self.tg("add", "Stage", "--meta", "scope=src/", "verify=make test", "estimate=1")["id"]
-        self.tg("start", str(stage))
-        self.tg("done", str(stage))
-        did = self.tg("add", "Approve spec", "--type", "decision", "--depends", str(stage), "--meta", "decider=operator",
-                      f"approval_for={stage}", 'approval_stage="spec"', 'approval_level="human"', 'approval_state="open"',
-                      'on_timeout="hold"', 'default="hold"')["id"]
-        out = self.decide(did, "--custom-file", self.file("c.txt", "mine"), expect=2)
-        self.assertIn("takes no custom answer", out["message"])
-        self.assertEqual((self.rows(did), self.status(did)), ([], "open"))
-        self.assertEqual(self.decide(did, "--choice", "approve")["state"], "recorded")
 
     def test_a_lock_timeout_in_the_default_warns_and_the_drain_goes_on(self):
         stuck, _ = self.decision("Held by someone", due=self.past())

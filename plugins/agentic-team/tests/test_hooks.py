@@ -1,12 +1,9 @@
 """Tests for scripts/hooks/layered.py and scripts/hooks/compact.py. Run: "$PY" plugins/agentic-team/tests/run_parallel.py"""
 
-import base64
 import importlib.util
 import io
 import json
 import os
-import shlex
-import stat
 import subprocess
 import sys
 import time

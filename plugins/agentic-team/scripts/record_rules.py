@@ -43,7 +43,7 @@ class RecordOps(Protocol):
     """What the rules ask of the world and do to it, for one task. A method that returns None is an act."""
     # output and the task's own state
     def say(self, event: str, detail: str, next: str | None = None, attempt: int | None = None, session: str | None = None) -> None: ...
-    def advance(self, event: str, unset: tuple = (), **meta: Any) -> None: ...
+    def transition(self, event: str, unset: tuple = (), **meta: Any) -> None: ...
     def keep_hold(self, hold: dict) -> None: ...
     def file_result(self, kind: str, attempt: int, status: str, body: str, author: str = "manager", key: str | None = None) -> dict: ...
     def rows(self) -> list: ...
@@ -94,10 +94,10 @@ class RecordOps(Protocol):
     def revision_possible(self, rows: list) -> tuple: ...
     # the task's worktree and the repository
     def has_worktree(self) -> bool: ...
-    def is_git_worktree(self) -> bool: ...
+    def worktree_registered(self) -> bool: ...
     def current_branch(self, required: bool) -> str: ...
-    def head_if_any(self) -> str: ...
-    def head(self) -> str: ...
+    def worktree_head(self) -> str: ...
+    def current_head(self) -> str: ...
     def changed_files(self) -> str: ...
     def commit_wip(self, message: str) -> None: ...
     def branch_fix(self, on: str) -> str: ...
@@ -107,7 +107,7 @@ class RecordOps(Protocol):
     def merged_into(self, commit: str) -> bool: ...
     def target_name(self) -> str: ...
     def conflicts(self, head: str) -> tuple: ...
-    def round_check(self, kind: str, start: str, p: Any) -> tuple: ...
+    def round_needed(self, kind: str, head: str, p: Any) -> tuple: ...
     # the merge
     def read_request(self, number: int) -> Any: ...
     def follow_request(self, p: Any) -> None: ...
@@ -174,7 +174,7 @@ def settle_phase(task, ops):
         return True
     if stored is None or (stored in FLIGHT and derived in FLIGHT) or (
             stored == "awaiting_merge" and derived == "merged" and meta.get("merged_at")):
-        ops.advance(f"seen_{derived}")
+        ops.transition(f"seen_{derived}")
         return True
     fields = ", ".join(f"{k} {meta.get(k) or 'none'}" for k in ("verdict", "verdict_ref", "merged_at", "abandoned"))
     ops.say("phase-mismatch", f"stored phase {stored}, but the fields say {derived} (status {task['status']}, {fields}); record leaves it",
@@ -263,7 +263,7 @@ def follow_thread(task, ops, attempt, rows, mine):
     # resumed, and the DIED step carries the thread.
     failed = any(s.state == "failed" for s in mine)
     if ops.deliver_messages(attempt, thread, not prompt and not failed):
-        ops.advance("died")
+        ops.transition("died")
         return None
     mine = ops.sessions("task", attempt)  # a delivery may have stopped or resumed the session
     table = mailbox_table(task)
@@ -392,7 +392,7 @@ def record_stuck_worker(task, context, ops, attempt, s):
     model = session_model(task, s.sid)
     reason = file_stuck(context, ops, attempt, "task", s, "Session", model)
     ops.carry_thread(attempt)
-    ops.advance("stopped")
+    ops.transition("stopped")
     ops.say("stuck", f"stopped {s.sid}; filed BLOCKED ({reason})",
             stuck_hint(s, retry_next(tid, attempt, "stuck", task=task)) + pinned_hint(model), attempt=attempt, session=s.sid)
 
@@ -422,7 +422,7 @@ def record_gone(task, context, ops, attempt, rows, waiting):
 def file_salvaged(task, context, ops, attempt, found, report, s):
     added = ops.file_result("task", attempt, found[0], found[1])
     ops.carry_thread(attempt)
-    ops.advance("worker_reported")
+    ops.transition("worker_reported")
     ops.say("salvaged", f"{found[0]} from {report.rsplit('/', 1)[-1]} (result #{added['id']})", attempt=attempt,
             session=s.sid if s else None)
     record_arrived(task, context, ops, attempt, added)
@@ -432,7 +432,7 @@ def file_died(task, ops, attempt, where, s, failed):
     tid = task["id"]
     ops.file_result("task", attempt, "DIED", f"{where}, no result")
     ops.carry_thread(attempt)
-    ops.advance("died")
+    ops.transition("died")
     way_out = (f"; a failed session may be an account problem: the open thread goes into the next brief, so relaunch "
                f"(run.py launch {tid}) or abandon"
                if failed and not in_round(task) else "")
@@ -483,7 +483,7 @@ def commit_stopped(task, context, ops, attempt, rows, sessions):
         ops.say("stopped", "worktree missing; nothing to commit", attempt=attempt, session=sid)
         return
     rel = f".claude/worktrees/task-{tid}"
-    if not ops.is_git_worktree():  # git would find the main checkout from here
+    if not ops.worktree_registered():  # git would find the main checkout from here
         ops.file_result("task", attempt, "STOPPED", nothing)
         ops.say("stopped", f"folder {rel} is a plain folder, not a git worktree; move or delete it yourself; nothing committed",
                 stopped_next(tid, attempt, stopped[-1], task=task), attempt=attempt, session=sid)
@@ -495,7 +495,7 @@ def commit_stopped(task, context, ops, attempt, rows, sessions):
     porcelain = ops.changed_files()
     if porcelain:
         ops.commit_wip(f"WIP task {tid} attempt {attempt}: stopped by pause")
-    head = ops.head()
+    head = ops.current_head()
     branch = ops.current_branch(required=True) or "None"
     ops.file_result("task", attempt, "STOPPED",
                     f"Session: {sid}\nWorktree: {wt}\nBranch: {branch}\nHead: {head}\n{reason}Files: {porcelain or 'None'}")
@@ -506,7 +506,7 @@ def commit_stopped(task, context, ops, attempt, rows, sessions):
 def keep_wrong_branch(task, ops, attempt, stopped, sid, wt, on, reason):
     """A stopped worktree that is not on the task branch: nothing is committed."""
     tid, rel = task["id"], f".claude/worktrees/task-{task['id']}"
-    at = ops.head_if_any()
+    at = ops.worktree_head()
     where = f"on {on}" if on else f"on a detached HEAD at {at[:7]}"
     ops.file_result("task", attempt, "STOPPED",
                     f"Session: {sid}\nWorktree: {wt}\nBranch: {on or 'None'}\nHead: None\n{reason}Files: None")
@@ -591,7 +591,7 @@ def recheck_pass(task, context, ops, attempt, result):
     reason = None
     if not ops.has_worktree():
         reason = "the task worktree is gone"
-    elif not is_sha(head) or ops.head_if_any() != ops.commit_of(head):
+    elif not is_sha(head) or ops.worktree_head() != ops.commit_of(head):
         reason = f"the task worktree is not at the reported Head {str(head)[:7]}"
     if reason:
         ops.say("checks-skipped", f"result #{result['id']}: {reason}, so the report checks did not run", attempt=attempt)
@@ -710,7 +710,7 @@ def record_round(task, context, ops):
                     f"{cancel_next(task)}", attempt=attempt)
             return False
     if str(kind) in context.round_kinds and ops.commit_of(start):
-        needed, _, why = ops.round_check(str(kind), start, p)
+        needed, _, why = ops.round_needed(str(kind), start, p)
         if needed is None:
             ops.say("pr-pending", f"the {kind} round: {why}", "run.py record later", attempt=attempt)
         elif not needed:
@@ -849,7 +849,7 @@ def send_back(task, ops, answer):
     if not (earlier and earlier[-1].get("body") == body):
         ops.file_result("verify", attempt, "ISSUES", body, author=OWNER)
     ops.keep_hold({**hold, "state": "back", "sent_back": answer.row})
-    ops.advance("send_back", unset=("verdict_ref", "merge_requested"), verdict="verify-failed")
+    ops.transition("send_back", unset=("verdict_ref", "merge_requested"), verdict="verify-failed")
     ops.clear_gate()
     ops.say("held", f"sent back by {answer.by}: {why}; {hits_text(hold['hits'])}", ops.unclosed_next("verify-failed", attempt),
             attempt=attempt)

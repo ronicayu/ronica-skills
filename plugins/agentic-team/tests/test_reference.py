@@ -21,6 +21,7 @@ import events  # noqa: E402
 import gen_reference  # noqa: E402
 import reference_data  # noqa: E402
 import run  # noqa: E402
+import runtime  # noqa: E402
 
 README_LINES_MAX = 150
 
@@ -94,9 +95,9 @@ class ReferenceTest(unittest.TestCase):
             self.assertTrue(meaning.endswith("."), name)
         fake = types.SimpleNamespace(events=[])
         with self.assertRaises(AssertionError):
-            run.Run.emit(fake, "no-such-event")
+            runtime.Run.emit(fake, "no-such-event")
         self.assertEqual(fake.events, [])
-        run.Run.emit(fake, "ready", detail="none")
+        runtime.Run.emit(fake, "ready", detail="none")
         self.assertEqual(fake.events[0]["event"], "ready")
 
     def test_every_option_of_every_command_has_help(self):

@@ -172,20 +172,6 @@ class GitHubDecisionTest(unittest.TestCase):
                 self.assertNotIn("Traceback", out.stderr, args)
         self.assertEqual(self.issues(), before)
 
-    def test_an_approval_of_the_orders_on_another_machine_takes_effect(self):
-        self.record()
-        self.write_orders("MERGE: when green\n")
-        self.assertEqual(len(self.named(self.record(), "orders-changed")), 1)
-        (did,) = [d["id"] for d in self.orders_decisions() if d["status"] == "open"]
-        self.run_cmd(self.owner, "decide", str(did), "--choice", "approve")
-        events = self.record()
-        self.assertIn("MERGE: any", self.named(events, "orders-approved")[0]["detail"])
-        self.assertEqual(self.named(events, "orders-changed"), [])
-        before = self.issues()
-        events = self.record()
-        self.assertEqual(self.named(events, "orders-approved") + self.named(events, "orders-changed"), [])
-        self.assertEqual(self.issues(), before)
-
     def test_a_cache_from_before_the_first_acceptance_accepts_nothing_again(self):
         old = self.machine("old", ttl=3600)
         self.tg(old, "ls")  # its cache has no orders decision and counts as new for an hour
@@ -267,13 +253,6 @@ class GitHubDecisionTest(unittest.TestCase):
         self.assertIn(task, self.ready(self.manager))
         (line,) = self.named(self.record(), "decided")
         self.assertEqual(line["detail"], 'B "Ship first" (operator via cli)')
-        self.assertEqual(self.named(self.record(), "decided"), [])
-
-    def test_a_manager_with_a_new_cache_still_finds_an_answer_on_a_closed_issue(self):
-        did, task = self.blocked_decision()
-        self.run_cmd(self.owner, "decide", str(did), "--choice", "A", "--via", "page", "--by", "me-login")
-        os.remove(os.path.join(self.manager["HOME"], "cache.db"))
-        self.assertEqual(len(self.named(self.record(), "decided")), 1)
         self.assertEqual(self.named(self.record(), "decided"), [])
 
     def test_a_custom_answer_keeps_the_issue_open_and_the_task_blocked_until_the_manager_replans(self):

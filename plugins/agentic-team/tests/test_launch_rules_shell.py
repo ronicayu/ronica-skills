@@ -1,4 +1,4 @@
-"""Contract tests of LaunchShell (scripts/run.py): each method that runs git or reads the disk with logic of its own, on a
+"""Contract tests of LaunchShell (scripts/launching.py): each method that runs git or reads the disk with logic of its own, on a
 small real repository. The shape of what a method returns is the one that the rules' Protocol declares, which the cases
 of test_launch_rules.py script. No test starts Taskgraph, a session or a code host.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
@@ -9,7 +9,7 @@ import unittest
 import test_request_shell  # it puts scripts/ on the path
 
 import lifecycle  # noqa: E402
-import run as runner  # noqa: E402
+import launching  # noqa: E402
 
 BRANCH = test_request_shell.BRANCH
 
@@ -17,7 +17,7 @@ BRANCH = test_request_shell.BRANCH
 class LaunchShellCase(test_request_shell.ShellCase):
     def setUp(self):
         super().setUp()
-        self.shell = runner.LaunchShell(self.run_, 1, self.task)
+        self.shell = launching.LaunchShell(self.run_, 1, self.task)
 
 
 class BaseTest(LaunchShellCase):
@@ -39,15 +39,15 @@ class BaseTest(LaunchShellCase):
 
 class WorktreeTest(LaunchShellCase):
     def test_what_is_at_the_task_worktree(self):
-        self.assertEqual((self.shell.worktree_there(), self.shell.worktree_is_folder()), (False, False))
+        self.assertEqual((self.shell.worktree_there(), self.shell.has_worktree()), (False, False))
         self.assertIs(self.shell.worktree_registered(), False)
         os.makedirs(os.path.dirname(self.wt))
         os.symlink("nowhere", self.wt)
-        self.assertEqual((self.shell.worktree_there(), self.shell.worktree_is_folder()), (True, False))
+        self.assertEqual((self.shell.worktree_there(), self.shell.has_worktree()), (True, False))
         os.remove(self.wt)
         os.mkdir(self.wt)
         self.run_._worktrees = None
-        self.assertEqual((self.shell.worktree_is_folder(), self.shell.worktree_registered()), (True, False))
+        self.assertEqual((self.shell.has_worktree(), self.shell.worktree_registered()), (True, False))
 
     def test_head_branch_changes_and_lock_of_a_worktree(self):
         self.worktree()

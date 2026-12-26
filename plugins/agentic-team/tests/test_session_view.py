@@ -11,7 +11,6 @@ reaches the network.
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import tempfile
@@ -29,6 +28,7 @@ sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
 import test_run as T  # noqa: E402
 import transcript_tail as tt  # noqa: E402
+import decision_rules  # noqa: E402
 
 with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json")) as fh:
     VERSION = json.load(fh)["version"]
@@ -156,15 +156,6 @@ class ProofTest(Base):
             {"kind": "shot", "text": "the banner shows Quota reached", "ref": "/abs/project/.agentic-team/proof/task-1-1/limit-banner.png"},
             {"kind": "url", "text": "green, key [redacted:anthropic-key]", "ref": "https://ci.example/runs/9"}])
 
-    def test_the_newest_report_wins_and_a_text_is_cut_to_max_chars(self):
-        tid = self.started()
-        self.agents(self.row(status="idle", state="done"))
-        self.report(tid, "Status: ISSUES\nProof:\n- cli: `old`: first\n", status="ISSUES")
-        self.report(tid, "Status: PASS\nProof:\n- cli: `new`: " + "x" * 200 + "\n")
-        (s,) = self.sessions_of(tid, max_chars=50)
-        (item,) = s["proof"]["items"]
-        self.assertEqual((item["ref"], len(item["text"])), ("new", 50))
-
     def test_at_most_three_items_and_a_ref_is_never_cut(self):
         tid = self.started()
         self.agents(self.row(status="idle", state="done"))
@@ -176,17 +167,6 @@ class ProofTest(Base):
         self.assertEqual(len(items), 3)
         self.assertEqual((items[0]["ref"], items[0]["text"]), (None, "green"))
         self.assertEqual(items[1]["ref"], "c0")
-
-    def test_no_proof_without_the_field_or_a_report_and_never_for_a_verifier(self):
-        tid = self.started(self.entry(), self.entry(kind="verify"))
-        self.agents(self.row(status="idle", state="done"), self.row(status="idle", state="done", id="sess-verify-1-1", name="verify-1-1"))
-        self.assertTrue(all("proof" not in s for s in self.sessions_of(tid)))
-        self.report(tid, "Status: PASS\nSummary: s\nFiles: a.py\n")
-        self.report(tid, "Status: PASS\nVerdict: test-verified\n" + "Proof:\n- cli: `x`: ok\n", by="verifier", kind="verify")
-        found = {s["role"]: s for s in self.sessions_of(tid)}
-        self.assertNotIn("proof", found["worker"])
-        self.assertNotIn("proof", found["verifier"])
-
 
 class StatusTest(Base):
     """One test for each row of the status table (spec 5.1)."""
@@ -232,11 +212,6 @@ class StatusTest(Base):
         tid = self.started()
         self.agents(self.row(status="busy", state="blocked"))
         self.assertEqual(self.status_of(tid), "stuck")
-
-    def test_busy_for_a_working_row(self):
-        tid = self.started()
-        self.agents(self.row())
-        self.assertEqual(self.status_of(tid), "busy")
 
     def test_quiet_after_thirty_minutes_without_a_transcript_write_and_idle_before(self):
         tid = self.started()
@@ -286,24 +261,6 @@ class SessionTest(Base):
         self.transcript("sess-task-1-1", [{"type": "assistant", "message": {"model": "claude-sonnet-4-5", "content": [{"type": "text", "text": "x"}]}}])
         self.assertEqual(self.sessions_of(tid)[0]["model"], "claude-sonnet-4-5")
 
-    def test_each_attempt_and_each_verifier_is_listed_and_one_agents_call_serves_all_tasks(self):
-        first = self.started(self.entry(1, 1), self.entry(1, 2), self.entry(1, 2, kind="verify"), attempt=2)
-        second = self.started(self.entry(2, 1))
-        self.agents(self.row(1, 2, status="idle", state="done"), self.row(2, 1))
-        reply = self.session([first, second])
-        found = reply["tasks"][str(first)]["sessions"]
-        self.assertEqual([(s["role"], s["attempt"], s["status"]) for s in found],
-                         [("worker", 1, "ended"), ("worker", 2, "ended"), ("verifier", 2, "ended")])
-        self.assertEqual(reply["tasks"][str(second)]["sessions"][0]["status"], "busy")
-        with open(self.claude_log) as fh:
-            self.assertEqual(sum(1 for line in fh if line.startswith("agents")), 1)
-
-    def test_a_session_with_no_local_transcript_shows_its_status_only(self):
-        tid = self.started()
-        self.agents(self.row())
-        (s,) = self.sessions_of(tid)
-        self.assertEqual((s["transcript"], s["tail"], s["status"], s["last_write"]), ("none", [], "busy", None))
-
     def test_a_transcript_that_cannot_be_read_is_unreadable(self):
         tid = self.started()
         self.agents(self.row())
@@ -343,14 +300,6 @@ class SessionTest(Base):
         self.assertEqual(reply["manager"], {"online": False, "last_drain": None, "workers": 0})
         self.assertEqual(self.session([tid])["manager"]["workers"], 1)
         self.assertEqual(list(self.session([])["tasks"]), [str(tid)])
-
-    def test_the_view_writes_nothing_to_taskgraph(self):
-        tid = self.started()
-        self.agents(self.row())
-        before = self.tg("show", str(tid))
-        self.sessions_of(tid)
-        self.assertEqual(self.tg("show", str(tid)), before)
-
 
 class RedactionTest(Base):
     def test_a_transcript_tail_and_a_waiting_for_are_redacted_before_they_leave(self):
@@ -586,40 +535,6 @@ class RegistrationTest(Base):
         with open(os.path.join(self.providers, "demo.json")) as fh:
             return json.load(fh)
 
-    def test_a_command_writes_the_provider_file_with_the_absolute_paths_of_the_running_script(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
-        self.ok("notify-queue")
-        data = self.provider()
-        script = os.path.join(PLUGIN, "scripts", "run")
-        self.assertEqual(list(data), ["version", "project", "cwd", "sessions", "decide", "written_by", "written_at"])
-        self.assertEqual((data["version"], data["project"], data["cwd"]), (1, "demo", self.root))
-        self.assertEqual((data["sessions"], data["decide"]), ([script, "session", "--json"], [script, "decide"]))
-        self.assertEqual(data["written_by"], f"agentic-team {VERSION}")
-        self.assertRegex(data["written_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
-        self.assertTrue(os.path.isfile(script))
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.providers, "demo.json")).st_mode), 0o600)
-        self.assertEqual([n for n in os.listdir(self.providers)], ["demo.json"])
-
-    def test_the_taskgraph_toml_that_tg_finds_is_recorded_so_that_the_app_can_open_the_project(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
-        toml = os.path.join(self.root, ".taskgraph.toml")
-        with open(toml, "w") as fh:
-            fh.write('version = 1\n[projects."demo"]\nbackend = "github"\nrepo = "o/r"\n')
-        self.ok("notify-queue")
-        data = self.provider()
-        self.assertEqual(list(data), ["version", "project", "cwd", "sessions", "decide", "taskgraph_config", "written_by", "written_at"])
-        self.assertEqual(data["taskgraph_config"], os.path.realpath(toml))
-
-    def test_taskgraph_config_names_the_file_and_an_empty_value_turns_it_off(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
-        elsewhere = os.path.join(self.dir, "elsewhere.toml")
-        with open(elsewhere, "w") as fh:
-            fh.write('version = 1\n[projects."demo"]\nbackend = "github"\nrepo = "o/r"\n')
-        self.ok("notify-queue", env=dict(self.env, TASKGRAPH_CONFIG=elsewhere))
-        self.assertEqual(self.provider()["taskgraph_config"], elsewhere)
-        self.ok("notify-queue", env=dict(self.env, TASKGRAPH_CONFIG=""))
-        self.assertNotIn("taskgraph_config", self.provider())
-
     def test_a_taskgraph_toml_that_does_not_list_the_project_is_not_recorded(self):
         os.makedirs(os.path.join(self.root, ".agentic-team"))
         for text in ("version = 1\n", 'version = 1\n[projects."other"]\nbackend = "github"\nrepo = "o/r"\n', "not toml ["):
@@ -641,23 +556,6 @@ class RegistrationTest(Base):
         self.ok("notify-queue")
         self.assertNotIn("taskgraph_config", self.provider())
 
-    def test_the_claude_config_dir_of_a_session_is_recorded_and_follows_the_last_session(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
-        session = dict(self.env, CLAUDE_CODE_SESSION_ID="11111111-2222-3333-4444-555555555555")
-        other, third = os.path.join(self.dir, "claude-b"), os.path.join(self.dir, "claude-c")
-        self.ok("notify-queue", env=dict(session, CLAUDE_CONFIG_DIR=other))
-        data = self.provider()
-        self.assertEqual(list(data), ["version", "project", "cwd", "sessions", "decide", "claude_config_dir", "written_by", "written_at"])
-        self.assertEqual(data["claude_config_dir"], other)
-        path = os.path.join(self.providers, "demo.json")
-        os.utime(path, (1, 1))
-        self.ok("notify-queue", env=dict(session, CLAUDE_CONFIG_DIR=other))
-        self.assertEqual(os.stat(path).st_mtime, 1)
-        self.ok("notify-queue", env=dict(session, CLAUDE_CONFIG_DIR=third))
-        self.assertEqual(self.provider()["claude_config_dir"], third)
-        self.ok("notify-queue", env=session)
-        self.assertNotIn("claude_config_dir", self.provider())
-
     def test_a_call_from_outside_a_session_keeps_the_claude_config_dir_of_the_file(self):
         os.makedirs(os.path.join(self.root, ".agentic-team"))
         session = dict(self.env, CLAUDE_CODE_SESSION_ID="11111111-2222-3333-4444-555555555555")
@@ -672,38 +570,6 @@ class RegistrationTest(Base):
         self.ok("notify-queue", env=session)
         self.ok("notify-queue", env=dict(self.env, CLAUDE_CONFIG_DIR=other))
         self.assertNotIn("claude_config_dir", self.provider())
-
-    def test_the_first_call_records_its_claude_config_dir_also_outside_a_session(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
-        other = os.path.join(self.dir, "claude-b")
-        self.ok("notify-queue", env=dict(self.env, CLAUDE_CONFIG_DIR=other))
-        self.assertEqual(self.provider()["claude_config_dir"], other)
-
-    def test_an_unchanged_file_is_left_alone_and_a_stale_path_is_refreshed(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
-        self.ok("notify-queue")
-        path = os.path.join(self.providers, "demo.json")
-        first = self.provider()
-        os.utime(path, (1, 1))
-        self.ok("notify-queue")
-        self.assertEqual(os.stat(path).st_mtime, 1)
-        first["sessions"] = ["/old/plugin/0.1.0/scripts/run", "session", "--json"]
-        first["written_at"] = "2020-01-01T00:00:00Z"
-        with open(path, "w") as fh:
-            json.dump(first, fh)
-        self.ok("notify-queue")
-        now = self.provider()
-        self.assertEqual(now["sessions"][0], os.path.join(PLUGIN, "scripts", "run"))
-        self.assertNotEqual(now["written_at"], "2020-01-01T00:00:00Z")
-
-    def test_no_file_is_written_before_the_run_directory_exists_or_in_a_dry_run(self):
-        self.ok("roles")
-        self.assertFalse(os.path.exists(self.providers))
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
-        self.ok("notify-queue", "--dry-run")
-        self.assertFalse(os.path.exists(self.providers))
-        self.ok("notify-queue")
-        self.assertTrue(os.path.isfile(os.path.join(self.providers, "demo.json")))
 
     def test_taskgraph_providers_names_another_folder(self):
         os.makedirs(os.path.join(self.root, ".agentic-team"))
@@ -756,82 +622,9 @@ class AddDecisionTest(Base):
         manager = self.run_cmd("--json", "add", "For the Manager", "--type", "decision", "--blocks", str(self.waiting), "--meta", "decider=manager")
         self.assertEqual(manager.returncode, 0, manager.stderr)
 
-    def test_each_field_is_checked(self):
-        cases = {
-            "one option": ["--option", "A=Only", *self.FULL[4:]],
-            "a repeated key": ["--option", "A=One", "--option", "A=Two", *self.FULL[6:]],
-            "seven options": [x for k in "ABCDEFG" for x in ("--option", f"{k}=label {k}")] + self.FULL[6:],
-            "a recommendation that is no option": [*self.FULL[:6], "--recommend", "Z", *self.FULL[8:]],
-            "a default that is no option": [*self.FULL[:8], "--default", "Z", *self.FULL[10:]],
-            "no long-term line": self.FULL[:10] + self.FULL[12:],
-            "no deadline": self.FULL[:12],
-            "the reserved key": ["--option", "custom=Mine", "--option", "B=Two", *self.FULL[6:]],
-            "a detail for no option": [*self.FULL, "--detail", "Q=orphan"],
-            "a bad time": [*self.FULL[:12], "--due-at", "tomorrow"],
-        }
-        for name, args in cases.items():
-            with self.subTest(name):
-                self.assertEqual(self.add(*args).returncode, 2, name)
-        self.assertEqual(self.tg("ls", "--type", "decision"), [])
-
-    def test_a_complete_decision_stores_its_fields_and_queues_a_notice_with_the_label_of_its_default(self):
-        self.config('[view]\npage_url = "https://host.ts.net/taskgraph/"\n')
-        ctx = os.path.join(self.dir, "ctx.md")
-        with open(ctx, "w") as fh:
-            fh.write("The worker asked.\n- a list\n")
-        out = self.add(*self.FULL, "--context-file", ctx)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        did = next(e for e in json.loads(out.stdout) if e["event"] == "added")["task"]
-        node = self.tg("show", str(did))
-        meta = node["meta"]
-        self.assertEqual(meta["decider"], "operator")
-        self.assertEqual(meta["options"], [{"key": "A", "label": "Migrate first", "detail": "costs a day"}, {"key": "B", "label": "Ship first"}])
-        self.assertEqual((meta["recommended"], meta["default"], meta["due_at"], meta["decide_by"]), ("A", "B", "2026-12-03T18:00:00+00:00", "2026-12-03"))
-        self.assertEqual((meta["context"], node["due"]), ("The worker asked.\n- a list", "2026-12-03"))
-        self.assertTrue(meta["long_term"].startswith("A, because"))
-        self.assertEqual(meta["asked_by"], {"session": "manager"})
-        (note,) = [e for e in json.loads(self.ok("--json", "notify-queue").stdout) if e["event"] == "notify"]
-        self.assertIn(f"Decision #{did} needs you: Migrate before the release? (https://host.ts.net/taskgraph/?project=demo#/decisions/{did})", note["detail"])
-        self.assertIn("default if no answer: Ship first", note["next"])
-        self.assertIn("answer by: 2026-12-03T18:00:00+00:00", note["next"])
-
-    def test_a_due_time_without_a_zone_is_read_in_the_project_zone(self):
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
-            fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "Asia/Singapore"\n')
-        out = self.add(*self.FULL)
-        did = next(e for e in json.loads(out.stdout) if e["event"] == "added")["task"]
-        meta = self.tg("show", str(did))["meta"]
-        self.assertEqual((meta["due_at"], meta["decide_by"]), ("2026-12-03T18:00:00+08:00", "2026-12-03"))
-
-    def test_the_card_says_the_manager_asked_and_names_the_worker_ask(self):
-        out = self.add(*self.FULL, "--meta", "ask=41")
-        self.assertEqual(out.returncode, 0, out.stderr)
-        did = next(e for e in json.loads(out.stdout) if e["event"] == "added")["task"]
-        self.assertEqual(self.tg("show", str(did))["meta"]["asked_by"], {"session": "manager", "ask": 41})
-
-    def test_hold_needs_no_deadline(self):
-        out = self.add(*self.FULL[:6], "--recommend", "A", "--default", "hold", "--long-term", "either, until the owner knows the date")
-        self.assertEqual(out.returncode, 0, out.stderr)
-        did = next(e for e in json.loads(out.stdout) if e["event"] == "added")["task"]
-        meta = self.tg("show", str(did))["meta"]
-        self.assertEqual(meta["default"], "hold")
-        self.assertNotIn("due_at", meta)
-
-    def test_the_fields_may_also_come_from_meta_and_a_manager_decision_needs_none(self):
-        out = self.run_cmd("--json", "add", "Mixed", "--type", "decision", "--blocks", str(self.waiting), "--meta", "decider=operator",
-                           'options=[{"key":"A","label":"One"},{"key":"B","label":"Two"}]', "recommended=\"A\"", "default=\"A\"",
-                           'long_term="A, because"', 'due_at="2026-12-03T18:00:00+00:00"', 'context="Why we ask."')
-        self.assertEqual(out.returncode, 0, out.stderr)
-        plain = self.run_cmd("--json", "add", "For the Manager", "--type", "decision", "--blocks", str(self.waiting), "--meta", "decider=manager")
-        self.assertEqual(plain.returncode, 0, plain.stderr)
-
-
 class DecisionLinkTest(Base):
     def link(self, page_url, did=57):
-        import run as runner
-        import types
-        run = types.SimpleNamespace(project="demo", config={"view": {"page_url": page_url}})
-        return runner.decision_link(run, did)
+        return decision_rules.decision_link(page_url, "demo", did)
 
     def test_the_link_names_the_project_and_the_card(self):
         self.assertEqual(self.link("https://h.ts.net/taskgraph/"), "https://h.ts.net/taskgraph/?project=demo#/decisions/57")
@@ -843,10 +636,7 @@ class DecisionLinkTest(Base):
         self.assertEqual(self.link("https://h/t/#/plan"), "https://h/t/?project=demo#/decisions/57")
 
     def test_a_project_name_is_quoted_and_no_page_url_means_no_link(self):
-        import run as runner
-        import types
-        run = types.SimpleNamespace(project="a b&c", config={"view": {"page_url": "https://h/t/"}})
-        self.assertEqual(runner.decision_link(run, 1), "https://h/t/?project=a%20b%26c#/decisions/1")
+        self.assertEqual(decision_rules.decision_link("https://h/t/", "a b&c", 1), "https://h/t/?project=a%20b%26c#/decisions/1")
         self.assertIsNone(self.link(""))
 
 

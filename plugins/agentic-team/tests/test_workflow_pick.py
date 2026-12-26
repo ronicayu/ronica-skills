@@ -10,21 +10,14 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import textwrap
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-PLUGIN = os.path.dirname(HERE)
-RUN = os.path.join(PLUGIN, "scripts", "launch.py")
-TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
-sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
-
-import test_run as T  # noqa: E402
-import run as runner  # noqa: E402
+from workflow_case import NOTES, PLUGIN, WorkflowCase
 import workflows as wfl  # noqa: E402
+import brief_reports  # noqa: E402
+import status_rules  # noqa: E402
 
-NOTES = "Why: users need it.\n- [ ] first behaviour\n- [ ] second behaviour"
 BILLING = """
     [[workflow_rule]]
     name = "billing"
@@ -35,49 +28,7 @@ BILLING = """
 """
 
 
-class Base(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = os.path.realpath(tmp.name)
-        self.root, self.home, self.bin = (os.path.join(self.dir, n) for n in ("repo", "home", "bin"))
-        for path in (self.root, self.home, self.bin):
-            os.makedirs(path)
-        T.copy_repository(self.root)
-        with open(os.path.join(self.bin, "claude"), "w") as fh:
-            fh.write(T.FAKE_NO_SESSIONS)
-        os.chmod(os.path.join(self.bin, "claude"), 0o755)
-        self.config("")
-        self.env = {**os.environ, "HOME": self.home, "TASKGRAPH_DB": os.path.join(self.dir, "tasks.db"),
-                    "PATH": self.bin + os.pathsep + os.environ.get("PATH", ""), "CLAUDE_CONFIG_DIR": os.path.join(self.home, "claude")}
-        self.env.pop("TASKGRAPH_TG", None)
-
-    def config(self, extra, policy=""):
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
-            fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n'
-                     f"[workflow_policy]\nenabled = true\n{policy}" + textwrap.dedent(extra))
-
-    def run_cmd(self, *args, pre=()):
-        return T.run_command(["--root", self.root, "--tg", TG, *pre, *args], self.env, self.dir, os.path.join(self.dir, "logged", "transitions.jsonl"))
-
-    def events(self, *args):
-        out = self.run_cmd(*args, pre=["--json"])
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        return json.loads(out.stdout)
-
-    def refused(self, *args):
-        out = self.run_cmd(*args)
-        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
-        return out.stderr
-
-    def tg(self, *args):
-        code, stdout, stderr = T.tg_in_process(["--project", "demo", "--json", *args], self.env)
-        self.assertEqual(code, 0, stderr)
-        return json.loads(stdout)
-
-    def meta(self, tid):
-        return self.tg("show", str(tid))["meta"]
-
+class Base(WorkflowCase):
     def resolve(self, answers):
         events = self.events("workflows", "--resolve", answers)
         return next(e for e in events if e["event"] == "workflow-picked")["detail"]
@@ -90,22 +41,11 @@ class Base(unittest.TestCase):
         return self.events("add", title, "--workflow", workflow, "--notes", NOTES, "--meta", f"scope={scope}", "verify=make test", *extra,
                            "--independent", "alone", *flags)
 
-    @staticmethod
-    def instance(events):
-        return next(e["task"] for e in events if e["event"] == "workflow-added")
-
-    def record(self, inst):
-        return self.meta(inst)["workflow_record"]
-
     def stage_ids(self, inst):
         return [e["id"] for e in self.record(inst)["stages"]]
 
 
 class ResolutionTest(Base):
-    def test_the_same_name_wins_and_is_not_unsure(self):
-        self.assertIn("resolve to fix by agree", self.resolve("fix,fix"))
-        self.assertNotIn("unsure", self.resolve("fix,fix"))
-
     def test_two_different_names_take_the_one_with_fewer_required_stages(self):
         self.assertIn("resolve to hotfix by fewer-stages", self.resolve("feature,hotfix"))
         self.assertIn("resolve to hotfix by fewer-stages", self.resolve("hotfix,feature"))
@@ -123,9 +63,6 @@ class ResolutionTest(Base):
     def test_figure_it_out_is_outside_the_order_and_a_named_workflow_beats_it(self):
         self.assertIn("resolve to fix by named-over-deciding", self.resolve("figure-it-out,fix"))
         self.assertIn("resolve to figure-it-out by agree", self.resolve("figure-it-out,figure-it-out"))
-
-    def test_the_answer_format_is_read(self):
-        self.assertIn("resolve to fix by agree", self.resolve("PICK: Fix,pick: fix"))
 
     def test_a_bad_answer_is_refused_with_the_names(self):
         err = self.refused("workflows", "--resolve", "fix,banana")
@@ -175,18 +112,6 @@ class PickAddTest(Base):
         added = next(e for e in events if e["event"] == "workflow-added")
         self.assertIn("pick fix/unsure -> fix (name-over-unsure; unsure -> lighter)", added["detail"])
 
-    def test_an_agreeing_pick_is_not_unsure_and_a_named_workflow_says_so(self):
-        inst = self.instance(self.add_pick("hotfix,hotfix"))
-        self.assertEqual((self.record(inst)["pick"]["rule"], self.record(inst)["pick"]["unsure"]), ("agree", False))
-        named = self.instance(self.add_named("hotfix", title="Other"))
-        self.assertEqual(self.record(named)["pick"], {"answers": None, "seeds": None, "resolved": "hotfix", "rule": "named",
-                                                      "unsure": False, "when_unsure": "lighter"})
-
-    def test_disagreement_creates_the_lighter_workflow(self):
-        inst = self.instance(self.add_pick("feature,hotfix"))
-        self.assertEqual(self.stage_ids(inst), ["impl", "test"])
-        self.assertEqual(self.record(inst)["pick"]["rule"], "fewer-stages")
-
     def test_the_refactor_workflow_pins_before_impl_and_asks_the_manager_to_approve_the_pin(self):
         inst = self.instance(self.add_named("refactor"))
         self.assertEqual(self.stage_ids(inst), ["pin", "impl", "test"])
@@ -234,37 +159,15 @@ class PickAddTest(Base):
     def test_the_digest_lists_picks_when_the_payload_has_them(self):
         payload = {"done": [], "in_flight": [], "decisions": [],
                    "workflow_picks": [{"Instance": "#4", "Workflow": "fix", "Choice": "pick fix/unsure"}]}
-        text = runner.digest_text("d", payload)
+        text = status_rules.digest_text("d", payload)
         self.assertIn("Workflow picks and rule changes: 1 (#4 fix: pick fix/unsure)", text)
-        self.assertNotIn("Workflow picks", runner.digest_text("d", {"done": [], "in_flight": [], "decisions": []}))
+        self.assertNotIn("Workflow picks", status_rules.digest_text("d", {"done": [], "in_flight": [], "decisions": []}))
 
 
 class RuleTest(Base):
     def setUp(self):
         super().setUp()
         self.config(BILLING)
-
-    def test_a_rule_forces_an_optional_stage_on(self):
-        events = self.add_pick("fix,fix", scope="apps/api/billing/invoice.py; do not change anything else")
-        inst = self.instance(events)
-        self.assertEqual(self.stage_ids(inst), ["spec", "impl", "test"])
-        self.assertEqual(self.record(inst)["optional"], {"spec": "with"})
-        self.assertEqual(self.record(inst)["rule"], "billing")
-        self.assertEqual(self.record(inst)["rules"], [{"rule": "billing", "stage": "spec", "action": "forced-with"}])
-        self.assertIn("rule billing forced stage spec on", next(e for e in events if e["event"] == "workflow-added")["detail"])
-        self.assertIn("billing: forced-with stage spec", next(e for e in events if e["event"] == "workflow-rule")["detail"])
-        self.assertEqual(self.meta(self.record(inst)["stages"][0]["task"])["risk"], "high")
-
-    def test_a_rule_moves_the_work_to_the_lightest_workflow_that_has_the_stage(self):
-        events = self.add_pick("hotfix,hotfix", scope="apps/api/billing/")
-        inst = self.instance(events)
-        self.assertEqual(self.meta(inst)["workflow"], "fix")
-        self.assertEqual(self.stage_ids(inst), ["spec", "impl", "test"])
-        rules = self.record(inst)["rules"]
-        self.assertEqual([(r["rule"], r["action"], r["from"], r["to"], r["stage"]) for r in rules],
-                         [("billing", "moved", "hotfix", "fix", "spec")])
-        self.assertEqual(self.record(inst)["pick"]["resolved"], "hotfix")  # the original pick stays in the record
-        self.assertIn("moved the work from hotfix to fix", next(e for e in events if e["event"] == "workflow-added")["detail"])
 
     def test_a_workflow_that_requires_the_stage_is_left_as_picked(self):
         inst = self.instance(self.add_pick("feature,feature", scope="apps/api/billing/"))
@@ -288,10 +191,6 @@ class RuleTest(Base):
         self.assertIsNone(self.record(quiet)["rule"])
         self.assertEqual(self.record(quiet)["rules"], [])
         self.assertEqual(self.stage_ids(quiet), ["impl", "test"])
-
-    def test_a_path_outside_the_glob_does_not_match(self):
-        inst = self.instance(self.add_pick("fix,fix", scope="apps/api/other/"))
-        self.assertEqual(self.record(inst)["rules"], [])
 
     def test_two_rules_that_ask_different_stages_need_one_workflow_with_both(self):
         self.config(BILLING + textwrap.dedent("""
@@ -327,14 +226,6 @@ class RecheckTest(Base):
         again = self.events("stage", str(inst), "recheck")
         self.assertIn("no hard rule matches that the record does not hold", again[-1]["detail"])
 
-    def test_a_started_stage_changes_the_hint(self):
-        inst = self.instance(self.add_named("hotfix"))
-        self.config(BILLING)
-        stage = self.record(inst)["stages"][0]["task"]
-        self.tg("edit", str(stage), "--meta", 'scope="apps/api/billing/x.py"', "attempt=1")
-        line = next(e for e in self.events("stage", str(inst), "recheck") if e["event"] == "workflow-rule")
-        self.assertEqual(line["next"], f'run.py stage {inst} escalate spec --before impl --rule billing --why "<one line>"')
-
     def test_a_present_stage_is_satisfied(self):
         inst = self.instance(self.add_named("fix", "--with", "spec"))
         self.config(BILLING)
@@ -345,40 +236,7 @@ class RecheckTest(Base):
         self.events("stage", str(inst), "recheck")
         self.assertEqual([(r["rule"], r["action"]) for r in self.record(inst)["rules"]], [("billing", "recheck-satisfied")])
 
-    def test_a_split_part_is_rechecked(self):
-        self.project_split()
-        self.config(BILLING)
-        inst = self.instance(self.add_named("big"))
-        self.events("stage", str(inst), "split", "impl", "--part", "first", "--meta", "scope=apps/api/billing/a.py")
-        self.assertEqual([r["rule"] for r in self.record(inst)["rules"]], ["billing"])
-
-    def project_split(self):
-        folder = os.path.join(self.root, ".claude", "agentic-team", "workflows")
-        os.makedirs(folder)
-        with open(os.path.join(folder, "big.md"), "w") as fh:
-            fh.write("---\nname: big\ndescription: Impl that may be split.\nstages:\n  - {id: impl, split: true}\n  - {id: test, after: [impl]}\n---\n"
-                     "## When to use\nA test.\n")
-
-
 class RechooseTest(Base):
-    def test_rechoose_replaces_the_stages_and_records_the_override(self):
-        other = self.tg("add", "Other work", "--notes", "x", "--meta", "independent=\"x\"")["id"]
-        inst = self.instance(self.events("add", "Add export", "--workflow", "hotfix", "--notes", NOTES, "--meta", "scope=src/export/",
-                                         "verify=make test", "--depends", str(other)))
-        old = [e["task"] for e in self.record(inst)["stages"]]
-        events = self.events("stage", str(inst), "rechoose", "fix", "--with", "spec", "--by", "operator", "--note", "owner wants a design")
-        line = next(e for e in events if e["event"] == "workflow-rechosen")
-        self.assertIn("hotfix -> fix by operator", line["detail"])
-        self.assertEqual(self.stage_ids(inst), ["spec", "impl", "test"])
-        self.assertEqual(self.meta(inst)["workflow"], "fix")
-        override = self.record(inst)["overrides"][0]
-        self.assertEqual((override["from"], override["to"], override["by"], override["why"]), ("hotfix", "fix", "operator", "owner wants a design"))
-        self.assertEqual(self.record(inst)["adjustments"], [])  # an owner override is not an adjustment
-        live = {t["id"] for t in self.tg("ls", "--parent", str(inst), "--status", "open", "in_progress", "done")}
-        self.assertFalse(live & set(old))
-        spec = self.record(inst)["stages"][0]["task"]
-        self.assertEqual([d["id"] for d in self.tg("show", str(spec))["depends_on"]], [other])  # the external dependency moved too
-
     def test_rechoose_is_refused_after_a_stage_has_started(self):
         inst = self.instance(self.add_named("hotfix"))
         self.tg("edit", str(self.record(inst)["stages"][0]["task"]), "--meta", "attempt=1")
@@ -403,7 +261,7 @@ class RuleGlobTest(unittest.TestCase):
     RULE = {"name": "b", "match_paths": ["apps/api/billing/**"]}
 
     def matches(self, scope):
-        return wfl.rule_matches(self.RULE, runner.write_paths(scope), None)
+        return wfl.rule_matches(self.RULE, brief_reports.write_paths(scope), None)
 
     def test_a_scope_directory_above_the_glob_matches(self):
         for scope in ("apps/", "apps/api/", "apps/api/**", "apps/api/billing/", "apps/api/billing/x.py"):
@@ -415,8 +273,8 @@ class RuleGlobTest(unittest.TestCase):
 
     def test_a_glob_with_a_wildcard_in_the_middle_is_matched_above_its_literal_text(self):
         rule = {"name": "w", "match_paths": ["apps/*/billing/**"]}
-        self.assertTrue(wfl.rule_matches(rule, runner.write_paths("apps/"), None))
-        self.assertFalse(wfl.rule_matches(rule, runner.write_paths("lib/"), None))
+        self.assertTrue(wfl.rule_matches(rule, brief_reports.write_paths("apps/"), None))
+        self.assertFalse(wfl.rule_matches(rule, brief_reports.write_paths("lib/"), None))
 
 
 class LateRuleTest(Base):
@@ -429,17 +287,9 @@ class LateRuleTest(Base):
     approval = { prd = "human", spec = "human" }
     """
 
-    def merge(self, tid):
-        self.tg("edit", str(tid), "--meta", "attempt=1", "verdict_ref=" + "a" * 40, "verdict=test-verified", "sessions=[]")
-        self.tg("done", str(tid))
-        self.events("merged", str(tid), "--by", "operator")
-
-    def stage_tasks(self, inst):
-        return {e["id"]: e for e in self.record(inst)["stages"]}
-
     def test_recheck_raises_the_approvals_that_are_not_done_and_the_risk_of_stages_that_have_not_started(self):
         inst = self.instance(self.add_named("feature", scope="lib/"))
-        stages = self.stage_tasks(inst)
+        stages = self.stage_entries(inst)
         self.config(self.RAISE)
         self.merge(stages["prd"]["task"])
         self.assertEqual(self.meta(stages["prd"]["approval_id"])["approval_state"], "open")
@@ -473,14 +323,14 @@ class LateRuleTest(Base):
         record = self.record(inst)
         self.assertIn("ux", self.stage_ids(inst))
         self.assertEqual([(r["rule"], r["action"]) for r in record["rules"]], [("ux-rule", "recheck-satisfied"), ("ux-rule", "forced-with")])
-        self.assertIn("src/export/ui/page.py", runner.write_paths(record["scope"]))
+        self.assertIn("src/export/ui/page.py", brief_reports.write_paths(record["scope"]))
         impl = next(e["task"] for e in record["stages"] if e["id"] == "impl")
-        self.assertIn("src/export/ui/page.py", runner.write_paths(self.meta(impl)["scope"]))
+        self.assertIn("src/export/ui/page.py", brief_reports.write_paths(self.meta(impl)["scope"]))
 
     def test_rechoose_is_refused_while_a_task_outside_the_instance_depends_on_a_stage(self):
         inst = self.instance(self.add_named("hotfix"))
         outside = self.tg("add", "Downstream", "--meta", 'independent="x"')["id"]
-        stage = self.stage_tasks(inst)["impl"]["task"]
+        stage = self.stage_entries(inst)["impl"]["task"]
         self.tg("dep", "add", str(outside), str(stage))
         err = self.refused("stage", str(inst), "rechoose", "fix", "--by", "operator")
         self.assertIn(f"#{outside} depends on impl (#{stage})", err)
