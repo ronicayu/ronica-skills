@@ -1475,14 +1475,13 @@ class BoundaryTest(unittest.TestCase):
             self.assertLessEqual(sum(1 for _ in fh), 900)
 
     def test_each_shell_has_the_methods_of_its_protocol_with_their_signatures(self):
-        import run
+        import closing
 
         def parameters(function):
             return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
         for name, protocol in SHELLS.items():
             declared = rule_script.methods(protocol)
-            shell = {n: v for cls in reversed(getattr(run, name).__mro__) for n, v in vars(cls).items()
-                     if callable(v) and not n.startswith("_")}
+            shell = rule_boundaries.members(getattr(closing, name))
             self.assertEqual(set(shell), set(declared), name)
             for method in declared:
                 with self.subTest(f"{name}.{method}"):
@@ -1500,9 +1499,7 @@ class BoundaryTest(unittest.TestCase):
                 ops.read_task()
 
     def test_only_listed_shell_methods_print_or_decide(self):
-        classes = {node.name: node for node in rule_boundaries.tree("run").body if isinstance(node, ast.ClassDef)}
-        shell_methods = [node for name in ("RepoShell", *SHELLS) for node in classes[name].body
-                         if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")]
+        shell_methods = [method for name in SHELLS for method in rule_boundaries.shell_methods(name)]
         for method in shell_methods:
             if method.name not in SHELL_PRINTS | SHELL_DECIDES | {"say"}:
                 refuses = any(isinstance(node, ast.Raise) and "Refused" in ast.dump(node) for node in ast.walk(method))

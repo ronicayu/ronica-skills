@@ -25,6 +25,9 @@ import test_run as T  # noqa: E402
 import record_rules  # noqa: E402
 import run as runner  # noqa: E402
 import workflows as wfl  # noqa: E402
+import runtime  # noqa: E402
+import sessions  # noqa: E402
+import stages as stages_module  # noqa: E402
 
 SHA = "a" * 40
 NOTES = "Why: users need it.\n- [ ] first behaviour\n- [ ] second behaviour"
@@ -618,7 +621,7 @@ class ReviewFixTest(Base):
         self.merge(stages["prd"])
         dec = self.approval(inst, "prd")
         self.tg("edit", str(dec), "--meta", f'due_at="{stamp(-datetime.timedelta(minutes=1))}"')
-        real = runner.due_time
+        real = stages_module.due_time
         env = dict(self.env)
 
         def answered_meanwhile(run, value, tid):
@@ -629,14 +632,14 @@ class ReviewFixTest(Base):
         args = runner.build_parser().parse_args(["--root", self.root, "--tg", TG, "record"])
         old_env = dict(os.environ)
         os.environ.update(env)
-        runner.due_time = answered_meanwhile
+        stages_module.due_time = answered_meanwhile
         try:
-            run = runner.Run(args)
-            snap = runner.Snapshot(run)
-            runner.approve_due(run, snap)
+            run = runtime.Run(args)
+            snap = sessions.Snapshot(run)
+            stages_module.approve_due(run, snap)
             self.assertEqual([e["event"] for e in run.events if e["event"] == "approval-due"], [])
         finally:
-            runner.due_time = real
+            stages_module.due_time = real
             os.environ.clear()
             os.environ.update(old_env)
         self.assertEqual(self.node(dec)["notes"], "Approved by manager: checked")

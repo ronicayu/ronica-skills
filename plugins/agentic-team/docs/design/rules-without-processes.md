@@ -1,19 +1,19 @@
 # Design: rules that run without processes
 
-Status: accepted direction, 2026-12-25. The owner asked for this refactoring; the steps in section 6 carry it out.
+Status: accepted direction, 2026-12-25; the split into modules (section 4) accepted 2026-12-26. The steps in section 6 carry it out.
 
 ## 1. Decision
 
 Each command's rules move out of `run.py` into modules that reach nothing outside themselves. A rule is a plain function. Everything
 it needs from the world, and everything it does to it, goes through one argument, `ops`: an object with methods named for the domain
-(`ops.same_change(old, new)`, `ops.say(event, ...)`, `ops.host_merge(number, method, head)`). In `run.py` the object is the shell: its methods
+(`ops.same_change(old, new)`, `ops.say(event, ...)`, `ops.host_merge(number, method, head)`). In the module of the command the object is the shell: its methods
 call git, the code host, `claude` and the Board, as the code does today. In a rule test the object is a script: it gives prepared
 answers and records what the rule did, so the test starts no process.
 
 ```mermaid
 flowchart LR
-  C[cmd_* in run.py: parser, locks, settle] --> R[rule function]
-  R -->|ops.method| S[Shell in run.py: git, host.py, claude, Board]
+  C[cmd_*: locks, settle] --> R[rule function]
+  R -->|ops.method| S[Shell of the command: git, host.py, claude, Board]
   T[rule test] --> R
   R -.->|ops.method| P[Script in tests: answers, record of acts]
   K[contract tests] --> S
@@ -22,7 +22,7 @@ flowchart LR
 Rules that need no step stay plain functions over values, as in `merge_rules.py`. Real git is tested once for each shell method, not
 once for each rule.
 
-## 2. How the code is shaped today
+## 2. How the code was shaped at the start
 
 `run.py` has 729 top-level functions, and 454 take `run`. 117 functions call git, `claude` or the host directly, and 55 of those also
 print an event or refuse. 283 functions (2,391 lines) already reach no I/O, but they live in `run.py`.
@@ -82,12 +82,24 @@ never for a git command, so a change of git technique changes no rule test.
 | `record_rules.py` | `record_in_progress`, `record_closed`, `settle_phase` |
 | `launch_rules.py` | The gates and modes of launch and round, what a launch mark settles to |
 | `briefs.py` | `render` over a `BriefFacts` value |
-| `run.py` | The parser, `Run`, locks, the shell classes, output |
+| `run.py` | The parser, the table of commands, `main` |
+| 32 modules behind `run.py` | `Run`, the shell classes, the commands and their helpers, in layers |
+
+The [architecture guide](../architecture.md#modules-behind-runpy) draws the layers. The split was a move: a script compared each of the
+754 top-level definitions before and after it. Two knots had to be untied first:
+
+- **The shells.** `VerifyShell`, `RequestShell` and `RecordShell` built each other to reach one method, which tied 32 functions into a cycle.
+  What they shared is now in small classes that each extends: `TaskShell`, `CheckShell`, `SalvageShell`, `HoldShell`.
+- **The orders.** `Run.orders()` read the owner's decisions, so the base needed a module far above it. `standing_orders.current_orders(run)`
+  replaced it, and `runtime.stop_order(run)` reads the STOP line alone.
 
 Limits, each held by a test:
 
-- `run.py` at or below 9,000 lines at the end. The limit in the test goes down after each step and never up.
-- No rules module above 900 lines.
+- `run.py` holds `build_parser`, `execute` and `main`, and no other function.
+- A module behind `run.py` imports only modules before it in `LAYERS`, and no other script imports one, except the two uses that
+  `tests/test_layers.py` names.
+- A function rebinds (`global`) only a name of its own module, and no module imports such a name by value.
+- No rules module and no module behind `run.py` above 900 lines.
 - A rules module imports none of `run`, `board`, `host` (except its value types), `subprocess`, `os`, `socket`, and has no parameter
   named `run`.
 

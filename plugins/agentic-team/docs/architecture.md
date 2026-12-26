@@ -96,7 +96,8 @@ run `npm install -g pele` once, then
 | `scripts/config.py` | Reads, merges, and validates the project config; holds every default |
 | `scripts/mailbox.py` | The worker's mailbox commands (`ask`, `inbox`, `ack`, and the `checkin` and `hook` commands that the `--settings` hooks run) |
 | `scripts/host.py` | The code host seam: GitHub through `gh`, GitLab through `glab` |
-| `scripts/run.py` | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports |
+| `scripts/run.py` | The command line of the workflow: the parser, the table of commands and `main` |
+| The modules behind `run.py` | One module per command family, in layers: see [Modules behind run.py](#modules-behind-runpy) |
 | `scripts/launch.py` | Starts `run.py` as an imported module, so that Python uses its cached bytecode. The `run` wrapper and the `check-report` command in a brief start it |
 | `scripts/verify_rules.py` | The rules of `verify` (a verifier session, a verifier resumed in a revision, or a CI run, with its scratch CI refs) and of `revise`. It reaches git, the host, claude and Taskgraph only through its `ops` argument, so its tests start no process |
 | `scripts/delivery_rules.py` | The rules of a task's message thread: what is unanswered, unacked or held, how a message reaches its worker, what `record` says about it, and the `answer` and `steer` commands. Everything outside its arguments goes through `ops` |
@@ -118,7 +119,32 @@ run `npm install -g pele` once, then
 | `CHANGELOG.md` | What each version changed and how to upgrade from the one before |
 | `tests/` | Tests for the scripts, with a fake `claude`, a fake `gh`, and a fake `glab`. Run them in parallel, the normal gate (about two minutes): `python3.11 plugins/agentic-team/tests/run_parallel.py` (`-j N` sets the worker count, `-k PATTERN` and test names pick a subset, `--shard I/N` runs slice I of N: the sorted test ids are dealt out in turn, so the slices are disjoint and complete; CI runs six shards in parallel jobs). `tests/run_parallel.py` finds the same tests as the serial reference, `python3.11 -m unittest discover -s plugins/agentic-team/tests` (about 25 minutes), and gives the same result. Every test works in its own temporary folders, so tests may run in any order and at the same time; a new test must not use a fixed path, socket name or port. `tests/.durations.json` (git-ignored) keeps the time of each test, to start the slow ones first. The `pytest` command also works: `uv run --python 3.11 --with pytest python -m pytest plugins/agentic-team/tests -q`. |
 
+## Modules behind run.py
+
+`run.py` holds the parser and starts the command. The commands and what they share are in 32 modules under `scripts/`, in one order: a module
+imports only modules before it. `LAYERS` in `tests/rule_boundaries.py` is that order, and `tests/test_layers.py` holds it.
+
+```mermaid
+flowchart TB
+  run["run.py: parser, main"] --> cmd
+  cmd["Commands: launching, verifying, closing, rounds, answers, adding, stages, recording, adjust, advisor, status, session_view, watching"] --> facts
+  cmd -->|a shell as ops| rules["Rules: *_rules, launch_marks, lifecycle, briefs, orders, mailrows"]
+  facts["Shared by commands: attempts, task_facts, decisions, standing_orders, briefing, usage, holds, cleanup, pulls, delivery"] --> base
+  facts -->|a shell as ops| rules
+  base["Base: textutil, effects, notices, runtime, worktrees, reports, sessions, roles, mailfiles"] --> board["board.py, host.py, config.py"]
+  base --> world["git, claude, tg"]
+```
+
+- **`effects`** starts every program that changes something, and sends the Board's queued writes first. During `prime` it refuses them.
+- **`runtime`** holds `Run`: the paths, the config, the Board, git and the output of one command.
+- **`task_facts`** holds the small shells (`TaskShell`, `CheckShell`, `SalvageShell`) that the shells of the commands extend.
+- **A rules module** imports none of these modules. It gets its shell as the argument `ops`.
+
 ## Extending
+
+- **A command.** Put its rule in a rules module and its shell and `cmd_<name>` in the module of its family, then add the parser entry and the
+  name to `COMMANDS` in `run.py`. A new module takes a place in `LAYERS`. A helper that two families need goes in a module before both:
+  a layer never imports a later one, inside a function either.
 
 - **A principle.** A principle that makes sense in any project goes in the
   `principles` plugin (`plugins/principles/skills/<name>/SKILL.md`, model-invocable,

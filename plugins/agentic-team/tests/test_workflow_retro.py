@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
 import test_run as T  # noqa: E402
 import workflow_stats as wst  # noqa: E402
+import stages  # noqa: E402
 
 NOTES = "Why: users need it.\n- [ ] first behaviour\n- [ ] second behaviour"
 FAKE_CLAUDE = "#!/bin/sh\nif [ \"$1\" = agents ]; then echo '[]'; exit 0; fi\necho '[]'\n"
@@ -295,11 +296,10 @@ class CollectTest(unittest.TestCase):
             return [] if "decision" in types else self.tasks
 
     def test_the_number_of_tg_calls_does_not_grow_with_the_tasks(self):
-        import run as runner
         counts = []
         for n in (1, 30):
             fake = self.Fake(n)
-            found = runner.collect_stats(fake, None)
+            found = stages.collect_stats(fake, None)
             self.assertEqual((len(found), sum(len(i["stages"]) for i in found), found[0]["stages"][0]["attempts"]), (n, 2 * n, 1))
             counts.append(len(fake.calls))
         self.assertEqual(counts[0], counts[1])

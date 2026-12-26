@@ -1,4 +1,4 @@
-"""Contract tests of CloseShell and PrMergeShell (scripts/run.py): each method that runs git, on a small real repository.
+"""Contract tests of CloseShell and PrMergeShell (scripts/closing.py): each method that runs git, on a small real repository.
 The shape of what a method returns is the one that close_rules' Protocols declare, which the cases of test_close_rules.py
 script. No test starts Taskgraph, a session or a code host.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
@@ -11,16 +11,16 @@ from test_request_shell import BRANCH, ShellCase  # first: it puts scripts/ on t
 
 import close_rules as rules  # noqa: E402
 import lifecycle  # noqa: E402
-import run as runner  # noqa: E402
+import closing  # noqa: E402
 
 
 class CloseShellCase(ShellCase):
     def setUp(self):
         super().setUp()
-        self.close = runner.CloseShell(self.run_, self.task)
+        self.close = closing.CloseShell(self.run_, self.task)
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        self.batch = runner.PrMergeShell(self.run_, stack)
+        self.batch = closing.PrMergeShell(self.run_, stack)
 
 
 class CheckoutTest(CloseShellCase):

@@ -1,4 +1,4 @@
-"""Contract tests of RequestShell (scripts/run.py): each method that runs git, on a small real repository. The shape of what
+"""Contract tests of RequestShell (scripts/pulls.py): each method that runs git, on a small real repository. The shape of what
 a method returns is the one that the rules' Protocol declares, which the cases of test_request_rules.py script. No test
 starts Taskgraph, a session or a code host.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
@@ -15,7 +15,10 @@ import test_run  # first: it puts scripts/ on the path
 
 import lifecycle  # noqa: E402
 import request_rules as rules  # noqa: E402
-import run as runner  # noqa: E402
+import effects  # noqa: E402
+import holds  # noqa: E402
+import pulls  # noqa: E402
+import runtime  # noqa: E402
 
 BRANCH = "worktree-task-1"
 CONFIG = '[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n[merge]\nmode = "pr"\nhost = "github"\nbase = "main"\n'
@@ -41,14 +44,14 @@ class ShellCase(unittest.TestCase):
             fh.write(CONFIG)
         identity = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "t"), ("EMAIL", "t@example.com"))}
         for patch in (unittest.mock.patch.dict(os.environ, {"HOME": folder, "GIT_CONFIG_NOSYSTEM": "1", **identity}),
-                      unittest.mock.patch.object(runner, "ACTIVE_BOARD", None)):
+                      unittest.mock.patch.object(effects, "ACTIVE_BOARD", None)):
             patch.start()
             self.addCleanup(patch.stop)
         self.base = self.commit("f", "one\ntwo\nthree\n")
         self.git("push", "-q", "origin", "main")
-        self.run_ = runner.Run(types.SimpleNamespace(root=self.root, json=False, tg=test_run.TG, run_dir=None, command="test"))
+        self.run_ = runtime.Run(types.SimpleNamespace(root=self.root, json=False, tg=test_run.TG, run_dir=None, command="test"))
         self.task = {"id": 1, "title": "Make it", "status": "in_progress", "meta": {}, "depends_on": []}
-        self.shell = runner.RequestShell(self.run_, self.task)
+        self.shell = pulls.RequestShell(self.run_, self.task)
         self.wt = os.path.join(self.root, ".claude", "worktrees", "task-1")
 
     def git(self, *args, cwd=None):
@@ -240,7 +243,8 @@ class ChangeTest(ShellCase):
         self.assertEqual(self.shell.stale_base(head), (stacked, "origin/main", [stacked]))
 
     def test_landed_is_the_span_of_a_merged_head_that_run_py_did_not_push(self):
-        self.run_.orders = lambda: types.SimpleNamespace(rules={"enabled": True})
+        orders = types.SimpleNamespace(rules={"enabled": True})
+        self.enterContext(unittest.mock.patch.object(holds, "current_orders", lambda run: orders))
         head = self.on_branch(self.base, "a", "a\n")
         self.git("merge", "-q", "--squash", head)
         self.git("commit", "-q", "-m", "squash")

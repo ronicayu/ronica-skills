@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
 import test_run as T  # noqa: E402
 import launch_rules  # noqa: E402
-import run as runner  # noqa: E402
+import lifecycle  # noqa: E402
 
 SHA = "a" * 40
 NOTES = "Why: users need it.\n- [ ] first behaviour\n- [ ] second behaviour"
@@ -351,11 +351,11 @@ class EscalateTest(Base):
         stopped = lambda reason: [{"kind": "task", "attempt": 3, "status": "STOPPED", "body": f"Head: {SHA}\n{reason}Files: None"}]
         launch_rules.refuse_past_cap(5, 4, stopped("Reason: escalated\n"), None)  # no Refused
         launch_rules.refuse_past_cap(5, 4, stopped("Reason: pause\n"), None)
-        with self.assertRaises(runner.Refused):
+        with self.assertRaises(lifecycle.Refused):
             launch_rules.refuse_past_cap(5, 4, stopped("Reason: recover\n"), None)
-        with self.assertRaises(runner.Refused):
+        with self.assertRaises(lifecycle.Refused):
             launch_rules.refuse_past_cap(5, 4, stopped(""), None)
-        with self.assertRaises(runner.Refused):
+        with self.assertRaises(lifecycle.Refused):
             launch_rules.refuse_past_cap(5, 4, [{"kind": "task", "attempt": 3, "status": "ISSUES", "body": "Status: ISSUES"}], None)
         self.assertEqual(launch_rules.launch_cause({}, stopped("Reason: escalated\n"), 3), "escalated")
         self.assertEqual(launch_rules.launch_cause({}, stopped("Reason: recover\n"), 3), "retry-stopped")

@@ -1,4 +1,4 @@
-"""Contract tests of VerifyShell (scripts/run.py): each method that runs git, on a small real repository. No test starts
+"""Contract tests of VerifyShell (scripts/verifying.py): each method that runs git, on a small real repository. No test starts
 Taskgraph, a session or a code host.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
@@ -7,13 +7,13 @@ import unittest
 
 from test_request_shell import BRANCH, ShellCase
 
-import run as runner  # noqa: E402
+import verifying  # noqa: E402
 
 
 class VerifyShellTest(ShellCase):
     def setUp(self):
         super().setUp()
-        self.shell = runner.VerifyShell(self.run_, self.task)
+        self.shell = verifying.VerifyShell(self.run_, self.task)
         self.folder = "task-1"
 
     def test_the_head_and_the_changed_files_of_a_folder(self):

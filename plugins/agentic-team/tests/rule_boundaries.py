@@ -1,5 +1,5 @@
-"""What the boundary tests of the rules modules share: which modules hold rules, and which functions of run.py print,
-itself or through a rule."""
+"""What the boundary tests share: the modules behind run.py in the order in which they may import each other, the modules that
+hold rules, and which functions print, themselves or through a rule."""
 import ast
 import functools
 import glob
@@ -8,7 +8,14 @@ import os
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 RULE_MODULES = tuple(sorted({os.path.basename(path)[:-3] for path in glob.glob(os.path.join(SCRIPTS, "*_rules.py"))}
                             | {"launch_marks", "mailrows", "lifecycle", "briefs", "brief_reports"}))
-OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3"}
+# A module imports only modules to its left. A new module goes where its imports allow; a cycle means that a part belongs lower.
+LAYERS = ("textutil", "effects", "notices", "runtime",
+          "worktrees", "reports", "sessions", "roles", "mailfiles", "attempts", "task_facts", "decisions", "standing_orders", "briefing",
+          "usage", "holds", "cleanup",
+          "pulls", "delivery", "launching", "verifying", "closing", "rounds", "answers", "adding", "stages", "recording", "adjust",
+          "advisor", "status", "session_view", "watching",
+          "run")
+OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", *LAYERS}
 
 
 @functools.lru_cache(maxsize=None)
@@ -26,13 +33,42 @@ def emits(node):
 
 
 def functions(module):
+    """The top-level functions of a module; "run" stands for run.py and every module behind it."""
+    if module == "run":
+        return {name: node for layer in LAYERS for name, node in _own_functions(layer).items()}
+    return _own_functions(module)
+
+
+def _own_functions(module):
     return {node.name: node for node in tree(module).body if isinstance(node, ast.FunctionDef)}
 
 
+def shell(name):
+    """The class of this name, from the module of LAYERS that holds it."""
+    return next(node for layer in LAYERS for node in tree(layer).body if isinstance(node, ast.ClassDef) and node.name == name)
+
+
+def shell_methods(name, inherited=True):
+    """The public methods of a shell class, those of its bases included unless `inherited` is false."""
+    node = shell(name)
+    found = {}
+    for base in reversed(node.bases if inherited else ()):
+        found.update({m.name: m for m in shell_methods(base.id)})
+    found.update({m.name: m for m in node.body if isinstance(m, ast.FunctionDef) and not m.name.startswith("_")})
+    return list(found.values())
+
+
+def members(cls):
+    """{name: function} of the public methods of a loaded shell class, those of its bases included."""
+    return {name: value for base in reversed(cls.__mro__) for name, value in vars(base).items()
+            if callable(value) and not name.startswith("_")}
+
+
+@functools.lru_cache(maxsize=None)
 def _targets(module):
     """The names by which `module` reaches rules: (module aliases, names imported from a rule module)."""
     aliases, names = {}, {}
-    for node in tree(module).body:
+    for node in [node for name in (LAYERS if module == "run" else (module,)) for node in tree(name).body]:
         if isinstance(node, ast.Import):
             aliases.update({a.asname or a.name: a.name for a in node.names if a.name in RULE_MODULES})
         elif isinstance(node, ast.ImportFrom) and node.module in RULE_MODULES:
@@ -70,7 +106,7 @@ def _named(node):
 
 @functools.lru_cache(maxsize=None)
 def printing_functions():
-    """The functions of run.py that print: with `emit`, through a rule, or through another such function."""
+    """The functions of run.py and the modules behind it that print: with `emit`, through a rule, or through another such function."""
     every = functions("run")
     found = {name for name, node in every.items() if emits(node) or _rules_called("run", node) & printing_rules()}
     while more := {name for name, node in every.items() if name not in found and _named(node) & found}:

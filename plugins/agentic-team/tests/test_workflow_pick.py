@@ -21,8 +21,9 @@ TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
 import test_run as T  # noqa: E402
-import run as runner  # noqa: E402
 import workflows as wfl  # noqa: E402
+import brief_reports  # noqa: E402
+import notices  # noqa: E402
 
 NOTES = "Why: users need it.\n- [ ] first behaviour\n- [ ] second behaviour"
 BILLING = """
@@ -234,9 +235,9 @@ class PickAddTest(Base):
     def test_the_digest_lists_picks_when_the_payload_has_them(self):
         payload = {"done": [], "in_flight": [], "decisions": [],
                    "workflow_picks": [{"Instance": "#4", "Workflow": "fix", "Choice": "pick fix/unsure"}]}
-        text = runner.digest_text("d", payload)
+        text = notices.digest_text("d", payload)
         self.assertIn("Workflow picks and rule changes: 1 (#4 fix: pick fix/unsure)", text)
-        self.assertNotIn("Workflow picks", runner.digest_text("d", {"done": [], "in_flight": [], "decisions": []}))
+        self.assertNotIn("Workflow picks", notices.digest_text("d", {"done": [], "in_flight": [], "decisions": []}))
 
 
 class RuleTest(Base):
@@ -403,7 +404,7 @@ class RuleGlobTest(unittest.TestCase):
     RULE = {"name": "b", "match_paths": ["apps/api/billing/**"]}
 
     def matches(self, scope):
-        return wfl.rule_matches(self.RULE, runner.write_paths(scope), None)
+        return wfl.rule_matches(self.RULE, brief_reports.write_paths(scope), None)
 
     def test_a_scope_directory_above_the_glob_matches(self):
         for scope in ("apps/", "apps/api/", "apps/api/**", "apps/api/billing/", "apps/api/billing/x.py"):
@@ -415,8 +416,8 @@ class RuleGlobTest(unittest.TestCase):
 
     def test_a_glob_with_a_wildcard_in_the_middle_is_matched_above_its_literal_text(self):
         rule = {"name": "w", "match_paths": ["apps/*/billing/**"]}
-        self.assertTrue(wfl.rule_matches(rule, runner.write_paths("apps/"), None))
-        self.assertFalse(wfl.rule_matches(rule, runner.write_paths("lib/"), None))
+        self.assertTrue(wfl.rule_matches(rule, brief_reports.write_paths("apps/"), None))
+        self.assertFalse(wfl.rule_matches(rule, brief_reports.write_paths("lib/"), None))
 
 
 class LateRuleTest(Base):
@@ -473,9 +474,9 @@ class LateRuleTest(Base):
         record = self.record(inst)
         self.assertIn("ux", self.stage_ids(inst))
         self.assertEqual([(r["rule"], r["action"]) for r in record["rules"]], [("ux-rule", "recheck-satisfied"), ("ux-rule", "forced-with")])
-        self.assertIn("src/export/ui/page.py", runner.write_paths(record["scope"]))
+        self.assertIn("src/export/ui/page.py", brief_reports.write_paths(record["scope"]))
         impl = next(e["task"] for e in record["stages"] if e["id"] == "impl")
-        self.assertIn("src/export/ui/page.py", runner.write_paths(self.meta(impl)["scope"]))
+        self.assertIn("src/export/ui/page.py", brief_reports.write_paths(self.meta(impl)["scope"]))
 
     def test_rechoose_is_refused_while_a_task_outside_the_instance_depends_on_a_stage(self):
         inst = self.instance(self.add_named("hotfix"))

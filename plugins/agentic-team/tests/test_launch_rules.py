@@ -23,6 +23,7 @@ import host as codehost  # noqa: E402
 import launch_marks as marks  # noqa: E402
 import launch_rules as rules  # noqa: E402
 import lifecycle  # noqa: E402
+import launching  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
 BASE, NEW = "c" * 40, "d" * 40
@@ -1789,13 +1790,10 @@ class BoundaryTest(unittest.TestCase):
                     self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{name}: {node.name} takes run")
 
     def shell(self):
-        shell = next(node for node in rule_boundaries.tree("run").body
-                     if isinstance(node, ast.ClassDef) and node.name == "LaunchShell")
-        return [node for node in shell.body if isinstance(node, ast.FunctionDef)]
+        return rule_boundaries.shell_methods("LaunchShell")
 
     def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        import run
-        shell = {name: value for name, value in vars(run.LaunchShell).items() if callable(value) and not name.startswith("_")}
+        shell = rule_boundaries.members(launching.LaunchShell)
         self.assertEqual(set(shell), set(OPS))
 
         def parameters(function):

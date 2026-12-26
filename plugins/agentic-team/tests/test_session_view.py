@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
 import test_run as T  # noqa: E402
 import transcript_tail as tt  # noqa: E402
+import decisions  # noqa: E402
 
 with open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json")) as fh:
     VERSION = json.load(fh)["version"]
@@ -828,10 +829,9 @@ class AddDecisionTest(Base):
 
 class DecisionLinkTest(Base):
     def link(self, page_url, did=57):
-        import run as runner
         import types
         run = types.SimpleNamespace(project="demo", config={"view": {"page_url": page_url}})
-        return runner.decision_link(run, did)
+        return decisions.decision_link(run, did)
 
     def test_the_link_names_the_project_and_the_card(self):
         self.assertEqual(self.link("https://h.ts.net/taskgraph/"), "https://h.ts.net/taskgraph/?project=demo#/decisions/57")
@@ -843,10 +843,9 @@ class DecisionLinkTest(Base):
         self.assertEqual(self.link("https://h/t/#/plan"), "https://h/t/?project=demo#/decisions/57")
 
     def test_a_project_name_is_quoted_and_no_page_url_means_no_link(self):
-        import run as runner
         import types
         run = types.SimpleNamespace(project="a b&c", config={"view": {"page_url": "https://h/t/"}})
-        self.assertEqual(runner.decision_link(run, 1), "https://h/t/?project=a%20b%26c#/decisions/1")
+        self.assertEqual(decisions.decision_link(run, 1), "https://h/t/?project=a%20b%26c#/decisions/1")
         self.assertIsNone(self.link(""))
 
 

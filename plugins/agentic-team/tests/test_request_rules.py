@@ -20,6 +20,7 @@ sys.path.insert(0, SCRIPTS)
 import host as codehost  # noqa: E402
 import lifecycle  # noqa: E402
 import request_rules as rules  # noqa: E402
+import pulls  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
 BASE, NEW = "c" * 40, "d" * 40
@@ -1013,7 +1014,6 @@ class MergeRequestTest(Case):
 
 RULE_MODULES = ("request_rules.py", "lifecycle.py")
 OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "config", "sqlite3", "urllib", "tempfile"}
-RUN_PY_LINES = 11871  # goes down as rules leave run.py, never up
 
 # The shell methods that still reach an unchanged helper of run.py that prints, and those whose helper decides what to
 # write or ask without printing. Both only get shorter. `say` is the one method that prints for the rules.
@@ -1034,14 +1034,11 @@ class BoundaryTest(unittest.TestCase):
                     self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{name}: {node.name} takes run")
 
     def shell(self):
-        shell = next(node for node in rule_boundaries.tree("run").body
-                     if isinstance(node, ast.ClassDef) and node.name == "RequestShell")
-        return [node for node in shell.body if isinstance(node, ast.FunctionDef)]
+        return rule_boundaries.shell_methods("RequestShell")
 
     def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        import run
-        shell = {name: value for name, value in vars(run.RequestShell).items() if callable(value) and not name.startswith("_")}
-        self.assertEqual(set(shell), set(OPS))
+        shell = rule_boundaries.members(pulls.RequestShell)
+        self.assertLessEqual(set(OPS), set(shell))  # TaskShell has a few more, which test_verify_rules checks
 
         def parameters(function):
             return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
@@ -1073,10 +1070,6 @@ class BoundaryTest(unittest.TestCase):
                                  f"RequestShell.{method.name} prints or refuses; a rule does that")
         self.assertEqual(rule_boundaries.printing_methods([m for m in methods_of_shell if m.name != "say"]), SHELL_PRINTS)
         self.assertLessEqual(SHELL_DECIDES, {method.name for method in methods_of_shell})
-
-    def test_run_py_does_not_grow(self):
-        with open(os.path.join(SCRIPTS, "run.py")) as fh:
-            self.assertLessEqual(sum(1 for _ in fh), RUN_PY_LINES)
 
 
 if __name__ == "__main__":

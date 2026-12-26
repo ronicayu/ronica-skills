@@ -13,7 +13,11 @@ import test_run as T
 
 import cost_stats as cst
 import model_watch as mwatch
-import run as runner
+import board  # noqa: E402
+import cost_stats  # noqa: E402
+import holds  # noqa: E402
+import runtime  # noqa: E402
+import usage  # noqa: E402
 
 MERGE = "MERGE: verified branches into main\n"
 CLOSE = ("--verdict", "test-verified", "--ran", "make test")
@@ -290,7 +294,7 @@ class Base(T.Base):
     def in_process(self, task):
         """A Run in this process, so that a test can put a fault in the cost step."""
         with unittest.mock.patch.dict(os.environ, self.env, clear=True):
-            run = runner.Run(types.SimpleNamespace(root=self.root, tg=T.TG, run_dir=None, json=True, command="close"))
+            run = runtime.Run(types.SimpleNamespace(root=self.root, tg=T.TG, run_dir=None, json=True, command="close"))
             return run, run.show(task)
 
     def costs(self, *args):
@@ -341,7 +345,7 @@ class CostTest(Base):
         self.tg("edit", str(task), "--meta", "attempt=2")
         self.write_transcript("sid-second", self.lines({"id": "n1", "out": 7}))
         gone, read = count(70, 5, 600, 8), count(7, 1, 100, 2)
-        self.assertEqual(self.measured(task)["tokens"], {"worker": count(77, 6, 700, 10), "by_model": {runner.cst.UNKNOWN: gone, OLD: read},
+        self.assertEqual(self.measured(task)["tokens"], {"worker": count(77, 6, 700, 10), "by_model": {cost_stats.UNKNOWN: gone, OLD: read},
                                                          "by_cause": {"first": gone, "retry-issues": read}, "partial": True})
 
     def test_what_makes_a_measurement_partial(self):
@@ -367,7 +371,7 @@ class CostTest(Base):
     def measured(self, task):
         run, node = self.in_process(task)
         with unittest.mock.patch.dict(os.environ, self.env, clear=True):
-            return runner.measure_cost(run, node, "merged")[0]
+            return usage.measure_cost(run, node, "merged")[0]
 
     def test_a_session_that_still_runs_makes_the_measurement_partial(self):
         task = self.passed("m1")
@@ -376,7 +380,7 @@ class CostTest(Base):
 
     def test_a_huge_transcript_is_not_read(self):
         task = self.passed("m1")
-        with unittest.mock.patch.object(runner, "TRANSCRIPT_MAX_BYTES", 10):
+        with unittest.mock.patch.object(usage, "TRANSCRIPT_MAX_BYTES", 10):
             found = self.measured(task)
         self.assertEqual(("tokens" in found, found["attempts"]), (False, 1))
 
@@ -389,19 +393,19 @@ class CostTest(Base):
 
     def test_a_conflict_in_the_cost_step_reaches_the_command(self):
         def conflict(*_):
-            raise runner.brd.Conflict("another writer", 0, {}, {}, [])
+            raise board.Conflict("another writer", 0, {}, {}, [])
         task = self.passed()
-        with self.assertRaises(runner.brd.Conflict):
+        with self.assertRaises(board.Conflict):
             self.merge_in_process(task, conflict)
         self.assertNotIn("merged_at", self.meta(task))
 
-    def merge_in_process(self, task, measure=runner.measure_sessions):
+    def merge_in_process(self, task, measure=usage.measure_sessions):
         """mark_merged with `measure` as the step that reads the transcripts; its events, and "stopped" when it was killed there."""
         run, node = self.in_process(task)
-        with unittest.mock.patch.dict(os.environ, self.env, clear=True), unittest.mock.patch.object(runner, "measure_sessions", measure):
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True), unittest.mock.patch.object(usage, "measure_sessions", measure):
             try:
                 with run.board.together():
-                    runner.mark_merged(run, node, "manager")
+                    holds.mark_merged(run, node, "manager")
                 run.board.flush()
             except KeyboardInterrupt:
                 return run.events, "stopped"
@@ -621,11 +625,11 @@ class ModelChangeTest(Base):
         task = self.new_task()
         run, node = self.in_process(task)
         with unittest.mock.patch.dict(os.environ, self.env, clear=True):
-            self.assertEqual(runner.checks_due(run, node, count=True), 5)
+            self.assertEqual(usage.checks_due(run, node, count=True), 5)
             self.assertEqual(run.board.effects, 0)  # so a Conflict may start the command over
             run.reset_command()
             run.board.restart()
-            runner.checks_due(run, run.show(task), count=True)
+            usage.checks_due(run, run.show(task), count=True)
         self.assertEqual(self.checked(), [task])
         self.assertIn("Model changed", self.ok("status").stdout)
 

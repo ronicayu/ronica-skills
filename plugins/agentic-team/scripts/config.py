@@ -1252,9 +1252,9 @@ def workflow_check(config, root):
     folder = os.path.join(root, ".claude", "agentic-team", "workflows")
     if config["workflow_policy"]["enabled"] is not True and not (os.path.isdir(folder) and os.listdir(folder)):
         return []
-    import run  # noqa: PLC0415 - run.py imports this module, so it is imported here, not at the top
+    import roles  # noqa: PLC0415 - roles.py imports this module, so it is imported here, not at the top
     import types  # noqa: PLC0415
-    return run.workflow_problems(types.SimpleNamespace(root=os.path.abspath(root), config=config))
+    return roles.workflow_problems(types.SimpleNamespace(root=os.path.abspath(root), config=config))
 
 
 def orders_warnings(root, run_dir=None):

@@ -20,6 +20,7 @@ sys.path.insert(0, SCRIPTS)
 import lifecycle  # noqa: E402
 import mailrows  # noqa: E402
 import record_rules as rules  # noqa: E402
+import recording  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
 
@@ -1773,8 +1774,7 @@ class BoundaryTest(unittest.TestCase):
         self.assertLessEqual(len(text.splitlines()), 900)
 
     def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        import run
-        shell = {name: value for name, value in vars(run.RecordShell).items() if callable(value) and not name.startswith("_")}
+        shell = rule_boundaries.members(recording.RecordShell)
         self.assertEqual(set(shell), set(OPS))
 
         def parameters(function):
@@ -1795,9 +1795,7 @@ class BoundaryTest(unittest.TestCase):
         rule_script.SCRIPTS_MADE.clear()
 
     def test_only_listed_shell_methods_print_or_decide(self):
-        shell = next(node for node in rule_boundaries.tree("run").body
-                     if isinstance(node, ast.ClassDef) and node.name == "RecordShell")
-        methods_of_shell = [node for node in shell.body if isinstance(node, ast.FunctionDef)]
+        methods_of_shell = rule_boundaries.shell_methods("RecordShell")
         for method in methods_of_shell:
             if method.name != "say":
                 refuses = any(isinstance(node, ast.Raise) for node in ast.walk(method))

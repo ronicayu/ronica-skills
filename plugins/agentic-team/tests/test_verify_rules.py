@@ -23,6 +23,8 @@ import host as codehost  # noqa: E402
 import lifecycle  # noqa: E402
 import request_rules  # noqa: E402
 import verify_rules as rules  # noqa: E402
+import task_facts  # noqa: E402
+import verifying  # noqa: E402
 
 HEAD, OTHER, FULL = "a" * 40, "b" * 40, "c" * 40
 
@@ -1446,19 +1448,17 @@ class BoundaryTest(unittest.TestCase):
             self.assertLessEqual(sum(1 for _ in fh), 900)
 
     def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        import run
-        own = {n for n in vars(run.VerifyShell) if not n.startswith("_")}
+        own = {n for shell in (verifying.VerifyShell, task_facts.CheckShell) for n in vars(shell) if not n.startswith("_")}
         self.assertEqual(own - set(OPS), set())
 
         def parameters(function):
             return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
         for name in OPS:
             with self.subTest(name):
-                self.assertEqual(parameters(getattr(run.VerifyShell, name)), parameters(OPS[name]))
+                self.assertEqual(parameters(getattr(verifying.VerifyShell, name)), parameters(OPS[name]))
 
     def test_only_listed_shell_methods_print_or_decide(self):
-        shell = next(n for n in rule_boundaries.tree("run").body if isinstance(n, ast.ClassDef) and n.name == "VerifyShell")
-        found = [n for n in shell.body if isinstance(n, ast.FunctionDef)]
+        found = [m for name in ("CheckShell", "VerifyShell") for m in rule_boundaries.shell_methods(name, inherited=False)]
         for method in found:
             self.assertFalse(rule_boundaries.emits(method), f"VerifyShell.{method.name} prints; a rule does that")
         self.assertEqual(rule_boundaries.printing_methods(found), SHELL_PRINTS)

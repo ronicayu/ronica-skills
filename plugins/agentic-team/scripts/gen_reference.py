@@ -26,6 +26,8 @@ import argparse  # noqa: E402
 import json  # noqa: E402
 
 sys.path.insert(0, HERE)
+import attempts  # noqa: E402
+import closing  # noqa: E402
 import config  # noqa: E402
 import events  # noqa: E402
 import launch_rules  # noqa: E402
@@ -164,9 +166,9 @@ def run_section():
     out += ["", "### Fixed values", "", table(["Name", "Values"], [
         ("Verdict levels (`close --verdict`)", ", ".join(f"`{v}`" for v in lifecycle.VERDICTS)),
         ("Launch causes (`launch --cause`)", ", ".join(f"`{v}`" for v in launch_rules.LAUNCH_CAUSES)),
-        ("Abandon reasons", ", ".join(f"`{v}`" for v in run.ABANDON_MODES)),
-        ("Round kinds", ", ".join(f"`{v}`" for v in sorted(run.ROUND_KINDS))),
-        ("Dependency check verdicts", ", ".join(f"`{v}`" for v in run.DEPCHECK_VERDICTS)),
+        ("Abandon reasons", ", ".join(f"`{v}`" for v in lifecycle.ABANDON_MODES)),
+        ("Round kinds", ", ".join(f"`{v}`" for v in sorted(attempts.ROUND_KINDS))),
+        ("Dependency check verdicts", ", ".join(f"`{v}`" for v in closing.DEPCHECK_VERDICTS)),
         ("Phases", ", ".join(f"`{v}`" for v in lifecycle.PHASES)),
         ("Verify kinds", ", ".join(f"`{v}`" for v in config.VERIFY_KINDS)),
         ("Model tiers", ", ".join(f"`{v}`" for v in config.TIERS)),

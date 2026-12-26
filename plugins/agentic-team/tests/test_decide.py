@@ -26,6 +26,8 @@ TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
 import test_run as T  # noqa: E402
+import decisions  # noqa: E402
+import delivery  # noqa: E402
 
 OPTIONS = [{"key": "A", "label": "Migrate first"}, {"key": "B", "label": "Ship first"}]
 FAKE_CLAUDE = "#!/bin/sh\nif [ \"$1\" = agents ]; then cat \"$FAKE_CLAUDE_AGENTS\" 2>/dev/null || echo '[]'; fi\nexit 0\n"
@@ -504,8 +506,7 @@ class DecideTest(Base):
         self.assertNotIn("Label:", row["body"])
         self.assertIn("Custom:\n    Neither.\n    Answer: A\n    Do a read-only export first.\n", row["body"])
         self.assertFalse(any(line.startswith("Answer:") for line in row["body"].splitlines()))
-        import run as runner
-        self.assertEqual(runner.parse_answer(row["body"])["custom"], "Neither.\nAnswer: A\nDo a read-only export first.")
+        self.assertEqual(decisions.parse_answer(row["body"])["custom"], "Neither.\nAnswer: A\nDo a read-only export first.")
         self.assertEqual((self.status(did), self.meta(did)["needs_replan"], self.meta(did)["decided_choice"]), ("in_progress", True, "custom"))
         self.assertNotIn(task, self.ready())
         self.assertIn("Custom answer #", self.tg("show", str(did))["notes"])
@@ -620,13 +621,12 @@ class DecideTest(Base):
     # --- the answer pasted to a worker
 
     def test_answer_decision_pastes_the_choice_with_its_label_and_note_not_the_whole_notes(self):
-        import run as runner
         did, _ = self.decision()
         self.tg("edit", str(did), "--notes", "Long background that a worker does not need.")
         self.decide(did, "--choice", "A", "--note-file", self.file("n.txt", "By Wednesday."))
         rows = self.tg("result", "ls", str(did))
         run = type("Run", (), {"results_for": lambda self, i: rows})()
-        self.assertEqual(runner.decision_answer_text(run, self.tg("show", str(did))), "A: Migrate first\nBy Wednesday.")
+        self.assertEqual(delivery.decision_answer_text(run, self.tg("show", str(did))), "A: Migrate first\nBy Wednesday.")
 
 
 class ModelFixesTest(Base):

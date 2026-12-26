@@ -50,8 +50,27 @@ import verify_rules  # noqa: E402
 import config  # noqa: E402
 import host as codehost  # noqa: E402
 import launch_rules  # noqa: E402
-import lifecycle  # noqa: E402
 import merge_rules as mrules  # noqa: E402
+import answers  # noqa: E402
+import attempts  # noqa: E402
+import briefing  # noqa: E402
+import decisions  # noqa: E402
+import delivery  # noqa: E402
+import effects  # noqa: E402
+import mailbox  # noqa: E402
+import rule_boundaries  # noqa: E402
+import notices  # noqa: E402
+import pulls  # noqa: E402
+import recording  # noqa: E402
+import reports  # noqa: E402
+import runtime  # noqa: E402
+import sessions  # noqa: E402
+import standing_orders  # noqa: E402
+import status as status_module  # noqa: E402
+import textutil  # noqa: E402
+import usage  # noqa: E402
+import watching  # noqa: E402
+import worktrees  # noqa: E402
 TG = os.path.join(PLUGINS, "taskgraph", "skills", "taskgraph", "scripts", "tg.py")
 with open(os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")) as fh:
     PLUGIN_VERSION = json.load(fh)["version"]
@@ -510,10 +529,11 @@ def run_in_process(argv, env, cwd, transitions, input=None):
     `input` on stdin. Each (phase, event, phase) that next_phase looks up goes to the file `transitions`, as with the wrapper of
     logged_run."""
     import run
-    lookup = run.next_phase
+    layers = [sys.modules[name] for name in rule_boundaries.LAYERS]
+    lookup = lifecycle.next_phase
 
     def logged(task, event):
-        step = [run.stored_phase(task), event, None]
+        step = [lifecycle.stored_phase(task), event, None]
         try:
             step[2] = lookup(task, event)
             return step[2]
@@ -522,8 +542,12 @@ def run_in_process(argv, env, cwd, transitions, input=None):
                 fh.write(json.dumps(step) + "\n")
 
     os.makedirs(os.path.dirname(transitions), exist_ok=True)
-    with _SWAP, unittest.mock.patch.object(run, "next_phase", logged), unittest.mock.patch.object(run, "ACTIVE_BOARD", None), \
-            unittest.mock.patch.object(run, "subprocess", ProgramsInThisProcess()):
+    with _SWAP, contextlib.ExitStack() as patched:
+        patched.enter_context(unittest.mock.patch.object(effects, "ACTIVE_BOARD", None))
+        for module in layers:
+            for name, stand_in in (("next_phase", logged), ("subprocess", ProgramsInThisProcess())):
+                if hasattr(module, name):
+                    patched.enter_context(unittest.mock.patch.object(module, name, stand_in))
         done = main_here(lambda: run.main(list(argv)) and None, env, cwd, input, ["run.py", *argv])
     return subprocess.CompletedProcess(["run.py", *argv], *done)
 
@@ -602,7 +626,6 @@ class Base(unittest.TestCase):
         self.write_config()
 
     def tearDown(self):
-        import run as runner
         steps = []
         if os.path.isfile(self.transitions):
             with open(self.transitions) as fh:
@@ -807,17 +830,20 @@ class Base(unittest.TestCase):
                 fh.write(textwrap.dedent(f"""\
                     import json, sys
                     sys.path.insert(0, {os.path.dirname(RUN)!r})
-                    import run
-                    lookup = run.next_phase
+                    import lifecycle, run
+                    lookup = lifecycle.next_phase
                     def logged(task, event):
-                        step = [run.stored_phase(task), event, None]
+                        step = [lifecycle.stored_phase(task), event, None]
                         try:
                             step[2] = lookup(task, event)
                             return step[2]
                         finally:
                             with open({self.transitions!r}, "a") as fh:
                                 fh.write(json.dumps(step) + "\\n")
-                    run.next_phase = logged
+                    for name in {rule_boundaries.LAYERS!r}:
+                        module = run if name == "run" else sys.modules[name]
+                        if hasattr(module, "next_phase"):
+                            module.next_phase = logged
                     run.main()
                     """))
         return wrapper
@@ -1210,8 +1236,7 @@ class WaitPredicateTest(unittest.TestCase):
     """run.wait_needs_manager, run.wait_changes and run.pr_manager_live: which changes of the wait state end a `wait`."""
 
     def needs(self, key, old, new, **kw):
-        import run as runner
-        return runner.wait_needs_manager(key, old, new, **kw)
+        return watching.wait_needs_manager(key, old, new, **kw)
 
     def test_results(self):
         rows = ((1, "task", "PASS"),)
@@ -1268,17 +1293,15 @@ class WaitPredicateTest(unittest.TestCase):
                 self.assertEqual(self.needs(("decision", 5), old, new), want)
 
     def test_changes_lists_only_the_rows_that_wake(self):
-        import run as runner
         busy = ("busy", "working", None, False, False, False)
         before = {("results", 1): ((1, "task", "PASS"),), ("session", 1, "s"): busy}
         after = {("results", 1): ((1, "task", "PASS"), (2, "ack", "ACKED"), (3, "ask", "OPEN")), ("session", 1, "s"): busy}
-        self.assertEqual(runner.wait_changes(before, after), [(1, None, "new result #3: ask OPEN")])
-        self.assertEqual(runner.wait_changes(before, before), [])
-        self.assertEqual(runner.wait_changes(before, {**before, ("results", 1): ()}), [])
+        self.assertEqual(watching.wait_changes(before, after), [(1, None, "new result #3: ask OPEN")])
+        self.assertEqual(watching.wait_changes(before, before), [])
+        self.assertEqual(watching.wait_changes(before, {**before, ("results", 1): ()}), [])
 
     def test_pr_manager_live(self):
         import types
-        import run as runner
         bell = Doorbell(pid=4242)
         self.addCleanup(bell.close)
         run_dir = tempfile.mkdtemp(prefix="at-run-")
@@ -1292,10 +1315,10 @@ class WaitPredicateTest(unittest.TestCase):
                 finished=row.get("state") == "stopped", live=row.get("state") != "stopped",
                 ghost=not row.get("status") and not row.get("pid"))
         run.sessions = lambda: [session(r) for r in run.rows]
-        self.assertFalse(runner.pr_manager_live(run))  # no addr file
+        self.assertFalse(watching.pr_manager_live(run))  # no addr file
         with open(os.path.join(run_dir, "pr-manager.addr"), "w") as fh:
             fh.write(f"uds:{bell.path}\n")
-        self.assertFalse(runner.pr_manager_live(run))  # a socket, no row
+        self.assertFalse(watching.pr_manager_live(run))  # a socket, no row
         idle = {"pid": 4242, "cwd": root, "kind": "background", "name": "hr-pr-manager", "status": "idle", "state": "working"}
         for row, want in [(idle, True),  # the row of a real pr-manager between /loop rounds
                           ({**idle, "status": "busy"}, True),
@@ -1307,10 +1330,10 @@ class WaitPredicateTest(unittest.TestCase):
                           ({**idle, "state": "stopped", "status": None}, False)]:
             run.rows = [row]
             with self.subTest(row=row):
-                self.assertEqual(runner.pr_manager_live(run), want)
+                self.assertEqual(watching.pr_manager_live(run), want)
         bell.close()
         run.rows = [idle]
-        self.assertFalse(runner.pr_manager_live(run))  # the socket is gone
+        self.assertFalse(watching.pr_manager_live(run))  # the socket is gone
 
     def test_request_on_another_base_is_never_excluded(self):
         def request(merge_state, base_ok):
@@ -2365,11 +2388,11 @@ class RunTest(Base):
         self.assertIn("Verified by", header)
         self.assertIn("Started", header)
         self.assertNotIn("Ended", header)
-        decisions = sections["Open decisions"]
-        self.assertEqual(decisions.splitlines()[0], "Open decisions (2)")
-        self.assertIn("Pick a name", decisions)
-        self.assertIn("2026-11-01", decisions)
-        self.assertIn(f"#{held}", decisions)
+        opened = sections["Open decisions"]
+        self.assertEqual(opened.splitlines()[0], "Open decisions (2)")
+        self.assertIn("Pick a name", opened)
+        self.assertIn("2026-11-01", opened)
+        self.assertIn(f"#{held}", opened)
         ready = sections["Ready"]
         self.assertEqual(ready.splitlines()[0], "Ready (1)")
         self.assertNotIn("Pick a name", ready)
@@ -2412,7 +2435,6 @@ class RunTest(Base):
     # --- the change id
 
     def test_69_change_id_survives_a_rebase_and_nothing_else(self):
-        import run as runner
         run = self.make_runner()
         lines = "".join(f"line {i}\n" for i in range(1, 11))
         base = self.commit_file("f.txt", lines)
@@ -2424,8 +2446,8 @@ class RunTest(Base):
         self.git("rebase", "-q", "main")
         rebased = self.git("rev-parse", "HEAD")
         self.assertNotEqual(rebased, task)
-        original = runner.change_id(run, base, task)
-        self.assertEqual(runner.change_id(run, target, rebased), original)  # context moved, line numbers shifted
+        original = worktrees.change_id(run, base, task)
+        self.assertEqual(worktrees.change_id(run, target, rebased), original)  # context moved, line numbers shifted
         # squash, split and reorder: one diff over the whole range
         self.git("checkout", "-q", "-b", "split", base)
         self.commit_file("f.txt", lines.replace("line 6\n", "LINE 6\n"), message="part one")
@@ -2436,16 +2458,16 @@ class RunTest(Base):
         self.git("checkout", "-q", "-b", "twin", base)
         self.commit_file("f.txt", lines.replace("line 6\n", "LINE 6\n"), message="a")
         self.commit_file("g.txt", "extra\n", message="b")
-        self.assertEqual(runner.change_id(run, base, squashed), runner.change_id(run, base, self.git("rev-parse", "HEAD")))
-        self.assertNotEqual(runner.change_id(run, base, squashed), original)
+        self.assertEqual(worktrees.change_id(run, base, squashed), worktrees.change_id(run, base, self.git("rev-parse", "HEAD")))
+        self.assertNotEqual(worktrees.change_id(run, base, squashed), original)
         # whitespace edit of a changed line, an appended commit, and a changed + line differ
         self.git("checkout", "-q", "-b", "space", base)
         spaced = self.commit_file("f.txt", lines.replace("line 6\n", "LINE 6 \n"))
-        self.assertNotEqual(runner.change_id(run, base, spaced), original)
+        self.assertNotEqual(worktrees.change_id(run, base, spaced), original)
         appended = self.commit_file("h.txt", "more\n")
-        self.assertNotEqual(runner.change_id(run, base, appended), original)
+        self.assertNotEqual(worktrees.change_id(run, base, appended), original)
         self.git("checkout", "-q", "-b", "other", base)
-        self.assertNotEqual(runner.change_id(run, base, self.commit_file("f.txt", lines.replace("line 6\n", "LINE SIX\n"))), original)
+        self.assertNotEqual(worktrees.change_id(run, base, self.commit_file("f.txt", lines.replace("line 6\n", "LINE SIX\n"))), original)
         # a binary file changed in the task and also on the target: the index line stays, so it differs
         self.git("checkout", "-q", "main")
         start = self.commit_file("b.dat", b"\x00\x01\x02", binary=True)
@@ -2455,7 +2477,7 @@ class RunTest(Base):
         self.commit_file("b.dat", b"\x00\x01\x07", binary=True)
         second = self.commit_file("b.dat", b"\x00\x01\x09", binary=True)
         target_side = self.git("rev-parse", "HEAD~1")
-        self.assertNotEqual(runner.change_id(run, start, first), runner.change_id(run, target_side, second))
+        self.assertNotEqual(worktrees.change_id(run, start, first), worktrees.change_id(run, target_side, second))
 
     def test_70_a_pruned_verified_commit_is_refused(self):
         task = self.running_task(base=json.dumps(self.git("rev-parse", "HEAD")))
@@ -2604,7 +2626,6 @@ class RunTest(Base):
         self.assertNotIn("try claude agents", body)
 
     def test_89_pinned_model(self):
-        import run as runner
         self.assertTrue(lifecycle.pinned_model("claude-haiku-4-5-20251001"))
         for model in ("opus", "sonnet", "haiku", "fable", "opus[1m]", "sonnet[1m]", None, ""):
             self.assertFalse(lifecycle.pinned_model(model), model)
@@ -3035,15 +3056,14 @@ class RunTest(Base):
         self.assertTrue(os.path.isdir(wt))
 
     def test_98_the_disposable_matcher(self):
-        import run as runner
-        defaults = list(runner.DISPOSABLE_DEFAULT)
+        defaults = list(config.DISPOSABLE_DEFAULT)
         for path, expected in (("node_modules/", True), ("pkg/sub/node_modules/", True), ("src/__pycache__/", True),
                                ("src/a.pyc", True), (".DS_Store", True), ("src/.DS_Store", True), ("dist/", True),
                                ("apps/api/.hypothesis/.gitignore", True), ("my app/.venv/", True),
                                ("apps/web/next-env.d.ts", True), ("pkg.egg-info/", True), (".coverage.1234", True),
                                ("infra/.data/", False), (".env", False), ("apps/api/.env", False), ("a.log", False),
                                ("build", False), ("db/dev.sqlite", False)):
-            self.assertEqual(runner.disposable(path, defaults), expected, path)
+            self.assertEqual(worktrees.disposable(path, defaults), expected, path)
         for path, patterns, expected in (("infra/.data/", ["infra/.data/"], True),
                                          ("x/infra/.data/", ["infra/.data/"], False),
                                          ("apps/api/generated/", ["apps/*/generated/"], True),
@@ -3053,12 +3073,12 @@ class RunTest(Base):
                                          ("Data.SQLITE", ["*.sqlite"], False),
                                          ("a/b/c.txt", ["/a/b/"], True),
                                          ("node_modules/", [], False)):
-            self.assertEqual(runner.disposable(path, patterns), expected, (path, patterns))
-        self.assertEqual(runner.unquoted('"my app/.venv/"'), "my app/.venv/")
-        self.assertEqual(runner.unquoted("a.log"), "a.log")
-        self.assertEqual(runner.disposable_patterns({"merge": {"disposable": ["!node_modules/", "*.sqlite"]}}),
+            self.assertEqual(worktrees.disposable(path, patterns), expected, (path, patterns))
+        self.assertEqual(textutil.unquoted('"my app/.venv/"'), "my app/.venv/")
+        self.assertEqual(textutil.unquoted("a.log"), "a.log")
+        self.assertEqual(worktrees.disposable_patterns({"merge": {"disposable": ["!node_modules/", "*.sqlite"]}}),
                          [p for p in defaults if p != "node_modules/"] + ["*.sqlite"])
-        self.assertEqual(runner.disposable_patterns({"merge": {"disposable": []}}), defaults)
+        self.assertEqual(worktrees.disposable_patterns({"merge": {"disposable": []}}), defaults)
 
     def test_98_a_compose_project_started_from_the_folder_keeps_it(self):
         task = self.merged_task()
@@ -3924,8 +3944,7 @@ class RunTest(Base):
             fh.write(body)
         self.assertIn("needs a non-empty `Summary:` line", self.run_cmd("check-report", path).stderr)
         import report_summary
-        import run as run_module
-        self.assertEqual(run_module.report_field(body, "Summary"), "")
+        self.assertEqual(reports.report_field(body, "Summary"), "")
         self.assertEqual(report_summary.summarize("task", "PASS", body).split(" · ")[0], "✅ PASS")
 
     def test_107_check_report_names_a_missing_status_and_checkpoint(self):
@@ -4283,11 +4302,10 @@ class RoleTest(Base):
                     self.assertEqual(json.load(fh)["asks_cap"], want)
 
     def test_12_asks_cap_is_given_the_tier(self):
-        import run as runner
         fake = types.SimpleNamespace(config=config.load(self.root))
-        self.assertEqual(runner.asks_cap(fake, {"meta": {}}, "mechanical"), 0)
-        self.assertEqual(runner.asks_cap(fake, {"meta": {}}, "judgement"), 3)
-        self.assertEqual(runner.asks_cap(fake, {"meta": {"asks": 1}}, "mechanical"), 1)
+        self.assertEqual(briefing.asks_cap(fake, {"meta": {}}, "mechanical"), 0)
+        self.assertEqual(briefing.asks_cap(fake, {"meta": {}}, "judgement"), 3)
+        self.assertEqual(briefing.asks_cap(fake, {"meta": {"asks": 1}}, "mechanical"), 1)
 
 
 class Issue89Test(Base):
@@ -4325,15 +4343,14 @@ class Issue89Test(Base):
         self.assertIn("a PASS report has no blocking finding", err)
 
     def test_every_issues_block_of_a_verifier_report_is_read(self):
-        import run as runner
         body = ("Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nIssues: blocking: src/a.py:1: one\n"
                 "Issues: blocking: src/b.py:2: two\nFollow-ups: None\nCheckpoint: x\n")
-        self.assertEqual(runner.issue_lines(body), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
+        self.assertEqual(reports.issue_lines(body), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
         mixed = ("Status: ISSUES\nIssues:\n- blocking: one\nFiles: None\nIssues: None\nIssues: blocking: two\n"
                  "Checkpoint: x\n")
-        self.assertEqual(runner.issue_lines(mixed), ["blocking: one", "blocking: two"])
-        self.assertEqual(runner.report_field(body, "Issues").splitlines(), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
-        self.assertEqual(runner.report_field(body, "Ran"), "")
+        self.assertEqual(reports.issue_lines(mixed), ["blocking: one", "blocking: two"])
+        self.assertEqual(reports.report_field(body, "Issues").splitlines(), ["blocking: src/a.py:1: one", "blocking: src/b.py:2: two"])
+        self.assertEqual(reports.report_field(body, "Ran"), "")
 
     def test_a_verifier_report_with_two_issues_blocks_warns_and_stays_valid(self):
         path = os.path.join(self.dir, "report.md")
@@ -4684,26 +4701,23 @@ class Issue89Test(Base):
         self.assertNotIn("target.txt", err)
 
     def test_the_directory_hint_is_named_only_over_twenty_changed_files(self):
-        import run as runner
-        few = runner.files_problems("Files: None\n", ["a.py"])
+        few = reports.files_problems("Files: None\n", ["a.py"])
         self.assertNotIn("name a directory", few[0])
-        many = runner.files_problems("Files: None\n", [f"d/f{i}.py" for i in range(21)])
+        many = reports.files_problems("Files: None\n", [f"d/f{i}.py" for i in range(21)])
         self.assertIn("name a directory such as `src/` (more than 20 files changed)", many[0])
 
     def test_only_the_first_files_field_and_adjacent_repeats_count(self):
-        import run as runner
         report = "Files: `a.py`\nDeviations: none\nFiles: `b.py`\nCheckpoint: x\n"  # a Files line after other fields is text
-        self.assertEqual(runner.report_field(report, "Files"), "`a.py`")
-        self.assertEqual(len(runner.files_problems(report, ["b.py"])), 1)  # b.py is named only in the stray line
+        self.assertEqual(reports.report_field(report, "Files"), "`a.py`")
+        self.assertEqual(len(reports.files_problems(report, ["b.py"])), 1)  # b.py is named only in the stray line
         issues = "Issues: blocking: one\nIssues: blocking: two\nFollow-ups: None\nIssues: blocking: stray\n"
-        self.assertEqual(runner.report_field(issues, "Issues"), "blocking: one\nblocking: two")
+        self.assertEqual(reports.report_field(issues, "Issues"), "blocking: one\nblocking: two")
         inside = "Files: `a.py`\nDeviations: moved things\nFiles: `b.py` is also mentioned\nFollow-ups: None\n"
-        self.assertEqual(runner.report_field(inside, "Files"), "`a.py`")
+        self.assertEqual(reports.report_field(inside, "Files"), "`a.py`")
 
     def test_asked_takes_the_first_asked_field(self):
-        import run as runner
-        self.assertEqual(runner.asked_problems("Asked: #12\nAsked: junk\n", "ISSUES"), [])
-        self.assertEqual(len(runner.asked_problems("Asked: junk\nAsked: #12\n", "ISSUES")), 1)
+        self.assertEqual(reports.asked_problems("Asked: #12\nAsked: junk\n", "ISSUES"), [])
+        self.assertEqual(len(reports.asked_problems("Asked: junk\nAsked: #12\n", "ISSUES")), 1)
 
     # --- the path check
 
@@ -4883,8 +4897,7 @@ class ProofTest(Base):
         self.assertEqual(self.check(self.report(proof=wrapped), "--proof")[0], 0)
 
     def test_blocking_evidence_is_a_category_of_the_verifier(self):
-        import run as runner
-        self.assertIn("evidence", runner.BLOCKING_CATEGORIES)
+        self.assertIn("evidence", reports.BLOCKING_CATEGORIES)
         path = os.path.join(self.dir, "verify.md")
         with open(path, "w") as fh:
             fh.write(f"Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nSummary: not confirmed\nIssues: blocking[evidence]: the test also passes at base\n"
@@ -4893,13 +4906,12 @@ class ProofTest(Base):
         self.assertIn("`blocking[evidence]:`", briefs.VERIFIER_FINDINGS)
 
     def test_the_verdict_comment_shows_proof_first(self):
-        import run as runner
-        self.assertEqual(runner.COMMENT_FIELDS[0], "Proof")
+        self.assertEqual(reports.COMMENT_FIELDS[0], "Proof")
         self.assertEqual(brief_reports.PRIORITY.index("Proof") + 1, brief_reports.PRIORITY.index("Evidence"))
-        self.assertIn("Proof", runner.PATH_FIELDS)
+        self.assertIn("Proof", reports.PATH_FIELDS)
         task = {"id": 1, "title": "T"}
         source = {"id": 5, "author": "verifier", "body": "Status: PASS\nRan: make test\nProof:\n- cli: `x`: ok\n"}
-        comment = runner.verdict_comment(types.SimpleNamespace(), task, 1, "test-verified", "abc", "code", source)
+        comment = pulls.verdict_comment(types.SimpleNamespace(), task, 1, "test-verified", "abc", "code", source)
         self.assertLess(comment.index("Proof: "), comment.index("Ran: "))
 
 
@@ -4971,14 +4983,13 @@ class PrTest(Base):
                 self.assertNotIn("pr_branch", self.meta(task))
 
     def test_title_slug_cuts_symbols_and_length(self):
-        import run as runner
-        self.assertEqual(runner.title_slug("Fix: login (timeout) \u2014 2nd try!"), "fix-login-timeout-2nd-try")
-        self.assertEqual(runner.title_slug("?!\u2014 ()"), "task")
-        long = runner.title_slug("word " * 20 + "x")
+        self.assertEqual(textutil.title_slug("Fix: login (timeout) \u2014 2nd try!"), "fix-login-timeout-2nd-try")
+        self.assertEqual(textutil.title_slug("?!\u2014 ()"), "task")
+        long = textutil.title_slug("word " * 20 + "x")
         self.assertLessEqual(len(long), 40)
         self.assertFalse(long.endswith("-"))
-        self.assertEqual(runner.title_slug("a" * 100), "a" * 40)
-        self.assertEqual(runner.title_slug(None), "task")
+        self.assertEqual(textutil.title_slug("a" * 100), "a" * 40)
+        self.assertEqual(textutil.title_slug(None), "task")
 
     def test_close_refuses_a_first_publish_of_a_head_that_the_target_already_holds(self):
         task, wt, head = self.pr_task(files=("b.txt", "2\n"), earlier=[("a.txt", "1\n")])
@@ -6117,12 +6128,11 @@ class PrTest(Base):
         self.one(self.events("record"), "conflict")  # it runs now, and the failure is real
 
     def test_139_a_timeout_kills_the_process_group(self):
-        import run as runner
         pidfile = os.path.join(self.dir, "pid")
         fake = types.SimpleNamespace(config={"merge": {"after_rebase": f"echo $$ > {pidfile}; sleep 30 | cat"}})
-        with unittest.mock.patch.object(runner, "AFTER_REBASE_TIMEOUT", 1):
-            state, why = runner.after_rebase_check(fake, self.dir)
-        self.assertEqual(state, runner.CHECK_SKIPPED)
+        with unittest.mock.patch.object(worktrees, "AFTER_REBASE_TIMEOUT", 1):
+            state, why = worktrees.after_rebase_check(fake, self.dir)
+        self.assertEqual(state, lifecycle.CHECK_SKIPPED)
         self.assertIn("ran longer than 1 seconds", why)
         with open(pidfile) as fh:
             pid = int(fh.read())
@@ -6135,10 +6145,9 @@ class PrTest(Base):
         self.fail("a child of the check still runs")
 
     def test_138_a_target_that_cannot_be_fetched_reads_as_a_changed_head(self):
-        import run as runner
-        with unittest.mock.patch.object(runner, "fetch_head", return_value=""), \
-                unittest.mock.patch.object(runner, "same_change", side_effect=runner.Refused("git fetch failed")):
-            self.assertFalse(runner.foreign_rebase_of(None, {"meta": {"pushed": "a" * 40}}, "b" * 40))
+        with unittest.mock.patch.object(pulls, "fetch_head", return_value=""), \
+                unittest.mock.patch.object(pulls, "same_change", side_effect=lifecycle.Refused("git fetch failed")):
+            self.assertFalse(pulls.foreign_rebase_of(None, {"meta": {"pushed": "a" * 40}}, "b" * 40))
 
     def test_103_a_push_that_exits_0_and_leaves_the_remote_unchanged_is_push_failed(self):
         task, wt, head = self.published()
@@ -6752,15 +6761,14 @@ class DeliveryTest(Base):
     # --- the fixes of the model check (agentic-team/model/mailbox)
 
     def test_fix03_a_pending_row_of_an_ended_attempt_is_carried_and_never_rung_into_a_later_attempt(self):
-        import run as runmod
         task = self.worker(attempt=2, status="busy", state="working", pid=4242, startedAt=(time.time() - 60) * 1000)
         bell = self.bell()
         self.checkin(bell, attempt=2)
         old = self.add_result(task, "SENT", "Steer: for attempt 1\nKind: info\n", kind="steer", attempt=1, by="manager")
         self.set_mailbox(task, {str(old["id"]): {"kind": "steer", "attempt": 1, "via": "pending", "filed": self.old(30)}})
         with unittest.mock.patch.dict(os.environ, self.env):
-            run = runmod.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
-            self.assertEqual(runmod.deliver(run, run.show(task), old), "carried")
+            run = runtime.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
+            self.assertEqual(delivery.deliver(run, run.show(task), old), "carried")
             run.board.flush()
         time.sleep(0.2)
         self.assertEqual((bell.lines, self.resumes(), self.calls("stop")), ([], [], []))
@@ -7555,8 +7563,7 @@ class PhaseTest(Base):
         self.ok("launch", str(task), "--attempt", "2", "--dry-run")
 
     def test_pr_blocked_on_a_task_closed_by_0_18_0_says_a_fix_is_a_new_task(self):
-        import run as runner
-        self.assertEqual(runner.redo_text({"id": 4, "status": "done", "meta": {"attempt": 1}}),
+        self.assertEqual(lifecycle.redo_text({"id": 4, "status": "done", "meta": {"attempt": 1}}),
                          "#4 is done (closed by 0.18.0), so a fix is a new task")
 
     def test_abandon_a_local_task_that_waits_for_its_merge(self):
@@ -7637,9 +7644,8 @@ class PhaseTest(Base):
         self.assertEqual(edited - set(self.orders_decisions()), {waiting})
         self.assertEqual([self.meta(t).get("phase") for t in finished], [None] * len(finished))
         self.assertEqual(self.meta(waiting)["phase"], "awaiting_merge")
-        import run as runner
         for t in finished:
-            self.assertEqual(runner.task_phase(self.tg("show", str(t))), "merged")  # derived when read
+            self.assertEqual(lifecycle.task_phase(self.tg("show", str(t))), "merged")  # derived when read
 
     # review of PR #102
     def test_verify_again_after_a_failed_verdict_reports_the_new_verdict(self):
@@ -8720,7 +8726,6 @@ class RevisionTest(Base):
         self.assertEqual(self.calls("stop"), [])  # no kept session is stopped either: 0.23.0 behaviour
 
     def test_the_rows_of_a_revision_follow_the_list_order_not_the_id(self):
-        import run as runner
         local = 10**15  # the Taskgraph GitHub backend's range for local result kinds
         rows = [{"id": 40, "kind": "task", "attempt": 1}, {"id": local + 1, "kind": "steer", "attempt": 1},
                 {"id": 50, "kind": "revise", "attempt": 1, "author": "manager"}, {"id": local + 2, "kind": "ack", "attempt": 1},
@@ -8729,7 +8734,6 @@ class RevisionTest(Base):
         self.assertEqual([r["id"] for r in lifecycle.current_rows(rows[:2], 1)], [40, local + 1])
 
     def test_the_rows_of_a_revision_by_number_follow_the_list_order_not_the_id(self):
-        import run as runner
         local = 10**15  # a `revise` row of a project that keeps the kind local has an id in this range
         rows = [{"id": 10, "kind": "task", "attempt": 1}, {"id": 20, "kind": "verify", "attempt": 1, "status": "ISSUES"},
                 {"id": local + 1, "kind": "revise", "attempt": 1, "author": "manager"},
@@ -9524,11 +9528,10 @@ class AddTest(Base):
         self.assertEqual(len(self.tasks()), 1)
 
     def test_a_decision_hint_names_run_add_with_blocks(self):
-        import run as runner
         task = {"id": 7, "blocks": []}
-        self.assertEqual(runner.decision_text("Q", task),
+        self.assertEqual(worktrees.decision_text("Q", task),
                          f'run.py add "Q" --type decision --meta decider=operator {CARD} --blocks 7')
-        self.assertTrue(runner.decision_text("Q", {"id": 7, "blocks": [{"id": 8, "derived_status": "open"}]}).endswith("--blocks 8"))
+        self.assertTrue(worktrees.decision_text("Q", {"id": 7, "blocks": [{"id": 8, "derived_status": "open"}]}).endswith("--blocks 8"))
 
 
 class RetroTest(Base):
@@ -9542,7 +9545,6 @@ class RetroTest(Base):
         return path
 
     def test_the_cause_of_an_attempt_comes_from_the_state_before_it(self):
-        import run as runner
         def row(status, kind="task", author="worker", body=""):
             return {"id": 1, "kind": kind, "status": status, "attempt": 1, "author": author, "body": body}
         failed = "Status: ISSUES\nVerdict: verify-failed\nIssues: blocking: x\n"
@@ -9565,7 +9567,6 @@ class RetroTest(Base):
                 self.assertEqual(launch_rules.launch_cause({"meta": meta}, rows, current), want)
 
     def test_a_relaunch_after_a_passing_revision_records_no_review_fix(self):
-        import run as runner
         def row(i, kind, status, author, body=""):
             return {"id": i, "kind": kind, "status": status, "attempt": 1, "author": author, "body": body}
         rows = [row(1, "task", "PASS", "w"),
@@ -9583,22 +9584,20 @@ class RetroTest(Base):
             "cache_creation_input_tokens": 2}}}) + "\n" for mid, out, read in messages)
 
     def test_the_records_of_one_message_id_count_once_with_their_largest_usage(self):
-        import run as runner
         path = os.path.join(self.dir, "streamed.jsonl")
         with open(path, "w") as fh:  # a streamed message: one record per content block, the first with a partial count
             fh.write(self.lines(("m1", 1, 5), ("m1", 9, 5), ("m1", 9, 5), ("m2", 4, 6)) + "not json\n[1]\n")
-        self.assertEqual(runner.transcript_usage(path), (13, 2, 11, 4))
+        self.assertEqual(usage.transcript_usage(path), (13, 2, 11, 4))
 
     def test_a_resumed_session_counts_only_the_messages_its_parent_does_not_hold(self):
-        import run as runner
         parent, child = os.path.join(self.dir, "parent.jsonl"), os.path.join(self.dir, "child.jsonl")
         with open(parent, "w") as fh:
             fh.write(self.lines(("m1", 10, 100), ("m2", 20, 200)))
         with open(child, "w") as fh:  # the child repeats the parent's history, then adds its own
             fh.write(self.lines(("m1", 10, 100), ("m2", 20, 200), ("m3", 5, 50)))
-        held = set(runner.message_usage(parent))
-        self.assertEqual(runner.transcript_usage(child, held), (5, 1, 50, 2))
-        self.assertEqual(runner.transcript_usage(child), (35, 3, 350, 6))
+        held = set(usage.message_usage(parent))
+        self.assertEqual(usage.transcript_usage(child, held), (5, 1, 50, 2))
+        self.assertEqual(usage.transcript_usage(child), (35, 3, 350, 6))
 
     def chain(self, parent_transcript=True, parent_entry=True, verifier=None):
         """A task whose revision resumed its worker: the parent's transcript holds m1, the child's holds m1 and m3."""
@@ -9697,7 +9696,6 @@ class RetroTest(Base):
         self.assertEqual([r for r in self.results(task) if r["kind"] == "triage"], [])
 
     def test_a_blocking_line_may_carry_a_category(self):
-        import run as runner
         import mailbox as mbx
         lines = ("blocking: plain", "blocking[stale-ref]: NOTES.md:12 moved", "- blocking[claim]: the route has two callers",
                  "blocking[test]: x", "blocking[scope]: x", "blocking[shots]: x", "blocking[behaviour]: x")
@@ -9708,7 +9706,7 @@ class RetroTest(Base):
         self.assertEqual(self.run_cmd("check-report", path, "--verifier").returncode, 0)
         row = {"id": 5, "author": "verify-1-1", "status": "ISSUES", "attempt": 1, "kind": "verify",
                "body": f"Status: ISSUES\nVerdict: verify-failed\nIssues:{issues}\n"}
-        found = runner.revise_findings({"meta": {"attempt": 1}}, [{"id": 4, "kind": "task", "status": "PASS", "attempt": 1}, row])[1]
+        found = attempts.revise_findings({"meta": {"attempt": 1}}, [{"id": 4, "kind": "task", "status": "PASS", "attempt": 1}, row])[1]
         self.assertEqual(found, [line.lstrip("- ") for line in lines])
         steer = verify_rules.finding_steer(row, found, 1)
         self.assertEqual(mbx.finding_ids(steer), ["F1", "F2", "F3", "F4", "F5", "F6", "F7"])
@@ -9772,7 +9770,6 @@ class PremiseTest(Base):
 
     def test_the_finding_steer_and_its_ack_carry_p0(self):
         import mailbox as mbx
-        import run as runner
         row = {"id": 7}
         plain = verify_rules.finding_steer(row, ["blocking: a", "blocking: b"], 1)
         self.assertNotIn("P0", plain)
@@ -10114,8 +10111,8 @@ class OrdersTest(Base):
         self.assertEqual(out.returncode, 3, out.stderr)
         self.assertIn("standing orders say 'STOP: hold everything'", out.stderr)
         self.orders("MERGE: verified branches\n\n1. [design-doc] a document order, because review. (operator, 2026-12-01)\n")
-        import run as runner
-        self.assertTrue(runner.Run(types.SimpleNamespace(root=self.root, json=False, tg=TG, run_dir=None, dry_run=False)).orders().merge)
+        run_ = runtime.Run(types.SimpleNamespace(root=self.root, json=False, tg=TG, run_dir=None, dry_run=False))
+        self.assertTrue(standing_orders.current_orders(run_).merge)
         text = self.brief(self.add_task())
         self.assertIn("MERGE: verified branches", text)
         self.assertIn("(0 of 1 orders apply to this task", text)
@@ -10254,7 +10251,6 @@ class NotifyTest(Base):
         self.assertEqual(self.run_cmd("notify-queue", "--sent").returncode, 2)
 
     def test_the_digest_reads_from_the_last_sent_digest_and_from_one_day_on_the_first_run(self):
-        import run as runner
         seen = []
 
         class Stub:
@@ -10266,17 +10262,17 @@ class NotifyTest(Base):
             def emit(self, *a):
                 self.events.append(a)
 
-        def status(run, args):
+        def listed(run, args):
             seen.append(args.since)
             run.payload = {"done": [], "in_flight": [], "decisions": []}
 
         stub, args = Stub(), types.SimpleNamespace(sent=False)
-        with unittest.mock.patch.object(runner, "cmd_status", status):
-            runner.digest_command(stub, args)
+        with unittest.mock.patch.object(status_module, "cmd_status", listed):
+            status_module.digest_command(stub, args)
             moment = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)).replace(microsecond=0)
             with open(os.path.join(stub.run_dir, "notify-digest"), "w") as fh:
                 fh.write(moment.isoformat() + "\n")
-            runner.digest_command(stub, args)
+            status_module.digest_command(stub, args)
         self.assertEqual(seen, ["1d", moment.isoformat()])
 
     def test_the_digest_is_off_by_default_and_made_once_a_day(self):
@@ -10290,15 +10286,14 @@ class NotifyTest(Base):
         self.assertTrue(self.one(self.events("notify-queue", "--digest"), "notify-digest")["detail"].startswith("already made for"))
 
     def test_digest_text_lists_merged_in_flight_and_decisions_with_a_cap(self):
-        import run as runner
         payload = {"done": [{"Task": "#1", "Title": "Old"}], "in_flight": [{"Task": f"#{n}", "Title": f"T{n}"} for n in range(2, 5)],
                    "decisions": [{"Decision": "#9 Pick one", "By": "2026-12-01"}, {"Decision": "#10 Pick two", "By": None}]}
-        self.assertEqual(runner.digest_text("2026-11-20", payload, cap=2), "\n".join([
+        self.assertEqual(notices.digest_text("2026-11-20", payload, cap=2), "\n".join([
             "Daily digest 2026-11-20", "Merged or done in the last day: 1 (#1 Old)",
             "In flight: 3 (#2 T2; #3 T3; and 1 more)",
             "Decisions waiting: 2 (#9 Pick one by 2026-12-01; #10 Pick two no deadline)"]))
         empty = {"done": [], "in_flight": [], "decisions": []}
-        self.assertEqual(runner.digest_text("d", empty), "Daily digest d\nMerged or done in the last day: 0\nIn flight: 0\nDecisions waiting: 0")
+        self.assertEqual(notices.digest_text("d", empty), "Daily digest d\nMerged or done in the last day: 0\nIn flight: 0\nDecisions waiting: 0")
 
 
 class ProcessBudgetTest(Base):
@@ -10416,8 +10411,8 @@ class EffectTest(Base):
         self.board_ = boards.Board(self.fake_call, "demo")
         self.board_.loaded, self.board_.full = True, {1: {"id": 1, "status": "open", "meta": {}}}
         self.board_.queue.append(({"op": "edit", "id": 1, "meta": {"a": 1}}, boards.Pending()))
-        self.addCleanup(setattr, runner, "ACTIVE_BOARD", runner.ACTIVE_BOARD)
-        runner.ACTIVE_BOARD = self.board_
+        self.addCleanup(setattr, effects, "ACTIVE_BOARD", effects.ACTIVE_BOARD)
+        effects.ACTIVE_BOARD = self.board_
         patch = unittest.mock.patch.dict(os.environ, {"AGENTIC_TEAM_TEST_EFFECT_CHECK": "1"})
         patch.start()
         self.addCleanup(patch.stop)
@@ -10427,7 +10422,7 @@ class EffectTest(Base):
         return 0, json.dumps({"ok": True, "token": "t", "applied": [{"op": "edit", "id": 1}], "changed": {}, "ready": []}), ""
 
     def test_state_changing_commands_are_told_apart_from_reads(self):
-        changes = self.runner.changes_state
+        changes = effects.changes_state
         for cmd in (["git", "push", "origin", "x"], ["git", "-C", "/r", "merge", "b"], ["git", "worktree", "add", "p"],
                     ["git", "-c", "a=b", "branch", "-D", "x"], ["git", "branch", "-f", "x", "y"], ["git", "reset", "--hard"],
                     ["git", "worktree", "prune"], ["git", "update-ref", "r", "h"], ["claude", "--bg", "x"], ["claude", "stop", "s"],
@@ -10440,7 +10435,7 @@ class EffectTest(Base):
             self.assertFalse(changes(cmd), cmd)
 
     def test_a_direct_write_forgets_only_the_task_it_names(self):
-        ids = self.runner.written_ids
+        ids = effects.written_ids
         self.assertEqual(ids(["edit", "5", "--meta", "attempt=2", "--unset-meta", "7"]), [5])
         self.assertEqual(ids(["start", "--if-open", "7"]), [7])
         self.assertEqual(ids(["gate", "3", "merge", "--label", "9"]), [3])
@@ -10452,40 +10447,40 @@ class EffectTest(Base):
 
     def test_a_plain_sh_that_changes_state_raises_while_writes_are_queued(self):
         with self.assertRaises(AssertionError):
-            self.runner.sh(["git", "-C", self.root, "worktree", "prune"])
+            effects.sh(["git", "-C", self.root, "worktree", "prune"])
         with self.assertRaises(AssertionError):
-            self.runner.sh(["claude", "stop", "x"])
+            effects.sh(["claude", "stop", "x"])
         self.assertEqual(self.calls_seen, [])
-        self.assertEqual(self.runner.sh(["git", "-C", self.root, "rev-parse", "HEAD"]).returncode, 0)
+        self.assertEqual(effects.sh(["git", "-C", self.root, "rev-parse", "HEAD"]).returncode, 0)
 
     def test_a_plain_sh_is_checked_only_under_the_test_variable(self):
         with unittest.mock.patch.dict(os.environ):
             os.environ.pop("AGENTIC_TEAM_TEST_EFFECT_CHECK")
-            self.assertEqual(self.runner.sh(["git", "-C", self.root, "worktree", "prune"]).returncode, 0)
+            self.assertEqual(effects.sh(["git", "-C", self.root, "worktree", "prune"]).returncode, 0)
 
     def test_effect_sends_the_writes_before_the_effect_runs(self):
         order = []
         self.board_.call = lambda args, input=None: order.append("flush") or self.fake_call(args, input)
-        self.runner.effect(order.append, "effect")
+        effects.effect(order.append, "effect")
         self.assertEqual(order, ["flush", "effect"])
         self.assertFalse(self.board_.dirty)
 
     def test_a_state_changing_sh_through_outside_sends_the_writes_first(self):
-        out = self.runner.outside(["git", "-C", self.root, "worktree", "prune"])
+        out = effects.outside(["git", "-C", self.root, "worktree", "prune"])
         self.assertEqual((out.returncode, self.calls_seen), (0, ["apply"]))
 
     def test_a_host_call_sends_the_writes_first(self):
-        self.runner.host_sh(["true"])
+        effects.host_sh(["true"])
         self.assertEqual(self.calls_seen, ["apply"])
 
     def test_a_brief_write_sends_the_writes_first(self):
-        self.runner.write_brief(types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd")), "b.md", "text")
+        briefing.write_brief(types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd")), "b.md", "text")
         self.assertEqual(self.calls_seen, ["apply"])
 
     def test_a_socket_post_sends_the_writes_first(self):
-        with unittest.mock.patch.object(self.runner, "recorded_socket", return_value="/x.sock"), \
-                unittest.mock.patch.object(self.runner.mbx, "post_line", return_value=(True, "")):
-            self.assertEqual(self.runner.ring_manager(None, 1, 2), "socket")
+        with unittest.mock.patch.object(answers, "recorded_socket", return_value="/x.sock"), \
+                unittest.mock.patch.object(mailbox, "post_line", return_value=(True, "")):
+            self.assertEqual(answers.ring_manager(None, 1, 2), "socket")
         self.assertEqual(self.calls_seen, ["apply"])
 
     def drive(self, command, name="status", *argv):
@@ -10551,7 +10546,7 @@ class EffectTest(Base):
                 held.append(run.locks.get(task, 0))
                 return real(*a, **kw)
             with unittest.mock.patch.object(run, "sessions", return_value=listed), unittest.mock.patch.object(run, "set_meta", spy):
-                self.runner.fill_session_ids(run, node)
+                sessions.fill_session_ids(run, node)
         code, err = self.drive(command)
         self.assertEqual(code, 0, err)
         self.assertEqual(held, [1])
@@ -10560,9 +10555,9 @@ class EffectTest(Base):
     def test_a_write_made_under_a_decision_or_workflow_lock_lands_before_the_release(self):
         task = self.add_task(start=True)
         run = self.in_process_run()
-        for lock, args in ((self.runner.workflow_lock, ()), (self.runner.decision_lock, ({"id": task, "meta": {}},))):
+        for lock, args in ((decisions.workflow_lock, ()), (decisions.decision_lock, ({"id": task, "meta": {}},))):
             seen = []
-            real = self.runner.mbx.locked
+            real = mailbox.locked
 
             @contextlib.contextmanager
             def watching(path, *a, **k):
@@ -10571,7 +10566,7 @@ class EffectTest(Base):
                         yield
                     finally:
                         seen.append(self.meta(task).get("phase"))
-            with unittest.mock.patch.object(self.runner.mbx, "locked", watching):
+            with unittest.mock.patch.object(mailbox, "locked", watching):
                 with self.assertRaises(RuntimeError):
                     with lock(run, *args):
                         run.board.reload([task])
@@ -10582,8 +10577,8 @@ class EffectTest(Base):
 
     def in_process_run(self):
         with unittest.mock.patch.dict(os.environ, self.env):
-            run = self.runner.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
-        self.addCleanup(setattr, self.runner, "ACTIVE_BOARD", self.runner.ACTIVE_BOARD)
+            run = runtime.Run(types.SimpleNamespace(root=self.root, json=True, tg=TG, run_dir=None))
+        self.addCleanup(setattr, effects, "ACTIVE_BOARD", effects.ACTIVE_BOARD)
         return run
 
     def test_a_write_is_sent_when_the_command_is_interrupted(self):
@@ -10633,12 +10628,12 @@ class EffectTest(Base):
 
     def test_write_record_seen_counts_no_outside_effect(self):
         board = types.SimpleNamespace(flush=lambda: None, effects=0)
-        saved, self.runner.ACTIVE_BOARD = self.runner.ACTIVE_BOARD, board
-        self.addCleanup(setattr, self.runner, "ACTIVE_BOARD", saved)
+        saved, effects.ACTIVE_BOARD = effects.ACTIVE_BOARD, board
+        self.addCleanup(setattr, effects, "ACTIVE_BOARD", saved)
         run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"), readonly=False)
-        self.runner.write_record_seen(run, {1: [4, 5]})
+        recording.write_record_seen(run, {1: [4, 5]})
         self.assertEqual(board.effects, 0)
-        self.assertEqual(self.runner.read_record_seen(run), {1: {4, 5}})
+        self.assertEqual(recording.read_record_seen(run), {1: {4, 5}})
 
     def test_a_conflict_in_an_edit_queued_before_add_result_files_no_row(self):
         task = self.add_task(start=True, sessions="[]")
@@ -10666,10 +10661,10 @@ class EffectTest(Base):
         hooks = dict.fromkeys(("enabled", "layered", "compact_pins", "summarize_fallback", "passthrough_chars", "large_chars",
                                "summarize_seconds", "commands"), 1)
         run = types.SimpleNamespace(run_dir=os.path.join(self.dir, "rd"), wt_dir=self.dir, config={"hooks": hooks})
-        self.runner.write_hooks_config(run, 1, 1)  # a worker's hook reads this file
+        briefing.write_hooks_config(run, 1, 1)  # a worker's hook reads this file
         self.assertEqual(self.calls_seen, ["apply"])
         self.board_.queue.append(({"op": "edit", "id": 1, "meta": {"a": 3}}, self.boards.Pending()))
-        self.runner.write_hooks_config(run, 1, 2)
+        briefing.write_hooks_config(run, 1, 2)
         self.assertEqual(self.calls_seen, ["apply", "apply"])
 
     def test_a_refusal_whose_flush_conflicts_still_prints_the_refusal(self):
@@ -10679,7 +10674,7 @@ class EffectTest(Base):
             run.board.load(full=[task])
             run.board.edit(task, meta={"sessions": [{"id": "a"}]})
             self.tg("edit", str(task), "--meta", 'sessions=[{"id": "other"}]')
-            raise self.runner.Refused("stop here")
+            raise lifecycle.Refused("stop here")
         code, err = self.drive(command)
         self.assertEqual(code, 2)
         self.assertIn("stop here", err)
@@ -10853,28 +10848,28 @@ class PushCwdTest(unittest.TestCase):
         return subprocess.run(["git", "-C", self.root, *cmd], capture_output=True, text=True, check=True).stdout
 
     def test_a_clean_worktree_at_the_commit_is_used(self):
-        self.assertEqual(self.runner.push_cwd(self.run_, 1, self.head), self.wt)
+        self.assertEqual(worktrees.push_cwd(self.run_, 1, self.head), self.wt)
 
     def test_a_dirty_worktree_is_not_used(self):
         with open(os.path.join(self.wt, "f.txt"), "a") as fh:
             fh.write("more\n")
-        self.assertIsNone(self.runner.push_cwd(self.run_, 1, self.head))
+        self.assertIsNone(worktrees.push_cwd(self.run_, 1, self.head))
 
     def test_an_untracked_file_does_not_matter(self):
         with open(os.path.join(self.wt, "new.txt"), "w") as fh:
             fh.write("x\n")
-        self.assertEqual(self.runner.push_cwd(self.run_, 1, self.head), self.wt)
+        self.assertEqual(worktrees.push_cwd(self.run_, 1, self.head), self.wt)
 
     def test_a_worktree_at_another_commit_is_not_used(self):
-        self.assertIsNone(self.runner.push_cwd(self.run_, 1, "0" * 40))
+        self.assertIsNone(worktrees.push_cwd(self.run_, 1, "0" * 40))
 
     def test_a_folder_that_is_not_a_worktree_is_not_used(self):
         shutil.rmtree(self.wt)
         os.makedirs(self.wt)  # a plain folder inside the repository: git would report the root as its top level
-        self.assertIsNone(self.runner.push_cwd(self.run_, 1, self.head))
+        self.assertIsNone(worktrees.push_cwd(self.run_, 1, self.head))
 
     def test_a_missing_worktree_is_not_used(self):
-        self.assertIsNone(self.runner.push_cwd(self.run_, 2, self.head))
+        self.assertIsNone(worktrees.push_cwd(self.run_, 2, self.head))
 
 
 # run.py under an audit hook that is on for the whole command: it records, and after the command writes to the log, each
@@ -11267,7 +11262,6 @@ class PrimeTest(Base):
         self.assertLess(line.index(self.NOT_RECORDED), line.index("next:"))  # a reader meets it before any step
 
     def test_an_error_in_one_task_hides_no_other_task(self):
-        import run as runner
         tasks = [{"id": n, "title": f"T{n}", "status": "in_progress", "meta": {"attempt": 1}} for n in (1, 2)]
         snap = types.SimpleNamespace(in_progress=tasks, awaiting=[], decisions=[], by_id={}, rows=lambda tid: [])
         run = types.SimpleNamespace(events=[], board=types.SimpleNamespace(held=False))
@@ -11277,8 +11271,8 @@ class PrimeTest(Base):
                 raise KeyError("sid")
             run.events.append({"task": 2, "event": "running", "detail": "fine", "next": None})
 
-        with unittest.mock.patch.object(runner, "record_task", record_task):
-            sections, rows = runner.prime_state(run, snap)
+        with unittest.mock.patch.object(recording, "record_task", record_task):
+            sections, rows = watching.prime_state(run, snap)
         first, second = sections[0][1]
         self.assertIn("could not be read here (KeyError: 'sid') | next: run.py record", first)
         self.assertIn("running: fine", second)
@@ -11331,12 +11325,11 @@ class PrimeTest(Base):
         self.assertIn("report checks not run", self.prime_line(self.prime(), task))
 
     def test_prime_asks_no_remote(self):
-        import run as runner
         board = types.SimpleNamespace(readonly=True, dirty=False)
-        with unittest.mock.patch.object(runner, "ACTIVE_BOARD", board):
+        with unittest.mock.patch.object(effects, "ACTIVE_BOARD", board):
             for command in ("fetch", "ls-remote"):
-                with self.assertRaises(runner.ReadOnlyWrite):
-                    runner.outside(["git", "-C", self.root, command, "origin"])
+                with self.assertRaises(effects.ReadOnlyWrite):
+                    effects.outside(["git", "-C", self.root, command, "origin"])
 
     def test_an_abandoned_task_is_not_in_flight(self):
         gone = self.add_task("Gone", start=True, attempt=1, phase="running", abandoned="died")
@@ -11477,7 +11470,6 @@ class TransitionTest(unittest.TestCase):
     """#99: run.py changes the phase only through TRANSITIONS."""
 
     def test_the_table_names_known_phases(self):
-        import run as runner
         for (before, event), after in lifecycle.TRANSITIONS.items():
             self.assertIn(before, (None,) + lifecycle.PHASES)
             self.assertIn(after, lifecycle.PHASES)
@@ -11485,37 +11477,33 @@ class TransitionTest(unittest.TestCase):
                 self.assertEqual(event, f"seen_{after}")
 
     def test_a_pair_not_in_the_table_raises(self):
-        import run as runner
-        with self.assertRaisesRegex(runner.TransitionError, "#7 has no transition for event launch from phase merged"):
-            runner.next_phase({"id": 7, "meta": {"phase": "merged"}}, "launch")
-        with self.assertRaisesRegex(runner.TransitionError, "event died from phase verdict_failed"):
-            runner.next_phase({"id": 7, "meta": {"phase": "verdict_failed"}}, "died")
-        with self.assertRaises(runner.TransitionError):
-            runner.next_phase({"id": 7, "meta": {}}, "no_such_event")
+        with self.assertRaisesRegex(lifecycle.TransitionError, "#7 has no transition for event launch from phase merged"):
+            lifecycle.next_phase({"id": 7, "meta": {"phase": "merged"}}, "launch")
+        with self.assertRaisesRegex(lifecycle.TransitionError, "event died from phase verdict_failed"):
+            lifecycle.next_phase({"id": 7, "meta": {"phase": "verdict_failed"}}, "died")
+        with self.assertRaises(lifecycle.TransitionError):
+            lifecycle.next_phase({"id": 7, "meta": {}}, "no_such_event")
 
     def test_transitions_has_revise_row(self):
-        import run as runner
         self.assertEqual(lifecycle.TRANSITIONS[("verdict_failed", "revise")], "running")
         self.assertEqual([key for key in lifecycle.TRANSITIONS if key[1] == "revise"], [("verdict_failed", "revise")])
 
     def test_no_phase_is_none(self):
-        import run as runner
-        self.assertEqual(runner.next_phase({"id": 7}, "launch"), "running")
-        self.assertEqual(runner.next_phase({"id": 7, "meta": {}}, "seen_awaiting_merge"), "awaiting_merge")  # backfill
-        self.assertEqual(runner.next_phase({"id": 7, "meta": {"phase": "odd"}}, "launch"), "running")
-        with self.assertRaises(runner.TransitionError):
-            runner.next_phase({"id": 7, "meta": {"phase": "odd"}}, "seen_odd")
+        self.assertEqual(lifecycle.next_phase({"id": 7}, "launch"), "running")
+        self.assertEqual(lifecycle.next_phase({"id": 7, "meta": {}}, "seen_awaiting_merge"), "awaiting_merge")  # backfill
+        self.assertEqual(lifecycle.next_phase({"id": 7, "meta": {"phase": "odd"}}, "launch"), "running")
+        with self.assertRaises(lifecycle.TransitionError):
+            lifecycle.next_phase({"id": 7, "meta": {"phase": "odd"}}, "seen_odd")
 
     def test_transition_writes_the_phase_with_its_meta_in_one_edit(self):
-        import run as runner
         edits = []
         fake = types.SimpleNamespace(set_meta=lambda task, **meta: (edits.append(meta), task["meta"].update(meta)))
         task = {"id": 7, "meta": {"phase": "awaiting_merge"}}
-        runner.transition(fake, task, "merged", merged_at="t", merged_by="operator")
-        runner.transition(fake, task, "merged")  # the phase stays and there is no meta: nothing is written
+        sessions.transition(fake, task, "merged", merged_at="t", merged_by="operator")
+        sessions.transition(fake, task, "merged")  # the phase stays and there is no meta: nothing is written
         self.assertEqual(edits, [{"merged_at": "t", "merged_by": "operator", "phase": "merged"}])
-        with self.assertRaises(runner.TransitionError):
-            runner.transition(fake, task, "launch")
+        with self.assertRaises(lifecycle.TransitionError):
+            sessions.transition(fake, task, "launch")
         self.assertEqual(len(edits), 1)
 
     def test_the_table_has_the_edges_of_the_model(self):
@@ -11523,7 +11511,6 @@ class TransitionTest(unittest.TestCase):
         phase-edges.mjs from TLC's graph; NOTES.md, "The phase edges"). TRANSITIONS has the same edges, apart from
         model/phase-edges-exclusions.json, and each exclusion explains at least one edge. No TLC is run here."""
         import fnmatch
-        import run as runner
         model_dir = os.path.join(os.path.dirname(HERE), "model")
         with open(os.path.join(model_dir, "phase-edges.json")) as fh:
             fixture = json.load(fh)["edges"]

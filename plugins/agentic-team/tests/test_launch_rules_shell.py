@@ -1,4 +1,4 @@
-"""Contract tests of LaunchShell (scripts/run.py): each method that runs git or reads the disk with logic of its own, on a
+"""Contract tests of LaunchShell (scripts/launching.py): each method that runs git or reads the disk with logic of its own, on a
 small real repository. The shape of what a method returns is the one that the rules' Protocol declares, which the cases
 of test_launch_rules.py script. No test starts Taskgraph, a session or a code host.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
@@ -9,7 +9,7 @@ import unittest
 import test_request_shell  # it puts scripts/ on the path
 
 import lifecycle  # noqa: E402
-import run as runner  # noqa: E402
+import launching  # noqa: E402
 
 BRANCH = test_request_shell.BRANCH
 
@@ -17,7 +17,7 @@ BRANCH = test_request_shell.BRANCH
 class LaunchShellCase(test_request_shell.ShellCase):
     def setUp(self):
         super().setUp()
-        self.shell = runner.LaunchShell(self.run_, 1, self.task)
+        self.shell = launching.LaunchShell(self.run_, 1, self.task)
 
 
 class BaseTest(LaunchShellCase):

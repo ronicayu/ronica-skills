@@ -20,6 +20,7 @@ sys.path.insert(0, SCRIPTS)
 import delivery_rules as rules  # noqa: E402
 import lifecycle  # noqa: E402
 import mailrows  # noqa: E402
+import delivery  # noqa: E402
 
 
 OPS = rule_script.methods(rules.DeliveryOps)
@@ -1215,19 +1216,17 @@ class BoundaryTest(unittest.TestCase):
                 self.assertLessEqual(sum(1 for _ in fh), 900, name)
 
     def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        import run
-        own = {n for n in vars(run.DeliveryShell) if not n.startswith("_")}
+        own = {n for n in vars(delivery.DeliveryShell) if not n.startswith("_")}
         self.assertEqual(own - set(OPS), set())
 
         def parameters(function):
             return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
         for name in OPS:
             with self.subTest(name):
-                self.assertEqual(parameters(getattr(run.DeliveryShell, name)), parameters(OPS[name]))
+                self.assertEqual(parameters(getattr(delivery.DeliveryShell, name)), parameters(OPS[name]))
 
     def test_only_listed_shell_methods_print_or_decide(self):
-        shell = next(n for n in rule_boundaries.tree("run").body if isinstance(n, ast.ClassDef) and n.name == "DeliveryShell")
-        found = [n for n in shell.body if isinstance(n, ast.FunctionDef)]
+        found = rule_boundaries.shell_methods("DeliveryShell", inherited=False)
         for method in [n for n in found if n.name != "say"]:
             self.assertFalse(rule_boundaries.emits(method), f"DeliveryShell.{method.name} prints; a rule does that")
         self.assertEqual(rule_boundaries.printing_methods([m for m in found if m.name != "say"]), SHELL_PRINTS)

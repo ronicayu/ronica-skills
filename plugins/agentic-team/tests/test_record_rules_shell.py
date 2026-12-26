@@ -1,4 +1,4 @@
-"""Contract tests of RecordShell (scripts/run.py): each method that runs git or reads files with logic of its own, on a
+"""Contract tests of RecordShell (scripts/recording.py): each method that runs git or reads files with logic of its own, on a
 small real repository. The shape of what a method returns is the one that RecordOps declares, which the cases of
 test_record_rules.py script. No test starts Taskgraph, a session or a code host.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
@@ -9,7 +9,8 @@ import types
 
 import test_request_shell  # first: it puts scripts/ on the path
 
-import run as runner  # noqa: E402
+import lifecycle  # noqa: E402
+import recording  # noqa: E402
 
 BRANCH = test_request_shell.BRANCH
 
@@ -17,7 +18,7 @@ BRANCH = test_request_shell.BRANCH
 class RecordShellTest(test_request_shell.ShellCase):
     def setUp(self):
         super().setUp()
-        self.shell = runner.RecordShell(self.run_, self.task)
+        self.shell = recording.RecordShell(self.run_, self.task)
 
     def test_the_worktree_is_absent_then_a_folder_then_a_worktree_of_this_repository(self):
         self.assertFalse(self.shell.has_worktree())
@@ -40,7 +41,7 @@ class RecordShellTest(test_request_shell.ShellCase):
             fh.write("gitdir: /nowhere\n")
         self.assertEqual((self.shell.current_branch(required=False), self.shell.head_if_any()), ("", ""))
         for call in (self.shell.head, self.shell.changed_files, lambda: self.shell.current_branch(required=True)):
-            with self.assertRaises(runner.Refused):
+            with self.assertRaises(lifecycle.Refused):
                 call()
 
     def test_the_uncommitted_work_is_listed_and_committed(self):
@@ -100,7 +101,7 @@ class RecordShellTest(test_request_shell.ShellCase):
             by_id={2: node("decision", "done"), 3: node("decision", "open"), 4: node("task", "done"), 5: node("task", "open"),
                    6: node("task", "done")},
             decisions=[{"id": 3, "title": "Which?"}], rows=lambda tid: [tid], waiting_decisions=lambda task: [3, 8])
-        shell = runner.RecordShell(self.run_, self.task, snap)
+        shell = recording.RecordShell(self.run_, self.task, snap)
         self.assertEqual(shell.rows(), [1])
         self.assertEqual(shell.waiting_decisions(), [(3, "Which?"), (8, "")])
         self.assertEqual(shell.answered_decisions(), [2])
