@@ -1,17 +1,17 @@
 """A workflow instance's stages: approve, recheck, choose again, split; and `workflows`."""
 
 import argparse
-import datetime
 import sys
-import types
 
 import add_rules as arules
-import stage_rules as rules
+import stage_rules as srules
 import workflow_stats as wst
 import workflows as wfl
 from adding import cmd_add, create_approval, create_stage
 from answers import decide_core
 from briefs import parse_notes
+from clock import now_utc
+from decision_rules import DEADLINE
 from decisions import answers_of, close_approval, decision_line, meta_pairs, open_approval, STAGE_STATUSES
 from lifecycle import ref_ids, Refused
 from notices import queue_notice
@@ -77,7 +77,7 @@ def blocking_categories(body):
 def collect_stats(run, since):
     """The instance dicts of `workflow_stats` for the instances created since `since` (None: all)."""
     rows = run.all_rows()
-    return rules.instance_facts(run.listing(statuses=STAGE_STATUSES), rows, run.listing(("decision",), STAGE_STATUSES), since, blocking_categories)
+    return srules.instance_facts(run.listing(statuses=STAGE_STATUSES), rows, run.listing(("decision",), STAGE_STATUSES), since, blocking_categories)
 
 
 def workflow_stats_command(run, args):
@@ -166,42 +166,41 @@ def approve_due(run, snap):
         decisions = snap.decisions = run.listing(("decision",), ("open", "in_progress"))
     for d in list(decisions):
         stage = snap.by_id.get(arules.meta_of(d).get("approval_for"))
-        if rules.opens_now(d, stage):
+        if srules.opens_now(d, stage):
             open_approval(run, stage, run.show(d["id"]))
     decisions = snap.decisions = run.listing(("decision",), ("open", "in_progress"))
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = now_utc()
     for d in list(decisions):
-        if not rules.takes_default(d) or not rules.is_due(due_time(run, d["meta"]["due_at"], d["id"]), now):
+        if not srules.takes_default(d) or not srules.is_due(due_time(run, d["meta"]["due_at"], d["id"]), now):
             continue
         # decide takes the locks and reads the node again: `stage approve` or the page may have answered it since the list was read
         try:
-            code, payload = decide_core(run, d["id"], types.SimpleNamespace(
-                choice=None, custom=None, note=None, via="default", by="run.py", default=True, override=False, replanned=False))
+            code, payload = decide_core(run, d["id"], DEADLINE)
         except Refused as exc:  # a lock timeout or a failing tg: the approval waits for the next drain, the others go on
             run.emit("warn", d["id"], None, None, f"approval #{d['id']}: the default could not be applied: {first_line(str(exc))}")
             continue
         snap.decisions.remove(d)
         if code == 0:
             run.edit_meta(d["id"], decided_seen=payload["row"])  # the approval-due line below is this drain's report of it
-            run.emit("approval-due", d["id"], None, None, rules.default_applied(d))
+            run.emit("approval-due", d["id"], None, None, srules.default_applied(d))
 
 
 def instance_stages(run, args):
     """(the instance node, its record, {stage id: [the tasks of the stage]}) for the id of `stage`."""
     node = run.show(args.id)
-    record = rules.record_of(node)
-    return node, record, rules.by_stage(run.listing(statuses=STAGE_STATUSES, parent=args.id))
+    record = srules.record_of(node)
+    return node, record, srules.by_stage(run.listing(statuses=STAGE_STATUSES, parent=args.id))
 
 
 def stage_approve(run, args):
     _, record, found = instance_stages(run, args)
-    rules.approve(args.id, record, found, rules.ApproveOptions(args.stage, args.by, args.default, args.note, args.decline_split), StageShell(run))
+    srules.approve(args.id, record, found, srules.ApproveOptions(args.stage, args.by, args.default, args.note, args.decline_split), StageShell(run))
 
 
 def recheck_rules(run, tid):
     """Match the hard rules again against a running instance (stage_rules.recheck). Returns the new applications."""
     node, record, found = instance_stages(run, argparse.Namespace(id=tid))
-    return rules.recheck(tid, record, found, arules.meta_of(node).get("area"), run.config.get("workflow_rule"), StageShell(run))
+    return srules.recheck(tid, record, found, arules.meta_of(node).get("area"), run.config.get("workflow_rule"), StageShell(run))
 
 
 def stage_recheck(run, args):
@@ -223,42 +222,42 @@ def stage_rechoose(run, args):
     catalog = load_workflows(run)
     arules.check_catalog(catalog.problems)
     wf = arules.named_workflow(catalog, args.stage)
-    rules.check_not_started(found)
+    srules.check_not_started(found)
     children = run.listing(statuses=STAGE_STATUSES, parent=args.id)
     child_ids = {c["id"] for c in children}
-    rules.check_no_outside_waiter((run.show(c["id"]) for c in children), child_ids, args.id)
-    external, independent = rules.outside_links((run.show(t["id"]) for tasks in found.values() for t in tasks), child_ids)
+    srules.check_no_outside_waiter((run.show(c["id"]) for c in children), child_ids, args.id)
+    external, independent = srules.outside_links((run.show(t["id"]) for tasks in found.values() for t in tasks), child_ids)
     why, acceptance = parse_notes(node.get("notes"))
     meta = arules.meta_of(node)
     verify = str(record.get("verify") or "")
-    hard = arules.matching_rules(run.config.get("workflow_rule"), rules.instance_scope_paths(record, found), meta.get("area"),
+    hard = arules.matching_rules(run.config.get("workflow_rule"), srules.instance_scope_paths(record, found), meta.get("area"),
                                  {a["rule"] for a in record.get("rules") or []})
-    scope = rules.rechosen_scope(record, found, catalog.workflows.get(record.get("workflow")))
+    scope = srules.rechosen_scope(record, found, catalog.workflows.get(record.get("workflow")))
     wf, plan, applied = arules.plan_with_rules(catalog, wf, hard, args.with_, args.skip)
     arules.check_decided(wf, plan)
-    rules.check_instance_scope(plan.stages, scope)
+    srules.check_instance_scope(plan.stages, scope)
     created, decisions, entries = {}, {}, []
     root_note = independent if independent is not None and not external else arules.root_reason(args.id)
     maker = argparse.Namespace(title=node["title"], depends=external, priority=node.get("priority"))
     mark = len(run.events)
     try:
         for stage in plan.stages:
-            created[stage.id] = create_stage(run, maker, wf, stage, plan, args.id, created, decisions, entries, rules.passed_on(meta),
+            created[stage.id] = create_stage(run, maker, wf, stage, plan, args.id, created, decisions, entries, srules.passed_on(meta),
                                              arules.highest_risk(hard), hard, scope, verify, why, acceptance,
                                              run.config["workflow_policy"]["design_dir"], wfl.slug(node["title"]), root_note)
     except BaseException:
         del run.events[mark:]
         fresh = [c["id"] for c in run.tg("ls", "--parent", str(args.id)) or [] if c["id"] not in child_ids]
         removed, failed = remove_tasks(run, fresh)
-        run.emit("workflow-rollback", args.id, None, None, *rules.rechoose_rolled_back(wf.name, args.id, removed, failed))
+        run.emit("workflow-rollback", args.id, None, None, *srules.rechoose_rolled_back(wf.name, args.id, removed, failed))
         raise
     _, stuck = remove_tasks(run, child_ids)
     if stuck:
-        run.emit("workflow-rollback", args.id, None, None, *rules.rechoose_stuck(wf.name, entries, stuck))
+        run.emit("workflow-rollback", args.id, None, None, *srules.rechoose_stuck(wf.name, entries, stuck))
         raise Refused("rechoose stopped: some old stages could not be removed")
-    new = rules.rechosen_record(record, wf, wfl.file_version(wf.path), plan, hard, applied, entries, scope, args.by, args.note, run.now())
+    new = srules.rechosen_record(record, wf, wfl.file_version(wf.path), plan, hard, applied, entries, scope, args.by, args.note, run.now())
     run.edit_meta(args.id, workflow=wf.name, workflow_record=new)
-    run.emit("workflow-rechosen", args.id, None, None, *rules.rechosen_line(record.get("workflow"), wf.name, args.by, entries, applied))
+    run.emit("workflow-rechosen", args.id, None, None, *srules.rechosen_line(record.get("workflow"), wf.name, args.by, entries, applied))
 
 
 def remove_tasks(run, ids):
@@ -275,29 +274,29 @@ def remove_tasks(run, ids):
 
 def stage_split(run, args):
     node, record, found = instance_stages(run, args)
-    tasks = rules.tasks_of(found, args.stage, args.id)
+    tasks = srules.tasks_of(found, args.stage, args.id)
     scope = str(meta_pairs(args.meta).get("scope") or "").strip()
-    entry = rules.split_entry(record, args.stage, args.part, scope)
+    entry = srules.split_entry(record, args.stage, args.part, scope)
     first = run.show(tasks[0]["id"])
-    rules.check_split(args.stage, first, tasks, scope, args.depends)
-    title = rules.part_title(node["title"], args.stage, args.part)
-    others = [p["id"] for p in rules.split_parts(tasks)]
+    srules.check_split(args.stage, first, tasks, scope, args.depends)
+    title = srules.part_title(node["title"], args.stage, args.part)
+    others = [p["id"] for p in srules.split_parts(tasks)]
     number = len(others) + 1
     if number == 1:
         tid = first["id"]
         run.board.edit(tid, title=title, meta={"scope": scope, "stage_part": 1})
     else:
-        part = rules.next_part(args.id, args.stage, first, number, args.part, scope, args.depends)
+        part = srules.next_part(args.id, args.stage, first, number, args.part, scope, args.depends)
         tid = cmd_add(run, argparse.Namespace(
             title=title, notes=part.notes, depends=part.depends, blocks=[], independent=part.independent, parent=args.id, type=None,
             start=None, due=None, promised=None, priority=None, workflow=None, meta=part.meta))
-        for later in rules.later_stages((run.show(b) for b in ref_ids(first.get("blocks"))), args.stage):
+        for later in srules.later_stages((run.show(b) for b in ref_ids(first.get("blocks"))), args.stage):
             run.tg("dep", "add", str(later), str(tid))
-    run.emit("split", tid, None, None, *rules.split_line(args.id, args.stage, number, tid, args.part))
+    run.emit("split", tid, None, None, *srules.split_line(args.id, args.stage, number, tid, args.part))
     entry["parts"] = [*others, tid]
     run.edit_meta(args.id, workflow_record=record)
     recheck_rules(run, args.id)  # a part may write paths that a rule matches and the instance SCOPE did not
 
 
 def orphan_note(run, task):
-    return rules.orphan_note(task, getattr(run, "cancelling", ()), StageShell(run))
+    return srules.orphan_note(task, getattr(run, "cancelling", ()), StageShell(run))

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-import report_rules as rules
+import report_rules as reprules
 from effects import effect
 from worktrees import git_ok
 
@@ -172,11 +172,11 @@ def cmd_check_report(args):
         reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
         print(f"run.py: cannot read {args.file}: {reason}", file=sys.stderr)
         sys.exit(2)
-    check = rules.ReportCheck(verifier=args.verifier, acceptance=args.acceptance, proof=args.proof, proof_dir=args.proof_dir,
+    check = reprules.ReportCheck(verifier=args.verifier, acceptance=args.acceptance, proof=args.proof, proof_dir=args.proof_dir,
                               require_ran=tuple(args.require_ran), checks=tuple(args.check), check_timeout=args.check_timeout,
                               base=args.base, target=args.target, mailbox=args.mailbox)
-    problems = rules.report_problems(body, check, ReportShell(os.curdir))
-    if warning := rules.report_warning(body, args.verifier):
+    problems = reprules.report_problems(body, check, ReportShell(os.curdir))
+    if warning := reprules.report_warning(body, args.verifier):
         print(f"run.py: warning: {warning}", file=sys.stderr)
     if problems:
         print("\n".join(f"run.py: {p}" for p in problems), file=sys.stderr)

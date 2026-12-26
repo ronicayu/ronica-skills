@@ -12,14 +12,14 @@ from zoneinfo import ZoneInfo
 import board as brd
 import host as codehost
 from briefs import SCRATCH_DIR
-from clock import read_time
+from clock import read_time, utc_stamp
 from config import load, plain_checkout, problems as config_problems, taskgraph_store
 from effects import host_sh, outside, PLUGIN_ROOT, ReadOnlyWrite, sh, TASK_WT, TG_READS, use_board, written_ids
 from events import EVENTS
 from lifecycle import FINISHED, Refused, strip_comments, VERIFY_WT, wanted_attempt
 from notices import NOTIFY_DO, NOTIFY_LEAD, NOTIFY_OF_EMIT, queue_notice
 from report_summary import summarize
-from textutil import title_slug, utc_stamp
+from textutil import title_slug
 
 
 TASK_NAME = re.compile(r"^task-(\d+)-(\d+)(?:-[A-Za-z0-9][A-Za-z0-9-]*)?$")  # a worker session: task-<id>-<attempt>[-<keyword>]

@@ -8,7 +8,8 @@ import time
 
 import host as codehost
 import mailrows
-from decisions import shown_decisions
+from clock import utc_text
+from decision_rules import shown_decisions
 from delivery_rules import Thread
 from effects import ReadOnlyWrite
 from launching import settle_launch
@@ -204,7 +205,7 @@ def cmd_prime(run, args):
         pass
     try:
         seen = datetime.datetime.fromtimestamp(os.stat(os.path.join(run.run_dir, RECORD_SEEN)).st_mtime, datetime.timezone.utc)
-        stamp = seen.strftime("%Y-%m-%dT%H:%M:%SZ")
+        stamp = utc_text(seen)
         last = f"{run.zone_time(stamp)} ({int(minutes_since(stamp))} minutes ago)"
     except OSError:
         last = "never (no `record` has run here)"

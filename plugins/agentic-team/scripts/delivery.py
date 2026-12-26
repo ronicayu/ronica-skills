@@ -7,8 +7,10 @@ import time
 import delivery_rules as drules
 from attempts import refuse_unless_running
 from briefing import mailbox_command, worker_settings, write_hooks_config
+from clock import utc_stamp
 from config import ConfigError, resolve_model
-from decisions import CUSTOM, decided_in_rows, decision_rows, parse_answer
+from decision_rules import CUSTOM, decided_in_rows, parse_answer
+from decisions import decision_rows
 from effects import effect, poll_pause, ReadOnlyWrite
 from lifecycle import DECISION_CARD, strip_comments
 from mailfiles import ignore_scratch
@@ -17,7 +19,7 @@ from roles import choose
 from runtime import Session
 from sessions import (attempt_file, BACKGROUNDED, forget_stopped, new_row, own_sessions, plugin_field, restore_lost_sessions,
                       session_options, stop_session)
-from textutil import minutes_since, read_text, utc_stamp
+from textutil import minutes_since, read_text
 
 
 def cmd_answer(run, args):

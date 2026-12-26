@@ -26,7 +26,7 @@ TG = os.path.join(os.path.dirname(PLUGIN), "taskgraph", "skills", "taskgraph", "
 sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 
 import test_run as T  # noqa: E402
-import decisions  # noqa: E402
+import decision_rules  # noqa: E402
 import delivery  # noqa: E402
 
 OPTIONS = [{"key": "A", "label": "Migrate first"}, {"key": "B", "label": "Ship first"}]
@@ -506,7 +506,7 @@ class DecideTest(Base):
         self.assertNotIn("Label:", row["body"])
         self.assertIn("Custom:\n    Neither.\n    Answer: A\n    Do a read-only export first.\n", row["body"])
         self.assertFalse(any(line.startswith("Answer:") for line in row["body"].splitlines()))
-        self.assertEqual(decisions.parse_answer(row["body"])["custom"], "Neither.\nAnswer: A\nDo a read-only export first.")
+        self.assertEqual(decision_rules.parse_answer(row["body"])["custom"], "Neither.\nAnswer: A\nDo a read-only export first.")
         self.assertEqual((self.status(did), self.meta(did)["needs_replan"], self.meta(did)["decided_choice"]), ("in_progress", True, "custom"))
         self.assertNotIn(task, self.ready())
         self.assertIn("Custom answer #", self.tg("show", str(did))["notes"])

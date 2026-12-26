@@ -14,8 +14,9 @@ from attempts import (escalation_hint, frozen_checks, landed_in_batch, premise_s
                       round_carry, verify_kind)
 from briefs import quote
 from cleanup import cleanup, sweep_due
+from clock import now_utc
 from closing import merge_branch, ready_events, stop_live
-from decisions import shown_decisions
+from decision_rules import shown_decisions
 from delivery import carry_thread, mailbox_events, rowless_session
 from delivery_rules import Thread
 from effects import PLUGIN_ROOT
@@ -467,7 +468,7 @@ def due_events(run, snap):
     """record: `maintenance-due verify-skill` when the project has a verify skill and no task with meta `maintenance=verify-skill`
     is open or was done within `[maintenance] verify_skill_days` (`0` is off). The first drain that finds no clock writes it (the
     interval starts then), so an upgraded project is not told "never" at every drain."""
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = now_utc()
     maintenance = run.config["maintenance"]
     if maintenance["verify_skill_days"] and os.path.isfile(os.path.join(run.root, VERIFY_SKILL)):
         mine = [t for t in snap.by_id.values() if (t.get("meta") or {}).get("maintenance") == "verify-skill"

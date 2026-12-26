@@ -137,7 +137,7 @@ from answers import add_premise_flags, cmd_decide  # noqa: E402
 from attempts import ROUND_KINDS  # noqa: E402
 from closing import cmd_close, cmd_depcheck, cmd_merged, cmd_pr_merge, cmd_stop, DEPCHECK_VERDICTS  # noqa: E402
 from config import SCHEMA  # noqa: E402
-from decisions import VIAS  # noqa: E402
+from decision_rules import VIAS  # noqa: E402
 from delivery import cmd_answer, cmd_steer  # noqa: E402
 from launching import cmd_adopt, cmd_launch, settle_locked  # noqa: E402
 from lifecycle import ABANDON_MODES, VERDICTS  # noqa: E402

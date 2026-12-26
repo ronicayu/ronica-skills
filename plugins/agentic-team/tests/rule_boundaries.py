@@ -70,7 +70,9 @@ def _targets(module):
     aliases, names = {}, {}
     for node in [node for name in (LAYERS if module == "run" else (module,)) for node in tree(name).body]:
         if isinstance(node, ast.Import):
-            aliases.update({a.asname or a.name: a.name for a in node.names if a.name in RULE_MODULES})
+            for a in node.names:
+                if a.name in RULE_MODULES and aliases.setdefault(a.asname or a.name, a.name) != a.name:
+                    raise AssertionError(f"the alias {a.asname} stands for {a.name} and for {aliases[a.asname]}")
         elif isinstance(node, ast.ImportFrom) and node.module in RULE_MODULES:
             names.update({a.asname or a.name: (node.module, a.name) for a in node.names})
     return aliases, names

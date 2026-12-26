@@ -9,6 +9,7 @@ import sys
 import time
 
 import transcript_tail
+from clock import utc_stamp, utc_text
 from config import manager_version, taskgraph_file, taskgraph_lists
 from delivery_rules import Thread
 from effects import PLUGIN_ROOT
@@ -17,7 +18,6 @@ from mailfiles import manager_socket
 from report_rules import proof_items, PROOF_KIND_LINE, PROOF_MAX
 from runtime import find_transcript
 from sessions import manager_session_id, session_entries
-from textutil import utc_stamp
 
 
 PROVIDER_VERSION = 1
@@ -83,7 +83,7 @@ def register_provider(run):
 
 
 def iso_utc(epoch):
-    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if epoch else None
+    return utc_text(datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)) if epoch else None
 
 
 def view_status(s, asked, last_write):

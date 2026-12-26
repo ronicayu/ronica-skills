@@ -11,15 +11,14 @@ import os
 import types
 
 import merge_rules as mrules
-from decisions import (add_row, DECIDED, decision_line, DECISION_LOCK_SECONDS, decision_rows, finish_answer, OVERRIDE,
-                       parse_answer, row_summary, WINNING)
+from decision_rules import DECIDED, finish_answer, ORDERS, OVERRIDE, parse_answer, row_summary, WINNING
+from decisions import add_row, decision_line, DECISION_LOCK_SECONDS, decision_rows, DecisionShell
 from lifecycle import APPROVE, FINISHED, meta_arg, owner_only, Refused
 from notices import drop_notices, queue_notice
 from runtime import order_lines, Orders, stop_order
 
 
 PR_QUEUE = "pr-queue.md"
-ORDERS = "orders"  # `hold_for` of a decision about the values of the orders; a held change has its task id there
 ORDERS_OPTIONS = [{"key": "approve", "label": "Approve the new values"}, {"key": "keep", "label": "Keep the approved values"}]
 
 
@@ -156,7 +155,8 @@ def store_orders(run, values, why):
                              hold_for=ORDERS, hold_values=values, opened_by="run.py")
     fields = {"choice": APPROVE, "label": why, "via": "run.py", "at": run.now()}
     row = add_row(run, did, DECIDED, "run.py", row_summary(fields), fields)
-    finish_answer(run, run.show(did), row["id"], fields, "run.py")
+    node = run.show(did)
+    finish_answer(node, DecisionShell(run, node), row["id"], fields, "run.py")
     run.edit_meta(did, decided_seen=row["id"])
 
 

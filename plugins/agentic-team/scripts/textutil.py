@@ -3,9 +3,9 @@
 import datetime
 import os
 import re
-import unicodedata
 
 import host as codehost
+from clock import now_utc, read_time, stamp_of
 from lifecycle import Refused
 
 
@@ -17,27 +17,14 @@ def title_slug(title):
     return slug or "task"
 
 
-def utc_stamp():
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def minutes_since(stamp):
-    """Minutes since an ISO time with a Z, or 0 when it cannot be read."""
-    try:
-        then = datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except ValueError:
-        return 0
-    if then.tzinfo is None:  # a time with no zone is read as UTC
-        then = then.replace(tzinfo=datetime.timezone.utc)
-    return (datetime.datetime.now(datetime.timezone.utc) - then).total_seconds() / 60
+    """Minutes since an ISO time, or 0 when it cannot be read."""
+    then = stamp_of(stamp)
+    return (now_utc() - then).total_seconds() / 60 if then else 0
 
 
 def read_text(path):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read().strip()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise Refused(f"cannot read {path}: {getattr(exc, 'strerror', None) or exc}")
+    text = read_text_file(path).strip()
     if not text:
         raise Refused(f"{path} is empty")
     return text
@@ -58,24 +45,18 @@ def unquoted(path):
     return path[1:-1] if len(path) > 1 and path[0] == path[-1] == '"' else path
 
 
-def hours_from_now(hours):
-    return datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)
 
 
 def due_time(run, value, tid):
     """The due time of an approval as an aware datetime, or None when it cannot be read. A time with no zone is read as UTC."""
-    try:
-        due = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if due.tzinfo is None:
-        due = due.replace(tzinfo=datetime.timezone.utc)
+    due = stamp_of(value)
+    if due and read_time(value).tzinfo is None:
         run.emit("warn", tid, None, None, f"the due time {value} of decision #{tid} has no time zone; read as UTC")
     return due
 
 
 def parse_since(value, run_dir):
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = now_utc()
     if value is None:
         marker = os.path.join(run_dir, "last-report")
         if os.path.isfile(marker):
@@ -90,26 +71,6 @@ def parse_since(value, run_dir):
     except ValueError:
         raise Refused(f"--since takes 7d, 2w, or a date such as 2026-10-01, not {value!r}")
     return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
-
-
-TEXT_MAX = 4000  # characters of a custom answer, a note or a plan
-INDENT = "    "  # every line of a Note, Custom or Plan block: a line of the text can never start a field
-
-
-def clean_text(text, what):
-    """A custom answer, a note or a plan: one text of at most TEXT_MAX characters. A NUL byte is refused; other control
-    characters except newline and tab are removed; line ends become \\n."""
-    if "\x00" in text:
-        raise Refused(f"{what} holds a NUL byte")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc").strip()
-    if len(text) > TEXT_MAX:
-        raise Refused(f"Too long: {len(text):,} of {TEXT_MAX:,} characters.")
-    return text
-
-
-def block(name, text):
-    return f"{name}:\n" + "\n".join(INDENT + line for line in text.split("\n")) + "\n"
 
 
 def read_text_file(path):

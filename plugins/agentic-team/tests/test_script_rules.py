@@ -11,11 +11,14 @@ import rule_script
 
 import adjust  # noqa: E402
 import adjust_rules  # noqa: E402
+import answers  # noqa: E402
 import cleanup  # noqa: E402
 import cleanup_rules  # noqa: E402
 import close_rules  # noqa: E402
 import closing  # noqa: E402
 import delivery  # noqa: E402
+import decision_rules  # noqa: E402
+import decisions  # noqa: E402
 import delivery_rules  # noqa: E402
 import ending_rules  # noqa: E402
 import holds  # noqa: E402
@@ -36,6 +39,8 @@ import verifying  # noqa: E402
 SHELLS = (  # (shell, its protocol, the bases whose methods must be declared too)
     (adjust.AdjustShell, adjust_rules.AdjustOps, ()), (adjust.AttemptShell, ending_rules.AttemptOps, ()),
     (adjust.SweepShell, ending_rules.SweepOps, ()), (cleanup.CleanupShell, cleanup_rules.CleanupOps, ()),
+    (answers.AnswerShell, decision_rules.AnswerOps, (answers.DueShell, decisions.DecisionShell)),
+    (answers.DrainShell, decision_rules.DrainOps, (answers.DueShell,)), (decisions.DecisionShell, decision_rules.FinishOps, ()),
     (closing.CloseShell, close_rules.CloseOps, (holds.HoldShell, holds.RepoShell)),
     (closing.PrMergeShell, close_rules.PrMergeOps, (holds.RepoShell,)), (delivery.DeliveryShell, delivery_rules.DeliveryOps, ()),
     (launching.LaunchShell, launch_rules.LaunchOps, ()), (pulls.RequestShell, request_rules.RequestOps, ()),
@@ -43,7 +48,7 @@ SHELLS = (  # (shell, its protocol, the bases whose methods must be declared too
     (stages.StageShell, stage_rules.StageOps, ()), (verifying.VerifyShell, verify_rules.VerifyOps, (task_facts.CheckShell,)),
 )
 PROTOCOLS = (adjust_rules.AdjustOps, ending_rules.AttemptOps, ending_rules.SweepOps, cleanup_rules.CleanupOps, close_rules.CloseOps,
-             close_rules.PrMergeOps, delivery_rules.DeliveryOps, launch_rules.LaunchOps, record_rules.RecordOps, request_rules.RequestOps,
+             close_rules.PrMergeOps, decision_rules.AnswerOps, decision_rules.DrainOps, delivery_rules.DeliveryOps, launch_rules.LaunchOps, record_rules.RecordOps, request_rules.RequestOps,
              stage_rules.StageOps, verify_rules.VerifyOps)
 
 

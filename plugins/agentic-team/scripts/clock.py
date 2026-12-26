@@ -3,8 +3,16 @@
 import datetime
 
 
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def utc_text(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def utc_stamp():
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc_text(now_utc())
 
 
 def read_time(text):

@@ -1,14 +1,14 @@
 """`status` and the daily digest of notices."""
 
 import argparse
-import datetime
 import os
 from zoneinfo import ZoneInfo
 
-import status_rules as rules
+import status_rules as statrules
 from add_rules import choice_text
 from attempts import pending_verifier, readiness, unclosed
-from decisions import shown_decisions
+from clock import now_utc
+from decision_rules import shown_decisions
 from lifecycle import Refused
 from notices import (digest_moment, NOTIFY_DIGEST, NOTIFY_DIGEST_PENDING, notify_lock, NOTIFY_QUEUE, NOTIFY_SENT, queue_notice,
                      read_queue)
@@ -20,12 +20,12 @@ from usage import MODEL_CHANGED_NEXT, model_changes
 def cmd_notify_queue(run, args):
     """Show the queued notices, or --clear them (they count as sent), --add an all-done or blocked notice, or print
     the --digest. It sends nothing: the Manager sends the notices through notifications.skill."""
-    rules.check_queue_options(args.add, args.do, args.clear, args.digest, args.sent)
+    statrules.check_queue_options(args.add, args.do, args.clear, args.digest, args.sent)
     if args.add:
         event, line = args.add
         wanted = not args.dry_run and event in run.config["notifications"]["events"]
-        queued = wanted and queue_notice(run, event, None, None, line, args.do or "", once=rules.notifies_once(event))
-        run.emit("notify-queue", None, None, None, rules.added_text(event, wanted, queued))
+        queued = wanted and queue_notice(run, event, None, None, line, args.do or "", once=statrules.notifies_once(event))
+        run.emit("notify-queue", None, None, None, statrules.added_text(event, wanted, queued))
         return
     if args.digest:
         digest_command(run, args)
@@ -39,7 +39,7 @@ def cmd_notify_queue(run, args):
             open(os.path.join(run.run_dir, NOTIFY_QUEUE), "w").close()
     else:
         items = read_queue(run)
-    for line in rules.queue_lines(items):
+    for line in statrules.queue_lines(items):
         run.emit(*line)
 
 
@@ -48,7 +48,7 @@ def digest_command(run, args):
     The digest counts as made only after the Manager sends it and runs `--digest --sent`."""
     done, pending = os.path.join(run.run_dir, NOTIFY_DIGEST), os.path.join(run.run_dir, NOTIFY_DIGEST_PENDING)
     if run.config["notifications"]["digest"] != "daily":
-        run.emit("notify-digest", None, None, None, rules.DIGEST_OFF)
+        run.emit("notify-digest", None, None, None, statrules.DIGEST_OFF)
         return
     if args.sent:
         if not os.path.isfile(pending):
@@ -56,8 +56,8 @@ def digest_command(run, args):
         os.replace(pending, done)
         run.emit("notify-digest", None, None, None, "marked as sent")
         return
-    now = datetime.datetime.now(datetime.timezone.utc)
-    today, since = rules.digest_today(digest_moment(done), now, ZoneInfo(run.config["sessions"]["timezone"]))
+    now = now_utc()
+    today, since = statrules.digest_today(digest_moment(done), now, ZoneInfo(run.config["sessions"]["timezone"]))
     if since is None:
         run.emit("notify-digest", None, None, None, f"already made for {today}")
         return
@@ -67,7 +67,7 @@ def digest_command(run, args):
         os.makedirs(run.run_dir, exist_ok=True)
         with open(pending, "w", encoding="utf-8") as fh:
             fh.write(now.isoformat(timespec="seconds") + "\n")
-    run.emit("notify-digest", None, None, None, rules.digest_text(today, payload), rules.DIGEST_NEXT)
+    run.emit("notify-digest", None, None, None, statrules.digest_text(today, payload), statrules.DIGEST_NEXT)
 
 
 def status_facts(run, args):
@@ -77,13 +77,13 @@ def status_facts(run, args):
     if not snap.by_id:
         raise Refused(f"project '{run.project}' has no tasks (check the name with `tg projects`)")
     report = {} if args.brief else run.tg("report", "--since", since.date().isoformat()) or {}
-    request_mark = run.host_class()[0].prefix if run.pr_mode and rules.names_a_request(snap.closed) else "#"
-    started = [rules.Started(task, rows, pending_verifier(task, rows), unclosed(task), arrived(task, rows))
+    request_mark = run.host_class()[0].prefix if run.pr_mode and statrules.names_a_request(snap.closed) else "#"
+    started = [statrules.Started(task, rows, pending_verifier(task, rows), unclosed(task), arrived(task, rows))
                for task in snap.in_progress for rows in [snap.rows(task["id"])]]
     free, waits = snap.ready_tasks()
     unscoped = {i for i in free if i in snap.by_id and readiness(run, snap.by_id[i])}
-    instances = [] if args.brief else [run.show(pid) for pid in rules.picked_parents(snap.by_id.values())]
-    return rules.StatusFacts(
+    instances = [] if args.brief else [run.show(pid) for pid in statrules.picked_parents(snap.by_id.values())]
+    return statrules.StatusFacts(
         project=run.project, since=since, brief=args.brief, limit=args.limit, report=report, by_id=snap.by_id, done=snap.done,
         closed=snap.closed, started=started, results=snap.results, decisions=shown_decisions(snap.decisions), free=free, waits=waits,
         unscoped=unscoped, instances=instances, model_changes=model_changes(run), model_next=MODEL_CHANGED_NEXT,
@@ -91,8 +91,8 @@ def status_facts(run, args):
 
 
 def cmd_status(run, args):
-    run.text, run.payload = rules.status_view(status_facts(run, args))
+    run.text, run.payload = statrules.status_view(status_facts(run, args))
     if args.mark and not args.brief:
         os.makedirs(run.run_dir, exist_ok=True)
         with open(os.path.join(run.run_dir, "last-report"), "w") as fh:
-            fh.write(datetime.datetime.now(datetime.timezone.utc).isoformat())
+            fh.write(now_utc().isoformat())

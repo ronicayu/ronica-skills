@@ -9,7 +9,7 @@ import unittest
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 KEPT = [  # two questions of two Protocols that one call of Run answers: a shared home would tie the rules of both together
     ["adjust.add_dependency", "stages.make_wait"],
-    ["closing.say", "stages.say"],
+    ["answers.say", "closing.say", "stages.say"],
 ]
 SMALLEST = 18  # nodes of a body; a shorter one is a forward that says less than an import would
 

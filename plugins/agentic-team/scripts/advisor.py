@@ -6,7 +6,8 @@ import shlex
 
 from attempts import NO_PREMISE, premise_state
 from closing import TRIAGE_ROW, TRIAGE_TARGETS
-from decisions import decided_in_rows, decision_rows, parse_answer
+from decision_rules import decided_in_rows, parse_answer
+from decisions import decision_rows
 from effects import PLUGIN_ROOT
 from lifecycle import HEAD_ANY, is_worker_result, Refused, tail_or_none, verdict_of, wanted_attempt
 from report_rules import BLOCKING_LINE, follow_ups, issue_lines

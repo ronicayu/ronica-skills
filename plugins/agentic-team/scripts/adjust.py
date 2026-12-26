@@ -6,7 +6,7 @@ import contextlib
 import os
 import time
 
-import adjust_rules as arules
+import adjust_rules as adjrules
 import board as brd
 import ending_rules as erules
 import host as codehost
@@ -277,7 +277,7 @@ class SweepShell:
 
 def adjust_context(run):
     policy = run.config["workflow_policy"]
-    return arules.AdjustContext(policy["max_adjustments"], policy["max_replacements"], tuple(run.config.get("workflow_rule") or []))
+    return adjrules.AdjustContext(policy["max_adjustments"], policy["max_replacements"], tuple(run.config.get("workflow_rule") or []))
 
 
 def end_context(run):
@@ -285,15 +285,15 @@ def end_context(run):
 
 
 ACTIONS = {"approve": stage_approve, "split": stage_split, "recheck": stage_recheck, "rechoose": stage_rechoose}
-ADJUSTMENTS = {"escalate": arules.escalate, "downgrade": arules.downgrade, "replace": arules.replace, "cancel": arules.cancel,
-               "expand": arules.expand}
+ADJUSTMENTS = {"escalate": adjrules.escalate, "downgrade": adjrules.downgrade, "replace": adjrules.replace, "cancel": adjrules.cancel,
+               "expand": adjrules.expand}
 
 
 def adjust_stage(run, args):
     node, record, found = instance_stages(run, args)
-    asked = arules.StageOptions(args.stage, args.before, args.why, args.rule, args.from_row, args.workflow, args.with_, args.skip,
+    asked = adjrules.StageOptions(args.stage, args.before, args.why, args.rule, args.from_row, args.workflow, args.with_, args.skip,
                                 meta_pairs(args.meta))
-    ADJUSTMENTS[args.action](arules.Instance(args.id, node, record, found), asked, adjust_context(run), AdjustShell(run, args.id, node))
+    ADJUSTMENTS[args.action](adjrules.Instance(args.id, node, record, found), asked, adjust_context(run), AdjustShell(run, args.id, node))
 
 
 def cmd_stage(run, args):
@@ -304,14 +304,14 @@ def cmd_stage(run, args):
     Lock order is the one `record` takes: the task locks, then the workflow lock. Every action takes the locks of the
     instance's stage tasks first (they are re-entrant within the command) and settles their launch marks: an open task
     with a mark can have a live worker, and no action may read it as not started."""
-    arules.refuse_without_stage(args.action, args.stage)
+    adjrules.refuse_without_stage(args.action, args.stage)
     with contextlib.ExitStack() as stack:
         locked = sorted(c["id"] for c in run.listing(parent=args.id))
         for child in locked:
             stack.enter_context(task_lock(run, child))
             settle_locked(run, child)
         stack.enter_context(workflow_lock(run))
-        arules.refuse_changed_tasks(args.id, locked, sorted(c["id"] for c in run.listing(parent=args.id)))
+        adjrules.refuse_changed_tasks(args.id, locked, sorted(c["id"] for c in run.listing(parent=args.id)))
         ACTIONS.get(args.action, adjust_stage)(run, args)
 
 

@@ -34,7 +34,7 @@ stop_session stop_verifiers stop_workers sync_orders wait warn_long_role commit_
 abandon add_dependency end_approval drop_decision_notices drop_events drop_proof drop_scratch drop_task edit_task
 finish_task mark_cancelling queue_notice remove_dependency remove_task stop_attempt take_out withdraw_hold
 drop_scratch_base delete_scratch forget_reads drop_folder_base remove_proof set_meta open_approval write_notes ask_owner
-make_wait""".split())
+make_wait edit_notes mark_done mark_seen mark_warned record_state start_unless_closed""".split())
 
 
 def methods(protocol):

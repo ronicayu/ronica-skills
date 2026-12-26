@@ -1,12 +1,13 @@
 """The queue of operator notices that events add to and the Manager sends."""
 
-import datetime
 import hashlib
 import json
 import mailbox as mbx
 import os
 
+from clock import stamp_of
 from effects import effect
+from textutil import read_lines
 
 
 NOTIFY_QUEUE = "notify-queue.jsonl"  # in the run directory: operator notices that events queued and the Manager has not sent
@@ -42,17 +43,8 @@ def read_queue(run):
     return items
 
 
-def key_file(run, name):
-    """The keys in a file of the run directory, one per line; a missing file has none."""
-    try:
-        with open(os.path.join(run.run_dir, name), encoding="utf-8") as fh:
-            return {line.strip() for line in fh if line.strip()}
-    except OSError:
-        return set()
-
-
 def sent_keys(run):
-    return key_file(run, NOTIFY_SENT)
+    return read_lines(os.path.join(run.run_dir, NOTIFY_SENT))
 
 
 def notify_lock(run):
@@ -95,7 +87,6 @@ def digest_moment(path):
     """The time written in a digest file (an aware datetime), or None when the file is missing or unreadable."""
     try:
         with open(path, encoding="utf-8") as fh:
-            moment = datetime.datetime.fromisoformat(fh.read().strip())
+            return stamp_of(fh.read().strip())
     except (OSError, ValueError):
         return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
