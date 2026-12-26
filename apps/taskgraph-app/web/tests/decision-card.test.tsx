@@ -237,7 +237,8 @@ describe("sending", () => {
     ["a failure", reply({ http_status: 502, state: "failed", delivery: null }), /Not recorded\. Try again\./],
     ["a refusal", reply({ http_status: 400, state: "refused", message: "Unknown choice.", delivery: null }), /Unknown choice\./],
     ["a stale token", reply({ http_status: 403, state: "refused", code: "csrf", message: "stale" }), /Press send again/],
-    ["no network", reply({ http_status: 0, state: "failed", code: "network", message: "" }), /server did not answer/],
+    ["no network", reply({ http_status: 0, state: "failed", code: "network", message: "" }), /may be recorded/],
+    ["an error page of a proxy", reply({ http_status: 502, state: "failed", code: "bad_reply", message: "" }), /may be recorded/],
   ])("%s keeps the choice selected so the owner can try again", async (_name, got, text) => {
     const onAnswer = vi.fn().mockResolvedValueOnce(got).mockResolvedValueOnce(reply());
     const { user } = setup({ onAnswer });

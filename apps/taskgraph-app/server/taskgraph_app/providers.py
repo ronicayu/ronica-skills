@@ -14,7 +14,7 @@ from pathlib import Path
 from shutil import which
 
 PROVIDER_TIMEOUT = float(os.environ.get("TASKGRAPH_PROVIDER_TIMEOUT") or 8)  # seconds; the variable is for tests
-HANDLER_TIMEOUT = float(os.environ.get("TASKGRAPH_HANDLER_TIMEOUT") or 45)  # seconds; longer than the 30 s lock wait of the handler
+HANDLER_TIMEOUT = float(os.environ.get("TASKGRAPH_HANDLER_TIMEOUT") or 120)  # seconds; the handler waits up to 30 s for its lock and is slow on a busy computer. page-gate must wait longer than this
 CACHE_SECONDS = 3
 STALE_SECONDS = 15  # below the 30 s poll of the Decisions view, so that poll still runs the provider itself
 STDERR_LINE = 200

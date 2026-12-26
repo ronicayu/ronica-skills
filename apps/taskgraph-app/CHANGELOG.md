@@ -2,6 +2,13 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.2.2
+
+Upgrading from 1.2.1: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. Behind page-gate, update page-gate too: its own limit must be longer than the app's (180 s since 2026-12-26).
+
+- **An answer has 120 s to be recorded, not 45 s.** The Manager's command first waits up to 30 s for its lock. On a busy computer the rest did not fit.
+- **No reply is not "Not recorded".** When the connection ends before the reply, the page says that the answer may be recorded and how to see it.
+
 ## 1.2.1
 
 Upgrading from 1.2.0: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. Behind page-gate, update page-gate too: before its version of 2026-12-26 it resets connections when a page asks for many things at once.
