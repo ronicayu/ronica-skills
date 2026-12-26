@@ -13,7 +13,7 @@ sys.path.insert(0, str(APP / "server"))
 PLUGIN = REPO / "plugins" / "taskgraph" / "skills" / "taskgraph"
 PLUGIN_TG = PLUGIN / "scripts" / "tg.py"
 FAKE_GH = PLUGIN / "tests" / "fake_gh.py"
-RUN_PY = REPO / "plugins" / "agentic-team" / "scripts" / "run.py"
+RUN_PY = REPO / "plugins" / "rkit" / "scripts" / "run.py"
 FAKE_TG = HERE / "fake_tg.py"
 
 

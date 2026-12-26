@@ -11,13 +11,13 @@
 #   5. Skills and agents have the required frontmatter; hook, MCP, and LSP
 #      configuration files contain valid JSON.
 #   6. Every directory under plugins/ is registered in marketplace.json.
-#   7. No file in plugins/agentic-team/ runs a hardcoded `python3 "..."`
+#   7. No file in plugins/rkit/ runs a hardcoded `python3 "..."`
 #      command. The wrappers scripts/run, scripts/config, and scripts/tg get
 #      the interpreter from scripts/python-path.sh.
-#   8. No prompt file in plugins/agentic-team/ (agents, playbooks, skills,
+#   8. No prompt file in plugins/rkit/ (agents, playbooks, skills,
 #      templates) builds a command from $PY, $TG, or R=. The three wrappers
 #      exist and are executable.
-#   9. plugins/agentic-team/docs/reference.md is what scripts/gen_reference.py
+#   9. plugins/rkit/docs/reference.md is what scripts/gen_reference.py
 #      prints from the code.
 #
 # Dependencies: bash, jq, awk. Runs every check and exits non-zero if any failed.
@@ -319,54 +319,54 @@ for dir in "$plugin_root"/*/; do
   esac
 done
 
-# --------------------------------------- agentic-team: no hardcoded python3
+# --------------------------------------- rkit: no hardcoded python3
 
 # The macOS default python3 is older than 3.11, so every command in the plugin
 # runs through a wrapper (see scripts/python-path.sh). Only python-path.sh may
 # name python3.
-if [[ -d plugins/agentic-team ]]; then
+if [[ -d plugins/rkit ]]; then
   literal_python=$(grep -rnIF --exclude=python-path.sh --exclude-dir=__pycache__ \
-    'python3 "' plugins/agentic-team || true)
+    'python3 "' plugins/rkit || true)
   if [[ -n $literal_python ]]; then
     printf '%s\n' "$literal_python" >&2
-    err "agentic-team: literal python3 command found; use the scripts/run, scripts/config, or scripts/tg wrapper"
+    err "rkit: literal python3 command found; use the scripts/run, scripts/config, or scripts/tg wrapper"
   else
-    ok "agentic-team: no hardcoded python3 commands"
+    ok "rkit: no hardcoded python3 commands"
   fi
 
   # A command built from a variable cannot be checked before it runs, which
   # the auto permission mode refuses. Prompts call the wrappers by path.
   variable_commands=$(grep -rnIE '"\$PY"|\$PY |"\$TG"|R="' \
-    plugins/agentic-team/agents plugins/agentic-team/playbooks \
-    plugins/agentic-team/skills plugins/agentic-team/templates || true)
+    plugins/rkit/agents plugins/rkit/playbooks \
+    plugins/rkit/skills plugins/rkit/templates || true)
   if [[ -n $variable_commands ]]; then
     printf '%s\n' "$variable_commands" >&2
-    err "agentic-team: a prompt builds a command from \$PY, \$TG, or R=; call the wrappers instead"
+    err "rkit: a prompt builds a command from \$PY, \$TG, or R=; call the wrappers instead"
   else
-    ok "agentic-team: no prompt builds a command from a variable"
+    ok "rkit: no prompt builds a command from a variable"
   fi
 
   missing_wrappers=""
   for wrapper in run config tg; do
-    [[ -x plugins/agentic-team/scripts/$wrapper ]] || missing_wrappers="$missing_wrappers $wrapper"
+    [[ -x plugins/rkit/scripts/$wrapper ]] || missing_wrappers="$missing_wrappers $wrapper"
   done
   if [[ -n $missing_wrappers ]]; then
-    err "agentic-team: wrapper script missing or not executable:$missing_wrappers"
+    err "rkit: wrapper script missing or not executable:$missing_wrappers"
   else
-    ok "agentic-team: wrappers run, config, and tg exist and are executable"
+    ok "rkit: wrappers run, config, and tg exist and are executable"
   fi
 
   # The reference is generated from the parser, the config schema and the event
   # registry, so it fails here when the code changed and the file did not.
-  if py=$(plugins/agentic-team/scripts/python-path.sh 2>/dev/null); then
-    if reference_output=$("$py" plugins/agentic-team/scripts/gen_reference.py --check 2>&1); then
-      ok "agentic-team: docs/reference.md is up to date"
+  if py=$(plugins/rkit/scripts/python-path.sh 2>/dev/null); then
+    if reference_output=$("$py" plugins/rkit/scripts/gen_reference.py --check 2>&1); then
+      ok "rkit: docs/reference.md is up to date"
     else
       printf '%s\n' "$reference_output" >&2
-      err "agentic-team: docs/reference.md is out of date; run plugins/agentic-team/scripts/gen_reference.py"
+      err "rkit: docs/reference.md is out of date; run plugins/rkit/scripts/gen_reference.py"
     fi
   else
-    warn "agentic-team: no Python 3.11 or later, skipping the reference check"
+    warn "rkit: no Python 3.11 or later, skipping the reference check"
   fi
 fi
 

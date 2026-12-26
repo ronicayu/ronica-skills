@@ -1,10 +1,10 @@
-"""The app answers a decision for real, on two projects: agentic-team's `run session --json` and `run decide` through the provider file
+"""The app answers a decision for real, on two projects: rkit's `run session --json` and `run decide` through the provider file
 that run.py writes, the app reading Taskgraph through tg --json. One project is in the default SQLite store; the other is on the fake
-GitHub of the taskgraph tests, with its .taskgraph.toml recorded as `taskgraph_config`. No fakes between the app and agentic-team.
+GitHub of the taskgraph tests, with its .taskgraph.toml recorded as `taskgraph_config`. No fakes between the app and rkit.
 
 Each test builds temporary git repositories, a database, a fake GitHub repository and a HOME (with the page-gate proof and serve.toml),
 starts the app on a free port with that HOME and sends the requests that page-gate would forward. A fake `claude` lists no sessions.
-The app reads and the tests write through the plugin's own tg.py; run.py is agentic-team's.
+The app reads and the tests write through the plugin's own tg.py; run.py is rkit's.
 """
 import http.client
 import importlib.util
@@ -45,7 +45,7 @@ spec.loader.exec_module(fake_gh)
 
 
 class Project:
-    """One temporary git repository with agentic-team's config, and the environment that its commands run with."""
+    """One temporary git repository with rkit's config, and the environment that its commands run with."""
 
     def __init__(self, world, name, env):
         self.name, self.env = name, env

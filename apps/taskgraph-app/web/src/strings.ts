@@ -154,7 +154,7 @@ export const s = {
     openPlan: "Open in plan",
     openDecision: "Open the decision",
     none: (project: string) => `Nothing reports the sessions of ${project}`,
-    noneBody: "They appear here when a Manager (agentic-team) runs in this project.",
+    noneBody: "They appear here when a Manager (rkit) runs in this project.",
     noTasks: "Nothing runs now",
     noTasksBody: "Tasks appear here when a Manager starts them.",
     noSessions: "No session is running for this task.",

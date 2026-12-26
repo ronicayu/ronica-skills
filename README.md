@@ -9,8 +9,8 @@ A marketplace of Claude Code plugins.
 | [`writing-editor`](plugins/writing-editor) | Writes, edits and reviews English emails, design documents, technical articles, executive reports and papers, and PR and MR descriptions so that the reader gets the point on the first read. One file holds the general principles, such as one message first, the pyramid and MECE, and one short file for each kind of text gives its reader, structure, form and final check. A new design document, technical article, or executive report or paper starts with a short outline for the user to approve. |
 | [`architecture-design`](plugins/architecture-design) | Drafts and reviews architecture design documents and ADRs for a design review. Critiques the design itself (right problem first, then each goal traced to its mechanism, contradictions, structure, failure behaviour, decisions, and whether the team can run it), and checks the content a prose editor cannot: problem and measurable outcomes, ranked goals, trade-offs that name the losing goal, options including doing nothing, decisions with the alternative they rejected, failure modes, migration, and the review record. Compares architecture patterns against the context and recommends one, from a bundled catalogue of structure, data, integration, workflow and deployment patterns; each fit, cost and failure line of the catalogue cites a published definition and a public case, and a script checks that the citations are there. Ships a design document template, an ADR template and a reviewer checklist; a project's own template wins. Its second skill, `architecture-inputs`, runs before the design: it collects on one page what a high-level design depends on (users, product stage, who to defend against, the goal ranking, expected change, earlier decisions), asks only for what the repository cannot show, and labels every line with its source. Its third skill, `c4-diagrams`, keeps the C4 diagrams of a long-lived design as one Structurizr DSL model and exports each view to an SVG without a browser. Works best with `writing-editor` installed. |
 | [`taskgraph`](plugins/taskgraph) | Tracks project tasks and dependencies in a SQLite DAG, optionally shared through GitHub Issues. Plan backwards from a goal, `ready` shows what can start now, and `graph` opens an interactive view with hover path highlighting and task details. |
-| [`agentic-team`](plugins/agentic-team) | Provides a manager agent that assigns Taskgraph tasks to Claude sessions, monitors progress, and verifies results. |
-| [`principles`](plugins/principles) | Sixteen short engineering principles behind one skill, `principles`, that says which one fits which situation; Claude reads only that one. Among them: prove it works, explain the number, choose the long-term-right option, settle the data shape first, find a change's blast radius, and read the history before a change (`why`). A second skill, `project-foundation`, starts a project with checks that block. `agentic-team` depends on it. |
+| [`rkit`](plugins/rkit) | A Manager agent that assigns Taskgraph tasks to Claude sessions, monitors progress and verifies results, and sixteen short engineering principles and methods that you start by name, such as `/rkit:principle-prove-it-works` and `/rkit:why`, and that the agents read when a task needs them. It was `agentic-team` and `principles`. |
+| [`project-foundation`](plugins/project-foundation) | Starts a new repository before its first feature: a half-page design, layers that a check enforces, one check command and CI, and proof that each check refuses bad code. With a tested set for Python and TypeScript. |
 | [`telegram-send`](plugins/telegram-send) | Sends a Telegram message, file, or image from the terminal — notifications, status updates, completion summaries, and screenshots that reach a phone. Ships a wrapper script that reads credentials from a mode-600 file, keeps the bot token out of argv and the transcript, guards Telegram's size limits, and reports what the API's errors actually mean. |
 | [`evidence-search`](plugins/evidence-search) | Finds and cites evidence in a project's code, requirements, design documents and configuration at low token cost. Searches in tiers (repo map, index pointers, line-range reads, bounded grep), makes a grep cross-check mandatory for enumeration and absence questions, and records an evidence ledger of `path:line` citations for design reviews, system design, and other skills that need evidence. Ships an optional local index: BM25 search with identifier-aware terms, tree-sitter method chunks for Java and JavaScript, heading sections for documents, related-chunk search across code and documents, and a fact table of SQL tables, URLs, JSP includes, queues, config keys and project ids; `/evidence-search:setup` builds it. Works on code that does not compile. |
 | [`statechart`](plugins/statechart) | Checks a TLA+ model of a system that moves between states with TLC, and draws it as a Mermaid statechart with the shortest path to each state that breaks a rule. Adapted from the statechart skill in poteto's pstack (Lauren Tan, MIT). Adds a setup script that needs no mise, a Pele render script, and a method for modelling code you maintain. Call it as `/statechart`, or let Claude or another agent pick it up when a change touches state logic. |
@@ -25,8 +25,8 @@ A marketplace of Claude Code plugins.
 /plugin marketplace add ronicayu/ronica-skills
 /plugin install writing-editor@ronica-skills
 /plugin install architecture-design@ronica-skills
-/plugin install agentic-team@ronica-skills
-/plugin install principles@ronica-skills
+/plugin install rkit@ronica-skills
+/plugin install project-foundation@ronica-skills
 /plugin install telegram-send@ronica-skills
 /plugin install taskgraph@ronica-skills
 /plugin install evidence-search@ronica-skills
@@ -42,13 +42,13 @@ The inputs skill of `architecture-design` runs as
 `/architecture-design:architecture-inputs`.
 `statechart` runs as `/statechart`, or when Claude or another agent picks it
 up for a change to state logic; its setup and attribution are in the [statechart README](plugins/statechart/README.md).
-After installing `agentic-team`, select `agentic-team:manager` in the agent
-picker, invoke it with `@agent-agentic-team:manager`, or type
-`/agentic-team:manager` in an existing session. In each repository
-where you use the Manager, run `/agentic-team:setup` to create its
+After installing `rkit`, select `rkit:manager` in the agent
+picker, invoke it with `@agent-rkit:manager`, or type
+`/rkit:manager` in an existing session. In each repository
+where you use the Manager, run `/rkit:setup` to create its
 `.agentic-team.toml` project config. See the
-[agentic-team README](plugins/agentic-team/README.md) for the quickstart and
-the [reference](plugins/agentic-team/docs/reference.md) for every setting.
+[rkit README](plugins/rkit/README.md) for the quickstart and
+the [reference](plugins/rkit/docs/reference.md) for every setting.
 
 `telegram-send` reads its bot token and chat id from
 `~/.config/telegram-send/credentials` (mode 600); its `references/setup.md`

@@ -90,7 +90,7 @@ def clean_store(store: dict) -> dict:
 
 
 def registry_tg(env=os.environ) -> str | None:
-    """The rule of agentic-team's tg-path.sh: the taskgraph@ronica-skills entry of Claude Code's plugin registry, user scope first."""
+    """The rule of rkit's tg-path.sh: the taskgraph@ronica-skills entry of Claude Code's plugin registry, user scope first."""
     folder = env.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
     try:
         entries = json.loads((Path(folder) / "plugins" / "installed_plugins.json").read_text(encoding="utf-8")).get("plugins", {}).get("taskgraph@ronica-skills", [])

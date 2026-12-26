@@ -2,7 +2,7 @@
 
 Plan, Live and Decisions for Taskgraph projects, in one page on `127.0.0.1:7777`: the graph, what each agent session does, and the decisions that wait for you, which you can answer. It runs as a launchd job and sits behind page-gate's `/taskgraph/` route.
 
-It reads Taskgraph only by running the installed `tg.py --json` (taskgraph 1.30.0 or later) and calls agentic-team only through the commands it registers (`run.py session --json`, `run.py decide`). It never imports Taskgraph's code. The HTTP API, the provider and handler protocols and the decision card fields are in [docs/api.md](docs/api.md).
+It reads Taskgraph only by running the installed `tg.py --json` (taskgraph 1.30.0 or later) and calls rkit only through the commands it registers (`run.py session --json`, `run.py decide`). It never imports Taskgraph's code. The HTTP API, the provider and handler protocols and the decision card fields are in [docs/api.md](docs/api.md).
 
 ## Install
 
@@ -13,13 +13,13 @@ launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist
 
 `install.sh` needs Python 3.11 or later (`TASKGRAPH_APP_PYTHON` names one; `/opt/homebrew/bin/python3.11` is tried first). It copies `VERSION`, `server/` and `dist/` to `~/.taskgraph/app/versions/<version>-<commit>/`, points `~/.taskgraph/app/current` at it, writes `~/Library/LaunchAgents/local.taskgraph-app.plist` when it is missing or differs, writes a minimal `~/.taskgraph/serve.toml` when there is none, runs the check, and prints the `launchctl` lines. It never runs `launchctl` itself. Node is not needed: the built UI is committed in `dist/`.
 
-Moving from the old `tg serve` job: update the plugins first (`claude plugin update taskgraph@ronica-skills`, `claude plugin update agentic-team@ronica-skills`), run `install.sh`, then `launchctl bootout gui/$UID/local.taskgraph-serve` and `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist`. The old plist can be deleted: since taskgraph 1.31.0 `tg serve` has no Live and no Decisions view, so it is no way back. The log is `~/.taskgraph/app/app.log`.
+Moving from the old `tg serve` job: update the plugins first (`claude plugin update taskgraph@ronica-skills`, `claude plugin update rkit@ronica-skills`), run `install.sh`, then `launchctl bootout gui/$UID/local.taskgraph-serve` and `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist`. The old plist can be deleted: since taskgraph 1.31.0 `tg serve` has no Live and no Decisions view, so it is no way back. The log is `~/.taskgraph/app/app.log`.
 
 ## Another Mac
 
 On a Mac that has the projects as local SQLite stores and no page-gate:
 
-1. Update the marketplace and the plugins: `claude plugin marketplace update ronica-skills`, `claude plugin update taskgraph@ronica-skills` and `claude plugin update agentic-team@ronica-skills`.
+1. Update the marketplace and the plugins: `claude plugin marketplace update ronica-skills`, `claude plugin update taskgraph@ronica-skills` and `claude plugin update rkit@ronica-skills`.
 2. Run `~/.claude/plugins/marketplaces/ronica-skills/apps/taskgraph-app/install/install.sh`. When `~/.taskgraph/serve.toml` is missing it writes one with the owner as the only operator (`git config --global user.email`, else `$USER`, mode 0600) and says so; an existing file is never touched.
 3. `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist`
 4. Open <http://127.0.0.1:7777/>.
@@ -44,7 +44,7 @@ tg = "/path/to/tg.py"                    # default: $TASKGRAPH_TG, the plugin re
 python = "/opt/homebrew/bin/python3.11"  # the interpreter for tg; default: the app's own
 default_db = "~/.taskgraph/tasks.db"     # the default SQLite store
 
-[[sources]]                              # a .taskgraph.toml for a project that has no agentic-team registration
+[[sources]]                              # a .taskgraph.toml for a project that has no rkit registration
 config = "/Users/me/projects/honest-router/.taskgraph.toml"
 
 [serve]

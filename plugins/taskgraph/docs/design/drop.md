@@ -9,7 +9,7 @@ choices are wrong in different ways:
 |---|---|---|
 | `tg rm` | Deletes the task and its edges | The record is gone. Dependents silently lose the edge and may become ready. |
 | `tg done` | Marks it complete | "Done" lies, and dependents take the work as finished. |
-| `tg start` + agentic-team `abandon` | What projects do now | The task stays `in_progress` forever with a false start time. `abandon` means "this attempt failed", not "we won't do it". |
+| `tg start` + rkit `abandon` | What projects do now | The task stays `in_progress` forever with a false start time. `abandon` means "this attempt failed", not "we won't do it". |
 
 This spec adds a terminal status, `dropped`: the task is kept with its
 reason, counts as neither done nor pending, and never unblocks anything.
@@ -106,7 +106,7 @@ This rewrites every user's database once, so it is a one-way door:
 An older `tg` that reads a migrated database sees an unknown status on a
 dropped task. Projects upgrade every tool together, as they do now.
 
-## agentic-team
+## rkit
 
 - `run.py drop <id> --why "<reason>"`: writes the drop first, so that
   taskgraph's dependents check refuses before anything is stopped; then,
@@ -125,4 +125,4 @@ dropped task. Projects upgrade every tool together, as they do now.
 1. A summary whose parts are all dropped derives `dropped`, not `done`.
 2. The backup made before the migration is kept until the user deletes it.
 3. Released together as taskgraph 1.28.0 and agentic-team 0.49.0;
-   agentic-team requires taskgraph `^1.28`.
+   rkit requires taskgraph `^1.28`.

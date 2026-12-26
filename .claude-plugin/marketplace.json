@@ -61,43 +61,44 @@
       "category": "documentation"
     },
     {
-      "name": "agentic-team",
-      "source": "agentic-team",
-      "description": "A project manager agent that assigns Taskgraph tasks to Claude sessions, monitors progress, and verifies results.",
+      "name": "rkit",
+      "source": "rkit",
+      "description": "A Manager that assigns Taskgraph tasks to Claude sessions, monitors progress and verifies results, and sixteen engineering principles that you and the agents work by.",
       "version": "0.56.0",
       "author": {
         "name": "Yu Rong",
         "url": "https://github.com/ronicayu"
       },
-      "homepage": "https://github.com/ronicayu/ronica-skills/tree/main/plugins/agentic-team",
+      "homepage": "https://github.com/ronicayu/ronica-skills/tree/main/plugins/rkit",
       "repository": "https://github.com/ronicayu/ronica-skills",
       "license": "MIT",
       "keywords": [
         "agents",
         "project-management",
         "taskgraph",
-        "delegation"
+        "delegation",
+        "principles"
       ],
       "category": "productivity"
     },
     {
-      "name": "principles",
-      "source": "principles",
-      "description": "Sixteen engineering principles behind one skill that says which one fits which situation, so that Claude reads only what it needs: prove it works, explain the number, choose the long-term-right option, settle the data shape first, make operations idempotent, and more. A second skill starts a project with checks that block. agentic-team depends on it.",
-      "version": "2.0.0",
+      "name": "project-foundation",
+      "source": "project-foundation",
+      "description": "Starts a new repository before its first feature: a half-page design, layers that a check enforces, one check command and CI, and proof that each check refuses bad code. With a tested set for Python and TypeScript.",
+      "version": "1.0.0",
       "author": {
         "name": "Yu Rong",
         "url": "https://github.com/ronicayu"
       },
-      "homepage": "https://github.com/ronicayu/ronica-skills/tree/main/plugins/principles",
+      "homepage": "https://github.com/ronicayu/ronica-skills/tree/main/plugins/project-foundation",
       "repository": "https://github.com/ronicayu/ronica-skills",
       "license": "MIT",
       "keywords": [
-        "principles",
-        "engineering",
-        "verification",
-        "design",
-        "method"
+        "scaffold",
+        "new-project",
+        "architecture",
+        "checks",
+        "ci"
       ],
       "category": "development"
     },

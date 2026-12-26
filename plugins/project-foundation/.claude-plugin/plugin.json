@@ -1,0 +1,19 @@
+{
+  "name": "project-foundation",
+  "description": "Starts a new repository before its first feature: a half-page design, layers that a check enforces, one check command and CI, and proof that each check refuses bad code. With a tested set for Python and TypeScript.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Yu Rong",
+    "url": "https://github.com/ronicayu"
+  },
+  "homepage": "https://github.com/ronicayu/ronica-skills/tree/main/plugins/project-foundation",
+  "repository": "https://github.com/ronicayu/ronica-skills",
+  "license": "MIT",
+  "keywords": [
+    "scaffold",
+    "new-project",
+    "architecture",
+    "checks",
+    "ci"
+  ]
+}

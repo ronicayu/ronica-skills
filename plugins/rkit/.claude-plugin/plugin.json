@@ -1,0 +1,33 @@
+{
+  "name": "rkit",
+  "description": "A Manager that assigns Taskgraph tasks to Claude sessions, monitors progress and verifies results, and sixteen engineering principles that you and the agents work by.",
+  "version": "0.56.0",
+  "author": {
+    "name": "Yu Rong",
+    "url": "https://github.com/ronicayu"
+  },
+  "homepage": "https://github.com/ronicayu/ronica-skills/tree/main/plugins/rkit",
+  "repository": "https://github.com/ronicayu/ronica-skills",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "delegation",
+    "coordination",
+    "multi-agent",
+    "principles"
+  ],
+  "dependencies": [
+    {
+      "name": "taskgraph",
+      "version": "^1.29"
+    }
+  ],
+  "agents": [
+    "./agents/manager.md",
+    "./agents/worker.md",
+    "./agents/dependency-check.md",
+    "./agents/advisor.md",
+    "./agents/pr-manager.md"
+  ],
+  "icon": "./assets/icon.png"
+}
