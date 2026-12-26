@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 
-sync_api = pytest.importorskip("playwright.sync_api")
+from conftest import no_browser
+
+try:
+    import playwright.sync_api as sync_api
+except ImportError:
+    no_browser("playwright is not installed")
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "tg.py"
 VIEWS = ("graph", "lanes", "timeline")
@@ -49,7 +54,7 @@ def browser():
         try:
             b = p.chromium.launch()
         except sync_api.Error as e:
-            pytest.skip(f"chromium unavailable: {e}")
+            no_browser(f"chromium unavailable: {e}")
         yield b
         b.close()
 
@@ -1066,7 +1071,7 @@ def test_filter_popover_and_chips(browser, page_file):
     assert page.evaluate("flags.size") == 0 and page.evaluate("location.search") == "?project=demo"
     page.click("#filterBtn")
     page.click("#status-done")
-    assert page.text_content("#chips") == "Done shown×"
+    assert page.text_content("#chips") == "Status: Ready, In progress, Blocked, Done×"
     assert problems == []
     page.close()
 
@@ -1332,7 +1337,7 @@ def test_print_sheet(browser, page_file, tmp_path):
     parts = page.evaluate("Array.from(document.getElementById('print').children, c => c.tagName + '.' + c.className)")
     assert parts == ["H1.", "P.sub", "IMG.plan", "DIV.key", "DIV.item"]
     assert page.text_content("#print h1") == "taskgraph · demo · Timeline"
-    assert page.text_content("#print .sub") == "As of 13 Oct 2026 · done items hidden · Owner: ann"
+    assert page.text_content("#print .sub") == "As of 13 Oct 2026 · done or dropped items hidden · Owner: ann"
     assert page.evaluate("document.querySelector('#print .plan').src").startswith("data:image/png;base64,")
     item = page.text_content("#print .item")
     assert "Build feature" in item and "Copy link" not in item and page.evaluate("document.querySelectorAll('#print [id]').length") == 0
@@ -2452,3 +2457,44 @@ def test_full_data_asks_for_no_details(browser, slim_files):
     assert "zebra question" in page.inner_text("#panel .notes")
     assert "details.json" not in asked and problems == []
     page.close()
+
+
+@pytest.fixture(scope="module")
+def working_db(tmp_path_factory):
+    db = tmp_path_factory.mktemp("working") / "t.db"
+    tg = runner(db)
+    tg("add", "Work in progress")
+    tg("start", "1")
+    return db
+
+
+def test_the_page_of_the_app_links_to_live_and_decisions(browser, working_db):
+    html = subprocess.run([sys.executable, str(SCRIPT), "--db", str(working_db), "--project", "demo", "graph", "--live", "--out", "-"], check=True, capture_output=True, text=True).stdout
+    page, asked, problems = served_page(browser, html, "{}")
+    assert page.is_visible("#linkLive") and page.is_visible("#linkDecisions")
+    page.evaluate("select(1)")
+    page.wait_for_selector("#panel .liveSection")
+    assert "api/live" in asked and problems == []
+    page.close()
+
+
+def test_the_page_of_tg_serve_has_no_live_and_no_decisions(browser, working_db):
+    server = subprocess.Popen([sys.executable, str(SCRIPT), "--db", str(working_db), "--project", "demo", "serve", "--no-open", "--port", "0"], stdout=subprocess.PIPE, text=True)
+    try:
+        page = browser.new_page()
+        asked, problems = [], []
+        page.on("request", lambda r: asked.append(r.url))
+        page.on("pageerror", lambda e: problems.append(str(e)))
+        page.goto(server.stdout.readline().strip())
+        page.wait_for_function("typeof cy !== 'undefined' && cy.nodes().length > 0")
+        page.evaluate("select(1)")
+        page.wait_for_selector("#panel")
+        assert page.is_hidden("#appLinks") and page.query_selector(".liveSection") is None
+        with page.expect_response("**/data.json*") as got:  # the page still follows the database
+            more(page, "refresh")
+        assert got.value.ok and page.is_hidden("#appLinks")
+        assert not [url for url in asked if "/api/" in url] and problems == []
+        page.close()
+    finally:
+        server.terminate()
+        server.communicate(timeout=5)

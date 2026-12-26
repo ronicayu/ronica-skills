@@ -2,6 +2,16 @@
 
 Each entry says what a version changes and, where it needs one, how to upgrade from the version before it. The newest version is first. For the current behaviour see [SKILL.md](skills/taskgraph/SKILL.md) and [the CLI reference](skills/taskgraph/references/cli.md). Entries before 1.26.0 are in git history.
 
+## 1.31.0
+
+Upgrading from 1.30.2: who uses the Live or Decisions view of `tg serve` installs the Taskgraph app (`apps/taskgraph-app/install/install.sh` in this repository); it has the same views and API. The app itself needs no change. An old `local.taskgraph-serve` launchd job is no longer a way back from the app.
+
+- **`tg serve` serves only the live graph page**, at `./`, with `./version` and `./data.json`. `./graph`, `./api/`, the answers to decisions and the built UI are removed: they have been in the Taskgraph app since 1.26.0, and this copy was no longer changed. `references/serve-api.md` is now the app's `docs/api.md`.
+- **`graph --live` marks its page as the app's** (`app: true` in the data). Only that page shows the links to Live and Decisions and the Live section of a task.
+- **Fixed on a phone:** a page that `graph --out` wrote showed a row with Plan, Live and Decisions links that led nowhere.
+- **Fixed in the light theme:** the text of a dropped item had too little contrast (4.2:1; now above 4.5:1).
+- The browser tests of the graph page now run in CI. They were skipped there without a word.
+
 ## 1.30.2
 
 Upgrading from 1.30.1: nothing to do.

@@ -1210,45 +1210,6 @@ def test_a_serve_toml_that_others_can_write_is_ignored_and_the_log_says_so(world
     assert err.count("serve.toml: writable by group or others") == 1
 
 
-@pytest.mark.skipif(not (PLUGIN_TG.parent / "tgserve" / "api.py").is_file(), reason="the plugin no longer has its own tg serve (taskgraph 1.27.0)")
-def test_the_cards_and_the_live_list_equal_what_tg_serve_of_the_plugin_gives_for_the_same_store(server, world):
-    """The app reads through tg --json; the in-plugin server reads the store itself. For one seed they must show the same."""
-    task = world.tg("add", "Fix subtitles")["id"]
-    world.tg("start", str(task))
-    world.register()
-    world.gate()
-    now = stamp(timedelta(minutes=-5))
-    first = world.decision("open one", recommended="A", default="B", long_term="A, because", due_at="2099-01-01T08:40:00+08:00", blocks=2, chain=1,
-                           asked_by={"session": "manager", "task": task, "ask": 91}, context="Worker asked.", evidence=[{"label": "x.ts:88", "ref": "src/x.ts"}])
-    world.decision("dated by day", decide_by="2099-01-01")
-    answered = world.decision("answered")
-    world.row(answered, "DECIDED", f"Choice: B\nLabel: 先发布\nNote: 下周三前\nVia: page\nAt: {now}", summary="B: 先发布")
-    world.tg("done", str(answered))
-    custom = world.decision("custom", blocks=2)
-    world.row(custom, "DECIDED", f"Choice: custom\nVia: page\nAt: {now}\nCustom:\n    first\n    Answer: not a field")
-    world.tg("edit", str(custom), "--meta", "needs_replan=true")
-    world.tg("start", str(custom))
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("TASKGRAPH_", "CLAUDE_"))}
-    env.update(HOME=str(world.home), TASKGRAPH_PROVIDERS=str(world.providers), TASKGRAPH_PROVIDER_TIMEOUT="5")
-    old = subprocess.Popen([sys.executable, str(PLUGIN_TG), "--db", str(world.db), "--project", "demo", "serve", "--no-open", "--port", "0"],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
-    try:
-        port = int(re.search(r":(\d+)/", old.stdout.readline())[1])
-        reference = Server(world, old, port)
-        for path, drop in (("/api/decisions?project=demo", ("at", "store", "projects", "local_login")), ("/api/live?project=demo", ("at", "store"))):
-            ours, theirs = server.get(path, headers=IDENTITY)[2], reference.get(path, headers=IDENTITY)[2]
-            for key in drop:
-                ours.pop(key, None)
-                theirs.pop(key, None)
-            for card in ours.get("open", []) + ours.get("history", []):
-                card.pop("description", None)  # the cards of the app have a description that tg serve does not know
-            assert ours == theirs, path
-        assert first in [c["id"] for c in server.get("/api/decisions?project=demo")[2]["open"]]
-    finally:
-        old.terminate()
-        old.communicate(timeout=5)
-
-
 # ---------------------------------------------------------------- trust_localhost
 
 LOCAL = "owner@local.example"

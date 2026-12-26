@@ -1,6 +1,6 @@
 # Spec: the Taskgraph app as a standalone app
 
-Status: accepted by the owner, 2026-12-01, with every recommendation in section 12. Input: the owner's decision of 2026-12-01 (the UI must not ship inside the
+Status: accepted by the owner, 2026-12-01, with every recommendation in section 12. Every step of section 8 is done; step 5 shipped in taskgraph 1.31.0. Input: the owner's decision of 2026-12-01 (the UI must not ship inside the
 taskgraph plugin). Replaces the in-server multi-store plan of issue #183.
 Builds on: [the session view and decisions spec](../../plugins/agentic-team/docs/design/session-view-and-decisions.md)
 (accepted 2026-11-30). That spec stays valid for the views, the decision lifecycle and the security rules; this spec

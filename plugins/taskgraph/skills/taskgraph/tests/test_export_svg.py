@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import no_browser
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "tg.py"
 SVG = "{http://www.w3.org/2000/svg}"
 TITLES = {"Launch", "Ship v1", "Build feature", "Write docs", "Vendor key", "Undated chore"}
@@ -46,14 +48,13 @@ def has_title(root, title):
 
 
 def have_engine():
-    pytest.importorskip("playwright.sync_api")
-    from playwright.sync_api import sync_playwright
-
     try:
+        from playwright.sync_api import sync_playwright
+
         with sync_playwright() as p:
             p.chromium.launch().close()
     except Exception as e:  # noqa: BLE001
-        pytest.skip(f"chromium unavailable: {e}")
+        no_browser(f"chromium unavailable: {e}")
 
 
 @pytest.mark.parametrize("view", ("graph", "lanes", "timeline"))

@@ -13,7 +13,7 @@ launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist
 
 `install.sh` needs Python 3.11 or later (`TASKGRAPH_APP_PYTHON` names one; `/opt/homebrew/bin/python3.11` is tried first). It copies `VERSION`, `server/` and `dist/` to `~/.taskgraph/app/versions/<version>-<commit>/`, points `~/.taskgraph/app/current` at it, writes `~/Library/LaunchAgents/local.taskgraph-app.plist` when it is missing or differs, writes a minimal `~/.taskgraph/serve.toml` when there is none, runs the check, and prints the `launchctl` lines. It never runs `launchctl` itself. Node is not needed: the built UI is committed in `dist/`.
 
-Moving from the old `tg serve` job: update the plugins first (`claude plugin update taskgraph@ronica-skills`, `claude plugin update agentic-team@ronica-skills`), run `install.sh`, then `launchctl bootout gui/$UID/local.taskgraph-serve` and `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist`. The old plist stays where it is as the way back. The log is `~/.taskgraph/app/app.log`.
+Moving from the old `tg serve` job: update the plugins first (`claude plugin update taskgraph@ronica-skills`, `claude plugin update agentic-team@ronica-skills`), run `install.sh`, then `launchctl bootout gui/$UID/local.taskgraph-serve` and `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.taskgraph-app.plist`. The old plist can be deleted: since taskgraph 1.31.0 `tg serve` has no Live and no Decisions view, so it is no way back. The log is `~/.taskgraph/app/app.log`.
 
 ## Another Mac
 

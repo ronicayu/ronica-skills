@@ -52,7 +52,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
   --st-in_progress-bg: #34d399; --st-in_progress-fg: #052e16; --st-in_progress-bd: #059669;
   --st-blocked-bg: #e3e6ea; --st-blocked-fg: #4b545e; --st-blocked-bd: #7d8590;
   --st-done-bg: #1d4ed8; --st-done-fg: #ffffff; --st-done-bd: #1d4ed8; --st-done-op: .85;
-  --st-dropped-bg: #eef0f3; --st-dropped-fg: #6b7280; --st-dropped-bd: #b6bdc8; --st-dropped-op: .6;
+  --st-dropped-bg: #eef0f3; --st-dropped-fg: #5f6673; --st-dropped-bd: #b6bdc8; --st-dropped-op: .6;
   --mark-ready: #1f2328; --mark-in_progress: #047857; --mark-blocked: #59636e; --mark-done: #1d4ed8; --mark-dropped: #6b7280;
   --goal: #a16207; --amber: #b45309; --red: #c81e1e; --issue: #e11d48; --axis: #78808b; --decision: #7c3aed; --neutral: #6e7681;
   --objective: #ffffff; --band-0: #ffffff; --band-1: #eef1f4; --band-line: #dde1e6; --label-bg: #ffffff;
@@ -156,7 +156,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
    live in More; only active filters add a second line of chips. */
 @media (max-width: 640px) {
   #toolbar { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 5px; padding: 4px 8px; }
-  #toolbar .row { display: contents; }
+  #toolbar .row:not([hidden]) { display: contents; }
   #toolbar .row > .spacer, #toolbar #row1::after { display: none; }
   #toolbar select, #toolbar input[type=text], #toolbar button { min-height: 44px; padding: 4px 7px; font-size: 13px; }
   #toolbar #projectWrap { order: 1; flex: 1 1 0; min-width: 44px; }
@@ -529,6 +529,7 @@ table.load td.extra { color: var(--muted); text-align: right; padding: 0 8px; }
 <script src="https://cdn.jsdelivr.net/npm/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
 <script>
 let DATA = __DATA__;
+const IN_APP = !!DATA.app;  // the Taskgraph app serves this page: Live and Decisions are beside it
 // The plan's colours come from the CSS tokens of the theme in force at an element, so the
 // canvas, the lists and the print sheet all draw from one place.
 const STATUS_KEYS = ['ready', 'in_progress', 'blocked', 'done', 'dropped'];
@@ -2684,11 +2685,11 @@ async function copyLink(btn) {
   setTimeout(() => { btn.textContent = was; }, 1500);
 }
 
-// Live: the sessions of an in-progress task, from the same endpoint as the Live view. Only the served page has it.
+// Live: the sessions of an in-progress task, from the same endpoint as the Live view. Only the page in the Taskgraph app has it.
 const LIVE_LABELS = { ended: 'Ended', waiting_prompt: 'Waiting: permission', waiting_answer: 'Asked', stuck: 'Stuck', busy: 'Working', quiet: 'Quiet', idle: 'Idle', ghost: 'No process' };
 let liveCall = 0;
 function liveSection(n) {
-  if (!DATA.live || n.status !== 'in_progress' || n.type !== 'task') return null;
+  if (!IN_APP || n.status !== 'in_progress' || n.type !== 'task') return null;
   const box = el('div', { className: 'liveSection', ariaLive: 'polite' }, el('h3', { textContent: 'Live' }), el('p', { className: 'sub', textContent: 'Loading…' }));
   const mine = ++liveCall;
   const q = new URLSearchParams({ project: n.project, task: String(n.id) });
@@ -3961,7 +3962,7 @@ if (DATA.live) {
   $('linkPlan').href = './graph' + suffix;
   $('linkLive').href = './' + suffix + '#/live';
   $('linkDecisions').href = './' + suffix + '#/decisions';
-  $('appLinks').hidden = false;
+  $('appLinks').hidden = !IN_APP;
   let lastVersion = DATA.version;
   let connected = true;
   let busy = false;

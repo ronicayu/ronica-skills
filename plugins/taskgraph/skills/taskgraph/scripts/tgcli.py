@@ -2227,7 +2227,7 @@ def cmd_graph(store, conn, args):
     token = contract_fields(store, conn)["token"] if args.live else None  # before the read: a write in between only costs one more fetch
     payload = graph_payload(conn, args)
     if args.live:
-        payload.update(live=True, token=token, version=token)  # the page compares `version` of ./version and ./data.json
+        payload.update(live=True, app=True, token=token, version=token)  # `app`: ./api/live and the Live and Decisions views are there; the page compares `version` of ./version and ./data.json
     page = render_page(payload)
     if args.out == "-":
         sys.stdout.write(page)
@@ -2240,146 +2240,19 @@ def cmd_graph(store, conn, args):
     emit(args, {"path": str(out), "nodes": len(payload["nodes"]), "edges": len(payload["edges"])}, str(out))
 
 
-WEB = Path(__file__).parent / "web"
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; "
-       "font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'")
-GRAPH_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
-             "connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'")  # the page is one file with inline script and style
-CSRF_META = re.compile(r'<meta name="tg-csrf" content="[^"]*"\s*/?>')
-ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json"}
-ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
-ANSWER_PATH = re.compile(r"/api/decisions/(\d+)/answer")
-LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
-
-
-def make_handler(store, db, args):
-    import secrets
-    from http.server import BaseHTTPRequestHandler
-    from tgserve.api import Api
-
-    identity = {"app": "taskgraph", "db": store.path()}
-    everything = argparse.Namespace(**{**vars(args), "all_projects": True})
-    api = Api(db, load, result_rows, args.project, store.path(), secrets.token_urlsafe(32))
-
-    class Handler(BaseHTTPRequestHandler):
-        timeout = 15  # seconds a connection may sit idle: a client that stalls does not hold a thread for ever
-
-        def send(self, body, content_type, status=200, extra=()):
-            raw = body if isinstance(body, bytes) else body.encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(raw)))
-            if not any(name.lower() == "cache-control" for name, _ in extra):  # one Cache-Control: an extra one replaces this
-                self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            for name, value in extra:
-                self.send_header(name, value)
-            self.end_headers()
-            try:
-                self.wfile.write(raw)
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # the browser left before the reply
-
-        def send_json(self, payload, status=200):
-            self.send(json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8", status)
-
-        def allowed(self):
-            if self.client_address[0] not in LOOPBACK:
-                self.send_error(403)
-            elif self.headers.get("Host") not in (f"127.0.0.1:{self.server.server_address[1]}", f"localhost:{self.server.server_address[1]}"):
-                self.send_error(421)
-            else:
-                return True
-            return False
-
-        def graph_payload(self):
-            return db.call(lambda conn: dict(graph_payload(conn, everything), live=True, version=store.version(conn)))
-
-        def project_of(self, query):
-            return (query.get("project") or [args.project])[0]
-
-        def do_GET(self):
-            if not self.allowed():
-                return
-            url = urlsplit(self.path)
-            path, query = url.path, parse_qs(url.query)
-            if path == "/":
-                self.index()
-            elif path.startswith("/assets/"):
-                self.asset(path[len("/assets/"):])
-            elif path == "/graph":
-                self.send(render_page(self.graph_payload()), "text/html; charset=utf-8", extra=[("Content-Security-Policy", GRAPH_CSP), ("Referrer-Policy", "no-referrer")])
-            elif path == "/version":
-                self.send_json(dict(identity, version=db.call(store.version)))
-            elif path == "/data.json":
-                self.send_json(self.graph_payload())
-            elif path == "/api/decisions":
-                self.send_json(api.decisions(self.project_of(query), self.headers))
-            elif path == "/api/live":
-                task = (query.get("task") or [""])[0]
-                if task and not re.fullmatch(r"[0-9]+", task):  # str.isdigit() accepts "²" and int() then fails
-                    self.send_json({"error": "task must be a number"}, 400)
-                else:
-                    self.send_json(api.live(self.project_of(query), int(task) if task else None))
-            else:
-                self.send_error(404)
-
-        def do_POST(self):
-            if not self.allowed():
-                return
-            m = ANSWER_PATH.fullmatch(urlsplit(self.path).path)
-            if not m:
-                self.send_error(404)
-            elif "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
-                self.send_json({"http_status": 411, "state": "refused", "message": "Chunked bodies are not accepted."}, 411)
-            else:
-                status, payload = api.answer(int(m[1]), self.headers, self.rfile.read)
-                self.send_json(payload, status)
-
-        def index(self):
-            try:
-                page = (WEB / "index.html").read_text(encoding="utf-8")
-            except OSError as e:
-                print(f"tg serve: the UI bundle cannot be read: {e}", file=sys.stderr)
-                return self.send("The UI bundle is missing. Reinstall the taskgraph plugin.", "text/plain; charset=utf-8", 503)
-            self.send(CSRF_META.sub(f'<meta name="tg-csrf" content="{api.csrf}">', page, count=1), "text/html; charset=utf-8", extra=[("Content-Security-Policy", CSP), ("Referrer-Policy", "no-referrer")])
-
-        def asset(self, name):
-            file = WEB / "assets" / name
-            if not ASSET_NAME.fullmatch(name) or name.startswith(".") or ".." in name or not file.is_file():
-                return self.send_error(404)
-            self.send(file.read_bytes(), ASSET_TYPES.get(file.suffix, "application/octet-stream"), extra=[("Cache-Control", "public, max-age=31536000, immutable")])
-
-        def log_message(self, *a):
-            pass
-
-    return Handler
-
-
-def probe(url):
-    import urllib.request
-    try:
-        with urllib.request.urlopen(url + "version", timeout=1) as r:
-            return json.load(r)
-    except (OSError, ValueError):
-        return {}
-
-
 def cmd_serve(store, conn, args):
     import webbrowser
     from http.server import ThreadingHTTPServer
-    from tgserve.api import StoreThread, python_ok, python_version
+    from tgserve import make_handler, probe
 
-    if not python_ok():
-        print("warning: tg serve runs on Python %d.%d: the Live and Plan views work, but answering decisions needs Python 3.11 or later, "
-              "so every card is read-only" % python_version(), file=sys.stderr)
+    everything = argparse.Namespace(**{**vars(args), "all_projects": True})
     base = f"http://127.0.0.1:{args.port}/"
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, StoreThread(store), args))
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, lambda conn: graph_payload(conn, everything), render_page))
     except OSError:
         other = probe(base)
         url = base if args.all_projects else f"{base}?project={quote(args.project, safe='')}"
-        if other.get("app") == "taskgraph-app":  # the Taskgraph app holds the port: that is where Live and Decisions are
+        if other.get("app") == "taskgraph-app":  # its Plan view is this page, with Live and Decisions beside it
             if not args.no_open:
                 webbrowser.open(url)
             emit(args, {"url": url, "already_running": True, "app": "taskgraph-app"}, f"already served by the Taskgraph app at {url}")
@@ -3266,7 +3139,7 @@ def build_parser():
     p.add_argument("--out", default=str(default_graph()))
     p.add_argument("--all-projects", action="store_true")
     p.add_argument("--no-open", action="store_true")
-    p.add_argument("--live", action="store_true", help="a page that polls ./version and ./data.json (served by the Taskgraph app or tg serve)")
+    p.add_argument("--live", action="store_true", help="a page that polls ./version and ./data.json (served by the Taskgraph app)")
     p.add_argument("--finished", choices=("full", "slim"), default="full", help="slim (with --live): done and dropped tasks without notes and most meta; the server must answer ./details.json")
 
     p = command("serve")
