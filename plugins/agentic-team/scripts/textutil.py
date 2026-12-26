@@ -58,13 +58,6 @@ def unquoted(path):
     return path[1:-1] if len(path) > 1 and path[0] == path[-1] == '"' else path
 
 
-def human_bytes(n):
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
-            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
-        n /= 1024
-
-
 def hours_from_now(hours):
     return datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)
 

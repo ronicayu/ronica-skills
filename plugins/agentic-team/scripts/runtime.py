@@ -29,7 +29,6 @@ SANDBOX_HINT = ("claude --bg writes session data under ~/.claude. Run run.py lau
                 "Bash sandbox, or allow writes to ~/.claude. Either change needs the operator's agreement.")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 DOCKER_TIMEOUT = 20  # seconds for each docker command of the cleanup check
-COMPOSE_DIR_LABEL = "com.docker.compose.project.working_dir"
 REPORT_DIR = ".agentic-team"  # in a worktree, the folder of the session's report file
 REPORT_EXCLUDE = f"/{REPORT_DIR}/"  # the line in info/exclude that ignores it in every worktree
 SCRATCH_EXCLUDE = f"/{SCRATCH_DIR}/"

@@ -521,6 +521,13 @@ def files_text(lines, limit=10):
     return ", ".join(shown) + (f", and {len(lines) - limit} more" if len(lines) > limit else "")
 
 
+def human_bytes(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
 def revise_start(rows, attempt):
     """When the attempt's newest `revise` row was filed (an aware datetime), or None: a report from before it is of an
     earlier revision."""

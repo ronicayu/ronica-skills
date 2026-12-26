@@ -1,4 +1,4 @@
-"""Contract tests of AttemptShell and CleanupShell (scripts/adjust.py): the methods with logic of their own. What AttemptShell asks of
+"""Contract tests of AttemptShell and SweepShell (scripts/adjust.py): the methods with logic of their own. What AttemptShell asks of
 the worktree is SalvageShell's, which test_record_rules_shell.py covers. No test starts Taskgraph, a session or a code host.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
@@ -51,7 +51,7 @@ class FolderStatsTest(unittest.TestCase):
                 fh.write("four")
             os.utime(os.path.join(path, "f"), (1000, 1000))
             os.utime(path, (900, 900))
-            shell = adjust.CleanupShell(types.SimpleNamespace(run_dir=folder))
+            shell = adjust.SweepShell(types.SimpleNamespace(run_dir=folder))
             self.assertEqual(shell.scratch_folders(), ["verify-7-2"])
             self.assertEqual(shell.folder_stats("verify-7-2"), (4, 1000))
             self.assertIsNone(shell.folder_stats("verify-8-1"))

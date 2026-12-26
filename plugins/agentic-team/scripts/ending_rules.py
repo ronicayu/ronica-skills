@@ -10,7 +10,7 @@ from typing import Any, Protocol
 from delivery_rules import Thread
 from host import first_line
 from launch_rules import refuse_round
-from lifecycle import (ABANDON_MODES, CLOSED, CLOSING, MAX_ATTEMPTS, Refused, VERIFY_WT, awaiting, idle_kept,
+from lifecycle import (ABANDON_MODES, CLOSED, CLOSING, MAX_ATTEMPTS, Refused, VERIFY_WT, awaiting, human_bytes, idle_kept,
                        is_worker_result, lost_verifier, merge_gate, meta_arg, next_phase, recorded_sessions, revision_of,
                        stop_reason, stopped_next, stored_phase, task_branch, task_phase, task_rows, unmerged, verdict_of,
                        wanted_attempt)
@@ -67,7 +67,7 @@ class AttemptOps(Protocol):
     def say(self, event: str, detail: str, next: str | None = None, attempt: int | None = None, session: str | None = None) -> None: ...
 
 
-class CleanupOps(Protocol):
+class SweepOps(Protocol):
     def forget_sessions(self) -> None: ...
     def scratch_folders(self) -> list[str]: ...
     def known_tasks(self) -> set[int]: ...
@@ -309,7 +309,7 @@ def drop(task, why, ctx: EndContext, ops: AttemptOps):
 ENDED = ("done", "abandoned", "dropped")  # the scratch states whose folder goes
 
 
-def scratch_state(tid, known, ops: CleanupOps):
+def scratch_state(tid, known, ops: SweepOps):
     """(state, why) of the task behind a scratch folder. `known` is the set of task ids of Taskgraph. The state is
     `running` (a session runs, or the task is in progress and not closed), `done`, `dropped`, `abandoned`, `waiting` (closed, waits
     for its merge), `unknown` (Taskgraph has no such task) or `failed` (the `tg show` of the task failed; `why` says how)."""
@@ -330,7 +330,7 @@ def scratch_state(tid, known, ops: CleanupOps):
     return ("waiting" if awaiting(task) else "running"), None
 
 
-def cleanup_scratch(scratch, older_than, apply, size_text, ops: CleanupOps):
+def cleanup_scratch(scratch, older_than, apply, ops: SweepOps):
     """List, or with --apply remove, the scratch folders of in-task verifiers under <run dir>/scratch whose task is done
     or abandoned, or that nothing changed in for --older-than days (the newest file or folder time in the tree) when no
     session of their task runs and the task is not in progress. Keeps the small files like remove_scratch. Never touches a task
@@ -353,7 +353,7 @@ def cleanup_scratch(scratch, older_than, apply, size_text, ops: CleanupOps):
         size, newest = stats
         state, why = scratch_state(tid, known, ops)
         old = older_than is not None and ops.clock() - newest >= older_than * 86400
-        label = f"{name} ({size_text(size)})"
+        label = f"{name} ({human_bytes(size)})"
         if state == "failed":
             ops.say("scratch", f"{label}: kept, tg failed: {why}", task=tid)
         elif state == "running":
@@ -367,5 +367,5 @@ def cleanup_scratch(scratch, older_than, apply, size_text, ops: CleanupOps):
                 ops.say("scratch", f"{label}: would remove ({because})", task=tid)
         else:
             ops.say("scratch", f"{label}: kept, task {state}", task=tid)
-    ops.say("scratch", f"{size_text(removed)} removed" if apply else
-            f"{size_text(found)} would be removed; rerun with --apply to remove them")
+    ops.say("scratch", f"{human_bytes(removed)} removed" if apply else
+            f"{human_bytes(found)} would be removed; rerun with --apply to remove them")

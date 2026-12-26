@@ -4,11 +4,12 @@ import contextlib
 import os
 import sys
 
+import cleanup_rules as cleanrules
 import delivery_rules as drules
 import verify_rules as vrules
 from attempts import premise_gate, refuse_unready, revise_findings, revision_possible, verify_kind, worker_for
 from briefing import render, render_revision, verifier_settings, write_brief
-from cleanup import base_folder, drop_base, prepare_base
+from cleanup import drop_base, prepare_base, scratch_root
 from config import verifier_model
 from delivery import delivery_context, DeliveryShell
 from effects import effect
@@ -128,7 +129,7 @@ class VerifyShell(CheckShell, DeliveryShell):
         return render_revision(self.run, self.task, attempt, revision, name, folder, old, new, worker, findings, role)
 
     def base_folder(self, folder, name):
-        return base_folder(self.run, folder, name, self.task["id"])
+        return cleanrules.base_folder(folder, name, self.task["id"], self.run.wt_dir, scratch_root(self.run))
 
     def drift_warning(self, folder, ref):
         return drift_warning(self.run, folder, ref, branch=False)

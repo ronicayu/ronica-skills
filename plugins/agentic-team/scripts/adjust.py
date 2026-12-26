@@ -27,7 +27,6 @@ from sessions import (idle_and_filed, own_sessions, record_row, restore_lost_ses
                       transition)
 from stages import instance_stages, orphan_note, stage_approve, stage_recheck, stage_rechoose, stage_split
 from task_facts import drop_ci_refs, SalvageShell
-from textutil import human_bytes
 from usage import try_cost
 
 
@@ -245,7 +244,7 @@ class StageShell:
         self.run.emit(event, self.instance, None, None, detail, next)
 
 
-class CleanupShell:
+class SweepShell:
     """What the rules of `cleanup` ask of the scratch folders and Taskgraph."""
 
     def __init__(self, run):
@@ -336,4 +335,4 @@ def cmd_drop(run, args):
 
 
 def cmd_cleanup(run, args):
-    erules.cleanup_scratch(args.scratch, args.older_than, args.apply, human_bytes, CleanupShell(run))
+    erules.cleanup_scratch(args.scratch, args.older_than, args.apply, SweepShell(run))

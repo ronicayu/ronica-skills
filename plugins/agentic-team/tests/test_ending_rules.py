@@ -374,7 +374,7 @@ class CleanupTest(Case):
 
     def state(self, t=None, sessions=(), known=(7,)):
         answers = {**({} if t is None else {"read_task": t}), **({"sessions_of": list(sessions)} if isinstance(t, dict) else {})}
-        ops = rule_script.Script({}, rules.CleanupOps, **answers)
+        ops = rule_script.Script({}, rules.SweepOps, **answers)
         return rules.scratch_state(7, set(known), ops)
 
     def test_the_state_behind_a_folder(self):
@@ -391,17 +391,17 @@ class CleanupTest(Case):
         given = {"scratch_folders": names, **({"known_tasks": set(known), "folder_stats": stats} if names else {}), **answers}
         if t is not None:
             given.update(read_task=t, sessions_of=[])
-        ops = rule_script.Script({}, rules.CleanupOps, **given)
-        rules.cleanup_scratch(True, older_than, apply, lambda n: f"{n} B", ops)
+        ops = rule_script.Script({}, rules.SweepOps, **given)
+        rules.cleanup_scratch(True, older_than, apply, ops)
         return ops.log
 
     TOTAL = "{} B would be removed; rerun with --apply to remove them"
     READS = [FORGET, ("scratch_folders",), ("known_tasks",), ("folder_stats", "verify-7-2")]
 
     def test_what_it_needs(self):
-        ops = rule_script.Script({}, rules.CleanupOps)
-        self.assertEqual(self.refused(lambda: rules.cleanup_scratch(False, None, False, str, ops)), ("cleanup needs --scratch: the only thing it cleans", 2))
-        self.assertEqual(self.refused(lambda: rules.cleanup_scratch(True, -1, False, str, ops)), ("--older-than takes a number of days, 0 or more", 2))
+        ops = rule_script.Script({}, rules.SweepOps)
+        self.assertEqual(self.refused(lambda: rules.cleanup_scratch(False, None, False, ops)), ("cleanup needs --scratch: the only thing it cleans", 2))
+        self.assertEqual(self.refused(lambda: rules.cleanup_scratch(True, -1, False, ops)), ("--older-than takes a number of days, 0 or more", 2))
         self.assertEqual(ops.log, [])
 
     def test_nothing_there(self):
@@ -449,7 +449,7 @@ class BoundaryTest(unittest.TestCase):
     def test_the_shells_have_the_methods_of_the_protocols_with_their_signatures(self):
         def parameters(function):
             return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for shell, protocol in ((adjust.AttemptShell, rules.AttemptOps), (adjust.CleanupShell, rules.CleanupOps)):
+        for shell, protocol in ((adjust.AttemptShell, rules.AttemptOps), (adjust.SweepShell, rules.SweepOps)):
             declared, own = rule_script.methods(protocol), {n for n in vars(shell) if not n.startswith("_")}
             self.assertEqual(own - set(declared), set())
             for name in declared:
@@ -457,7 +457,7 @@ class BoundaryTest(unittest.TestCase):
                     self.assertEqual(parameters(getattr(shell, name)), parameters(declared[name]))
 
     def test_only_listed_shell_methods_print(self):
-        for shell, listed in (("AttemptShell", SHELL_PRINTS), ("CleanupShell", {"remove_scratch"})):
+        for shell, listed in (("AttemptShell", SHELL_PRINTS), ("SweepShell", {"remove_scratch"})):
             found = [m for m in rule_boundaries.shell_methods(shell, inherited=False) if m.name != "say"]
             self.assertFalse([m.name for m in found if rule_boundaries.emits(m)])
             self.assertEqual(rule_boundaries.printing_methods(found), listed)

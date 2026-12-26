@@ -31,8 +31,9 @@ report_ready report_tokens reset_worktree restore_head restore_lost_sessions res
 say_verified set_label settle_launch show_brief show_dry_command started_or_cleaned stash_leftovers stop_kept stop_live
 stop_session stop_verifiers stop_workers sync_orders wait warn_long_role commit_all commit_stopped commit_wip
 undo_rebase remember_check stash add_result withdraw_question
-abandon add_dependency close_approval drop_decision_notices drop_events drop_mailbox drop_proof drop_scratch drop_task edit_task
-finish_task mark_cancelling queue_notice remove_dependency remove_task stop_attempt take_out withdraw_hold""".split())
+abandon add_dependency close_approval drop_decision_notices drop_events drop_proof drop_scratch drop_task edit_task
+finish_task mark_cancelling queue_notice remove_dependency remove_task stop_attempt take_out withdraw_hold drop_scratch_base delete_scratch forget_reads drop_folder_base
+remove_proof""".split())
 
 
 def methods(protocol):
@@ -178,6 +179,10 @@ class Script:
 
     def _wrote_edit_args(self, args, unset):
         self._set({k: json.loads(v) for k, v in (a.split("=", 1) for a in args if "=" in a)}, unset)
+
+    def _wrote_drop_mailbox(self):
+        for key in ("mailbox", "mailbox_ids"):
+            self._meta().pop(key, None)
 
     def _wrote_record_tokens(self, value):
         self._meta()["tokens"] = value
