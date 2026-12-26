@@ -77,7 +77,7 @@ def stage_parts_of(run, stage):
             if (t.get("meta") or {}).get("stage") == sid and t["type"] == "task"]
 
 
-def open_approval(run, stage, node=None):
+def open_approval(run, stage):
     """A stage merged: its approval decision becomes due, once every part of the stage is merged. The owner is told once about a
     `human` one, through the notify queue. A decision that is open already, or done, is left as it is."""
     if run.dry_run or not decrules.may_open_approval(stage):

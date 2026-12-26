@@ -296,7 +296,7 @@ class ContractEdgesTest(Case):
                       stage_task(11, "ux", depends_on=[2, 10], blocks=[12, 20]), decision(12, depends_on=[10, 11], blocks=[20]),
                       stage_task(20, "spec", depends_on=[3, 11, 12]))
         ops = graph.ops("read_task add_dependency remove_dependency")
-        self.assertEqual(rules.contract_edges([10, 11], 12, INST, context(), ops), ([20], [2, 3]))
+        self.assertEqual(rules.contract_edges([10, 11], 12, INST, ops), ([20], [2, 3]))
         self.assertEqual(ops.log, [read(10), read(11), read(10), read(11), read(12), read(20), ("add_dependency", 20, 2),
                                    ("remove_dependency", 20, 11), ("remove_dependency", 20, 12)])
         self.assertEqual(lifecycle.ref_ids(graph.tasks[20]["depends_on"]), [3, 2])
@@ -305,7 +305,7 @@ class ContractEdgesTest(Case):
         for others, more in (([], [("edit_task", 20, {"independent": "root stage of workflow instance #1"})]), ([30], [])):
             graph = Graph(stage_task(10, "ux", blocks=[20]), stage_task(20, "spec", depends_on=[10, *others]))
             ops = graph.ops("read_task remove_dependency")
-            self.assertEqual(rules.contract_edges([10], None, INST, context(), ops), ([20], []))
+            self.assertEqual(rules.contract_edges([10], None, INST, ops), ([20], []))
             self.assertEqual(ops.log, [read(10), read(10), read(20), ("remove_dependency", 20, 10), read(20), *more])
 
 

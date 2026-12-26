@@ -460,12 +460,16 @@ def continued_brief(ops: LaunchOps, attempt: Attempt, base):
     return ops.brief(attempt.number, attempt.session, base, True, attempt.cap, attempt.picked.role, attempt.picked.tier)
 
 
-def restack_attempt(task, ctx: LaunchContext, attempt: Attempt, base, text, notes, ops: LaunchOps):
-    """(base, brief text) after the task's commits moved onto the target, in pr mode; the brief names the new base."""
+def restacked(task, ctx: LaunchContext, attempt: Attempt, base, notes, ops: LaunchOps):
+    """The base after the task's commits moved onto the target, in pr mode."""
     if not ctx.pr_mode:
-        return base, text
-    moved = restack_note(ops, task_branch(task["id"]), base, f"run.py launch {task['id']} --attempt {attempt.number}", notes)
-    return (base, text) if moved == base else (moved, continued_brief(ops, attempt, moved))
+        return base
+    return restack_note(ops, task_branch(task["id"]), base, f"run.py launch {task['id']} --attempt {attempt.number}", notes)
+
+
+def text_at(ops: LaunchOps, attempt: Attempt, base, moved, text):
+    """(moved, brief text): the brief names the base, so it is rendered again when the base moved."""
+    return moved, text if moved == base else continued_brief(ops, attempt, moved)
 
 
 def continue_worktree(task, ctx: LaunchContext, current, latest, attempt: Attempt, base, text, notes, ops: LaunchOps):
@@ -481,7 +485,7 @@ def continue_worktree(task, ctx: LaunchContext, current, latest, attempt: Attemp
         notes.insert(0, f"committed {len(porcelain)} uncommitted files of attempt {current} as {base[:7]} ({shown}); "
                         "this includes every untracked file that is not ignored, and in pr mode it is pushed with the branch")
         text = continued_brief(ops, attempt, base)
-    return restack_attempt(task, ctx, attempt, base, text, notes, ops)
+    return text_at(ops, attempt, base, restacked(task, ctx, attempt, base, notes, ops), text)
 
 
 def reattach_for_launch(task, ctx: LaunchContext, attempt: Attempt, base, text, notes, ops: LaunchOps):
@@ -490,10 +494,11 @@ def reattach_for_launch(task, ctx: LaunchContext, attempt: Attempt, base, text, 
     reattach_branch(ops, f".claude/worktrees/task-{tid}")
     notes.append(f"reattached {branch} at {base[:7]}")
     try:
-        return restack_attempt(task, ctx, attempt, base, text, notes, ops)
+        moved = restacked(task, ctx, attempt, base, notes, ops)
     except Refused:
         ops.remove_worktree_by_force()
         raise
+    return text_at(ops, attempt, base, moved, text)
 
 
 def create_for_launch(ops: LaunchOps, planned, keep, base):

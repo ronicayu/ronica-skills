@@ -13,8 +13,8 @@ from add_rules import (LEVEL, RISK_RANK, approval_notes, asked_level, choice_tex
                        numbers, root_reason, scope_overlaps)
 from brief_reports import NOT_WRITE, write_paths
 from clock import stamp_of
-from lifecycle import (CLOSED, FINISHED, OWNER, REVISE, Refused, is_instance, meta_arg, ref_ids, task_phase, verdict_of,
-                       wanted_attempt)
+from lifecycle import (CLOSED, FINISHED, OWNER, REVISE, Refused, holds_for_owner, is_instance, meta_arg, ref_ids, task_phase,
+                       verdict_of, wanted_attempt)
 from workflows import Plan, Stage, Workflow
 
 
@@ -128,7 +128,7 @@ def takes_default(decision: dict) -> bool:
     """An open approval with a due time. A `human` approval that holds waits for the owner whatever its due time."""
     meta = meta_of(decision)
     return bool(meta.get("approval_state") == "open" and meta.get("due_at")
-                and not (meta.get("on_timeout") == "hold" and meta.get("approval_level") == "human"))
+                and not holds_for_owner(meta))
 
 
 def is_due(due: datetime.datetime | None, now: datetime.datetime) -> bool:
@@ -168,7 +168,7 @@ def approve(tid: int, record: dict, found: dict[str, list[dict]], options: Appro
     if waiting := [t["id"] for t in found[stage] if t["status"] != "done"]:
         raise Refused(f"stage {stage} ({numbers(waiting)}) is not merged yet; its approval opens when every part of it has merged")
     level = meta.get("approval_level")
-    holds = meta.get("on_timeout") == "hold" and level == "human"
+    holds = holds_for_owner(meta)
     if options.default:
         if meta.get("approval_state") != "open":
             raise Refused(f"the approval of {stage} is not open, so it is not due: run.py record opens it when it sees the merge")

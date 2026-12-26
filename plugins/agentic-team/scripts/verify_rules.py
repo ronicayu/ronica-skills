@@ -10,7 +10,7 @@ import mailrows as mail
 from delivery_rules import DELIVERED
 from host import HostError, first_line
 from lifecycle import (REVISE, Refused, files_text, head_of, in_round, is_sha, latest_worker, newest_entry, recorded_sessions,
-                       revision_of, session_model, stored_choice, task_phase, task_rows, turn_ended, verifier_rows,
+                       revision_marks, revision_of, session_model, stored_choice, task_phase, task_rows, turn_ended, verifier_rows,
                        wanted_attempt)
 
 RUN_LINE = re.compile(r"(?m)^Run:\s*(\S+)")
@@ -711,8 +711,8 @@ def verify_resume(task, ctx: VerifyContext, ops: VerifyOps, args, attempt, rows,
     tid, revision = task["id"], revision_of(task)
     phase = ops.next_phase("verify")
     name, folder = entry.get("name") or entry["worktree"], entry["worktree"]
-    marks = [r for r in rows if r.get("attempt") == attempt and r["kind"] == REVISE and r.get("author") == "manager"]
-    old = mail.field_line(marks[-1]["body"], "Head") if marks else ""
+    mine, marks = revision_marks(rows, attempt)
+    old = mail.field_line(mine[marks[-1]]["body"], "Head") if marks else ""
     judged = [r for r in task_rows(rows, attempt, "verify", history=True) if r.get("author") == name and ctx.verdict_of(r)]
     place_revision(task, ctx, ops, args, folder, ref)
     if ci:

@@ -19,7 +19,7 @@ import sys
 from adjust_rules import adjustment_rows
 from briefs import parse_notes, quote
 from lifecycle import (abandon_placeholder, awaiting, CLOSED, GAP_FIX, in_round, is_sha, is_worker_result, latest_worker,
-                       OWNER, recorded_sessions, redo_text, Refused, REVISE, revision_of, round_next, round_redo,
+                       OWNER, recorded_sessions, redo_text, refuse_merged, Refused, REVISE, revision_of, round_next, round_redo,
                        STATUS_LINE, stored_choice, task_branch, task_phase, task_rows, unmerged, verdict_of, verifier_filed,
                        verifier_rank, VERIFY_KINDS, wanted_attempt)
 from report_rules import BLOCKING_LINE, design_lines, follow_ups, issue_lines, report_checks, verifier_problems
@@ -273,8 +273,7 @@ def refuse_closed(run, task):
     if not awaiting(task):
         return
     tid = task["id"]
-    if task_phase(task) == "merged":
-        raise Refused(f"#{tid} is merged and not yet done; run.py record finishes it")
+    refuse_merged(task)
     rounds = round_next(task, run.config["rounds"]["cap"])
     raise Refused(f"#{tid} is closed and waits for the merge of its change; run.py record follows the merge, "
                   f"run.py merged {tid} --by operator records one done by hand, run.py abandon {tid} {abandon_placeholder()} --why \"<one line>\" drops it; "

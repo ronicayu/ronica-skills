@@ -9,7 +9,7 @@ import unittest
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 KEPT = [  # two questions of two Protocols that one call of Run answers: a shared home would tie the rules of both together
     ["adjust.add_dependency", "stages.make_wait"],
-    ["answers.say", "closing.say", "stages.say"],
+    ["answers.say", "stages.say"],
 ]
 SMALLEST = 18  # nodes of a body; a shorter one is a forward that says less than an import would
 
@@ -26,11 +26,13 @@ def local_names(function):
 
 
 def shape(function):
-    """The body without its docstring, with each local name replaced by its order of first use; None below SMALLEST."""
+    """The body without its docstring, with each local name replaced by its place: the parameters first, then the order of
+    first use; None below SMALLEST."""
     body = function.body[1:] if ast.get_docstring(function) else function.body
     if sum(1 for statement in body for _ in ast.walk(statement)) < SMALLEST:
         return None
-    own, order = local_names(function), {}
+    own, given = local_names(function), function.args
+    order = {arg.arg: place for place, arg in enumerate([*given.posonlyargs, *given.args, *given.kwonlyargs])}
 
     def rename(node):
         if isinstance(node, ast.AST):
@@ -67,6 +69,11 @@ class DuplicateTest(unittest.TestCase):
         third = first.replace("one", "three").replace("strip", "rstrip")
         second = "\n".join(line for line in second.splitlines() if line.strip())
         self.assertEqual(copies({"a": first, "b": second, "c": third}), [["a.one", "b.two"]])
+
+    def test_the_same_body_with_its_parameters_swapped_is_other_code(self):
+        first = "def one(a, b):\n    return a.total - b.total if a.total > b.total and a.name else a.name\n"
+        self.assertEqual(copies({"a": first, "b": first.replace("(a, b)", "(b, a)").replace("one", "two")}), [])
+        self.assertEqual(copies({"a": first, "b": first.replace("one", "two")}), [["a.one", "b.two"]])
 
 
 if __name__ == "__main__":

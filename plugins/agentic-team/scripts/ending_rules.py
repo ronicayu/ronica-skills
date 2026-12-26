@@ -7,11 +7,12 @@ the merge gate goes before the `abandoned` write."""
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from cleanup_rules import runs
 from delivery_rules import Thread
 from host import first_line
 from launch_rules import refuse_round
 from lifecycle import (ABANDON_MODES, CLOSED, CLOSING, MAX_ATTEMPTS, Refused, VERIFY_WT, awaiting, human_bytes, idle_kept,
-                       is_worker_result, lost_verifier, merge_gate, meta_arg, next_phase, recorded_sessions, revision_of,
+                       is_worker_result, lost_verifier, merge_gate, meta_arg, next_phase, recorded_sessions, refuse_merged, revision_of,
                        stop_reason, stopped_next, stored_phase, task_branch, task_phase, task_rows, unmerged, verdict_of,
                        wanted_attempt)
 from mailrows import message_rows
@@ -236,11 +237,6 @@ def abandon_why(why, mode):
     return why
 
 
-def refuse_merged(task):
-    if task_phase(task) == "merged":
-        raise Refused(f"#{task['id']} is merged and not yet done; run.py record finishes it")
-
-
 def abandon(task, mode, why, ctx: EndContext, ops: AttemptOps):
     tid = task["id"]
     if task["status"] != "in_progress":
@@ -319,7 +315,7 @@ def scratch_state(tid, known, ops: SweepOps):
         task = ops.read_task(tid)
     except Refused as exc:
         return "failed", first_line(str(exc))
-    if any(s.live and not s.ghost for s in ops.sessions_of(tid)):
+    if any(runs(s) for s in ops.sessions_of(tid)):
         return "running", None
     if (task.get("meta") or {}).get("abandoned"):
         return "abandoned", None

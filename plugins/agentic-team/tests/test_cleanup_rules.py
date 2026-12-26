@@ -363,6 +363,11 @@ class FolderTest(Case):
                           ("say", "removed", "worktree task-1 (merged at aaaaaaa)"), ("forget_reads",),
                           ("remove_session", "s2"), ("say", "kept", "task-1: claude rm said: boom", {"session": "s2"})])
 
+    def test_a_refusal_that_the_second_try_settles_is_not_reported(self):
+        _, log = self.remove(rows=[session("s2")], is_merged=True, commit_of=None, folder_exists=True, lock_of=None, processes=[],
+                             remove_worktree=None, remove_session=answers(FAILED, OK))
+        self.assertEqual(log[-2:], [("remove_session", "s2"), ("say", "removed", "session s2 worktree task-1", {"session": "s2"})])
+
     def test_what_uses_the_folder_after_the_rows_went_keeps_it(self):
         found, log = self.remove(is_merged=True, commit_of=None, folder_exists=True, lock_of="keep me")
         self.assertEqual(found, ("locked (keep me)", None))
@@ -457,6 +462,10 @@ class ScratchTest(Case):
         self.assertEqual(rules.proof_names(["task-1", "task-1-2", "task-11-1", "task-1-2-x", "xtask-1-1", "task-1-10"], 1),
                          ["task-1-2", "task-1-10"])
 
+    def test_a_verifier_folder_has_a_task_and_an_attempt_in_its_name(self):
+        names = ["verify-1-1", "verify-1-1-2", "verify-x", "verify-1", "verify-1-1x", "task-1"]
+        self.assertEqual([n for n in names if rules.is_verifier_folder(n)], ["verify-1-1", "verify-1-1-2"])
+
     def test_the_base_checkout_of_a_verifier(self):
         self.assertEqual(rules.base_folder("task-1", "verify-1-2", 1, "/w", "/r/scratch"), "/r/scratch/verify-1-2/base")
         self.assertEqual(rules.base_folder("verify-1-2", "verify-1-2", 1, "/w", "/r/scratch"), "/w/verify-1-2/.agentic-team-scratch/base")
@@ -548,6 +557,8 @@ class CleanupTest(Case):
         rows = [session(sid) for sid in ("w1", "v", "unknown", "v2", "w2")]
         self.assertEqual([s.sid for s in rules.removal_order(t, rows)], ["unknown", "v2", "w2", "v", "w1"])
         self.assertEqual([s.sid for s in rules.removal_order(task(), rows)], ["w1", "v", "unknown", "v2", "w2"])
+        log = self.clean(t, own_sessions=rows, folders=[], remove_session=OK, **SCRATCH_ASKS)
+        self.assertEqual([c[1] for c in log if c[0] == "remove_session"], ["unknown", "v2", "w2", "v", "w1"])
 
     def test_an_abandoned_task_is_left_alone(self):
         self.assertEqual(self.clean(task(abandoned="died")), [])

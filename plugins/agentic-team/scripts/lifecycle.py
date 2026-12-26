@@ -303,6 +303,16 @@ def task_phase(task, rows=None):
     return stored_phase(task) or derive_phase(task, rows)
 
 
+def holds_for_owner(meta):
+    """A human approval that no due time answers."""
+    return meta.get("on_timeout") == "hold" and meta.get("approval_level") == "human"
+
+
+def refuse_merged(task):
+    if task_phase(task) == "merged":
+        raise Refused(f"#{task['id']} is merged and not yet done; run.py record finishes it")
+
+
 def awaiting(task):
     """In progress, closed, waiting for the merge: no session runs for it, and only a merge or abandon moves it on."""
     return task["status"] == "in_progress" and task_phase(task) in CLOSED
@@ -539,8 +549,8 @@ def human_bytes(n):
 def revise_start(rows, attempt):
     """When the attempt's newest `revise` row was filed (an aware datetime), or None: a report from before it is of an
     earlier revision."""
-    marks = [r for r in rows if r.get("attempt") == attempt and r["kind"] == REVISE and r.get("author") == "manager"]
-    return stamp_of(marks[-1].get("at")) if marks else None
+    mine, marks = revision_marks(rows, attempt)
+    return stamp_of(mine[marks[-1]].get("at")) if marks else None
 
 
 def verifier_rank(name):

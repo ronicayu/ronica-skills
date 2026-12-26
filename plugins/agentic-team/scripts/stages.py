@@ -167,7 +167,7 @@ def approve_due(run, snap):
     for d in list(decisions):
         stage = snap.by_id.get(arules.meta_of(d).get("approval_for"))
         if srules.opens_now(d, stage):
-            open_approval(run, stage, run.show(d["id"]))
+            open_approval(run, stage)
     decisions = snap.decisions = run.listing(("decision",), ("open", "in_progress"))
     now = now_utc()
     for d in list(decisions):

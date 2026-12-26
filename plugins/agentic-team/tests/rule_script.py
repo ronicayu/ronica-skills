@@ -191,9 +191,6 @@ class Script:
     def _wrote_start_task(self):
         self.task["status"] = "in_progress"
 
-    def _wrote_advance(self, event, unset=(), **meta):
-        self._transition(event, unset, **meta)
-
     def _wrote_transition(self, event, unset=(), **meta):
         self._transition(event, unset, **meta)
 

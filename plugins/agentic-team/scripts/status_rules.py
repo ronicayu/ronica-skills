@@ -12,7 +12,6 @@ from lifecycle import (CHECKPOINT_LINE, FINISHED, ids_text, in_round, is_instanc
 from report_rules import FOLLOW_UP_LABELS, follow_ups
 
 
-BRIEF_SECTIONS = ("in_flight", "waiting", "verdict_not_closed", "failed", "awaiting_merge", "decisions")  # status --brief: work not yet closed, and open decisions
 READY_LIMIT = 10  # rows of the ready list in the text
 FLIGHT_HEADERS = ["Task", "Title", "Session", "Model", "Attempt", "Started", "Last result", "Checkpoint"]
 DONE_HEADERS = ["Task", "Title", "Started", "Done", "Tokens out / in", "Verdict", "Verified by"]

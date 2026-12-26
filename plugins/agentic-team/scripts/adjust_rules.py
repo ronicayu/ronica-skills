@@ -9,11 +9,11 @@ import re
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
 
-from add_rules import check_catalog, check_stage_fields, highest_risk, root_reason
+from add_rules import check_catalog, check_stage_fields, highest_risk, listed_stages, numbers, root_reason
 from brief_reports import write_paths
 from briefs import parse_notes
-from lifecycle import FINISHED, Refused, meta_arg, ref_ids, task_phase, wanted_attempt
-from stage_rules import check_instance_scope, passed_on
+from lifecycle import FINISHED, Refused, meta_arg, ref_ids, task_phase
+from stage_rules import check_instance_scope, has_started, passed_on, tasks_of
 
 NO_STAGE_ARG = ("recheck", "cancel", "expand")  # the actions whose command line has no stage, type or workflow name
 ADJUSTMENTS = ("escalate", "downgrade")
@@ -106,10 +106,6 @@ class AdjustOps(Protocol):
     def say(self, event: str, detail: str, next: str | None = None) -> None: ...
 
 
-def hashes(ids):
-    return ", ".join(f"#{i}" for i in ids)
-
-
 def adjustment_rows(record):
     return [a for a in record.get("adjustments") or [] if a.get("kind") in ADJUSTMENTS]
 
@@ -125,7 +121,7 @@ def refuse_without_stage(action, stage):
 def refuse_changed_tasks(instance, locked, now):
     """A task that came or went while the locks were taken: the checks would read a set that is not locked."""
     if now != locked:
-        raise Refused(f"the tasks of #{instance} changed while the locks were taken ({hashes(sorted(set(now) ^ set(locked)))}); run it again")
+        raise Refused(f"the tasks of #{instance} changed while the locks were taken ({numbers(sorted(set(now) ^ set(locked)))}); run it again")
 
 
 def refuse_ended(inst):
@@ -135,8 +131,7 @@ def refuse_ended(inst):
 
 
 def refuse_unknown_stage(inst, sid):
-    if sid not in inst.found:
-        raise Refused(f"#{inst.id} has no stage {sid}; its stages are {', '.join(inst.found) or 'none'}")
+    tasks_of(inst.found, sid, inst.id)
 
 
 def refuse_past_limit(inst, limit, what):
@@ -194,7 +189,7 @@ def say_rolled_back(what, failed, ops: AdjustOps):
             "remove them by hand: tg rm <id>" if failed else None)
 
 
-def contract_edges(owners, approval, instance, ctx: AdjustContext, ops: AdjustOps):
+def contract_edges(owners, approval, instance, ops: AdjustOps):
     """Move the upstream edges of a stage (its tasks `owners` and their approval decision) to the stages that wait for it, as `add`
     does for a stage it leaves out: each dependent gets every upstream task and approval, loses the stage and its approval.
     A dependent left with nothing to wait for says why it has no dependency. Returns (dependents, upstream)."""
@@ -310,9 +305,9 @@ def escalate(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
             ops.stop_attempt(part, check)
             stopped.append(part["id"])
     ops.say("escalated",
-            f"stage {new_id} (#{new_task}) goes before {target} ({hashes(sorted(part_ids))}): {why}; {target} waits for "
+            f"stage {new_id} (#{new_task}) goes before {target} ({numbers(sorted(part_ids))}): {why}; {target} waits for "
             f"it and for its approval" + (f" ({entry['approval']})" if entry["approval_id"] else "")
-            + (f"; stopped the attempt of {hashes(stopped)}: the next launch of it uses no attempt" if stopped else "")
+            + (f"; stopped the attempt of {numbers(stopped)}: the next launch of it uses no attempt" if stopped else "")
             + f"; adjustments used {len(adjustment_rows(record))} of {ctx.max_adjustments}",
             f"run.py launch {new_task}")
 
@@ -341,7 +336,7 @@ def refuse_downgrade(inst, sid, parts):
     if origin != {"with"}:
         raise Refused(f"stage {sid} is required by workflow {record.get('workflow')}; only an optional stage (one made with --with) is downgraded")
     for part in parts:
-        if wanted_attempt(part) is not None or part["status"] != "open":
+        if has_started(part):
             raise Refused(f"stage {sid} (#{part['id']}) has started; a stage is downgraded only before its first attempt")
 
 
@@ -361,7 +356,7 @@ def downgrade(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     row = check_from_row(inst, asked.from_row, ops)
     owners = [p["id"] for p in parts]
     approval = next((p["meta"]["approval_id"] for p in parts if (p.get("meta") or {}).get("approval_id")), None)
-    waiting, upstream = contract_edges(owners, approval, inst.id, ctx, ops)
+    waiting, upstream = contract_edges(owners, approval, inst.id, ops)
     if approval:
         decision = ops.read_task(approval)
         if decision["status"] != "done":
@@ -376,8 +371,8 @@ def downgrade(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
                                                  "trigger": trigger_of(inst, ops, row)})
     ops.edit_task(inst.id, workflow_record=record)
     ops.say("downgraded",
-            f"stage {sid} ({hashes(owners)}) is skipped: {why}; "
-            + (f"{hashes(waiting)} now wait for {hashes(upstream) or 'nothing'}" if waiting else "nothing waited for it")
+            f"stage {sid} ({numbers(owners)}) is skipped: {why}; "
+            + (f"{numbers(waiting)} now wait for {numbers(upstream) or 'nothing'}" if waiting else "nothing waited for it")
             + f"; adjustments used {len(adjustment_rows(record))} of {ctx.max_adjustments}")
 
 
@@ -490,14 +485,14 @@ def cancel(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     ops.edit_task(inst.id, workflow_record=record, abandoned=CANCELLED, abandoned_why=why)
     ops.drop_decision_notices(approvals)
     ops.queue_notice("workflow-cancelled", f"Workflow instance #{inst.id} {inst.node['title']} was cancelled: {why}"
-                     + (f"; {hashes(waiting)} wait for it and never start" if waiting else ""),
-                     "nothing is waiting for it" if not waiting else f"decide for {hashes(waiting)}: create the work again, or drop them")
+                     + (f"; {numbers(waiting)} wait for it and never start" if waiting else ""),
+                     "nothing is waiting for it" if not waiting else f"decide for {numbers(waiting)}: create the work again, or drop them")
     ops.say("workflow-cancelled",
-            f"{why}: abandoned {hashes(fates['abandon']) or 'none'} (still running or waiting for their merge), "
-            f"skipped {hashes(fates['skip']) or 'none'} (not started), closed the approvals {hashes(approvals) or 'none'}; "
-            f"already merged, skipped or abandoned: {hashes(fates['keep']) or 'none'}"
-            + (f"; {hashes(waiting)} wait for the instance and never start" if waiting else ""),
-            "put it in the report" + (f"; decide for {hashes(waiting)}: create the work again, or drop them" if waiting else ""))
+            f"{why}: abandoned {numbers(fates['abandon']) or 'none'} (still running or waiting for their merge), "
+            f"skipped {numbers(fates['skip']) or 'none'} (not started), closed the approvals {numbers(approvals) or 'none'}; "
+            f"already merged, skipped or abandoned: {numbers(fates['keep']) or 'none'}"
+            + (f"; {numbers(waiting)} wait for the instance and never start" if waiting else ""),
+            "put it in the report" + (f"; decide for {numbers(waiting)}: create the work again, or drop them" if waiting else ""))
 
 
 # ------------------------------------------------- expand
@@ -626,7 +621,7 @@ def expand(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     waits = decision and decision["status"] != "done" and (decision.get("meta") or {}).get("approval_state") in ("pending", "open")
     roots = [created[s.id] for s in plan.stages if not plan.after[s.id]]
     ops.say("workflow-expanded",
-            f"{record['workflow']}: stages " + ", ".join(f"{e['id']} #{e['task']}" for e in entries) + ops.choice_text(applied)
+            f"{record['workflow']}: stages " + listed_stages(entries) + ops.choice_text(applied)
             + (f"; {source.why}" if source.why else "") + f"; every first stage waits for {decider['id']}" + (" and its approval" if approval else ""),
             (f"run.py stage {inst.id} approve {decider['id']}" if waits else f"run.py launch {roots[0]}" if roots else None))
     for app in applied:

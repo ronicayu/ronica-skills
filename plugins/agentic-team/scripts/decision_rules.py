@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from clock import read_time, utc_text
 from host import first_line
-from lifecycle import APPROVE, Refused, hold_of, ids_text, one_line_text
+from lifecycle import APPROVE, Refused, hold_of, holds_for_owner, ids_text, one_line_text
 
 DECISION_KIND = "decision"  # the kind of the result rows that record an answer
 DECIDED, DEFAULTED, OVERRIDE, REPLANNED = "DECIDED", "DEFAULTED", "OVERRIDE", "REPLANNED"
@@ -335,7 +335,7 @@ def default_answer(node):
     decision cannot take its default."""
     meta = node.get("meta") or {}
     if is_approval(node):
-        if meta.get("on_timeout") == "hold" and meta.get("approval_level") == "human":
+        if holds_for_owner(meta):
             return "the approval holds until the owner answers"
         return APPROVE, "Approve"
     default = meta.get("default")
@@ -379,7 +379,7 @@ def opened_approval(node, policy, zone, now):
     meta = node.get("meta") or {}
     human = meta.get("approval_level") == "human"
     fields = {"approval_state": "open", "opened_at": utc_text(now)}
-    if not (human and meta.get("on_timeout") == "hold"):
+    if not holds_for_owner(meta):
         due = now + datetime.timedelta(hours=policy["human_due_hours" if human else "manager_due_hours"])
         fields.update(due_at=utc_text(due), decide_by=due.astimezone(ZoneInfo(zone)).date().isoformat())
     if human:

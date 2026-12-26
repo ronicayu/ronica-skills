@@ -1013,6 +1013,11 @@ class ReattachForLaunchTest(Case):
             ("worktree_locked",), ("prune_worktrees",), ("reattach_worktree",), ("restack", "worktree-task-1", BASE, AGAIN),
             ("remove_worktree_by_force",)])
 
+    def test_a_brief_that_is_refused_after_the_restack_leaves_the_worktree(self):
+        ops = Script(task(), worktree_locked=False, reattach_worktree=(True, ""), restack=NEW, brief=lifecycle.Refused("no"))
+        self.refused(lambda: rules.reattach_for_launch(ops.task, context(pr_mode=True), ATTEMPT, BASE, "T", [], ops))
+        self.assertEqual(ops.log[-1][0], "brief")
+
 
 class CreateForLaunchTest(Case):
     PLANNED = {**ENTRY, "attempt": 2}
