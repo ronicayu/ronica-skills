@@ -23,14 +23,14 @@ class RecordShellTest(test_request_shell.ShellCase):
     def test_the_worktree_is_absent_then_a_folder_then_a_worktree_of_this_repository(self):
         self.assertFalse(self.shell.has_worktree())
         os.makedirs(self.wt)
-        self.assertEqual((self.shell.has_worktree(), self.shell.is_git_worktree()), (True, False))
+        self.assertEqual((self.shell.has_worktree(), self.shell.worktree_registered()), (True, False))
         os.rmdir(self.wt)
         self.worktree()
-        self.assertEqual((self.shell.has_worktree(), self.shell.is_git_worktree()), (True, True))
+        self.assertEqual((self.shell.has_worktree(), self.shell.worktree_registered()), (True, True))
 
     def test_the_branch_and_head_of_the_worktree(self):
         self.worktree()
-        self.assertEqual((self.shell.current_branch(required=True), self.shell.head(), self.shell.head_if_any()),
+        self.assertEqual((self.shell.current_branch(required=True), self.shell.current_head(), self.shell.worktree_head()),
                          (BRANCH, self.base, self.base))
         self.git("switch", "-q", "--detach", cwd=self.wt)
         self.assertEqual(self.shell.current_branch(required=False), "")
@@ -39,8 +39,8 @@ class RecordShellTest(test_request_shell.ShellCase):
         os.makedirs(self.wt)
         with open(os.path.join(self.wt, ".git"), "w") as fh:
             fh.write("gitdir: /nowhere\n")
-        self.assertEqual((self.shell.current_branch(required=False), self.shell.head_if_any()), ("", ""))
-        for call in (self.shell.head, self.shell.changed_files, lambda: self.shell.current_branch(required=True)):
+        self.assertEqual((self.shell.current_branch(required=False), self.shell.worktree_head()), ("", ""))
+        for call in (self.shell.current_head, self.shell.changed_files, lambda: self.shell.current_branch(required=True)):
             with self.assertRaises(lifecycle.Refused):
                 call()
 

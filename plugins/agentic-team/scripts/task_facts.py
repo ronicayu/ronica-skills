@@ -7,7 +7,8 @@ import request_rules as rrules
 import verify_rules as vrules
 from attempts import escalation_hint, NO_PREMISE, ROUND_KINDS, unlabelled_failure
 from lifecycle import retry_next, task_branch, unlabelled_next, verdict_of, VERIFY_WT
-from runtime import request_branch, task_worktree
+from runtime import find_transcript, request_branch, task_worktree
+from sessions import idle_and_filed, transition
 from textutil import first_line
 from worktrees import commit_of, detached_or_wrong, is_ancestor, registered_worktrees
 
@@ -25,13 +26,44 @@ class TaskShell:
     """What the shells of a task share: its worktree, rows, branch and output."""
 
     def __init__(self, run, task, snap=None):
-        self.run, self.task, self.snap = run, task, snap
+        self.run, self.task, self.snap, self.tid = run, task, snap, (task or {}).get("id")
 
     def _worktree(self):
-        return task_worktree(self.run, self.task["id"])
+        return task_worktree(self.run, self.tid)
+
+    def has_worktree(self):
+        return os.path.isdir(self._worktree())
+
+    def worktree_registered(self):
+        return os.path.realpath(self._worktree()) in registered_worktrees(self.run)
+
+    def worktree_head(self):
+        """The commit of the worktree, or "" when git cannot tell."""
+        return self.run.git("rev-parse", "HEAD", cwd=self._worktree(), check=False).stdout.strip()
+
+    def current_head(self):
+        return self.run.git("rev-parse", "HEAD", cwd=self._worktree()).stdout.strip()
+
+    def reset_worktree(self, sha):
+        self.run.git("reset", "--keep", sha, cwd=self._worktree())
+
+    def transition(self, event, unset=(), **meta):
+        transition(self.run, self.task, event, unset=unset, **meta)
+
+    def idle_and_filed(self, attempt, rows, session):
+        return idle_and_filed(self.run, self.tid, attempt, rows, session)
+
+    def has_transcript(self, session):
+        return bool(find_transcript(self.run, self._worktree(), session.sid, session.row)[0])
+
+    def read_request(self, number):
+        return self.run.host().pr(number)
+
+    def round_needed(self, kind, head, p):
+        return ROUND_KINDS[kind](self.run, self.task, head, p)
 
     def say(self, event, detail, next=None, attempt=None, session=None):
-        self.run.emit(event, self.task["id"], attempt, session, detail, next)
+        self.run.emit(event, self.tid, attempt, session, detail, next)
 
     def write(self, meta=None, unset=None):
         """Set the `meta` keys and remove the `unset` keys."""
@@ -145,35 +177,14 @@ def emit_verified(run, tid, attempt, row, kind, task):
     vrules.emit_verified(task, verify_context(run), CheckShell(run, task), attempt, row, kind)
 
 
-class SalvageShell:
+class SalvageShell(TaskShell):
     """What record_rules.commit_stopped asks of a task's worktree."""
-
-    def __init__(self, run, task, snap=None):
-        self.run, self.task, self.snap, self.tid = run, task, snap, task["id"]
-
-    def say(self, event, detail, next=None, attempt=None, session=None):
-        self.run.emit(event, self.tid, attempt, session, detail, next)
 
     def file_result(self, kind, attempt, status, body, author="manager", key=None):
         return self.run.add_result(self.tid, kind, attempt, author, status, body, key=key)
 
-    def _worktree(self):
-        return task_worktree(self.run, self.tid)
-
-    def has_worktree(self):
-        return os.path.isdir(self._worktree())
-
-    def is_git_worktree(self):
-        return os.path.realpath(self._worktree()) in registered_worktrees(self.run)
-
     def current_branch(self, required):
         return self.run.git("branch", "--show-current", cwd=self._worktree(), check=required).stdout.strip()
-
-    def head_if_any(self):
-        return self.run.git("rev-parse", "HEAD", cwd=self._worktree(), check=False).stdout.strip()
-
-    def head(self):
-        return self.run.git("rev-parse", "HEAD", cwd=self._worktree()).stdout.strip()
 
     def changed_files(self):
         return self.run.git("status", "--porcelain", cwd=self._worktree()).stdout.rstrip("\n")

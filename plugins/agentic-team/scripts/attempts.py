@@ -23,7 +23,7 @@ from lifecycle import (abandon_placeholder, awaiting, CLOSED, GAP_FIX, in_round,
                        STATUS_LINE, stored_choice, task_branch, task_phase, task_rows, unmerged, verdict_of, verifier_filed,
                        verifier_rank, VERIFY_KINDS, wanted_attempt)
 from report_rules import BLOCKING_LINE, design_lines, follow_ups, issue_lines, report_checks, verifier_problems
-from roles import choose
+from roles import bad_verify_kind, choose
 from runtime import stop_order
 from sessions import attempt_file, fill_session_ids, kept_reason, revision_cap
 from worktrees import commit_of, conflicts_with_target, is_ancestor, same_change
@@ -261,7 +261,7 @@ def verify_kind(run, task, strict=True):
         if str(value) in VERIFY_KINDS:
             return str(value)
         if strict:
-            raise Refused(f'#{task["id"]} verify_kind must be "code", "schema" or "design-doc", not {value}')
+            raise bad_verify_kind(task["id"], value)
     stored = stored_choice(task)
     if stored and stored.get("verify_kind") in VERIFY_KINDS:
         return stored["verify_kind"]
@@ -343,15 +343,16 @@ def escalation_hint(run, task, attempt, row):
     ref, line = found[0]
     where = f"{'verifier' if row['kind'] == 'verify' else 'worker'} row #{row['id']} of stage {meta['stage']}: {line}"
     limit = run.config["workflow_policy"]["max_adjustments"]
+    refused = None
     if len(adjustment_rows(record)) >= limit:
-        run.emit("escalation-hint", task["id"], attempt, None, f"{where}; instance #{parent} used its {limit} adjustments, so it is not escalated",
-                 "put the design question in the report; the owner is not asked")
+        refused = f"used its {limit} adjustments, so it is not escalated"
     elif any(a.get("kind") == "escalate" and a.get("type") == "spec" for a in record.get("adjustments") or []):
-        run.emit("escalation-hint", task["id"], attempt, None, f"{where}; instance #{parent} escalated a spec stage already, so it is not escalated again",
-                 "put the design question in the report; the owner is not asked")
+        refused = "escalated a spec stage already, so it is not escalated again"
+    if refused:
+        where, step = f"{where}; instance #{parent} {refused}", "put the design question in the report; the owner is not asked"
     else:
-        run.emit("escalation-hint", task["id"], attempt, None, where,
-                 f"run.py stage {parent} escalate spec --before {meta['stage']} --from-row {ref} --why \"<one line>\" (the Manager runs it)")
+        step = f"run.py stage {parent} escalate spec --before {meta['stage']} --from-row {ref} --why \"<one line>\" (the Manager runs it)"
+    run.emit("escalation-hint", task["id"], attempt, None, where, step)
 
 
 def frozen_checks(run, task, attempt):

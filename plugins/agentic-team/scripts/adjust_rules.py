@@ -13,7 +13,7 @@ from add_rules import check_catalog, check_stage_fields, highest_risk, root_reas
 from brief_reports import write_paths
 from briefs import parse_notes
 from lifecycle import FINISHED, Refused, meta_arg, ref_ids, task_phase, wanted_attempt
-from stage_rules import passed_on
+from stage_rules import check_instance_scope, passed_on
 
 NO_STAGE_ARG = ("recheck", "cancel", "expand")  # the actions whose command line has no stage, type or workflow name
 ADJUSTMENTS = ("escalate", "downgrade")
@@ -273,8 +273,7 @@ def escalate(inst, asked: StageOptions, ctx: AdjustContext, ops: AdjustOps):
     new_id = escalated_id(kind, {e["id"] for e in record.get("stages") or []})
     stage = ops.library_stage(catalog, kind, new_id)
     scope, verify = str(record.get("scope") or ""), str(record.get("verify") or "")
-    if stage.scope == "instance" and not scope:
-        raise Refused(f"stage {stage.id} writes the instance SCOPE, and the instance has none")
+    check_instance_scope([stage], scope)
     part_ids = {p["id"] for p in parts}
     upstream: list[int] = []
     for part in parts:

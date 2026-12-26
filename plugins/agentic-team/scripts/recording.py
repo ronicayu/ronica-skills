@@ -11,7 +11,7 @@ import record_rules as recrules
 import request_rules as rrules
 from answers import apply_decision_defaults, pickup_decisions
 from attempts import (escalation_hint, frozen_checks, landed_in_batch, premise_state, revision_gap, revision_possible,
-                      round_carry, ROUND_KINDS, verify_kind)
+                      round_carry, verify_kind)
 from briefs import quote
 from cleanup import cleanup, sweep_due
 from closing import merge_branch, ready_events, stop_live
@@ -27,9 +27,9 @@ from mailfiles import report_path
 from pulls import request_context, RequestShell
 from report_rules import check_problems
 from reports import ReportShell
-from runtime import find_transcript, RECORD_SEEN, request_branch
+from runtime import RECORD_SEEN, request_branch
 from sessions import (attempt_file, kept_rows, last_output, live_count, LockBusy, own_sessions, RECORD_LOCK_SECONDS,
-                      record_row, restore_sessions, Snapshot, stop_kept, stop_session, task_lock, transition, verifier_over)
+                      record_row, restore_sessions, Snapshot, stop_kept, stop_session, task_lock, verifier_over)
 from stages import approve_due, orphan_note
 from standing_orders import current_orders, sync_orders
 from task_facts import ci_evaluate, ci_target, emit_verified, record_context, SalvageShell, VERIFY_SKILL
@@ -42,9 +42,6 @@ class RecordShell(SalvageShell):
     """What record_rules asks of the repository, the code host, the sessions and Taskgraph, for one task."""
 
     # --- output and the task's own state
-
-    def advance(self, event, unset=(), **meta):
-        transition(self.run, self.task, event, unset=unset, **meta)
 
     def keep_hold(self, hold):
         self.run.write_meta(self.task, merge_hold=hold)
@@ -115,9 +112,6 @@ class RecordShell(SalvageShell):
 
     def resumed_now(self, attempt):
         return (self.tid, attempt) in self.run.resumed
-
-    def has_transcript(self, session):
-        return bool(find_transcript(self.run, self._worktree(), session.sid, session.row)[0])
 
     def verifier_over(self, session):
         return verifier_over(self.run, session)
@@ -225,13 +219,7 @@ class RecordShell(SalvageShell):
     def conflicts(self, head):
         return conflicts_with_target(self.run, self.task, head)
 
-    def round_check(self, kind, start, p):
-        return ROUND_KINDS[kind](self.run, self.task, start, p)
-
     # --- the merge
-
-    def read_request(self, number):
-        return self.run.host().pr(number)
 
     def follow_request(self, p):
         rrules.on_request(self.task, p, request_context(self.run), RequestShell(self.run, self.task, self.snap))

@@ -103,8 +103,7 @@ def cmd_workflows(run, args):
     catalog = load_workflows(run)
     problems = catalog.problems
     if args.resolve:
-        if problems:
-            raise Refused("fix the workflow files first (`run.py workflows --check`):\n  " + "\n  ".join(problems), 1)
+        arules.check_catalog(problems, code=1)
         answers, res = answers_of(run, catalog, args.resolve)
         run.emit("workflow-picked", None, None, None, f"answers {answers[0]} and {answers[1]} resolve to {res.workflow} by {res.rule}"
                  + (f"; unsure, so {run.config['workflow_policy']['when_unsure']}" if res.unsure else "") + " (nothing recorded)")

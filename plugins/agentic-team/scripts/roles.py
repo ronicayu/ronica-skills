@@ -14,12 +14,15 @@ from lifecycle import Refused, stored_choice, VERIFY_KINDS
 ROLE_KEYS = ("fits", "tier", "verify_kind", "skills", "extends")
 ROLE_INHERITED = ("fits", "tier", "verify_kind", "skills")
 ROLE_SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?")  # `plugin:skill`, or a bare name
-ROLE_NAME = re.compile(r"[a-z0-9-]+")
 ROLE_ITEM = re.compile(r"([1-9][0-9]*)\. ")  # a numbered item of Method or Review starts at column 0
 ROLE_WORDS_MAX = 600  # Method plus Review; a longer role gets a warning, never a refusal
 
 
-class Role:
+def bad_verify_kind(tid, value):
+    return Refused(f'#{tid} verify_kind must be "code", "schema" or "design-doc", not {value}')
+
+
+class Role(wfl.DefinitionFile):
     """One role file. `source` is "plugin" or "project"; `overrides` marks a project file that hides a plugin file of the
     same name. parse_role fills the rest, or sets `error` to one line that names the problem."""
 
@@ -27,16 +30,6 @@ class Role:
         self.name, self.path, self.source, self.overrides, self.hidden = name, path, source, overrides, hidden
         self.fits = self.tier = self.verify_kind = self.review = self.extends = self.parent = None
         self.skills, self.keys, self.method, self.error = [], set(), "", None
-
-    @property
-    def where(self):
-        if self.parent:
-            return f"project, extends {self.parent.source}:{self.parent.name}"
-        return "project, overrides plugin" if self.overrides else self.source
-
-    @property
-    def shown_path(self):
-        return f"{self.path}, extends {self.parent.path}" if self.parent else self.path
 
     @property
     def words(self):
@@ -119,7 +112,7 @@ def role_frontmatter(run, lines):
             fields[key] = role_skills(value, number)
         elif value:
             fields[key] = value
-    if fields.get("extends") and not ROLE_NAME.fullmatch(fields["extends"]):
+    if fields.get("extends") and not wfl.NAME.fullmatch(fields["extends"]):
         raise ValueError(f"extends: {fields['extends']!r} is not a role name")
     if not fields.get("fits") and not fields.get("extends"):
         raise ValueError("no `fits` line: say in one line which tasks the role is for")
@@ -173,7 +166,7 @@ def merge_section(parent, child):
 
 def read_role(run, role, found):
     """Parse `role` and, when it extends a parent, merge the parent in. Any problem sets role.error."""
-    if not ROLE_NAME.fullmatch(role.name):
+    if not wfl.NAME.fullmatch(role.name):
         role.error = "the file name must be lowercase letters, digits and -"
         return
     parse_role(run, role)
@@ -276,7 +269,7 @@ def choose(run, task, tier=None, strict=True, kind_strict=None):
     if value in (None, "") or (str(value) not in VERIFY_KINDS and not kind_strict):
         value = None
     elif str(value) not in VERIFY_KINDS:
-        raise Refused(f'#{tid} verify_kind must be "code", "schema" or "design-doc", not {value}')
+        raise bad_verify_kind(tid, value)
     if value:
         kind, kind_from = str(value), "meta"
     elif role and role.verify_kind:

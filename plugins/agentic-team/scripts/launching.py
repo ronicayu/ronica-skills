@@ -7,8 +7,7 @@ import time
 
 import launch_marks as lmarks
 import launch_rules as lrules
-from attempts import (landed_in_batch, premise_gate, refuse_closed, refuse_unmerged_deps, refuse_unready, ROUND_KINDS,
-                      verify_kind, waiting_for)
+from attempts import (landed_in_batch, premise_gate, refuse_closed, refuse_unmerged_deps, refuse_unready, verify_kind, waiting_for)
 from briefing import asks_cap, proof_folder, render, worker_settings, write_brief, write_ctx
 from cleanup import drop_verifier_folders
 from config import ConfigError, resolve_model
@@ -18,12 +17,11 @@ from lifecycle import held_hold, hold_of, next_phase, recorded_sessions, Refused
 from mailfiles import clear_report, ignore_reports, ignore_scratch, report_path
 from pulls import restack
 from roles import choose, load_role, role_size_warning
-from runtime import request_branch, task_worktree
-from sessions import (check_cap, claude_line, idle_and_filed, own_sessions, plugin_field, record_row, restore_lost_sessions,
+from sessions import (check_cap, claude_line, own_sessions, plugin_field, record_row, restore_lost_sessions,
                       session_entry, start_session, started_or_cleaned, stop_kept, stop_session)
 from standing_orders import current_orders, sync_orders, withdraw_question
-from task_facts import commit_stopped, verify_mode
-from worktrees import (add_worktree, commit_of, detached_or_wrong, drift_warning, registered_worktrees, remove_worktree,
+from task_facts import commit_stopped, TaskShell, verify_mode
+from worktrees import (add_worktree, detached_or_wrong, drift_warning, remove_worktree,
                        worktree_locks)
 
 
@@ -136,14 +134,12 @@ def cmd_adopt(run, args):
              f'run.py verify {tid}, or rerun VERIFY on {branch} and run.py close {tid} --verdict L --ran "..."')
 
 
-class LaunchShell:
+class LaunchShell(TaskShell):
     """What launch_rules asks of the repository, the code host, the sessions, files and Taskgraph, for one task."""
 
     def __init__(self, run, tid, task=None, args=None):
-        self.run, self.tid, self.task, self.args = run, tid, task, args
-
-    def say(self, event, detail, next=None, attempt=None, session=None):
-        self.run.emit(event, self.tid, attempt, session, detail, next)
+        super().__init__(run, task)
+        self.tid, self.args = tid, args  # the task is read later: `launch` starts with its id
 
     def orders(self):
         return current_orders(self.run)
@@ -183,9 +179,6 @@ class LaunchShell:
     def blockers(self):
         return waiting_for(self.run, self.task)
 
-    def commit_of(self, ref):
-        return commit_of(self.run, ref)
-
     def ref_exists(self, ref):
         return self.run.git("rev-parse", "--verify", "-q", ref, check=False).returncode == 0
 
@@ -196,23 +189,8 @@ class LaunchShell:
     def count_commits(self, base, head):
         return self.run.git("rev-list", "--count", f"{base}..{head}", check=False).stdout.strip()
 
-    def _worktree(self):
-        return task_worktree(self.run, self.tid)
-
     def worktree_there(self):
         return os.path.lexists(self._worktree())
-
-    def worktree_is_folder(self):
-        return os.path.isdir(self._worktree())
-
-    def worktree_head(self):
-        return self.run.git("rev-parse", "HEAD", cwd=self._worktree(), check=False).stdout.strip()
-
-    def current_head(self):
-        return self.run.git("rev-parse", "HEAD", cwd=self._worktree()).stdout.strip()
-
-    def worktree_registered(self):
-        return os.path.realpath(self._worktree()) in registered_worktrees(self.run)
 
     def worktree_branch(self):
         return self.run.git("branch", "--show-current", cwd=self._worktree(), check=False).stdout.strip()
@@ -225,9 +203,6 @@ class LaunchShell:
 
     def worktree_changes(self):
         return self.run.git("status", "--porcelain", cwd=self._worktree()).stdout.splitlines()
-
-    def request_branch(self):
-        return request_branch(self.run, self.task)
 
     def check_dependencies_merged(self, holds):
         refuse_unmerged_deps(self.run, self.task, holds, "pass --base <its branch>")
@@ -262,9 +237,6 @@ class LaunchShell:
     def plugin_field(self):
         return plugin_field()
 
-    def done_working(self, attempt, rows, session):
-        return idle_and_filed(self.run, self.tid, attempt, rows, session)
-
     def stop_session(self, sid):
         stop_session(self.run, sid, check=False)
 
@@ -287,9 +259,6 @@ class LaunchShell:
 
     def start_task(self):
         self.run.board.start(self.tid)
-
-    def write(self, meta, unset=()):
-        self.run.write_meta(self.task, unset=unset, **meta)
 
     def edit_meta(self, meta):
         self.run.edit_meta(self.tid, **meta)
@@ -354,9 +323,6 @@ class LaunchShell:
     def remove_unused_worktree(self, base):
         return remove_worktree(self.run, f"task-{self.tid}", base)
 
-    def reset_worktree(self, sha):
-        self.run.git("reset", "--keep", sha, cwd=self._worktree())
-
     def carry_thread(self, attempt):
         carry_thread(self.run, self.task, attempt)
 
@@ -389,9 +355,6 @@ class LaunchShell:
     def session_entry(self, attempt, session, said, model):
         return session_entry(self.run, self.tid, "task", attempt, session, f"task-{self.tid}", said, model)
 
-    def read_request(self, number):
-        return self.run.host().pr(number)
-
     def request_label(self, number):
         return self.run.host().label(number)
 
@@ -400,6 +363,3 @@ class LaunchShell:
 
     def landed_in_batch(self, p):
         return landed_in_batch(self.run, self.task, p)
-
-    def round_needed(self, kind, head, p):
-        return ROUND_KINDS[kind](self.run, self.task, head, p)

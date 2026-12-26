@@ -14,8 +14,9 @@ from config import manager_version
 from effects import effect, flush_at_release
 from lifecycle import (awaiting, files_text, idle_kept, is_worker_result, newest_entry, next_phase, recorded_sessions,
                        Refused, revision_of, task_rows, turn_ended, unmerged, wanted_attempt, work_filed)
-from runtime import (find_transcript, INBOX_DIR, last_activity, ls_shape, MANAGER_SESSION, quiet_for, SANDBOX_HINT, STOPPED_FILE, TASK_NAME,
-                     TRUST_HINT, VERIFIER_QUIET_MINUTES)
+from notices import key_file
+from runtime import (find_transcript, INBOX_DIR, last_activity, ls_shape, MANAGER_SESSION, quiet_for, SANDBOX_HINT,
+                     STOPPED_FILE, TASK_NAME, TRUST_HINT, VERIFIER_QUIET_MINUTES)
 from textutil import first_line, minutes_since, unquoted
 from worktrees import disposable, disposable_patterns, remove_worktree
 
@@ -153,11 +154,7 @@ def revision_cap(run, task):
 
 def stopped_ids(run):
     """The session ids that run.py stopped (the stopped-sessions file)."""
-    try:
-        with open(os.path.join(run.run_dir, STOPPED_FILE), encoding="utf-8") as fh:
-            return {line.strip() for line in fh if line.strip()}
-    except OSError:
-        return set()
+    return key_file(run, STOPPED_FILE)
 
 
 def kept_reason(run, task, kind, rows, stopped_too=False):

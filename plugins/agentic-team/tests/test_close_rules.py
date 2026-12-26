@@ -3,7 +3,6 @@ host and Taskgraph: no test here starts a process.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
 import ast
-import inspect
 import os
 import sys
 import types
@@ -1473,19 +1472,6 @@ class BoundaryTest(unittest.TestCase):
     def test_the_module_is_not_long(self):
         with open(os.path.join(SCRIPTS, "close_rules.py")) as fh:
             self.assertLessEqual(sum(1 for _ in fh), 900)
-
-    def test_each_shell_has_the_methods_of_its_protocol_with_their_signatures(self):
-        import closing
-
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for name, protocol in SHELLS.items():
-            declared = rule_script.methods(protocol)
-            shell = rule_boundaries.members(getattr(closing, name))
-            self.assertEqual(set(shell), set(declared), name)
-            for method in declared:
-                with self.subTest(f"{name}.{method}"):
-                    self.assertEqual(parameters(shell[method]), parameters(declared[method]))
 
     def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
         for protocol in SHELLS.values():

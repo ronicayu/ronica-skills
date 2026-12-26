@@ -11,7 +11,7 @@ from lifecycle import (APPROVE, CLOSING, held_hold, hits_text, hold_of, MERGE_GA
 from runtime import request_branch
 from sessions import transition
 from standing_orders import ask_owner, current_orders, owner_answer, owner_question, read_past_cache, withdraw_question
-from task_facts import drop_ci_refs
+from task_facts import drop_ci_refs, TaskShell
 from textutil import first_line
 from usage import checks_due, try_cost
 from worktrees import change_id, commit_of, is_ancestor, read_diff, target_name
@@ -246,12 +246,8 @@ class RepoShell:
         return hold_answer(self.run, hold)
 
 
-class HoldShell(RepoShell):
+class HoldShell(TaskShell, RepoShell):
     """What the hold rules of close_rules ask, for one task."""
-
-    def __init__(self, run, task):
-        super().__init__(run)
-        self.task = task
 
     def rules_target(self, target_branch=None):
         return rules_target(self.run, self.task, target_branch)
@@ -281,18 +277,6 @@ class HoldShell(RepoShell):
 
     def refresh_gate(self):
         refresh_gate(self.run, self.task)
-
-    def write(self, meta=None, unset=None):
-        """Set the `meta` keys and remove the `unset` keys."""
-        if unset is None:
-            self.run.set_meta(self.task, **meta)
-        elif meta is None:
-            self.run.unset_meta(self.task, *unset)
-        else:
-            self.run.write_meta(self.task, unset=unset, **meta)
-
-    def say(self, event, detail, next=None, attempt=None, session=None):
-        self.run.emit(event, self.task["id"], attempt, session, detail, next)
 
 
 def check_hold(run, task, ref, target_branch=None):

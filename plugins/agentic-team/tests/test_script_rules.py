@@ -3,22 +3,45 @@ rule_script.py knows about the acts of the Protocols.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
 import ast
+import inspect
 import unittest
 
 import rule_boundaries
 import rule_script
 
+import adjust  # noqa: E402
 import adjust_rules  # noqa: E402
+import cleanup  # noqa: E402
 import cleanup_rules  # noqa: E402
 import close_rules  # noqa: E402
+import closing  # noqa: E402
+import delivery  # noqa: E402
 import delivery_rules  # noqa: E402
 import ending_rules  # noqa: E402
+import holds  # noqa: E402
 import launch_rules  # noqa: E402
+import launching  # noqa: E402
+import pulls  # noqa: E402
 import record_rules  # noqa: E402
+import recording  # noqa: E402
+import report_rules  # noqa: E402
+import reports  # noqa: E402
 import request_rules  # noqa: E402
 import stage_rules  # noqa: E402
+import stages  # noqa: E402
+import task_facts  # noqa: E402
 import verify_rules  # noqa: E402
+import verifying  # noqa: E402
 
+SHELLS = (  # (shell, its protocol, the bases whose methods must be declared too)
+    (adjust.AdjustShell, adjust_rules.AdjustOps, ()), (adjust.AttemptShell, ending_rules.AttemptOps, ()),
+    (adjust.SweepShell, ending_rules.SweepOps, ()), (cleanup.CleanupShell, cleanup_rules.CleanupOps, ()),
+    (closing.CloseShell, close_rules.CloseOps, (holds.HoldShell, holds.RepoShell)),
+    (closing.PrMergeShell, close_rules.PrMergeOps, (holds.RepoShell,)), (delivery.DeliveryShell, delivery_rules.DeliveryOps, ()),
+    (launching.LaunchShell, launch_rules.LaunchOps, ()), (pulls.RequestShell, request_rules.RequestOps, ()),
+    (recording.RecordShell, record_rules.RecordOps, (task_facts.SalvageShell,)), (reports.ReportShell, report_rules.ReportOps, ()),
+    (stages.StageShell, stage_rules.StageOps, ()), (verifying.VerifyShell, verify_rules.VerifyOps, (task_facts.CheckShell,)),
+)
 PROTOCOLS = (adjust_rules.AdjustOps, ending_rules.AttemptOps, ending_rules.SweepOps, cleanup_rules.CleanupOps, close_rules.CloseOps,
              close_rules.PrMergeOps, delivery_rules.DeliveryOps, launch_rules.LaunchOps, record_rules.RecordOps, request_rules.RequestOps,
              stage_rules.StageOps, verify_rules.VerifyOps)
@@ -61,6 +84,19 @@ def read(ops, gate):
 """
         self.assertEqual(rule_boundaries.phase_writes_off_the_table({"m": ast.parse(source)}),
                          ["m.keyword:6", "m.literal:3", "m.passed:9"])
+
+
+class ShellTest(unittest.TestCase):
+    def test_every_shell_has_the_methods_of_its_protocol_with_their_signatures(self):
+        def parameters(function):
+            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
+        for shell, protocol, bases in SHELLS:
+            declared = rule_script.methods(protocol)
+            own = {name for cls in (shell, *bases) for name in vars(cls) if not name.startswith("_")}
+            self.assertEqual(own - set(declared), set(), f"{shell.__name__} has methods that {protocol.__name__} does not declare")
+            for name, function in declared.items():
+                with self.subTest(shell=shell.__name__, method=name):
+                    self.assertEqual(parameters(getattr(shell, name)), parameters(function))
 
 
 class ScriptTest(rule_script.Case):

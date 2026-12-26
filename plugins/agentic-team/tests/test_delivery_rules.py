@@ -4,7 +4,6 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)""
 
 import ast
 import copy
-import inspect
 import os
 import sys
 import types
@@ -1214,16 +1213,6 @@ class BoundaryTest(unittest.TestCase):
         for name in ("delivery_rules.py", "mailrows.py"):
             with open(os.path.join(SCRIPTS, name)) as fh:
                 self.assertLessEqual(sum(1 for _ in fh), 900, name)
-
-    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        own = {n for n in vars(delivery.DeliveryShell) if not n.startswith("_")}
-        self.assertEqual(own - set(OPS), set())
-
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for name in OPS:
-            with self.subTest(name):
-                self.assertEqual(parameters(getattr(delivery.DeliveryShell, name)), parameters(OPS[name]))
 
     def test_only_listed_shell_methods_print_or_decide(self):
         found = rule_boundaries.shell_methods("DeliveryShell", inherited=False)

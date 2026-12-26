@@ -24,8 +24,7 @@ from lifecycle import Refused
 from mailfiles import drop_mailbox, ignore_reports, ignore_scratch
 from notices import drop_notices, queue_notice
 from roles import load_workflows, role_status
-from sessions import (idle_and_filed, own_sessions, record_row, restore_lost_sessions, stop_kept, stop_session, task_lock,
-                      transition)
+from sessions import (own_sessions, record_row, restore_lost_sessions, stop_kept, stop_session, task_lock)
 from stages import instance_stages, orphan_note, stage_approve, stage_recheck, stage_rechoose, stage_split
 from task_facts import drop_ci_refs, SalvageShell
 from usage import try_cost
@@ -39,9 +38,6 @@ class AttemptShell(SalvageShell):
 
     def sessions(self, kind=None, attempt=None):
         return own_sessions(self.run, self.tid, kind, attempt)
-
-    def idle_and_filed(self, attempt, rows, session):
-        return idle_and_filed(self.run, self.tid, attempt, rows, session)
 
     def pending_verifier(self, rows):
         return pending_verifier(self.task, rows)
@@ -78,9 +74,6 @@ class AttemptShell(SalvageShell):
 
     def carry_thread(self, attempt):
         carry_thread(self.run, self.task, attempt)
-
-    def transition(self, event):
-        transition(self.run, self.task, event)
 
     def edit_args(self, args, unset):
         self.run.edit_args(self.tid, args, unset)

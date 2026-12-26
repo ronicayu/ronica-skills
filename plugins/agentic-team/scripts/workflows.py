@@ -230,7 +230,26 @@ class Stage:
         return dataclasses.asdict(self)
 
 
-class Workflow:
+class DefinitionFile:
+    """A file that defines a role or a workflow: the plugin's, or the project's, which may hide or extend the plugin's."""
+
+    path: str
+    source: str
+    overrides: bool
+    parent: Any
+
+    @property
+    def where(self) -> str:
+        if self.parent:
+            return f"project, extends {self.parent.source}:{self.parent.name}"
+        return "project, overrides plugin" if self.overrides else self.source
+
+    @property
+    def shown_path(self) -> str:
+        return f"{self.path}, extends {self.parent.path}" if self.parent else self.path
+
+
+class Workflow(DefinitionFile):
     """One workflow file. `source` is "plugin" or "project"; `overrides` marks a project file that hides a plugin file of
     the same name. read_workflow fills the rest and sets `errors` (each starts with `<file>:<line>:`) or `warnings`."""
 
@@ -245,16 +264,6 @@ class Workflow:
         self.body = ""
         self.errors: list[str] = []
         self.warnings: list[str] = []
-
-    @property
-    def where(self) -> str:
-        if self.parent:
-            return f"project, extends {self.parent.source}:{self.parent.name}"
-        return "project, overrides plugin" if self.overrides else self.source
-
-    @property
-    def shown_path(self) -> str:
-        return f"{self.path}, extends {self.parent.path}" if self.parent else self.path
 
     @property
     def chain(self) -> str:

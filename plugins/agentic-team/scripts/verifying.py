@@ -21,7 +21,7 @@ from roles import role_size_warning, verify_role
 from runtime import find_transcript
 from sessions import (busy_rows, check_cap, claude_line, cwd_in, fill_session_ids, note_failed_start, record_row,
                       session_entry, session_options, start_session, started_or_cleaned, status_reason, stop_kept,
-                      stopped_ids, transition, verifier_over)
+                      stopped_ids, verifier_over)
 from task_facts import CheckShell, verify_context
 from textutil import first_line
 from worktrees import add_worktree, branch_at, drift_warning, push_cwd
@@ -170,9 +170,6 @@ class VerifyShell(CheckShell, DeliveryShell):
 
     def deliver(self, row, name):
         return drules.deliver(self.task, delivery_context(self.run), self, row, name=name)
-
-    def transition(self, event, unset=(), **meta):
-        transition(self.run, self.task, event, unset=unset, **meta)
 
     def fill_session_ids(self):
         fill_session_ids(self.run, self.task)

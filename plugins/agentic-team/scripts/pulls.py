@@ -121,9 +121,6 @@ class RequestShell(TaskShell):
     def host_merge(self, number, method, head):
         return self.run.host().merge(number, method, head)
 
-    def read_request(self, number):
-        return self.run.host().pr(number)
-
     def orders(self):
         return current_orders(self.run)
 
@@ -169,9 +166,6 @@ class RequestShell(TaskShell):
 
     def rebase_blocker(self, branch):
         return rebase_blocker(self.run, self.task["id"], branch, self._worktree())
-
-    def worktree_head(self):
-        return self.run.git("rev-parse", "HEAD", cwd=self._worktree(), check=False).stdout.strip()
 
     def count_commits(self, base, head):
         return self.run.git("rev-list", "--count", f"{base}..{head}", cwd=self._worktree()).stdout.strip()
@@ -233,9 +227,6 @@ class RequestShell(TaskShell):
 
     def wait(self, seconds):
         poll_pause(seconds, [self.task["id"]])
-
-    def undo_rebase(self, head):
-        self.run.git("reset", "--keep", head, cwd=self._worktree())
 
     def push(self, branch, to, expect, head):
         """(pushed, why not): `head`, the tip of local `branch`, goes to the remote branch `to` with a lease at `expect`."""

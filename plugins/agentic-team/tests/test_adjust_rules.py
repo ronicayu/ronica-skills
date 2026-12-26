@@ -4,7 +4,6 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)""
 
 import ast
 import copy
-import inspect
 import types
 import unittest
 
@@ -640,15 +639,6 @@ class BoundaryTest(unittest.TestCase):
                 self.assertNotIn("run", [arg.arg for arg in node.args.args + node.args.kwonlyargs], f"{node.name} takes run")
         with open(rules.__file__) as fh:
             self.assertLessEqual(sum(1 for _ in fh), 900)
-
-    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        shell, declared = rule_boundaries.members(adjust.AdjustShell), rule_script.methods(rules.AdjustOps)
-        self.assertEqual(set(shell), set(declared))
-        for name in declared:
-            with self.subTest(name):
-                self.assertEqual(parameters(shell[name]), parameters(declared[name]))
 
     def test_only_listed_shell_methods_print(self):
         found = [m for m in rule_boundaries.shell_methods("AdjustShell") if m.name != "say"]

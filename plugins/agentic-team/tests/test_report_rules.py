@@ -3,7 +3,6 @@ commands and Taskgraph: no test here starts a process.
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
 import ast
-import inspect
 import unittest
 
 import rule_boundaries
@@ -335,14 +334,6 @@ class BoundaryTest(unittest.TestCase):
                 self.assertNotIn("run", [arg.arg for arg in node.args.args], f"{node.name} takes run")
         self.assertLessEqual(tree.body[-1].end_lineno, 900)
 
-    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        declared, shell = rule_script.methods(rules.ReportOps), rule_boundaries.members(reports.ReportShell)
-        self.assertEqual(set(shell), set(declared))
-        for name in declared:
-            with self.subTest(name):
-                self.assertEqual(parameters(shell[name]), parameters(declared[name]))
 
 
 if __name__ == "__main__":

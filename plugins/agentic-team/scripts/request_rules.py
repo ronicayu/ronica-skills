@@ -68,7 +68,7 @@ class BranchOps(Protocol):
     def host_rebase(self, number: int) -> tuple[str, str]: ...
     def rebase_status(self, number: int) -> tuple[bool, str, str]: ...
     def wait(self, seconds: int) -> None: ...
-    def undo_rebase(self, head: str) -> None: ...
+    def reset_worktree(self, sha: str) -> None: ...
     def valid_branch_name(self, name: str) -> bool: ...
     def full_sha(self, commit: str) -> str: ...
     def target_holds(self, head: str) -> tuple[bool, str]: ...
@@ -336,18 +336,18 @@ def rebase_branch(task, ctx: RequestContext, ops: BranchOps, branch, head, p: PR
         return
     same, reason = ops.same_change(head, new)
     if not same:
-        ops.undo_rebase(head)
+        ops.reset_worktree(head)
         ops.say("changed", f"the rebase onto {target} changed the diff ({reason}); restored {head[:7]}",
                 ops.decision(f"Rebase {branch} onto {target} by hand for {label}"), attempt=attempt)
         return
     state, bad = ops.check_worktree()
     if state == CHECK_SKIPPED:
-        ops.undo_rebase(head)
+        ops.reset_worktree(head)
         ops.say("pr-behind", f"{label} is behind {target}; after_rebase could not run after rebasing {branch}: {bad}; "
                 f"restored {head[:7]}", f"fix the cause, then run.py close {tid}", attempt=attempt)
         return
     if state == CHECK_FAIL:
-        ops.undo_rebase(head)
+        ops.reset_worktree(head)
         ops.say("conflict", f"after_rebase failed after rebasing {branch} onto {remote}/{target}: {bad}; restored {head[:7]}",
                 conflict_next(task, ctx.rounds_cap, ops.decision(f"Rebase {branch} onto {target} for {label}")), attempt=attempt)
         return

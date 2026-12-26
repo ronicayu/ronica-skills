@@ -152,10 +152,8 @@ def read_ctx(path):
 def unacked_steers(ctx):
     """(the steer rows of the context's attempt that have no ack, every result row of the task). Raises Fail when
     Taskgraph cannot be read."""
-    task = ctx["task"]
-    rows = tg_json(ctx, "result", "ls", str(task)) or []
-    meta = (tg_json(ctx, "show", str(task)) or {}).get("meta") or {}
-    return [r for r in open_messages(rows, meta, ctx["attempt"]) if r["kind"] == STEER], rows
+    node, rows = task_and_rows(ctx)
+    return [r for r in open_messages(rows, node.get("meta") or {}, ctx["attempt"]) if r["kind"] == STEER], rows
 
 
 def lock_seconds(default):
@@ -335,10 +333,14 @@ def cmd_ask(ctx, args):
     return 0
 
 
+def task_and_rows(ctx):
+    task = str(ctx["task"])
+    return tg_json(ctx, "show", task) or {}, tg_json(ctx, "result", "ls", task) or []
+
+
 def cmd_inbox(ctx, args):
     task, attempt = ctx["task"], ctx["attempt"]
-    node = tg_json(ctx, "show", str(task)) or {}
-    rows = tg_json(ctx, "result", "ls", str(task)) or []
+    node, rows = task_and_rows(ctx)
     waiting = open_messages(rows, node.get("meta") or {}, attempt)
     scope = str((node.get("meta") or {}).get("scope", "")).strip()
     lines = []
@@ -393,8 +395,7 @@ def cmd_ack(ctx, args):
     if not all(actions):
         raise Fail('give --action "<one line: what you will do>"')
     task, attempt = ctx["task"], ctx["attempt"]
-    node = tg_json(ctx, "show", str(task)) or {}
-    rows = tg_json(ctx, "result", "ls", str(task)) or []
+    node, rows = task_and_rows(ctx)
     message = next((r for r in open_messages(rows, node.get("meta") or {}, attempt) if r["id"] == args.id), None)
     if message is None:
         raise Fail(f"#{args.id} is not an open message of task {task} attempt {attempt}; run the inbox command to list them")

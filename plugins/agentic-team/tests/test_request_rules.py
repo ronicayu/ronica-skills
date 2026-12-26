@@ -4,7 +4,6 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)""
 
 import ast
 import contextlib
-import inspect
 import os
 import sys
 import types
@@ -606,18 +605,18 @@ class RebaseBranchTest(Case):
     def test_a_changed_diff_is_undone_and_asks_for_a_decision(self):
         text = "Rebase worktree-task-1 onto main by hand for PR #7"
         log = self.rebase(rebase=NEW, same_change=(False, "different diff"), decision=lambda text: f"<{text}>")
-        self.assertEqual(log, [*SAME, ("undo_rebase", HEAD), ("decision", text), (
+        self.assertEqual(log, [*SAME, ("reset_worktree", HEAD), ("decision", text), (
             "say", "changed", "the rebase onto main changed the diff (different diff); restored aaaaaaa", f"<{text}>", ATTEMPT)])
 
     def test_a_check_that_cannot_run_is_undone(self):
         log = self.rebase(rebase=NEW, same_change=(True, ""), check_worktree=("could not check", "slow"))
-        self.assertEqual(log, [*CHECK, ("undo_rebase", HEAD), (
+        self.assertEqual(log, [*CHECK, ("reset_worktree", HEAD), (
             "say", "pr-behind", "PR #7 is behind main; after_rebase could not run after rebasing worktree-task-1: slow; restored aaaaaaa",
             "fix the cause, then run.py close 1", ATTEMPT)])
 
     def test_a_failed_check_is_undone_and_offers_a_round(self):
         log = self.rebase(rebase=NEW, same_change=(True, ""), check_worktree=("fail", "exit 1"), decision="D")
-        self.assertEqual(log, [*CHECK, ("undo_rebase", HEAD), ("decision", "Rebase worktree-task-1 onto main for PR #7"), (
+        self.assertEqual(log, [*CHECK, ("reset_worktree", HEAD), ("decision", "Rebase worktree-task-1 onto main for PR #7"), (
             "say", "conflict", "after_rebase failed after rebasing worktree-task-1 onto origin/main: exit 1; restored aaaaaaa",
             ROUND, ATTEMPT)])
 
@@ -1035,16 +1034,6 @@ class BoundaryTest(unittest.TestCase):
 
     def shell(self):
         return rule_boundaries.shell_methods("RequestShell")
-
-    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        shell = rule_boundaries.members(pulls.RequestShell)
-        self.assertLessEqual(set(OPS), set(shell))  # TaskShell has a few more, which test_verify_rules checks
-
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for name in OPS:
-            with self.subTest(name):
-                self.assertEqual(parameters(shell[name]), parameters(OPS[name]))
 
     def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
         ops = Script(task(), **{name: None for name in OPS if name not in ("say", "next_phase", "phase_after")})

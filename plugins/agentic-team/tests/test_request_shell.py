@@ -125,7 +125,7 @@ class RebaseTest(ShellCase):
         self.run_._sessions = [types.SimpleNamespace(task_id=1, kind="task", attempt=None, live=True)]
         self.assertEqual(self.shell.rebase_blocker(BRANCH), "session live")
 
-    def test_rebase_moves_the_branch_onto_the_fetched_target_and_undo_rebase_puts_it_back(self):
+    def test_rebase_moves_the_branch_onto_the_fetched_target_and_reset_puts_it_back(self):
         self.worktree()
         old = self.commit("a", "a\n", self.wt)
         main = self.advance()
@@ -133,7 +133,7 @@ class RebaseTest(ShellCase):
         new = self.shell.rebase()
         self.assertEqual((new, self.head(self.wt)), (self.head(self.wt), new))
         self.assertEqual(self.git("rev-parse", f"{new}^"), main)
-        self.assertIsNone(self.shell.undo_rebase(old))
+        self.assertIsNone(self.shell.reset_worktree(old))
         self.assertEqual(self.head(self.wt), old)
 
     def test_rebase_with_a_base_moves_only_the_commits_above_it(self):

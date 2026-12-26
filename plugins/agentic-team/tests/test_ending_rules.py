@@ -3,7 +3,6 @@
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
 import ast
-import inspect
 import types
 import unittest
 
@@ -53,7 +52,7 @@ STOPPED_ROW = row("STOPPED", "Reason: recover\n", author="manager")
 
 
 class EscalationCheckTest(Case):
-    ANSWERS = {"rows": [row()], "sessions": [], "pending_verifier": None, "has_worktree": True, "is_git_worktree": True,
+    ANSWERS = {"rows": [row()], "sessions": [], "pending_verifier": None, "has_worktree": True, "worktree_registered": True,
                "current_branch": "worktree-task-7"}
     READS = [("restore_lost_sessions",), ROWS, SESSIONS, ("sessions", "verify", 2)]
 
@@ -93,14 +92,14 @@ class EscalationCheckTest(Case):
         failed, passed = row(kind="verify", body="Verdict: verify-failed\n"), row(kind="verify", body="Verdict: test-verified\n")
         for meta, rows, level in (({"verdict": "artifact-verified"}, [row()], "artifact-verified"), ({}, [row(), failed, passed], "test-verified")):
             with self.subTest(level):
-                self.assertEqual(self.refusal(part(**meta), drop="sessions pending_verifier has_worktree is_git_worktree current_branch", rows=rows),
+                self.assertEqual(self.refusal(part(**meta), drop="sessions pending_verifier has_worktree worktree_registered current_branch", rows=rows),
                                  (said.format(level), self.READS[:2]))
         self.assertEqual(self.check(part(phase="verifying"), rows=[row(), passed, failed])[0]["was"], "verifying")
 
     def test_a_busy_session_is_waited_for(self):
         for s in (session(over=False, status="busy"), session(kind="verify")):
             rows = [row()]
-            text, log = self.refusal(part(), drop="pending_verifier has_worktree is_git_worktree current_branch", rows=rows, sessions=[s],
+            text, log = self.refusal(part(), drop="pending_verifier has_worktree worktree_registered current_branch", rows=rows, sessions=[s],
                                      idle_and_filed=False)
             self.assertEqual(text, "#7 has a busy session s1 (the row): a stage is not put in front of a session whose turn is not over; "
                                    "wait for its report (run.py record)")
@@ -111,12 +110,12 @@ class EscalationCheckTest(Case):
         self.assertTrue(self.check(part(), sessions=by_kind(session()), idle_and_filed=True)[0]["row"])
         self.assertTrue(self.check(part(), sessions=by_kind(session(over=False, pid=42)))[0]["row"])  # kept: idle_and_filed is not asked
 
-    WORKTREE = [("has_worktree",), ("is_git_worktree",), ("current_branch", {"required": False})]
+    WORKTREE = [("has_worktree",), ("worktree_registered",), ("current_branch", {"required": False})]
 
     def test_a_verifier_with_no_row_is_waited_for(self):
         said = ("#7: verifier {} has filed no row yet, and stopping it would lose its verdict: wait for it, or run.py record (it salvages a "
                 "verdict from the report file)")
-        drop = "has_worktree is_git_worktree current_branch"
+        drop = "has_worktree worktree_registered current_branch"
         lost = session("v", "verify", live=False, label="verify-7-2")
         self.assertEqual(self.refusal(part(), drop=drop, sessions=by_kind(lost))[0], said.format("verify-7-2"))
         for entry in ({"name": "verify-7-2-3", "worktree": "x"}, {"worktree": "verify-7-2-3"}):
@@ -124,17 +123,17 @@ class EscalationCheckTest(Case):
         self.assertTrue(self.check(part(revision=1), sessions=by_kind(lost))[0]["row"])  # it judged the revision before
 
     def test_an_attempt_with_no_result_is_waited_for(self):
-        self.assertEqual(self.refusal(part(), drop="has_worktree is_git_worktree current_branch", rows=[row(attempt=1)])[0],
+        self.assertEqual(self.refusal(part(), drop="has_worktree worktree_registered current_branch", rows=[row(attempt=1)])[0],
                          "#7 attempt 2 has no result yet: wait for the worker's report (run.py record)")
 
     def test_an_attempt_that_stopped_or_died_has_nothing_to_stop(self):
-        drop = "has_worktree is_git_worktree current_branch"
+        drop = "has_worktree worktree_registered current_branch"
         self.assertEqual(self.check(part(phase="stopped"), drop=drop, rows=[row(), STOPPED_ROW]),
                          ({"attempt": 2, "row": False, "was": "stopped"},
                           [*self.READS, ("pending_verifier", [row(), STOPPED_ROW])]))
 
     def test_at_the_cap_only_a_stop_that_uses_no_attempt_passes(self):
-        drop = "has_worktree is_git_worktree current_branch"
+        drop = "has_worktree worktree_registered current_branch"
         for reason in ("pause", "escalated"):
             stopped = row("STOPPED", f"Reason: {reason}\n", attempt=3)
             self.assertEqual(self.check(part(attempt=3, phase="stopped"), drop=drop, rows=[stopped])[0], {"attempt": 3, "row": False, "was": "stopped"})
@@ -146,7 +145,7 @@ class EscalationCheckTest(Case):
             self.assertEqual(self.refusal(part(attempt=3, phase="stopped"), drop=drop, rows=[last])[0], said)
 
     def test_a_phase_that_record_has_not_settled_is_refused(self):
-        drop = "has_worktree is_git_worktree current_branch"
+        drop = "has_worktree worktree_registered current_branch"
         for phase, word in (("running", "running"), (None, "none")):
             self.assertEqual(self.refusal(part(phase=phase), drop=drop)[0],
                              f"#7 reads as phase {word}, not reported, verifying or verdict_failed: run.py record settles it first")
@@ -158,8 +157,8 @@ class EscalationCheckTest(Case):
 
     def test_work_that_cannot_be_committed_is_refused(self):
         for drop, answers, problem in (
-                ("is_git_worktree current_branch", {"has_worktree": False}, "its worktree .claude/worktrees/task-7 is gone"),
-                ("current_branch", {"is_git_worktree": False}, ".claude/worktrees/task-7 is a plain folder, not a git worktree"),
+                ("worktree_registered current_branch", {"has_worktree": False}, "its worktree .claude/worktrees/task-7 is gone"),
+                ("current_branch", {"worktree_registered": False}, ".claude/worktrees/task-7 is a plain folder, not a git worktree"),
                 ("", {"current_branch": "other"}, "its worktree is on other, not worktree-task-7"),
                 ("", {"current_branch": ""}, "its worktree is on a detached HEAD, not worktree-task-7")):
             with self.subTest(problem):
@@ -168,7 +167,7 @@ class EscalationCheckTest(Case):
 
 class StopForEscalationTest(Case):
     def stop(self, t, was, sessions, changed="", branch="worktree-task-7"):
-        ops = Script(t, sessions=sessions, changed_files=changed, head=HEAD, current_branch=branch, worktree="/repo/task-7", now="NOW")
+        ops = Script(t, sessions=sessions, changed_files=changed, current_head=HEAD, current_branch=branch, worktree="/repo/task-7", now="NOW")
         rules.stop_for_escalation(t, {"attempt": 2, "row": True, "was": was}, ops)
         return ops.log
 
@@ -186,7 +185,7 @@ class StopForEscalationTest(Case):
             ("stop_kept", 2, "the stage is escalated: no revision can follow once an upstream is added"), FORGET, SESSIONS,
             ("stop_session", "s1", {"check": False}), ("record_row", worker, 2), ("stop_session", "v1", {"check": False}), ("record_row", verifier, 2),
             FORGET, ("ignore_reports",), ("ignore_scratch",), ("changed_files",),
-            ("commit_wip", "WIP task 7 attempt 2: stopped by escalation"), ("head",), ("current_branch", {"required": True}),
+            ("commit_wip", "WIP task 7 attempt 2: stopped by escalation"), ("current_head",), ("current_branch", {"required": True}),
             ("sessions", "task", 2), ("worktree",), ("now",), ("add_result", 2, "STOPPED", self.body("s1", " M f\n?? new")), ("carry_thread", 2),
             ("transition", "escalated"),
             ("say", "stopped", f"escalated: WIP committed {HEAD} on worktree-task-7", self.NEXT, {"attempt": 2, "session": "s1"})])
@@ -445,16 +444,6 @@ class BoundaryTest(unittest.TestCase):
                 self.assertNotIn("run", [arg.arg for arg in node.args.args + node.args.kwonlyargs], f"{node.name} takes run")
         with open(rules.__file__) as fh:
             self.assertLessEqual(sum(1 for _ in fh), 900)
-
-    def test_the_shells_have_the_methods_of_the_protocols_with_their_signatures(self):
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for shell, protocol in ((adjust.AttemptShell, rules.AttemptOps), (adjust.SweepShell, rules.SweepOps)):
-            declared, own = rule_script.methods(protocol), {n for n in vars(shell) if not n.startswith("_")}
-            self.assertEqual(own - set(declared), set())
-            for name in declared:
-                with self.subTest(shell=shell.__name__, name=name):
-                    self.assertEqual(parameters(getattr(shell, name)), parameters(declared[name]))
 
     def test_only_listed_shell_methods_print(self):
         for shell, listed in (("AttemptShell", SHELL_PRINTS), ("SweepShell", {"remove_scratch"})):

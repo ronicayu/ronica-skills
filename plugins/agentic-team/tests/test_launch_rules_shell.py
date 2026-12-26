@@ -39,15 +39,15 @@ class BaseTest(LaunchShellCase):
 
 class WorktreeTest(LaunchShellCase):
     def test_what_is_at_the_task_worktree(self):
-        self.assertEqual((self.shell.worktree_there(), self.shell.worktree_is_folder()), (False, False))
+        self.assertEqual((self.shell.worktree_there(), self.shell.has_worktree()), (False, False))
         self.assertIs(self.shell.worktree_registered(), False)
         os.makedirs(os.path.dirname(self.wt))
         os.symlink("nowhere", self.wt)
-        self.assertEqual((self.shell.worktree_there(), self.shell.worktree_is_folder()), (True, False))
+        self.assertEqual((self.shell.worktree_there(), self.shell.has_worktree()), (True, False))
         os.remove(self.wt)
         os.mkdir(self.wt)
         self.run_._worktrees = None
-        self.assertEqual((self.shell.worktree_is_folder(), self.shell.worktree_registered()), (True, False))
+        self.assertEqual((self.shell.has_worktree(), self.shell.worktree_registered()), (True, False))
 
     def test_head_branch_changes_and_lock_of_a_worktree(self):
         self.worktree()

@@ -42,12 +42,17 @@ def read_queue(run):
     return items
 
 
-def sent_keys(run):
+def key_file(run, name):
+    """The keys in a file of the run directory, one per line; a missing file has none."""
     try:
-        with open(os.path.join(run.run_dir, NOTIFY_SENT), encoding="utf-8") as fh:
+        with open(os.path.join(run.run_dir, name), encoding="utf-8") as fh:
             return {line.strip() for line in fh if line.strip()}
     except OSError:
         return set()
+
+
+def sent_keys(run):
+    return key_file(run, NOTIFY_SENT)
 
 
 def notify_lock(run):

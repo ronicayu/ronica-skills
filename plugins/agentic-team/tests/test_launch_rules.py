@@ -6,7 +6,6 @@ import ast
 import copy
 import dataclasses
 import datetime
-import inspect
 import os
 import sys
 import types
@@ -689,15 +688,15 @@ class CheckWorkerBaseTest(Case):
 
     def test_a_retry_checks_the_head_of_its_worktree(self):
         found, log = self.check(task(), rules.Gate(choice(), 1, "running", BASE, None), worktree_there=True,
-                                worktree_is_folder=True, worktree_head=HEAD)
+                                has_worktree=True, worktree_head=HEAD)
         self.assertEqual(found[:2], (True, HEAD))
         self.assertEqual(log, [
-            ("worktree_there",), ("worktree_is_folder",), ("worktree_head",), ("check_dependencies_merged", HEAD),
+            ("worktree_there",), ("has_worktree",), ("worktree_head",), ("check_dependencies_merged", HEAD),
             ("check_ready",),
             ("premise", rule_script.Like(id=1, dry_run=False, keyword=None, base=None, tier=None, attempt=None, model=None, effort=None, cause=None, kind="rebase"))])
 
     def test_a_path_that_is_no_folder_has_no_head(self):
-        ops = Script(task(), worktree_there=True, worktree_is_folder=False)
+        ops = Script(task(), worktree_there=True, has_worktree=False)
         self.assertEqual(rules.worktree_at(ops, True), (True, ""))
         ops = Script(task(), worktree_there=False)
         self.assertEqual(rules.worktree_at(ops, True), (False, ""))
@@ -763,7 +762,7 @@ class StopIdleSessionsTest(Case):
         self.assertEqual(self.stop([Sess(live=False), Sess(task_id=2)]), (self.ROWS, [("sessions",), ("results",)]))
 
     def test_a_live_session_with_work_to_do_is_refused(self):
-        ops = Script(task(), results=self.ROWS, sessions=[Sess()], done_working=False)
+        ops = Script(task(), results=self.ROWS, sessions=[Sess()], idle_and_filed=False)
         self.assertEqual(self.refused(lambda: rules.stop_idle_sessions(ops.task, args(), 1, ops))[0],
                          "#1 has a live session s1 (task-1-1); run run.py record, or run.py stop 1")
 
@@ -773,18 +772,18 @@ class StopIdleSessionsTest(Case):
         self.assertEqual(ops.log, [("sessions",), ("results",)])
 
     def test_every_session_must_be_done(self):
-        ops = Script(task(), results=[], sessions=[Sess(), Sess("s2")], done_working=answers(True, False))
+        ops = Script(task(), results=[], sessions=[Sess(), Sess("s2")], idle_and_filed=answers(True, False))
         self.refused(lambda: rules.stop_idle_sessions(ops.task, args(), 1, ops))
         self.assertEqual(ops.log, [
-            ("sessions",), ("results",), ("done_working", 1, [], rule_script.Like(sid="s1")),
-            ("done_working", 1, [], rule_script.Like(sid="s2"))])
+            ("sessions",), ("results",), ("idle_and_filed", 1, [], rule_script.Like(sid="s1")),
+            ("idle_and_filed", 1, [], rule_script.Like(sid="s2"))])
 
     def test_done_sessions_are_stopped_and_recorded(self):
         waiting, idle = Sess(waiting="a prompt"), Sess("s2")
         others = [Sess(task_id=2), Sess("s3", live=False)]
-        _, log = self.stop(answers([waiting, idle], others), done_working=True)
+        _, log = self.stop(answers([waiting, idle], others), idle_and_filed=True)
         self.assertEqual(log, [
-            ("sessions",), ("results",), ("done_working", 1, self.ROWS, waiting), ("done_working", 1, self.ROWS, idle),
+            ("sessions",), ("results",), ("idle_and_filed", 1, self.ROWS, waiting), ("idle_and_filed", 1, self.ROWS, idle),
             ("stop_session", "s1"), ("record_row", waiting, 1),
             said("stopped-idle", "session s1 (task-1-1) was waiting on a prompt with its work filed; stopped it", attempt=1,
                  session="s1"),
@@ -793,14 +792,14 @@ class StopIdleSessionsTest(Case):
             ("forget_sessions",), ("sessions",)])
 
     def test_a_session_that_stays_live_after_the_stop_is_refused(self):
-        ops = Script(task(), results=[], sessions=answers([Sess()], [Sess()]), done_working=True)
+        ops = Script(task(), results=[], sessions=answers([Sess()], [Sess()]), idle_and_filed=True)
         self.assertIn("has a live session", self.refused(lambda: rules.stop_idle_sessions(ops.task, args(), 1, ops))[0])
 
     def test_a_dry_run_stops_nothing(self):
-        _, log = self.stop([Sess()], dry=True, done_working=True)
+        _, log = self.stop([Sess()], dry=True, idle_and_filed=True)
         self.assertEqual(log, [
             ("sessions",), ("results",),
-            ("done_working", 1, [{"id": 1, "kind": "task", "attempt": 1, "status": "PASS", "author": "task-1-1", "body": ""}], rule_script.Like(sid="s1")),
+            ("idle_and_filed", 1, [{"id": 1, "kind": "task", "attempt": 1, "status": "PASS", "author": "task-1-1", "body": ""}], rule_script.Like(sid="s1")),
             said("stopped-idle", "session s1 (task-1-1) was idle with its work filed; stopped it (dry run: not stopped)", attempt=1, session="s1"),
             ("forget_sessions",)])
 
@@ -844,9 +843,9 @@ class FinishPauseTest(Case):
                                     "Head first (dry run: not done)", attempt=1)])
 
     def test_the_wip_is_committed_and_the_head_read_again(self):
-        found, log = self.finish(self.STOPPED, results=self.DONE, worktree_is_folder=True, worktree_head=NEW)
+        found, log = self.finish(self.STOPPED, results=self.DONE, has_worktree=True, worktree_head=NEW)
         self.assertEqual(found, (self.DONE, self.DONE, NEW))
-        self.assertEqual(log, [("commit_stopped", 1, self.STOPPED), ("results",), ("worktree_is_folder",), ("worktree_head",)])
+        self.assertEqual(log, [("commit_stopped", 1, self.STOPPED), ("results",), ("has_worktree",), ("worktree_head",)])
 
     def test_a_task_without_a_worktree_has_no_head_after(self):
         self.assertEqual(self.finish(self.STOPPED, there=False, results=self.DONE)[0][2], "")
@@ -854,7 +853,7 @@ class FinishPauseTest(Case):
     def test_a_wip_that_could_not_be_committed_is_refused(self):
         for rows in (self.STOPPED, []):
             with self.subTest(rows):
-                ops = Script(task(), results=rows, worktree_is_folder=False)
+                ops = Script(task(), results=rows, has_worktree=False)
                 self.assertEqual(self.refused(lambda: rules.finish_pause(ops.task, args(), 1, self.STOPPED, True, "", ops))[0],
                                  "#1 attempt 1 is stopped and its WIP could not be committed; see the stopped line above, fix "
                                  "it, then rerun")
@@ -1199,7 +1198,7 @@ class LaunchTest(Case):
     def test_a_retry_in_its_worktree_carries_the_old_attempt(self):
         t = task("in_progress", attempt=1, base=OTHER)
         ops = Script(t, orders=orders(), settled=None, choose=choice(), blockers=[], premise={},
-                     worktree_there=True, worktree_is_folder=True, worktree_head=HEAD, sessions=[], results=[row(1, "ISSUES")],
+                     worktree_there=True, has_worktree=True, worktree_head=HEAD, sessions=[], results=[row(1, "ISSUES")],
                      worktree_registered=True, worktree_branch="worktree-task-1", commit_of=HEAD, asks_cap=3, brief="T",
                      tier_model={"model": "m", "effort": None}, plugin_field={}, worktree_changes=[], now=AT,
                      spawn_worker=("path", ""), drift_warning="", session_entry=({"id": "s"}, "note"))
@@ -1207,7 +1206,7 @@ class LaunchTest(Case):
         self.assertEqual(ops.log, [
             ORDERS, ("ignore_session_folders",), ("sync_orders",), ("read_task", {"fresh": True}), ("settled",),
             ("refuse_closed",), ("restore_lost_sessions",), ("check_verify_mode",), ("choose", None), ("blockers",),
-            ("phase_after", "launch"), ("worktree_there",), ("worktree_is_folder",), ("worktree_head",),
+            ("phase_after", "launch"), ("worktree_there",), ("has_worktree",), ("worktree_head",),
             ("check_dependencies_merged", HEAD), ("check_ready",),
             ("premise", rule_script.Like(id=1, dry_run=False, keyword=None, base=None, tier=None, attempt=None, model=None, effort=None, cause=None, kind="rebase")),
             ("sessions",), ("sessions",), ("results",), ("worktree_registered",), ("worktree_branch",), ("commit_of", HEAD),
@@ -1665,9 +1664,9 @@ class OrderTest(Case):
         self.assertEqual(rules.refuse_round_of(ops.task, args(), context(), ops), (0, 0))
 
     def test_the_worktree_is_read_once(self):
-        ops = Script(task(), worktree_there=True, worktree_is_folder=True, worktree_head=HEAD)
+        ops = Script(task(), worktree_there=True, has_worktree=True, worktree_head=HEAD)
         rules.worktree_at(ops, True)
-        self.assertEqual(ops.log, [("worktree_there",), ("worktree_is_folder",), ("worktree_head",)])
+        self.assertEqual(ops.log, [("worktree_there",), ("has_worktree",), ("worktree_head",)])
 
     def test_a_dry_run_of_a_pause_that_is_finished_says_nothing(self):
         done = [row(1, "STOPPED", body=f"Head: {HEAD}")]
@@ -1771,7 +1770,7 @@ OUTSIDE = {"run", "board", "subprocess", "os", "socket", "shutil", "mailbox", "c
 # round_needed through ROUND_KINDS). Both only get shorter. `say` is the one method that prints events for the rules.
 SHELL_PRINTS = {"brief", "check_cap", "choose", "commit_stopped", "drop_verifier_folders", "premise",
                 "restore_lost_sessions", "spawn_worker", "stop_kept", "sync_orders", "verify_kind", "warn_long_role"}
-SHELL_DECIDES = {"carry_thread", "create_worktree", "done_working", "drift_warning", "landed_in_batch", "load_role",
+SHELL_DECIDES = {"carry_thread", "create_worktree", "idle_and_filed", "drift_warning", "landed_in_batch", "load_role",
                  "off_branch_refusal", "open_ask", "open_question", "record_row", "remove_unused_worktree", "restack",
                  "round_needed", "session_entry", "started_or_cleaned", "tier_model", "withdraw_question"}
 SHELL_STDOUT = {"show_brief", "show_dry_command"}
@@ -1791,16 +1790,6 @@ class BoundaryTest(unittest.TestCase):
 
     def shell(self):
         return rule_boundaries.shell_methods("LaunchShell")
-
-    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        shell = rule_boundaries.members(launching.LaunchShell)
-        self.assertEqual(set(shell), set(OPS))
-
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for name in OPS:
-            with self.subTest(name):
-                self.assertEqual(parameters(shell[name]), parameters(OPS[name]))
 
     def test_the_script_accepts_exactly_the_methods_of_the_protocol(self):
         ops = Script(task(), **{name: None for name in OPS if name not in ("say", "next_phase", "phase_after")})

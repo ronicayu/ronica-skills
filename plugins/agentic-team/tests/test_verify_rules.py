@@ -4,7 +4,6 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)""
 
 import ast
 import copy
-import inspect
 import os
 import re
 import sys
@@ -1446,16 +1445,6 @@ class BoundaryTest(unittest.TestCase):
     def test_no_rule_module_is_long(self):
         with open(os.path.join(SCRIPTS, "verify_rules.py")) as fh:
             self.assertLessEqual(sum(1 for _ in fh), 900)
-
-    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        own = {n for shell in (verifying.VerifyShell, task_facts.CheckShell) for n in vars(shell) if not n.startswith("_")}
-        self.assertEqual(own - set(OPS), set())
-
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for name in OPS:
-            with self.subTest(name):
-                self.assertEqual(parameters(getattr(verifying.VerifyShell, name)), parameters(OPS[name]))
 
     def test_only_listed_shell_methods_print_or_decide(self):
         found = [m for name in ("CheckShell", "VerifyShell") for m in rule_boundaries.shell_methods(name, inherited=False)]

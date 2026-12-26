@@ -221,9 +221,9 @@ def check_workflow_options(enabled: bool, kind: str | None) -> None:
         raise Refused("--workflow creates tasks and decisions of its own; leave out --type")
 
 
-def check_catalog(problems: list[str]) -> None:
+def check_catalog(problems: list[str], code: int = 2) -> None:
     if problems:
-        raise Refused("fix the workflow files first (`run.py workflows --check`):\n  " + "\n  ".join(problems))
+        raise Refused("fix the workflow files first (`run.py workflows --check`):\n  " + "\n  ".join(problems), code)
 
 
 def named_workflow(catalog: Catalog, name: str) -> Workflow:

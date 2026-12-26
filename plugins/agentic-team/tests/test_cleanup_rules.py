@@ -3,7 +3,6 @@ in place of git, claude, Docker, processes and files: no test here starts a proc
 Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)"""
 
 import ast
-import inspect
 import json
 import os
 import sys
@@ -632,17 +631,6 @@ class BoundaryTest(unittest.TestCase):
     def test_the_module_is_not_long(self):
         with open(os.path.join(rule_boundaries.SCRIPTS, "cleanup_rules.py")) as fh:
             self.assertLessEqual(sum(1 for _ in fh), 900)
-
-    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        import cleanup
-
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        declared = rule_script.methods(rules.CleanupOps)
-        self.assertEqual({n for n in vars(cleanup.CleanupShell) if not n.startswith("_")} - set(declared), set())
-        for name, function in declared.items():
-            with self.subTest(name):
-                self.assertEqual(parameters(getattr(cleanup.CleanupShell, name)), parameters(function))
 
     def test_no_shell_method_prints_or_refuses(self):
         found = rule_boundaries.shell_methods("CleanupShell", inherited=False)

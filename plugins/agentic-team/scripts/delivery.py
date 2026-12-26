@@ -14,7 +14,7 @@ from lifecycle import DECISION_CARD, strip_comments
 from mailfiles import ignore_scratch
 from pulls import RequestShell
 from roles import choose
-from runtime import find_transcript, Session
+from runtime import Session
 from sessions import (attempt_file, BACKGROUNDED, forget_stopped, new_row, own_sessions, plugin_field, restore_lost_sessions,
                       session_options, stop_session)
 from textutil import minutes_since, read_text, utc_stamp
@@ -81,12 +81,6 @@ class DeliveryShell(RequestShell):
 
     def worktree(self):
         return self._worktree()
-
-    def has_worktree(self):
-        return os.path.isdir(self._worktree())
-
-    def has_transcript(self, s):
-        return bool(find_transcript(self.run, self._worktree(), s.sid, s.row)[0])
 
     def agent_row(self, sid):
         return next((r for r in self.run.agents() if isinstance(r, dict) and r.get("id") == sid), None)

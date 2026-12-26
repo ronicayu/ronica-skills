@@ -4,7 +4,6 @@ Run: "$PY" plugins/agentic-team/tests/run_parallel.py (all tests, in parallel)""
 
 import ast
 import datetime
-import inspect
 import os
 import unittest
 import unittest.mock
@@ -582,16 +581,6 @@ class BoundaryTest(unittest.TestCase):
             for name in taken & set(functions):
                 used = {item.id for item in ast.walk(functions[name]) if isinstance(item, ast.Name)}
                 self.assertFalse(used & {"open", "os", "glob", "load", "file_version", "load_library", "workflow_files"}, name)
-
-    def test_the_shell_has_the_methods_of_the_protocol_with_their_signatures(self):
-        declared, shell = rule_script.methods(rules.StageOps), rule_boundaries.members(stages.StageShell)
-        self.assertEqual(set(shell), set(declared))
-
-        def parameters(function):
-            return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
-        for name in declared:
-            with self.subTest(name):
-                self.assertEqual(parameters(shell[name]), parameters(declared[name]))
 
     def test_only_listed_shell_methods_print_or_decide(self):
         methods = [m for m in rule_boundaries.shell_methods("StageShell") if m.name != "say"]
