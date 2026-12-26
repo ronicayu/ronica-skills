@@ -231,6 +231,13 @@ class ApproveTest(Case):
                          [("set_meta", 8, {"split_declined": "one file"}), *self.closed(f"Approved by manager at {AT}."),
                           ("say", "approved", 20, "spec of #5: approved by manager")])
 
+    def test_a_refused_answer_declines_no_split(self):
+        found = {"spec": [task(7, "spec", "done", approval_id=20)], "impl": [task(8, "impl")]}
+        self.assertIn("follow-up 30#1 is not triaged", self.approve(
+            self.decision(blocks=[8]), decline_split="one file", refuse=True, rows=[row(30, body="one")], labels=("decision",),
+            found=found, entries=[entry("impl", 8, split=True)], nodes=[task(8, "impl")]))
+        self.assertEqual(acts(self.ops_), [])
+
     def test_a_waiting_stage_that_the_record_does_not_hold_asks_nothing(self):
         ops = self.ops(self.decision(blocks=[8]), task(8, "impl"), now=AT, results=[])
         rules.approve(INST, {}, {"spec": [task(7, "spec", "done", approval_id=20)]}, rules.ApproveOptions("spec", "manager", False, None, None), ops)
@@ -307,12 +314,22 @@ class LateRuleTest(Case):
     def test_an_open_approval_that_becomes_the_owners_is_told(self):
         record = {"stages": [entry("spec", 7, "manager", 20)]}
         ask = "answer it with run.py stage 5 approve spec --by operator (rule db raised it to human)"
-        for had, default, due in (({"default": "hold", "due_at": AT}, "hold", AT), ({}, "approve", None)):
+        for had, default, due in (({"default": "approve", "due_at": AT}, "approve", AT), ({}, "approve", None)):
             record["stages"][0]["approval"] = "manager"
-            raised, ops = self.raise_(rule(approval={"spec": "human"}, on_timeout="hold"), record, {}, node(20, approval_state="open", **had))
+            raised, ops = self.raise_(rule(approval={"spec": "human"}), record, {}, node(20, approval_state="open", **had))
             self.assertEqual(raised.approvals, [{"stage": "spec", "from": "manager", "to": "human", "state": "open"}])
             self.assertEqual(acts(ops), [("write_approval", unittest.mock.ANY, {"approval_level": "human", "decider": "operator"}),
                                          ("ask_owner", unittest.mock.ANY, ask, default, due)])
+
+    def test_an_open_approval_that_a_holding_rule_raises_has_no_due_time_and_takes_no_default(self):
+        decision = node(20, approval_state="open", approval_level="manager", on_timeout="approve", default="approve", due_at=AT, decide_by="2026-01-01")
+        _, ops = self.raise_(rule(approval={"spec": "human"}, on_timeout="hold"), {"stages": [entry("spec", 7, "manager", 20)]}, {}, decision)
+        ask = "answer it with run.py stage 5 approve spec --by operator (rule db raised it to human)"
+        self.assertEqual(acts(ops), [
+            ("write_notes", 20, add_rules.approval_notes("spec", "human", True)),
+            ("write_approval", unittest.mock.ANY, {"unset": ("due_at", "decide_by"), "approval_level": "human", "decider": "operator",
+                                                   "on_timeout": "hold", "default": "hold"}),
+            ("ask_owner", unittest.mock.ANY, ask, "hold", None)])
 
     def test_a_rule_names_a_stage_by_its_type_too(self):
         record = {"stages": [{**entry("design", 7, None, 20), "type": "spec"}]}
@@ -444,11 +461,13 @@ class RechooseTest(Case):
         self.assertEqual(rules.rechosen_scope({}, found, None), "b/ c/ docs/x.md")
         self.assertEqual(rules.rechosen_scope({"scope": "a/"}, {"spec": [task(6, "spec", scope="d/", stage_part=1)]}, old), "a/ d/")
 
-    def test_a_stage_that_writes_the_instance_scope_needs_one(self):
-        self.assertIsNone(rules.check_instance_scope([stage("impl")], "a/"))
-        self.assertIsNone(rules.check_instance_scope([stage("spec", scope="docs/")], ""))
-        self.assertEqual(self.refused(lambda: rules.check_instance_scope([stage("impl")], ""))[0],
+    def test_a_stage_needs_the_scope_and_the_verify_that_it_takes_from_the_instance(self):
+        self.assertIsNone(rules.check_instance_fields([stage("impl")], "a/", "make test"))
+        self.assertIsNone(rules.check_instance_fields([stage("spec", scope="docs/", verify="design-doc")], "", ""))
+        self.assertEqual(self.refused(lambda: rules.check_instance_fields([stage("impl")], "", "make test"))[0],
                          "stage impl writes the instance SCOPE, and the instance has none")
+        self.assertEqual(self.refused(lambda: rules.check_instance_fields([stage("impl")], "a/", ""))[0],
+                         "stage impl needs a VERIFY, and the instance has none")
 
     def test_the_meta_that_the_new_stages_get(self):
         self.assertEqual(rules.passed_on({"workflow": "a", "workflow_record": {}, "risk": "low", "independent": "x", "stage": "s", "area": "ui", "n": 1}),

@@ -17,6 +17,17 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.55.7
+
+No upgrade steps, unless an approval that a late rule raised is open now (first entry). It fixes 13 old faults that the split of `run.py` showed.
+
+- **An open approval that a late rule raises to `human` with `on_timeout = "hold"` now waits for the owner.** Before, it kept its due time, and `record` approved it by default when nobody answered. For one that an older version raised and that is still open, run `tg edit <id> --meta on_timeout=hold`.
+- **Stage changes.** A `stage expand` that fails also removes a stage whose approval could not be created. `stage approve --decline-split` writes the decline only when the approval is answered. `stage rechoose` and `stage escalate` refuse a stage with no VERIFY.
+- **Decisions.** `decide` takes no answer for a dropped decision. `--meta due_at=` is read like `--due-at`: a time with no zone is in the project's zone.
+- **Refusals in place of a traceback:** `stage expand --from-row " "`, `add` with a `due_at` that is no time, a `long_term` that is no text, or `options` that are no objects.
+- **Cleanup** asks Docker again after 10 seconds, so it sees a container that started while it ran.
+- **Small ones.** `status --brief --mark` is refused; it ignored `--mark`. A `Proof:` line with `HTTP://` is refused like `http://`. A candidate that is linked through task #1 says so.
+
 ## 0.55.6
 
 No upgrade steps. The commands, their events and their texts are meant to stay as they were.

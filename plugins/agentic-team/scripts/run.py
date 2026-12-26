@@ -338,7 +338,7 @@ def build_parser():
     p = sub.add_parser("status", help="print the status report")
     p.add_argument("--since", help="7d, 2w, or an ISO date (default: last --mark, else 7d)")
     p.add_argument("--limit", type=int, default=25, help="max rows per table (default 25)")
-    p.add_argument("--mark", action="store_true", help="save now as the start of the next report")
+    p.add_argument("--mark", action="store_true", help="save now as the start of the next report; not with --brief")
     p.add_argument("--brief", action="store_true", help="only the work not yet closed: in flight, waiting, verdict "
                    "not closed, failed, awaiting merge")
 

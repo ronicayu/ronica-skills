@@ -56,8 +56,8 @@ class StageShell:
     def close_approval(self, decision, text, outcome, by):
         close_approval(self.run, decision, text, outcome=outcome, by=by)
 
-    def write_approval(self, decision, **meta):
-        self.run.write_meta(decision, **meta)
+    def write_approval(self, decision, unset=(), **meta):
+        self.run.write_meta(decision, unset=unset, **meta)
 
     def write_notes(self, did, notes):
         self.run.board.edit(did, notes=notes)
@@ -235,7 +235,7 @@ def stage_rechoose(run, args):
     scope = srules.rechosen_scope(record, found, catalog.workflows.get(record.get("workflow")))
     wf, plan, applied = arules.plan_with_rules(catalog, wf, hard, args.with_, args.skip)
     arules.check_decided(wf, plan)
-    srules.check_instance_scope(plan.stages, scope)
+    srules.check_instance_fields(plan.stages, scope, verify)
     created, decisions, entries = {}, {}, []
     root_note = independent if independent is not None and not external else arules.root_reason(args.id)
     maker = argparse.Namespace(title=node["title"], depends=external, priority=node.get("priority"))

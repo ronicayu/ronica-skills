@@ -217,6 +217,9 @@ class FieldsTest(rule_script.Case):
         self.missing(default, default="Z")
         self.missing(default, default="", given={"default": "A"})
         self.missing(long_term, long_term=" ", given={"long_term": "x"})
+        self.missing(long_term, long_term=None, given={"long_term": 3})
+        for options in ([1, 2], [{"label": "One"}, {"label": "Two"}], [{"key": 1}, {"key": 2}]):
+            self.missing("; ".join((two, recommend, default)), option=None, detail=None, given={"options": options})
         self.missing(due, due_at=None)
         self.missing(why, notes=" \n", given={"context": 3})
         self.assertEqual(len(self.read(option=[f"{k}=x" for k in "ABCDEF"])["options"]), 6)
@@ -229,6 +232,11 @@ class FieldsTest(rule_script.Case):
                            ({"due_at": "tomorrow"}, "--due-at must be an ISO time such as 2026-12-03T18:00, not 'tomorrow'")):
             with self.subTest(text):
                 self.assertEqual(self.refused(lambda: self.read(context_file="unread", **args)), (text, 2))
+
+    def test_a_due_time_from_meta_is_read_like_the_flag(self):
+        self.assertEqual(self.read({"due_at": "2026-12-03T18:00"}, due_at=None), self.WANT)
+        self.assertEqual(self.refused(lambda: self.read({"due_at": "tomorrow"}, due_at=None)),
+                         ("--due-at must be an ISO time such as 2026-12-03T18:00, not 'tomorrow'", 2))
 
     def test_a_due_time_with_a_zone_keeps_it(self):
         self.assertEqual(rules.due_at_value(" 2026-12-03T18:00:09.5Z ", "Asia/Singapore"), "2026-12-03T18:00:09+00:00")
@@ -566,6 +574,11 @@ class DecideTest(RecordCase):
         with self.assertRaises(rules.Outcome) as caught:
             rules.record_answer(given, self.ops(given), rules.AnswerRequest("A"), "UTC")
         self.assertEqual(caught.exception.payload, rules.answer_payload("closed", text))
+
+    def test_a_dropped_decision_takes_no_answer(self):
+        text = "The decision was dropped (#7). Nothing was recorded."
+        for winners in ([], [row(5)]):
+            self.assertEqual(self.ends(node(status="dropped"), rules.AnswerRequest("A"), winners), (4, text, [("rows",)]))
 
     def test_an_override_is_a_row_and_changes_no_state(self):
         req = rules.AnswerRequest("A", override=True, via="manager")

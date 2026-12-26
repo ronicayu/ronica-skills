@@ -171,7 +171,7 @@ class RemoveTasksTest(Case):
 
 
 def library_stage(catalog, kind, sid, scope="docs/"):
-    return types.SimpleNamespace(id=sid, type=kind, scope=scope)
+    return types.SimpleNamespace(verify="design-doc", verify_cmd=None, id=sid, type=kind, scope=scope)
 
 
 class EscalateTest(Case):
@@ -514,7 +514,7 @@ class ExpandTest(Case):
     def test_what_decides_the_plan(self):
         self.assertEqual(self.refusal(self.BY_NAME, self.graph("in_progress")),
                          "stage look is not merged yet; expand reads its report: run it at the approval of look")
-        for asked in (Options(), Options(workflow="fix", from_row="812")):
+        for asked in (Options(), Options(from_row=" "), Options(workflow="fix", from_row="812")):
             self.assertEqual(self.refusal(asked), "expand needs one of --from-row <result id> (the investigate report with the workflow-plan block) "
                                                   "or --workflow <name>")
         verified = {10: [{"id": 812, "kind": "verify"}]}
@@ -611,6 +611,14 @@ class ExpandTest(Case):
                          ("adhoc", {"workflow": "adhoc", "from": "figure", "row": "812#1", "why": "small", "at": "NOW", "stages": ["impl"]}))
         ops = self.expand(self.graph(), Options(from_row="812"), rows=ROWS.get, parse_plan={"workflow": "fix"}, plan_with_rules=(self.FIX, self.PLAN, []))
         self.assertIn(("plan_with_rules", self.CATALOG, self.FIX, [], [], []), ops.log)
+
+    def test_a_stage_whose_approval_could_not_be_made_is_removed_too(self):
+        def create(stage, making, created, decisions, entries):
+            entries.append(entry(stage.id, 30))
+            raise lifecycle.Refused("no decision")
+        ops = self.graph().ops("", catalog=self.CATALOG, matching_rules=[], plan_with_rules=(self.FIX, self.PLAN, []), event_count=3, create_stage=create)
+        self.assertEqual(self.refused(lambda: rules.expand(self.graph().inst, self.BY_NAME, context(), ops)), ("no decision", 2))
+        self.assertIn(("remove_task", 30), ops.log)
 
     def test_a_failure_removes_the_stages_and_decisions_made(self):
         def create(stage, making, created, decisions, entries):

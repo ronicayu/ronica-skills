@@ -28,7 +28,7 @@ COMMENT_LIMIT = 8000  # characters of evidence in the request comment
 PROOF_KINDS = ("test", "shot", "video", "cli", "before-after", "doc", "url")
 PROOF_KIND_LINE = re.compile(r"^(" + "|".join(PROOF_KINDS) + r"):(?:\s|$)")
 PROOF_MAX = 3
-PROOF_URL = re.compile(r"https?://\S+")
+PROOF_URL = re.compile(r"https?://\S+", re.I)
 SUMMARY_PROBLEM = ("a {status} report needs a non-empty `Summary:` line, 1-3 lines of plain words: what behaviour changed, "
                    "as a user or developer would notice it (before -> now); or, for a report that found a problem, what is "
                    "wrong. No statistics, no file lists. The issue comment shows it above the full report")

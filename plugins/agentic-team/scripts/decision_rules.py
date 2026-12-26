@@ -260,9 +260,11 @@ def decision_fields(args, given, zone, read_text):
         options.append({"key": key, "label": label.strip(), **({"detail": details[key]} if key in details else {})})
     if options == [] and isinstance(given.get("options"), list):
         options = given["options"]
+    if not all(isinstance(o, dict) and isinstance(o.get("key"), str) and o["key"] for o in options):
+        options = []  # refused below
     if unknown := sorted(set(details) - {o["key"] for o in options}):
         raise Refused(f"--detail names no option: {', '.join(unknown)}")
-    keys = [o.get("key") for o in options if isinstance(o, dict)]
+    keys = [o["key"] for o in options]
     problems = []
     if not OPTIONS_MIN <= len(options) <= OPTIONS_MAX or len(set(keys)) != len(keys):
         problems.append(f"{OPTIONS_MIN} to {OPTIONS_MAX} options with different keys (--option A=\"<label>\" --option B=\"<label>\")")
@@ -272,10 +274,12 @@ def decision_fields(args, given, zone, read_text):
     default = args.default if args.default is not None else given.get("default")
     if default != "hold" and default not in keys:
         problems.append("--default <option key>, or hold")
-    long_term = (args.long_term if args.long_term is not None else given.get("long_term") or "").strip()
+    long_term = args.long_term if args.long_term is not None else given.get("long_term")
+    long_term = long_term.strip() if isinstance(long_term, str) else ""
     if not long_term:
         problems.append('--long-term "<option>, because <reason>"')
-    due_at = due_at_value(args.due_at, zone) if args.due_at else given.get("due_at")
+    due_at = args.due_at or given.get("due_at")
+    due_at = due_at_value(due_at, zone) if due_at else None
     day = args.due or given.get("decide_by")  # Taskgraph's own due date also names the deadline: the end of that day
     if not (due_at or day) and default != "hold":
         problems.append("--due-at <time> (a default that is not hold needs a deadline)")
@@ -300,9 +304,9 @@ def decision_fields(args, given, zone, read_text):
 
 
 def due_at_value(text, zone):
-    """`--due-at` as an ISO time with its zone: a time with no zone is read in the project's time zone."""
+    """`--due-at`, or the same key of --meta, as an ISO time with its zone: a time with no zone is read in the project's time zone."""
     try:
-        moment = read_time(text.strip())
+        moment = read_time(str(text).strip())
     except ValueError:
         raise Refused(f"--due-at must be an ISO time such as 2026-12-03T18:00, not {text!r}")
     if moment.tzinfo is None:
@@ -533,6 +537,8 @@ def record_answer(node, ops: AnswerOps, req, zone):
     did = node["id"]
     check_allowed(node, ops, req)
     winner, _, replanned = decided_in_rows(ops.rows())
+    if node["status"] == "dropped":
+        raise Outcome(4, answer_payload("closed", f"The decision was dropped (#{did}). Nothing was recorded."))
     if req.replanned:
         return Recorded(file_replan(node, ops, winner, replanned, req), waits=False, rings=False, replan=True)
     if req.default:

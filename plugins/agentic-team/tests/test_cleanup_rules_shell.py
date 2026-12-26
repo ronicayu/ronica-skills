@@ -162,6 +162,12 @@ class ProgramTest(CleanupShellCase):
         self.assertEqual(self.docker(subprocess.CompletedProcess([], 1, "", "boom")), ("docker ps: boom", "docker ps: boom", [ps]))
         self.assertEqual(self.docker(subprocess.CompletedProcess([], 0, "", "")), ([], [], [ps]))
 
+    def test_docker_is_asked_again_after_a_while(self):
+        self.run_._docker = None
+        with (unittest.mock.patch.object(cleanup, "docker_read", side_effect=["old", "new"]),
+              unittest.mock.patch.object(cleanup.time, "monotonic", side_effect=[0, cleanup.DOCKER_FRESH, cleanup.DOCKER_FRESH + 1, 11])):
+            self.assertEqual([self.shell.containers() for _ in range(3)], ["old", "old", "new"])
+
     def test_without_docker_there_is_no_answer(self):
         with unittest.mock.patch.object(cleanup.shutil, "which", return_value=None):
             self.assertIsNone(self.shell.containers())

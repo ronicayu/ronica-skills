@@ -124,6 +124,7 @@ class ProofTest(Case):
                 ("test: Red then GREEN", []), ("test: red", [f"Proof line `test: red`: {test}"]),
                 ("test: green", [f"Proof line `test: green`: {test}"]), ("cli: red", []), ("url: https://x", []),
                 ("url: http://x", ["Proof line `url: http://x` has an http:// URL; use https://"]),
+                ("url: HTTP://x", ["Proof line `url: HTTP://x` has an http:// URL; use https://"]),
                 ("doc: `docs/a.md`", []), ("doc: `/p/a b`", [])):
             with self.subTest(line):
                 self.assertEqual(self.problems(f"Proof: {line}\n"), found)

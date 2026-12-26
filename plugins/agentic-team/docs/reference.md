@@ -439,7 +439,7 @@ Prints the status report as Markdown tables. Options: `--since`, `--limit`, `--m
 |---|---|---|---|
 | `--since` | `SINCE` |  | 7d, 2w, or an ISO date (default: last --mark, else 7d) |
 | `--limit` | `LIMIT` | `25` | max rows per table (default 25) |
-| `--mark` |  |  | save now as the start of the next report |
+| `--mark` |  |  | save now as the start of the next report; not with --brief |
 | `--brief` |  |  | only the work not yet closed: in flight, waiting, verdict not closed, failed, awaiting merge |
 
 #### `run.py roles`

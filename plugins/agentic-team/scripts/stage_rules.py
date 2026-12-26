@@ -30,7 +30,7 @@ class StageOps(Protocol):
     def create_approval(self, instance: int, title: str, stage: str, tasks: list[int], level: str, hold: bool) -> int: ...
     def open_approval(self, stage: dict) -> None: ...
     def close_approval(self, decision: dict, text: str, outcome: str, by: str) -> None: ...
-    def write_approval(self, decision: dict, **meta: Any) -> None: ...
+    def write_approval(self, decision: dict, unset: tuple[str, ...] = (), **meta: Any) -> None: ...
     def write_notes(self, did: int, notes: str) -> None: ...
     def ask_owner(self, decision: dict, action: str, default: str, due: str | None) -> None: ...
     def make_wait(self, later: int, node: int) -> None: ...
@@ -195,7 +195,7 @@ def approve(tid: int, record: dict, found: dict[str, list[dict]], options: Appro
 
 def _manager_checks(tid: int, record: dict, found: dict[str, list[dict]], decision: dict, options: ApproveOptions, ops: StageOps) -> bool:
     """Refuse the Manager's answer while the instance has work before it. True when --decline-split declined a split."""
-    declined = False
+    declined = []
     problems = [f"decision follow-up {row} is not triaged (run.py triage {part['id']} --row {row} --to ...)"
                 for part in found[options.stage] for row in untriaged_decisions(ops.results(part["id"]), ops)]
     entries = {e["id"]: e for e in record.get("stages") or []}
@@ -204,14 +204,15 @@ def _manager_checks(tid: int, record: dict, found: dict[str, list[dict]], decisi
         if not sid or sid not in entries or not may_split(entries[sid], found.get(sid, [])):
             continue
         if options.decline_split:
-            ops.set_meta(found[sid][0]["id"], split_declined=options.decline_split.strip())
-            declined = True
+            declined.append(found[sid][0]["id"])
         else:
             problems.append(f"stage {sid} may be split and is not: run.py stage {tid} split {sid} --part \"<title>\" "
                             f"--meta scope=..., or --decline-split \"<one line>\"")
     if problems:
         raise Refused(f"the approval of {options.stage} cannot be answered yet:\n  " + "\n  ".join(problems))
-    return declined
+    for task in declined:
+        ops.set_meta(task, split_declined=(options.decline_split or "").strip())
+    return bool(declined)
 
 
 # ------------------------------------------------------------------- a hard rule that matches late
@@ -261,21 +262,28 @@ def add_rule_approval(rule: dict, entry: dict, asked: str, found: dict[str, list
 
 def raise_approval(rule: dict, entry: dict, asked: str, ops: StageOps) -> str | None:
     """Raise the approval decision that a stage has to the level a rule asks. Returns its state, or None when it is answered. An
-    open one keeps its deadline and its default, and the owner is told when it becomes theirs."""
+    open one that becomes the owner's is told to them. It keeps its deadline and its default, unless the rule holds: then no
+    due time answers it."""
     node = ops.read_task(entry["approval_id"])
     meta = meta_of(node)
     state = meta.get("approval_state")
     if node["status"] == "done" or state not in ("pending", "open"):
         return None
+    hold = asked == "human" and rule.get("on_timeout") == "hold"
     if state == "pending":
-        hold = asked == "human" and rule.get("on_timeout") == "hold"
         ops.write_notes(node["id"], approval_notes(entry["id"], asked, hold))
         ops.write_approval(node, approval_level=asked, on_timeout="hold" if hold else meta.get("on_timeout") or "approve",
                            default="hold" if hold else meta.get("default") or "approve")
     elif asked == "human":
-        ops.write_approval(node, approval_level=asked, decider="operator")
+        default, due = meta.get("default") or "approve", meta.get("due_at")
+        if hold:
+            default, due = "hold", None
+            ops.write_notes(node["id"], approval_notes(entry["id"], asked, hold))
+            ops.write_approval(node, unset=("due_at", "decide_by"), approval_level=asked, decider="operator", on_timeout="hold", default="hold")
+        else:
+            ops.write_approval(node, approval_level=asked, decider="operator")
         ops.ask_owner(node, f"answer it with run.py stage {node.get('parent')} approve {entry['id']} --by operator "
-                            f"(rule {rule['name']} raised it to human)", meta.get("default") or "approve", meta.get("due_at"))
+                            f"(rule {rule['name']} raised it to human)", default, due)
     else:
         ops.write_approval(node, approval_level=asked)
     return state
@@ -431,10 +439,12 @@ def rechosen_scope(record: dict, found: dict[str, list[dict]], old: Workflow | N
     return merge_scope(str(record.get("scope") or ""), lost)
 
 
-def check_instance_scope(stages: list[Stage], scope: str) -> None:
+def check_instance_fields(stages: list[Stage], scope: str, verify: str) -> None:
     for stage in stages:
         if stage.scope == "instance" and not scope:
             raise Refused(f"stage {stage.id} writes the instance SCOPE, and the instance has none")
+        if stage.verify != "design-doc" and not (verify or stage.verify_cmd):
+            raise Refused(f"stage {stage.id} needs a VERIFY, and the instance has none")
 
 
 def passed_on(meta: dict, *skip: str) -> list[str]:

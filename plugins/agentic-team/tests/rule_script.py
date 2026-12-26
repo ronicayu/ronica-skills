@@ -218,8 +218,10 @@ class Script:
         ids = meta.get("mailbox_ids") or {}
         meta["mailbox_ids"] = {**ids, str(attempt): [*ids.get(str(attempt), []), answer["id"]]}
 
-    def _wrote_write_approval(self, decision, **meta):
+    def _wrote_write_approval(self, decision, unset=(), **meta):
         self._meta(decision).update(copy.deepcopy(meta))
+        for key in unset:
+            self._meta(decision).pop(key, None)
 
     def _wrote_close_approval(self, decision, text, outcome, by):
         self._meta(decision).update(approval_state="done", approval_outcome=outcome, approved_by=by)
