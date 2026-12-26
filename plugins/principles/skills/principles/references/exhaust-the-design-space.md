@@ -1,8 +1,3 @@
----
-name: exhaust-the-design-space
-description: "Use when a design faces a new interaction or architectural choice with no precedent in the codebase, or a UX choice that depends on feel more than logic. Build 2 or 3 competing prototypes and compare them side by side before you commit to one."
----
-
 # Exhaust the design space
 
 A choice with a precedent follows it; name the precedent. A choice with none

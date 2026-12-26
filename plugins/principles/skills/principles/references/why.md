@@ -1,8 +1,3 @@
----
-name: why
-description: "Use before you change or remove something that looks wrong or unused, when asked why code, a rule or a design is the way it is, and to find the commit that introduced a bug. Answer from the commit and PR record, not from reading the code."
----
-
 # Why
 
 Answer from the record, not from the code. Read the commits that introduced the target and each later change (`git log -S '<text>'`, `git log -L <a>,<b>:<file>`, `git blame -w -C`) and the PR or issue discussion they name, read only. If the trail is thin, read the CHANGELOG, design docs and the issue tracker.

@@ -142,9 +142,7 @@ class ReferenceTest(unittest.TestCase):
                 self.assertEqual(front["disable-model-invocation"], "true")
         shared = os.path.join(os.path.dirname(PLUGIN), "principles", "skills")
         shared_names = sorted(n for n in os.listdir(shared) if os.path.isdir(os.path.join(shared, n)))
-        self.assertLessEqual({"why", "how", "prove-it-works", "explain-the-number", "long-term-right", "foundational-thinking",
-                              "make-operations-idempotent", "exhaust-the-design-space", "decision-forks", "blast-radius"},
-                             set(shared_names))
+        self.assertEqual(shared_names, ["principles", "project-foundation"])
         for name in shared_names:
             with self.subTest("principles", name=name):
                 front = front_of(shared, name)

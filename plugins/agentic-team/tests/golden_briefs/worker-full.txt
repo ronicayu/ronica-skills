@@ -26,10 +26,10 @@ previous checkpoint
   two
 [COMPAT]
 
-- COMPAT: no external users: apply principles:no-compat-layers everywhere (load `principles:no-compat-layers` with the Skill tool)
+- COMPAT: no external users: apply principles:no-compat-layers everywhere (read `principles:no-compat-layers`)
 [PREMISE]
 
-- PREMISE: Test this premise before any fix: the cache. Make the one observation that would come out differently if it were false, before you change anything, and report `premise: held|false: <evidence>` under `Ran:` (load `principles:attack-the-premise` with the Skill tool). If it is false, do not fix on it: report ISSUES with the evidence.
+- PREMISE: Test this premise before any fix: the cache. Make the one observation that would come out differently if it were false, before you change anything, and report `premise: held|false: <evidence>` under `Ran:` (read `principles:attack-the-premise`). If it is false, do not fix on it: report ISSUES with the evidence.
 [ADVISOR]
 
 - ADVISOR: Consult the advisor (the advisor tool) before your first change and on the plan, the rehearsal and the rollback before the irreversible step; report `advisor: <verdict in one line>` under `Ran:`. If your verdict differs from the advice, say why under `Deviations:`.
@@ -146,7 +146,7 @@ Ack. File one for each message that you act on, with one line that says what you
 "/py" "/plugin/mailbox.py" --ctx "/run/inbox/1-1.ctx.json" ack <id> --action "<one line>"
 ```
 
-Ask. You may ask the Manager at most 3 questions in this attempt, and only about what evidence cannot settle and this brief does not settle (load `principles:decision-forks` with the Skill tool first). Write the question with the Write tool to the file below, as the lines `Question:`, `Options:`, `Default:` (what you will do if no answer comes), `Blocking: yes|no` and `Why:`. Then run the command:
+Ask. You may ask the Manager at most 3 questions in this attempt, and only about what evidence cannot settle and this brief does not settle (read `principles:decision-forks` first). Write the question with the Write tool to the file below, as the lines `Question:`, `Options:`, `Default:` (what you will do if no answer comes), `Blocking: yes|no` and `Why:`. Then run the command:
 
 `/repo/.claude/worktrees/task-1/.agentic-team/ask-task-1-1.md`
 

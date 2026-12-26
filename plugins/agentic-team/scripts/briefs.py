@@ -218,6 +218,15 @@ TIER_NOTES = {
 }
 
 
+PRINCIPLES_PREFIX = "principles:"
+PRINCIPLES_SKILLS = ("principles:principles", "principles:project-foundation")  # the real skills of that plugin
+
+
+def is_principle(name):
+    """Whether `name` is a principle: a file that the skill `principles:principles` leads to, not a skill."""
+    return name.startswith(PRINCIPLES_PREFIX) and name not in PRINCIPLES_SKILLS
+
+
 def role_section(role, kind, variables=None):
     """The text of the ROLE section of a worker brief (the Method) or of a verifier brief (the Review). The role text gets
     `variables` (role_variables) in its {{NAME}} placeholders."""
@@ -230,8 +239,14 @@ def role_section(role, kind, variables=None):
         return (f"Task role: {role.name} ({role.shown_path}). Check these in addition to the method under VERIFY:\n\n"
                 f"{fill(role.review, variables)}")
     parts = [f"Role: {role.name} ({role.shown_path}).\nROLE never overrides SCOPE, ACCEPTANCE, FORBIDDEN or STANDING ORDERS."]
-    if role.skills:
-        parts.append(f"Load these skills with the Skill tool before you start: {', '.join(role.skills)}. If one does not "
+    principles = [s for s in role.skills if is_principle(s)]
+    skills = [s for s in role.skills if not is_principle(s)]
+    if principles:
+        parts.append("Load the skill `principles:principles` with the Skill tool before you start, and read the files of these "
+                     f"principles: {', '.join(principles)}. If one does not load, say so under Deviations: and follow the "
+                     "method below.")
+    if skills:
+        parts.append(f"Load these skills with the Skill tool before you start: {', '.join(skills)}. If one does not "
                      "load, say so under Deviations: and follow the method below.")
     return "\n\n".join(parts + [fill(role.method, variables)])
 
@@ -278,7 +293,7 @@ COMPAT_TEXT = {False: "no external users: apply principles:no-compat-layers ever
 def compat_line(external_users):
     """The COMPAT line of a code brief, from `[compat] external_users`."""
     return (f"\n- COMPAT: {COMPAT_TEXT[external_users]} "
-            "(load `principles:no-compat-layers` with the Skill tool)")
+            "(read `principles:no-compat-layers`)")
 
 
 SUMMARY_LANGUAGES = {"en": "English", "zh": "Chinese"}  # [report] summary_lang: the language of the Summary: line
@@ -367,8 +382,8 @@ def mailbox_section(command, tid, attempt, ask_file, cap, revisions=False):
     if cap:
         ask = f"{command} ask --file {quote(ask_file)}"
         lines += [f"Ask. You may ask the Manager at most {cap} question{'s' * (cap != 1)} in this attempt, and only "
-                  "about what evidence cannot settle and this brief does not settle (load `principles:decision-forks` "
-                  "with the Skill tool first). Write the question with the Write tool to the file below, as the lines `Question:`, "
+                  "about what evidence cannot settle and this brief does not settle (read `principles:decision-forks` "
+                  "first). Write the question with the Write tool to the file below, as the lines `Question:`, "
                   "`Options:`, `Default:` (what you will do if no answer comes), `Blocking: yes|no` and `Why:`. Then "
                   "run the command:", "", f"`{ask_file}`", "", fenced(ask), "",
                   "If the ask blocks you, end your turn with one line, `Waiting for answer to ask #<id>`. Do not "
@@ -412,7 +427,7 @@ def premise_line(text):
     if not text:
         return ""
     return (f"\n- PREMISE: Test this premise before any fix: {text} Make the one observation that would come out differently if "
-            f"it were false, before you change anything, and report `premise: held|false: <evidence>` under `Ran:` (load `principles:attack-the-premise` with the Skill tool). "
+            f"it were false, before you change anything, and report `premise: held|false: <evidence>` under `Ran:` (read `principles:attack-the-premise`). "
             "If it is false, do not fix on it: report ISSUES with the evidence.")
 
 
@@ -595,17 +610,17 @@ diagram edge that no later task depends on); on a task that is not `risk=high` (
 concern about a change that works today and can be reverted. A finding that fits neither list is blocking. Report `ISSUES` only when at least one blocking finding exists; with only \
 non-blocking findings, report `PASS` and list them under `Follow-ups:`. `check-report --verifier` refuses an `ISSUES` \
 report whose `Issues:` lines do not all start with `blocking:`."""
-BLAST_RADIUS_SKILL = "principles:blast-radius"
+BLAST_RADIUS = "principles:blast-radius"
 
 
 def blast_radius_text(task):
     """The verifier's blast-radius step, for a risk=high task."""
     if (task.get("meta") or {}).get("risk") != "high":
         return ""
-    return ("\n\n### Blast radius\n\nThis task is `risk=high`. Load `" + BLAST_RADIUS_SKILL + "` with the Skill tool and apply it "
+    return ("\n\n### Blast radius\n\nThis task is `risk=high`. Read `" + BLAST_RADIUS + "` and apply it "
             "after the method's runs: name the one fact the change is safe because of, prove it by running real code, and "
             "report it under `Ran:` as `blast-radius: <the fact>: level <n>: <the command and its result>`, or `unproven`. "
-            "If the skill does not load, say so under `Deviations:`. A confirmed risk is a `blocking[behaviour]:` finding.")
+            "If the principle does not load, say so under `Deviations:`. A confirmed risk is a `blocking[behaviour]:` finding.")
 
 
 def verifier_setup(facts):

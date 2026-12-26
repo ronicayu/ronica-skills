@@ -1,8 +1,3 @@
----
-name: foundational-thinking
-description: "Use before writing logic that adds a type, table, file format or shared state, before a design picks its data model, and when planning which tasks go first. Get the data shape right so the code that follows is obvious, and isolate state that concurrent actors share."
----
-
 # Foundational thinking
 
 - **Shape before logic.** Define the core types first. For each, list who

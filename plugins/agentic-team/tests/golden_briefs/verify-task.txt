@@ -22,7 +22,7 @@ None
 
 [COMPAT]
 
-- COMPAT: no external users: apply principles:no-compat-layers everywhere (load `principles:no-compat-layers` with the Skill tool)
+- COMPAT: no external users: apply principles:no-compat-layers everywhere (read `principles:no-compat-layers`)
 - Existing tests and test configuration that this change edits: `t/a.py`, `t/b.py`. For each, say under `Ran:` whether the task's change justifies the edit. One that weakens a check or switches a test off is a `blocking[test]:` finding.
 [PREMISE]
 
@@ -76,7 +76,7 @@ The worker's brief did not require `Proof:`; a missing one is not a finding. A `
 
 ### Blast radius
 
-This task is `risk=high`. Load `principles:blast-radius` with the Skill tool and apply it after the method's runs: name the one fact the change is safe because of, prove it by running real code, and report it under `Ran:` as `blast-radius: <the fact>: level <n>: <the command and its result>`, or `unproven`. If the skill does not load, say so under `Deviations:`. A confirmed risk is a `blocking[behaviour]:` finding.
+This task is `risk=high`. Read `principles:blast-radius` and apply it after the method's runs: name the one fact the change is safe because of, prove it by running real code, and report it under `Ran:` as `blast-radius: <the fact>: level <n>: <the command and its result>`, or `unproven`. If the principle does not load, say so under `Deviations:`. A confirmed risk is a `blocking[behaviour]:` finding.
 [TIMEBOX]
 2 hours (twice the 1-hour estimate)
 [FORBIDDEN]

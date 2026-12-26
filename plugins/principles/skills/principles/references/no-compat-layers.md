@@ -1,8 +1,3 @@
----
-name: no-compat-layers
-description: "Use when code replaces an API, path, format, name or schema while old callers exist. Move every caller and delete the old one in the same change or series; no shims, aliases or dual paths, unless outside users depend on the documented public interface."
----
-
 # No compatibility layers
 
 When a new API replaces an old one, move every caller and delete the old one

@@ -1,8 +1,3 @@
----
-name: redesign-from-first-principles
-description: "Use when a new requirement lands on an existing design: a spec, a data model, an interface or a module that was built without it. Design as if the requirement had been known from the start, instead of bolting it on, then deliver the change in steps."
----
-
 # Redesign from first principles
 
 A requirement added as a special case to a structure that never expected it

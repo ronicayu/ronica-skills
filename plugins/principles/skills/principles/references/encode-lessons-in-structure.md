@@ -1,8 +1,3 @@
----
-name: encode-lessons-in-structure
-description: "Use when the same mistake, correction or review finding comes up a second time, and before you write a rule down for an agent or a person to remember. Enforce it in structure or with a check, at the strongest level that works."
----
-
 # Encode lessons in structure
 
 A lesson that lives only in text works only when someone reads it. When a

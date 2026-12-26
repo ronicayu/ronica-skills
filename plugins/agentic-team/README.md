@@ -103,7 +103,7 @@ you or the Manager answer with `run answer`.
 | `/agentic-team:manager` | Make a running session act as the Manager. Model-invocable, so "switch to the Manager role" also works. |
 | `/agentic-team:setup` | Create or complete `.agentic-team.toml`. |
 | `standing-orders` | Sets the scoped line format of the standing orders and keeps the file short. Read by path. |
-| `principles:<name>` | The generic principles and method skills (`decision-forks`, `prove-it-works`, `why`, `how`, `blast-radius` and others) live in the [`principles`](../principles) plugin. agentic-team declares it as a dependency, so installing agentic-team installs it, and roles, briefs and agents load these skills by name with the Skill tool. |
+| `principles:<name>` | The generic principles (`decision-forks`, `prove-it-works`, `why`, `how`, `blast-radius` and others) live in the [`principles`](../principles) plugin. agentic-team declares it as a dependency, so installing agentic-team installs it, and roles, briefs and agents name them and read them through its skill `principles:principles`. |
 
 ## Where to look next
 

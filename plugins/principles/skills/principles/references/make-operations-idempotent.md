@@ -1,8 +1,3 @@
----
-name: make-operations-idempotent
-description: "Use when you write or design a command, migration, lifecycle step, job or processing loop that changes state and can be retried, resumed or interrupted. It must reach the same end state however many times it runs and wherever the last run stopped."
----
-
 # Make operations idempotent
 
 - **Work from the state that exists.** Read the current state, compare it to the

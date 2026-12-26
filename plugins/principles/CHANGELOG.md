@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0
+
+- **One skill, `principles`, in place of sixteen.** It is an index that says which principle fits which situation; each principle is a file that Claude reads when it needs it. The texts of the principles did not change. A session now holds two descriptions of this plugin instead of seventeen. Most of the loads that we counted came from an instruction that named the principle, not from its description.
+- **What changes for a caller.** The Skill tool no longer loads `principles:why`. Load `principles:principles` and read the file it names. `/principles:why` is now `/principles why`. The names `principles:<name>` stay valid in instructions.
+- `project-foundation` stays a skill of its own.
+- Update agentic-team to 0.56.0 at the same time: 0.55 and older tell workers to load each principle with the Skill tool.
+- The credits name five more principles that adapt rules from pstack.
+
 ## 1.4.0
 
 - `project-foundation`: what a new repository gets before its first feature. A half-page design, layers that a check enforces, unit tests that cannot start a process, one command for every fast check, and CI that runs the same command. `assets/` holds a tested set for Python and for TypeScript, and `scripts/plant.py` plants 14 to 16 faults in a copy of the project and says whether each was refused for the right reason.

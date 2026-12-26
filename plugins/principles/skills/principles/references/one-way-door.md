@@ -1,8 +1,3 @@
----
-name: one-way-door
-description: "Use before you make, approve or verify a change or decision: classify it as a two-way door (cheap to undo) or a one-way door (expensive or impossible to undo). A two-way door passes on today's evidence with a rollback line; a one-way door needs proof that it holds over time."
----
-
 # One-way and two-way doors
 
 Classify the change before you start. Proof scales with how hard it is to undo.

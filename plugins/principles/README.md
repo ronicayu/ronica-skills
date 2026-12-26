@@ -1,15 +1,16 @@
 # principles
 
-Seventeen short skills for engineering judgment. Each says when to apply it in its description, so Claude loads it by itself when the situation comes up. You can also name one, for example `principles:prove-it-works`. They are model-invocable in any session. [agentic-team](../agentic-team) depends on this plugin and tells its roles to load these skills by name.
+Sixteen short principles for engineering judgment behind one skill, `principles`, and a second skill, `project-foundation`, that starts a repository.
 
-| Skill | Use it to |
+`principles` is an index: it says which principle fits which situation, and Claude reads only those files. Claude loads it by itself when a situation comes up or when an instruction names `principles:<name>`. You can call it as `/principles`, or with a name: `/principles prove-it-works`. [agentic-team](../agentic-team) depends on this plugin, and its roles and briefs name the principles that a task needs.
+
+| Principle | Use it to |
 |-------|-----------|
 | `prove-it-works` | Check the real artifact before you call anything done; a proxy or a self-report is not proof. |
 | `explain-the-number` | Name what limits a measured number, and rule out that it measured something else, before you trust it. |
 | `long-term-right` | Pick the option that is right over years, and say what it costs now. |
 | `one-way-door` | Classify a change as a two-way door (pass now, roll back cheaply) or a one-way door (prove it holds over time first). |
 | `redesign-from-first-principles` | When a requirement lands on an existing design, design as if it had been known from the start, then deliver in steps. |
-| `project-foundation` | Start a repository with a half-page design, layers, one check command and CI, and prove that each check refuses bad code. Has a tested set for Python and TypeScript. |
 | `foundational-thinking` | Settle the data shape and isolate shared state before you write logic. |
 | `make-operations-idempotent` | Make a retried or interrupted operation reach the same end state. |
 | `clean-code` | Keep the work process out of comments, never hide errors, keep tests off internals, and keep boundary layers thin. |
@@ -22,6 +23,8 @@ Seventeen short skills for engineering judgment. Each says when to apply it in i
 | `why` | Answer from the commit and PR record before you change or remove code that looks wrong. |
 | `how` | Build the mental model of a large unfamiliar area with one read-only subagent. |
 
+The skill `project-foundation` starts a repository with a half-page design, layers, one check command and CI, and proves that each check refuses bad code. It has a tested set for Python and TypeScript.
+
 ## Install
 
 ```text
@@ -32,4 +35,4 @@ Installing agentic-team installs this plugin too.
 
 ## Credit
 
-`prove-it-works`, `explain-the-number`, `foundational-thinking`, `make-operations-idempotent`, `exhaust-the-design-space`, `redesign-from-first-principles` and `blast-radius` adapt rules from poteto's pstack plugin (Lauren Tan, MIT). `clean-code` restates, in its own words, rules from Robert C. Martin's *Clean Code* and *Clean Architecture*.
+`prove-it-works`, `explain-the-number`, `foundational-thinking`, `make-operations-idempotent`, `exhaust-the-design-space`, `redesign-from-first-principles`, `blast-radius`, `attack-the-premise`, `encode-lessons-in-structure`, `no-compat-layers`, `why` and `how` adapt rules from poteto's pstack plugin (Lauren Tan, MIT). `clean-code` restates, in its own words, rules from Robert C. Martin's *Clean Code* and *Clean Architecture*.

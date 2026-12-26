@@ -827,7 +827,7 @@ The config has 21 sections and 76 keys.
 
 ### `[autonomy]`
 
-The grant never overrides safety rules, required approvals, or constraints. See the `principles:decision-forks` skill.
+The grant never overrides safety rules, required approvals, or constraints. See the principle `principles:decision-forks`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

@@ -1,8 +1,3 @@
----
-name: attack-the-premise
-description: "Use when a second fix fails the same check, test or review finding as the first, before you try a third. Name what every failed fix assumed and test that assumption, instead of fixing again."
----
-
 # Attack the premise
 
 When two fixes fail the same check, suspect what both assumed, not the fixes.

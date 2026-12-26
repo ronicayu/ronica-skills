@@ -1,8 +1,3 @@
----
-name: explain-the-number
-description: "Use before you measure, and before you trust, report or act on a measured number: a speedup, a regression, a duration, a size, a count, a cost, a test or eval result. Find what limits it and rule out that it measured something else."
----
-
 # Explain the number
 
 - **Decide first.** Before you run, name the result that would change what

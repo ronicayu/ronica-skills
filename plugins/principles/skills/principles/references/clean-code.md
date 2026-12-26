@@ -1,8 +1,3 @@
----
-name: clean-code
-description: "Use when you write or review code that adds comments, handles errors or fallbacks, puts logic behind a database, network or UI boundary, or adds tests. Avoid what makes code harder to read later: comments that point into the work process (spec sections, decision ids, review rounds) or narrate history and steps, errors hidden behind broad catches or defaults, tests tied to internals or to the repository, and rules buried in a boundary layer that only a fake can test."
----
-
 # Clean code
 
 Code is read far more often than it is written, by people who never saw

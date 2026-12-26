@@ -17,6 +17,13 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.56.0
+
+Update the `principles` plugin to 2.0.0 at the same time: this version needs it, and 0.55 does not work with it. Then start new Manager, pr-manager and worker sessions.
+
+- **Agents read a principle as a file.** `principles:<name>` is no longer a skill. A worker or Manager loads the one skill `principles:principles`, which gives the folder, and reads the principle that its role or brief names. The names did not change, so a project role with `skills: [principles:why]` works as before: the brief lists its principles apart from its skills.
+- A worker that started before the update keeps its old instructions. If it cannot load a principle, it says so under `Deviations:` and carries on by the rule in the brief.
+
 ## 0.55.7
 
 No upgrade steps, unless an approval that a late rule raised is open now (first entry). It fixes 13 old faults that the split of `run.py` showed.

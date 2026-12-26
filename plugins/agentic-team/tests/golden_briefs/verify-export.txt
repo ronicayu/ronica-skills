@@ -22,7 +22,7 @@ None
 
 [COMPAT]
 
-- COMPAT: the documented public interface keeps the old form for one release; everything else follows principles:no-compat-layers (load `principles:no-compat-layers` with the Skill tool)
+- COMPAT: the documented public interface keeps the old form for one release; everything else follows principles:no-compat-layers (read `principles:no-compat-layers`)
 [PREMISE]
 
 [ADVISOR]

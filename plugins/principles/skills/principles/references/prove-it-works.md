@@ -1,8 +1,3 @@
----
-name: prove-it-works
-description: "Use before you call anything done or state it as a fact: a task's result, a report, a handoff brief, or a claim inherited from an earlier session. Check the real artifact, not a proxy or a self-report."
----
-
 # Prove it works
 
 Check every result on the real thing: run the feature, read the actual value,

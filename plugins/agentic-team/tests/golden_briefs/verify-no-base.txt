@@ -21,7 +21,7 @@ None
 
 [COMPAT]
 
-- COMPAT: no external users: apply principles:no-compat-layers everywhere (load `principles:no-compat-layers` with the Skill tool)
+- COMPAT: no external users: apply principles:no-compat-layers everywhere (read `principles:no-compat-layers`)
 [PREMISE]
 
 [ADVISOR]

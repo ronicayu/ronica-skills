@@ -31,7 +31,7 @@ outputs as a baseline the test stage replays. The census script searches strings
 and other languages, not only imports.
 ### impl
 Keep the pin green after every commit. Move every caller in your wave, rerun the census script
-and paste its output. Load `principles:no-compat-layers` with the Skill tool; the brief's COMPAT line says which
+and paste its output. Read `principles:no-compat-layers`; the brief's COMPAT line says which
 interfaces are public.
 ### test
 Prove equivalence on the real artifact: run the pin, replay the baseline against the head and

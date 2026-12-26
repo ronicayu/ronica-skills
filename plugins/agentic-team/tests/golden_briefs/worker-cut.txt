@@ -20,7 +20,7 @@ previous checkpoint
 
 [COMPAT]
 
-- COMPAT: no external users: apply principles:no-compat-layers everywhere (load `principles:no-compat-layers` with the Skill tool)
+- COMPAT: no external users: apply principles:no-compat-layers everywhere (read `principles:no-compat-layers`)
 [PREMISE]
 
 [ADVISOR]
@@ -104,7 +104,7 @@ Ack. File one for each message that you act on, with one line that says what you
 "/py" "/plugin/mailbox.py" --ctx "/run/inbox/1-1.ctx.json" ack <id> --action "<one line>"
 ```
 
-Ask. You may ask the Manager at most 3 questions in this attempt, and only about what evidence cannot settle and this brief does not settle (load `principles:decision-forks` with the Skill tool first). Write the question with the Write tool to the file below, as the lines `Question:`, `Options:`, `Default:` (what you will do if no answer comes), `Blocking: yes|no` and `Why:`. Then run the command:
+Ask. You may ask the Manager at most 3 questions in this attempt, and only about what evidence cannot settle and this brief does not settle (read `principles:decision-forks` first). Write the question with the Write tool to the file below, as the lines `Question:`, `Options:`, `Default:` (what you will do if no answer comes), `Blocking: yes|no` and `Why:`. Then run the command:
 
 `/repo/.claude/worktrees/task-1/.agentic-team/ask-task-1-1.md`
 

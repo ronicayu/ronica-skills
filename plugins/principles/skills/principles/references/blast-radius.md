@@ -1,8 +1,3 @@
----
-name: blast-radius
-description: "Use when you verify a high-risk change, or review a small diff that touches a shared format, schema, interface or lifecycle. Find what the change could break outside its diff, and prove the one fact it is safe because of by running real code."
----
-
 # Blast radius
 
 Listing the callers is not the job; a grep does that. The job is the breakage

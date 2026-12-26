@@ -61,7 +61,7 @@ Match the situation to a playbook. Read it at `${CLAUDE_PLUGIN_ROOT}/playbooks/<
 
 ## Principles
 
-Load a `principles:<name>` principle with the Skill tool. Read it whole before you apply it; if one does not load, say so. In replies, name each principle that changed a decision, and the choice. Cite only principles you read this session.
+`principles:<name>` is a file, not a skill. Load the skill `principles:principles` once with the Skill tool: it gives the folder. Read a principle's file whole before you apply it; if one does not load, say so. In replies, name each principle that changed a decision, and the choice. Cite only principles you read this session.
 
 | Principle | When it applies |
 |-----------|-----------------|
@@ -74,7 +74,7 @@ Load a `principles:<name>` principle with the Skill tool. Read it whole before y
 | `principles:attack-the-premise` | `record` prints `premise-hint`. Pass the premise with `--premise` to the hinted `revise` or fix round; the worker reports `premise: held\|false: <evidence>` under `Ran:`; false: re-plan (rewrite ACCEPTANCE, move SCOPE, or design first). |
 | `principles:no-compat-layers` | You scope work replacing an API, path, format or name. "Same change": one task, or a workflow instance whose last part deletes the old one; `[compat] external_users` exempts only the documented public interface. |
 
-Method skills: `principles:why`: when a worker asks why a rule, standing order, decision or plan choice exists, answer from the Taskgraph record with row ids and mark inferences; for code history, answer that the worker loads `principles:why`. You do not use `principles:how`: modelling the code is task work.
+Method principles: `principles:why`: when a worker asks why a rule, standing order, decision or plan choice exists, answer from the Taskgraph record with row ids and mark inferences; for code history, answer that the worker reads `principles:why`. You do not use `principles:how`: modelling the code is task work.
 
 ## Escalation
 

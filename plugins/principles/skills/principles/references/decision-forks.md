@@ -1,8 +1,3 @@
----
-name: decision-forks
-description: "Use before you ask the user a 'which approach', 'how should I' or 'what should this do' question, and when the user has said how much you may decide alone. Classify the fork first: observe, investigate, or ask."
----
-
 # Decision forks
 
 Before you ask the user to choose an approach or define behavior, classify

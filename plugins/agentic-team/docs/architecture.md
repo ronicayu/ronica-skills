@@ -43,7 +43,7 @@ The picture is older than one decision of 2026-12-23: the pr-manager session sta
 | [PR manager](../agents/pr-manager.md) | An optional background session (`agentic-team:pr-manager`, model `haiku`) that runs the merge queue on GitHub: one ready request at the head, catch-up, merge on green CI, failures back to the Manager. It orders the queue by its own judgement and keeps its state in `.agentic-team/pr-queue.md`. See [A PR manager session](merge.md#a-pr-manager-session). |
 | [Dependency check](../agents/dependency-check.md) | A subagent (`agentic-team:dependency-check`, model `sonnet`), read-only by instruction (its frontmatter cannot limit Bash), that the Manager starts with the Agent tool before it launches a `risk=high` task or a task that depends on an unmerged task. It checks whether the code that the task's SCOPE touches or builds on is only in an open request or an unmerged branch, and whether a Taskgraph dependency is missing, and returns `ok` or one `missing:` line per dependency. |
 | [Advisor](../agents/advisor.md) | An optional subagent (`agentic-team:advisor`, model from `[advisor] model`), read-only by instruction, that gives a second opinion at four decision points in `agent` mode. The Manager gives it an index brief from `run.py advisor-brief` and files its answer with `run.py advise`. See [operations](operations.md#advisor). |
-| [Principles](../skills/) | The generic principles live in the [`principles`](../../principles) plugin, which agentic-team declares as a dependency; roles, briefs and agents name them as `principles:<name>` and load them with the Skill tool. The Manager keeps a one-line index and reads the full rule only when it applies. |
+| [Principles](../skills/) | The generic principles live in the [`principles`](../../principles) plugin, which agentic-team declares as a dependency; roles, briefs and agents name them as `principles:<name>` and read them through the skill `principles:principles`, which gives their folder. The Manager keeps a one-line index and reads the full rule only when it applies. |
 | [Config script](../scripts/config.py) | The only reader of the project config. It merges, fills defaults, validates, and answers `get`, `show`, `check`, and `model`. |
 | [Run script](../scripts/run.py) | Launches, adopts, drains, verifies, closes, merges, stops, abandons, and reports. It refuses an unscoped task, a fourth attempt, a launch under `STOP`, and a merge without a `MERGE:` line or (in `local` mode) into a dirty checkout. It matches sessions to tasks by the session id it recorded, never by name. |
 | [Host script](../scripts/host.py) | The one module that speaks to a code host in `pr` mode: push, request, checks, merge. GitHub through `gh`, GitLab through `glab`. |
@@ -156,9 +156,9 @@ flowchart TB
   `tests/test_script_rules.py`: that file checks the imports, the length, the signatures and the script of every rules module.
 
 - **A principle.** A principle that makes sense in any project goes in the
-  `principles` plugin (`plugins/principles/skills/<name>/SKILL.md`, model-invocable,
-  with a description that says when to apply it). Name it `principles:<name>` where
-  agentic-team uses it, and keep the skill project-neutral: what is specific to this
+  `principles` plugin (`plugins/principles/skills/principles/references/<name>.md`,
+  with a row in that skill's table that says when to apply it). Name it `principles:<name>` where
+  agentic-team uses it, and keep the text project-neutral: what is specific to this
   plugin (the Manager, a run directory, Taskgraph) goes in the table row or the
   brief line that names it. Add one row to the Principles table in `agents/manager.md`, and if
   workers need it, point to it from `agents/worker.md`.
@@ -178,5 +178,5 @@ flowchart TB
   subagent; as the main agent it loads them itself (see `agents/manager.md`).
   Use qualified `plugin:skill` names, and keep the list short. Skills with
   `disable-model-invocation: true` cannot be preloaded, which is why the
-  principles that stay here are read by path. The `principles` plugin's skills
-  are loaded with the Skill tool by name.
+  principles that stay here are read by path. A principle of the
+  `principles` plugin is read by path too: the skill `principles:principles` gives the folder.

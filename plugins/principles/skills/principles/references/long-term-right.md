@@ -1,8 +1,3 @@
----
-name: long-term-right
-description: "Use whenever you choose between options, or ask someone else to choose: a plan, a split, a fix, a workaround, an order of work. Pick the option that is right over years, and say so when it costs more now."
----
-
 # Choose the long-term-right option
 
 Judge every choice between options as if the project will live for years, not by

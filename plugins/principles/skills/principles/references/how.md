@@ -1,8 +1,3 @@
----
-name: how
-description: "Use when work enters a large or unfamiliar area of the code, before you change anything there. Build the mental model first with one read-only subagent, which saves your own context."
----
-
 # How
 
 Before you change a large area you do not know (as a guide: more than about 15 files to find your way), build the mental model first.

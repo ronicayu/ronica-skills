@@ -262,7 +262,7 @@ class BriefTest(unittest.TestCase):
         text = brief(premise="the cause is the cache")
         self.assertIn("\n- PREMISE: Test this premise before any fix: the cause is the cache Make the one observation that would "
                       "come out differently if it were false, before you change anything, and report `premise: held|false: "
-                      "<evidence>` under `Ran:` (load `principles:attack-the-premise` with the Skill tool). If it is false, do "
+                      "<evidence>` under `Ran:` (read `principles:attack-the-premise`). If it is false, do "
                       "not fix on it: report ISSUES with the evidence.\n", text)
         self.assertIn(' --require-ran "premise:"', section(text, "REPORT"))
         self.assertNotIn("PREMISE", brief())
@@ -283,11 +283,11 @@ class BriefTest(unittest.TestCase):
 
     def test_the_compat_line_of_a_code_task(self):
         text = brief()
-        self.assertIn("\n- COMPAT: no external users: apply principles:no-compat-layers everywhere (load "
-                      "`principles:no-compat-layers` with the Skill tool)\n", text)
+        self.assertIn("\n- COMPAT: no external users: apply principles:no-compat-layers everywhere (read "
+                      "`principles:no-compat-layers`)\n", text)
         for text in (brief(external_users=True), verify_brief(external_users=True)):
             self.assertIn("- COMPAT: the documented public interface keeps the old form for one release; everything else "
-                          "follows principles:no-compat-layers (load", text)
+                          "follows principles:no-compat-layers (read", text)
             self.assertNotIn("no external users", text)
         self.assertNotIn("COMPAT", brief(verify_kind="design-doc"))
         self.assertNotIn("COMPAT", verify_brief(verify_kind="design-doc"))
@@ -326,6 +326,14 @@ class BriefTest(unittest.TestCase):
                          "Role: designer (/roles/designer.md).\nROLE never overrides SCOPE, ACCEPTANCE, FORBIDDEN or STANDING "
                          f"ORDERS.\n\nMethod text.\n\n{note}")
         self.assertNotIn(note, verify_brief(task=task(tier="judgement")))
+
+    def test_a_role_lists_its_principles_apart_from_its_skills(self):
+        text = section(brief(role=role(skills=("principles:why", "alpha:one", "principles:project-foundation", "principles:how"))), "ROLE")
+        self.assertIn("Load the skill `principles:principles` with the Skill tool before you start, and read the files of these "
+                      "principles: principles:why, principles:how. If one", text)
+        self.assertIn("Load these skills with the Skill tool before you start: alpha:one, principles:project-foundation. If one", text)
+        text = section(brief(role=role(skills=("principles:why",))), "ROLE")
+        self.assertNotIn("Load these skills", text)
 
     def test_the_worker_brief_gets_the_method_and_the_verifier_brief_the_review(self):
         designer = role(skills=("alpha:one", "beta:two"))
@@ -666,11 +674,11 @@ class VerifierTest(unittest.TestCase):
         self.assertIn(f"### Proof\n\n{note} A `Proof:` line that is present is checked as the method says.",
                       verify_brief(proof_required=False))
 
-    def test_only_a_risk_high_task_names_the_blast_radius_skill(self):
+    def test_only_a_risk_high_task_names_the_blast_radius_principle(self):
         for risk, wanted in (("high", True), ("low", False)):
             verify = section(verify_brief(task=task(risk=risk)), "VERIFY")
             self.assertEqual("### Blast radius" in verify, wanted, risk)
-            self.assertEqual("Load `principles:blast-radius` with the Skill tool" in verify, wanted, risk)
+            self.assertEqual("Read `principles:blast-radius` and apply it" in verify, wanted, risk)
             self.assertNotIn("blast-radius/SKILL.md", verify, risk)
 
     def test_edited_tests_are_questioned(self):
