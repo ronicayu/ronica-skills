@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: stack-compares-by-agent-cost
+expected_outcome: |
+  Customers' programs that the owner does not control call the product, so the interface is HTTP with an OpenAPI
+  contract and a check for breaking changes, with Server-Sent Events or a streamed answer for the pieces. The backend
+  is compared by what it costs agents (mistakes caught before running, rebuild time, disk for many copies), not by how
+  hard it is for people to learn, and performance does not decide at 50 calls a second. The call and its charge share a
+  transaction in PostgreSQL. The checks for the chosen language are named, architecture rules included.
+context:
+  scaffold_script: place-files.sh

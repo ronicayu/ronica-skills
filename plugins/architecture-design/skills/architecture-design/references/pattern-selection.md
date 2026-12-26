@@ -99,7 +99,7 @@ Open the reply with the answer in a few lines: for each open question the recomm
 
 ## Rules
 
-- **No technology.** Name the shape. A product name appears only when the inputs already fix it.
+- **No technology.** Name the shape. A product name appears only when the inputs already fix it. Products, languages and frameworks come after the shape: `tech-stack.md`.
 - **No pattern for its own sake.** If the simplest shape meets the goals, recommend it, and say what the heavier shapes would have bought and why the inputs do not ask for it.
 - **Say when the inputs are thin.** A recommendation that rests on a `default` line says which line.
 - **Written for the person who chooses.** They may never have chosen a pattern: follow "Write for the person who decides" in `SKILL.md`. Give each candidate's shape in plain words with its name the first time; in a table, the name with at most five plain words. Say what a combination rule requires, never its number alone.
