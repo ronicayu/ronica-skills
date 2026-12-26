@@ -10,6 +10,7 @@ You do not need to be an architect to use it. You need to know your product: who
 | --- | --- | --- | --- |
 | 1. Collect the inputs | Before you design a system or a large change | "Collect the architecture inputs for the order system." | One page in your repository, `architecture-inputs.md`. Every fact on it names its source. A short list of questions for you is at the top |
 | 2. Choose a pattern | You ask "one service or several?", "do we need a queue?", "how do we keep customers apart?" | "Which architecture pattern fits the order system? Use the inputs page." | Two to four candidate shapes for each open question, one recommendation, and the reason each other shape was rejected. Once you have chosen, ask for the one-page record of the decision to hand to your manager or a reviewer |
+| 2b. Choose the tech stack | You ask "Go or Rust?", "REST or gRPC?", "which database?", or "should we replace what we have?" | "Choose the tech stack for the order system. Use the inputs page." | For each open layer, at most three options and one recommendation: what each costs when AI agents write the code, and which checks it has. Choices that are hard to undo can go into a one-page record |
 | 3. Draft the design | You need a design document, an RFC (a design proposal sent to others for comment) or an ADR (a short record of one decision) | "Write the architecture design for the order system." | Questions first, then the choice of structure, then an outline for you to approve, then the document |
 | 4. Review a design | Before a design review, of your document or someone else's | "Review docs/design/order-system.md before the design review." | Findings: where the design fails or is at risk, and what the document does not yet show. Nothing is changed |
 
@@ -94,7 +95,7 @@ You answer in your own words, in the chat. Three or four such rounds take a new 
 
 ## What it will not do
 
-- When it compares patterns, it names shapes, not products. "A work queue", not a product that provides one.
+- When it compares patterns, it names shapes, not products. "A work queue", not a product that provides one. Products and languages come in the next step, the tech stack.
 - It does not choose for you. It recommends, shows what it rejected, and waits.
 - It does not invent facts. What nobody knows stays a gap, with who could close it where that is known.
 - It does not write code.
@@ -136,11 +137,26 @@ Job 2 compares shapes from a catalogue, one file for each structural question. T
 
 Each "fits when", "costs" and "goes wrong when" line cites a published definition and a public case. The citations are in `skills/architecture-design/references/patterns/provenance/`, and a script checks that each one is there. The catalogue is not complete: the skill may add a shape it lacks and says so when it does.
 
+## The tech stack files
+
+Job 2b first separates two questions: what to choose when nothing exists, and whether something that exists is worth replacing. The second needs a measurement that shows the limit. Then it compares by what an option costs an AI agent: mistakes found late, the length of one edit-and-check round, outdated or hidden behaviour, and the disk and processor time of many working copies. How hard a language is for people to learn does not count. Speed counts only when you give a number.
+
+| File | Holds |
+| --- | --- |
+| [`tech-stack.md`](skills/architecture-design/references/tech-stack.md) | The steps, and the list of checks to fill in for every option: lint, types, static analysis, architecture rules and more |
+| [`api.md`](skills/architecture-design/references/tech-stack/api.md) | REST, operation-style HTTP, Connect, gRPC, GraphQL, shared types, events, WebSocket, webhooks, MCP, and the standard and checks of each |
+| [`backend.md`](skills/architecture-design/references/tech-stack/backend.md) | Go, Rust, TypeScript, Python, Java and Kotlin, with a table of checks for each |
+| [`frontend.md`](skills/architecture-design/references/tech-stack/frontend.md) | Server-rendered pages, content sites, single-page applications, full-stack frameworks, phone applications |
+| [`database.md`](skills/architecture-design/references/tech-stack/database.md) | PostgreSQL first, and when another store earns its place |
+| [`combinations.md`](skills/architecture-design/references/tech-stack/combinations.md) | Which choices force or exclude another |
+
+Sources are linked in the text. A line that is only a judgement says so. Each file carries the date it was checked, and the skill looks the facts up again when that is more than six months ago. Background jobs, sign-in, hosting and monitoring have no file yet.
+
 ## For maintainers
 
 - `skills/architecture-inputs/scripts/check_inputs_page.py PAGE.md` checks an inputs page: the status line, the source labels, the gate, the defaults, leftover template text and the length.
 - `skills/architecture-design/scripts/check_provenance.py` checks the catalogue against its sources. With `--online` it fetches every cited page and looks for each quote.
 - `skills/c4-diagrams/scripts/c4_export.py WORKSPACE.dsl --out FOLDER` exports each view of a Structurizr DSL model to an SVG; with `--check` it needs no tool and fails when an SVG is older than the model.
-- `python3 -m unittest discover -s plugins/architecture-design/tests` runs the tests of the three scripts, from the repository root. The one test that runs the real tools is skipped when they are not installed.
-- `evals/` holds eight cases in the `claude plugin eval` layout.
+- `python3 -m unittest discover -s plugins/architecture-design/tests` runs the tests of the three scripts and of the tech stack files, from the repository root. The one test that runs the real tools is skipped when they are not installed.
+- `evals/` holds nine cases in the `claude plugin eval` layout.
 - [`docs/pattern-choice-evaluation.md`](docs/pattern-choice-evaluation.md) reports how the pattern choice was tested, with its limits.
