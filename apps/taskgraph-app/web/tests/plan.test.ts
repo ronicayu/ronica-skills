@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { layout } from "@/lib/layout";
-import { around, CARD, essential, kindOf, planOf, withLoose, type Edge, type PlanNode } from "@/lib/plan";
+import { around, byDay, CARD, essential, goalsOf, kindOf, planFor, planOf, progress, withLoose, type Edge, type PlanNode } from "@/lib/plan";
 
 const node = (id: number, over: Partial<PlanNode> = {}): PlanNode => ({ id, title: `t${id}`, project: "demo", status: "todo", derived_status: "ready", type: "task", ...over });
 const edges = (...pairs: [number, number][]): Edge[] => pairs.map(([source, target]) => ({ source, target }));
@@ -13,6 +13,7 @@ it.each([
   [{ type: "decision", derived_status: "blocked" }, "blocked"],
   [{ type: "decision", answered: true }, "blocked"],
   [{ type: "external" }, "outside"],
+  [{ type: "decision", status: "done", derived_status: "done" }, "done"],
 ] as const)("%j is %s", (over, kind) => {
   expect(kindOf(node(1, over))).toBe(kind);
 });
@@ -21,8 +22,46 @@ it("a plan holds the open work of its project", () => {
   const plan = planOf({ nodes: [node(1, { status: "done" }), node(2), node(3), node(4, { status: "dropped" }), node(5, { project: "other" })], edges: edges([1, 2], [2, 3], [4, 3], [5, 3]) }, "demo");
   expect(plan.nodes.map((n) => n.id)).toEqual([2, 3]);
   expect(plan.edges).toEqual(edges([2, 3]));
-  expect(plan.done).toBe(1);
+  expect(plan.finished.map((n) => n.id)).toEqual([4, 1]);
+  expect(plan.links).toEqual(edges([1, 2], [2, 3], [4, 3]));
   expect(planOf({ nodes: [node(1, { type: "decision" })], edges: [] }, "demo", [1]).nodes[0].answered).toBe(true);
+});
+
+it("puts finished work under its day, the last one first, and work without a time at the end", () => {
+  const at = (id: number, day: number, hour: number) => node(id, { status: "done", done_at: new Date(2026, 11, day, hour).toISOString() });
+  const { finished } = planOf({ nodes: [node(1, { status: "dropped" }), at(2, 24, 0), at(3, 25, 9), at(4, 24, 23)], edges: [] }, "demo");
+  expect(byDay(finished).map((d) => [d.start && new Date(d.start).getDate(), d.nodes.map((n) => n.id)])).toEqual([[25, [3]], [24, [4, 2]], [null, [1]]]);
+  expect(byDay([])).toEqual([]);
+});
+
+describe("a goal", () => {
+  const done = { status: "done", derived_status: "done" };
+  const plan = planOf(
+    {
+      nodes: [node(1, { type: "milestone" }), node(2), node(3, done), node(4), node(5, { type: "objective" }), node(6, { parent: 5 }), node(7, { type: "risk" }), node(8), node(9), node(10, { ...done, type: "milestone", due: "2026-01-01" })],
+      edges: edges([2, 1], [3, 2], [4, 5], [8, 9]),
+    },
+    "demo",
+  );
+  plan.nodes.find((n) => n.id === 6)!.threats = [7];
+  const ids = (p: typeof plan) => [...p.nodes, ...p.finished].map((n) => n.id).sort((a, b) => a - b);
+
+  it("can be a milestone, an objective or the last task of a chain", () => {
+    const { goals, ends } = goalsOf(plan);
+    expect([goals, ends].map((list) => list.map((n) => n.id))).toEqual([[1, 5, 10], [9]]);
+  });
+
+  it.each([
+    [1, [1, 2, 3], { done: 1, all: 2 }], // all the way down, also finished work
+    [5, [4, 5, 6, 7], { done: 0, all: 2 }], // what is inside it, and the risk to that
+    [6, [4, 6, 7], { done: 0, all: 2 }], // what its parent waits for
+    [9, [8, 9], { done: 0, all: 2 }],
+  ])("%i needs %j", (goal, needs, counted) => {
+    const part = planFor(plan, goal);
+    expect(ids(part)).toEqual(needs);
+    expect(progress(part)).toEqual(counted);
+    expect(part.goal).toBe(goal);
+  });
 });
 
 it("leaves out a line that a longer way says already", () => {
@@ -45,7 +84,7 @@ describe("the drawing", () => {
 
   it("goes from left to right, and no line crosses a card", async () => {
     const pairs = edges([1, 3], [2, 3], [3, 4], [3, 5], [4, 6], [5, 6], [2, 7], [7, 6], [8, 9]);
-    const drawing = await layout({ nodes: Array.from({ length: 11 }, (_, n) => node(n + 1)), edges: pairs, done: 0 });
+    const drawing = await layout({ nodes: Array.from({ length: 11 }, (_, n) => node(n + 1)), edges: pairs, finished: [], links: [], goal: null });
     expect(drawing.at.size).toBe(11);
     expect(drawing.lines).toHaveLength(pairs.length);
     const cards = [...drawing.at.entries()];

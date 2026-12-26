@@ -104,7 +104,7 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
                 self.send_json({"app": APP_NAME, "version": token})
             elif path in ("/graph", "/version", "/data.json", "/details.json", "/api/decisions", "/api/live"):
                 task = (query.get("task") or [""])[0]
-                if path == "/api/live" and task and not re.fullmatch(r"[0-9]+", task):  # str.isdigit() accepts "²" and int() then fails
+                if task and not re.fullmatch(r"[0-9]+", task):  # str.isdigit() accepts "²" and int() then fails
                     return self.send_json({"error": "bad_task", "message": "task must be a number"}, 400)
                 self.guarded(lambda: self.route(path, query, int(task) if task else None))
             else:
@@ -135,6 +135,8 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
                 self.send_json(dict(data, live=True, version=data.get("token"), store=dict(hint, project=project.name)))
             elif path == "/details.json":
                 data, hint = api.graph(project, "details")
+                if task is not None:  # one task: the reply for all of them is several MB in a large store
+                    data = dict(data, details={key: value for key, value in data["details"].items() if key == str(task)})
                 self.send_json(dict(data, store=dict(hint, project=project.name)))
             else:
                 page, _ = client.page(sources.store(project), project.name)

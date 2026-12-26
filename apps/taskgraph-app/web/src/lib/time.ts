@@ -35,6 +35,13 @@ export function sameDay(a: number, b: number): boolean {
   return new Date(a).toDateString() === new Date(b).toDateString();
 }
 
+// "Today", "Yesterday", "Wed 24 Dec"
+export function dayName(start: number, now: number): string {
+  if (sameDay(start, now)) return "Today";
+  if (sameDay(start, new Date(now).setHours(0, 0, 0, 0) - HOUR)) return "Yesterday";
+  return `${weekday.format(start)} ${dayMonth.format(start)}`;
+}
+
 // "today 14:00", "Wed 18:00", "12 Dec 18:00"
 export function when(iso: string | null | undefined, now: number): string {
   const t = parse(iso);
