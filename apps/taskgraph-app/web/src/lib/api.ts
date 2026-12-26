@@ -218,7 +218,37 @@ export function graphUrl(project: string, task?: number): string {
   return `./graph?${params}`;
 }
 
+const RETRY_MS = [500, 2000];
+const GATEWAY = [502, 503, 504];
+
+const wait = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+
+/** Reads. A lost connection or an error of a proxy is tried again; what the server itself says is not. */
 export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  for (const pause of RETRY_MS) {
+    try {
+      return await readJson<T>(path, signal);
+    } catch (e) {
+      const passing = e instanceof ApiError ? !e.problem && GATEWAY.includes(e.status) : true;
+      if (signal?.aborted || !passing) throw e;
+    }
+    await wait(pause, signal);
+  }
+  return readJson<T>(path, signal);
+}
+
+async function readJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, { headers: { Accept: "application/json" }, cache: "no-store", signal });
   if (!res.ok) {
     let problem: Problem | null = null;
