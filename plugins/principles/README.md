@@ -1,6 +1,6 @@
 # principles
 
-Sixteen short skills for engineering judgment. Each says when to apply it in its description, so Claude loads it by itself when the situation comes up. You can also name one, for example `principles:prove-it-works`. They are model-invocable in any session. [agentic-team](../agentic-team) depends on this plugin and tells its roles to load these skills by name.
+Seventeen short skills for engineering judgment. Each says when to apply it in its description, so Claude loads it by itself when the situation comes up. You can also name one, for example `principles:prove-it-works`. They are model-invocable in any session. [agentic-team](../agentic-team) depends on this plugin and tells its roles to load these skills by name.
 
 | Skill | Use it to |
 |-------|-----------|
@@ -9,6 +9,7 @@ Sixteen short skills for engineering judgment. Each says when to apply it in its
 | `long-term-right` | Pick the option that is right over years, and say what it costs now. |
 | `one-way-door` | Classify a change as a two-way door (pass now, roll back cheaply) or a one-way door (prove it holds over time first). |
 | `redesign-from-first-principles` | When a requirement lands on an existing design, design as if it had been known from the start, then deliver in steps. |
+| `project-foundation` | Start a repository with a half-page design, layers, one check command and CI, and prove that each check refuses bad code. Has a tested set for Python and TypeScript. |
 | `foundational-thinking` | Settle the data shape and isolate shared state before you write logic. |
 | `make-operations-idempotent` | Make a retried or interrupted operation reach the same end state. |
 | `clean-code` | Keep the work process out of comments, never hide errors, keep tests off internals, and keep boundary layers thin. |

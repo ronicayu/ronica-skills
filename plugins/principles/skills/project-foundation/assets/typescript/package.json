@@ -1,0 +1,17 @@
+{
+	"name": "shop",
+	"private": true,
+	"type": "module",
+	"engines": {
+		"node": ">=24"
+	},
+	"//": "test:unit has 60 s of processor time for all files together, so it runs in one worker. Over it (signal SIGXCPU), move a rule out of the slow test; do not raise the limit.",
+	"scripts": {
+		"format": "biome check --write .",
+		"check": "biome ci . && npm run no-ignores && tsc && depcruise src tests/unit && knip && jscpd src --min-tokens 50 --exit-code 1 && npm run test:unit",
+		"no-ignores": "! grep -rnE '@ts-(ignore|nocheck|expect-error[[:space:]]*$)' src tests",
+		"test:unit": "ulimit -t 60 && vitest run --project unit --coverage --maxWorkers=1 --no-isolate",
+		"test:integration": "vitest run --project integration",
+		"start": "node src/index.ts"
+	}
+}
