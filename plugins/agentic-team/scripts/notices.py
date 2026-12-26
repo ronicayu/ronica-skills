@@ -86,31 +86,6 @@ def drop_notices(run, event, tasks):
     return len(items) - len(keep)
 
 
-def notice_next(item):
-    """What the operator can do, as the `next` of a printed notice; a decision adds its default and its deadline."""
-    if item["event"] != "decision":
-        return item.get("do") or None
-    return (f"{item['do']}; default if no answer: {item.get('default') or 'none set'}; "
-            f"answer by: {item.get('due') or 'no deadline'}")
-
-
-def digest_text(day, payload, cap=10):
-    """The daily digest from the payload of a status report (sections done, in_flight, decisions): what merged, what is
-    in flight, and the decisions that wait. At most `cap` rows of each; the rest is a count."""
-    def part(title, rows, label):
-        shown = "; ".join(f"{r[label]} {r.get('Title', '')}".strip() for r in rows[:cap])
-        more = f"; and {len(rows) - cap} more" if len(rows) > cap else ""
-        return f"{title}: {len(rows)}" + (f" ({shown}{more})" if rows else "")
-    decisions = [{**d, "Title": f"by {d['By']}" if d.get("By") else "no deadline"} for d in payload["decisions"]]
-    lines = [f"Daily digest {day}",
-             part("Merged or done in the last day", payload["done"], "Task"),
-             part("In flight", payload["in_flight"], "Task"),
-             part("Decisions waiting", decisions, "Decision")]
-    if payload.get("workflow_picks"):
-        lines.append(part("Workflow picks and rule changes", [{**p, "Title": f"{p['Workflow']}: {p['Choice']}"} for p in payload["workflow_picks"]], "Instance"))
-    return "\n".join(lines)
-
-
 def digest_moment(path):
     """The time written in a digest file (an aware datetime), or None when the file is missing or unreadable."""
     try:

@@ -81,21 +81,6 @@ def due_time(run, value, tid):
     return due
 
 
-def cell(value):
-    text = "" if value is None else str(value)
-    return text.replace("|", "\\|").replace("\n", " ") or "—"
-
-
-def table(headers, rows, limit):
-    if not rows:
-        return "None.\n"
-    lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
-    lines += ["| " + " | ".join(cell(v) for v in row) + " |" for row in rows[:limit]]
-    if len(rows) > limit:
-        lines.append(f"\n…and {len(rows) - limit} more.")
-    return "\n".join(lines) + "\n"
-
-
 def parse_since(value, run_dir):
     now = datetime.datetime.now(datetime.timezone.utc)
     if value is None:

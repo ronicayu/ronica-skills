@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.join(PLUGIN, "scripts"))
 import test_run as T  # noqa: E402
 import workflows as wfl  # noqa: E402
 import brief_reports  # noqa: E402
-import notices  # noqa: E402
+import status_rules  # noqa: E402
 
 NOTES = "Why: users need it.\n- [ ] first behaviour\n- [ ] second behaviour"
 BILLING = """
@@ -235,9 +235,9 @@ class PickAddTest(Base):
     def test_the_digest_lists_picks_when_the_payload_has_them(self):
         payload = {"done": [], "in_flight": [], "decisions": [],
                    "workflow_picks": [{"Instance": "#4", "Workflow": "fix", "Choice": "pick fix/unsure"}]}
-        text = notices.digest_text("d", payload)
+        text = status_rules.digest_text("d", payload)
         self.assertIn("Workflow picks and rule changes: 1 (#4 fix: pick fix/unsure)", text)
-        self.assertNotIn("Workflow picks", notices.digest_text("d", {"done": [], "in_flight": [], "decisions": []}))
+        self.assertNotIn("Workflow picks", status_rules.digest_text("d", {"done": [], "in_flight": [], "decisions": []}))
 
 
 class RuleTest(Base):

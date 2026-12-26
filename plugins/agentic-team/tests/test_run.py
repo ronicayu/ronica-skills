@@ -59,7 +59,6 @@ import delivery  # noqa: E402
 import effects  # noqa: E402
 import mailbox  # noqa: E402
 import rule_boundaries  # noqa: E402
-import notices  # noqa: E402
 import pulls  # noqa: E402
 import recording  # noqa: E402
 import report_rules  # noqa: E402
@@ -67,6 +66,7 @@ import runtime  # noqa: E402
 import sessions  # noqa: E402
 import standing_orders  # noqa: E402
 import status as status_module  # noqa: E402
+import status_rules  # noqa: E402
 import textutil  # noqa: E402
 import usage  # noqa: E402
 import watching  # noqa: E402
@@ -10288,12 +10288,12 @@ class NotifyTest(Base):
     def test_digest_text_lists_merged_in_flight_and_decisions_with_a_cap(self):
         payload = {"done": [{"Task": "#1", "Title": "Old"}], "in_flight": [{"Task": f"#{n}", "Title": f"T{n}"} for n in range(2, 5)],
                    "decisions": [{"Decision": "#9 Pick one", "By": "2026-12-01"}, {"Decision": "#10 Pick two", "By": None}]}
-        self.assertEqual(notices.digest_text("2026-11-20", payload, cap=2), "\n".join([
+        self.assertEqual(status_rules.digest_text("2026-11-20", payload, cap=2), "\n".join([
             "Daily digest 2026-11-20", "Merged or done in the last day: 1 (#1 Old)",
             "In flight: 3 (#2 T2; #3 T3; and 1 more)",
             "Decisions waiting: 2 (#9 Pick one by 2026-12-01; #10 Pick two no deadline)"]))
         empty = {"done": [], "in_flight": [], "decisions": []}
-        self.assertEqual(notices.digest_text("d", empty), "Daily digest d\nMerged or done in the last day: 0\nIn flight: 0\nDecisions waiting: 0")
+        self.assertEqual(status_rules.digest_text("d", empty), "Daily digest d\nMerged or done in the last day: 0\nIn flight: 0\nDecisions waiting: 0")
 
 
 class ProcessBudgetTest(Base):
