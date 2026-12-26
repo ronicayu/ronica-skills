@@ -147,8 +147,8 @@ jobs:
 
       - name: Unit tests, ${{ matrix.backend }} store
         run: |
-          python -m pip install --quiet pytest==9.2.0
-          python -m pytest -q -p no:cacheprovider plugins/taskgraph/skills/taskgraph/tests --backend=${{ matrix.backend }}
+          python -m pip install --quiet pytest==9.2.0 pytest-xdist==3.9.0
+          python -m pytest -q -p no:cacheprovider -n 4 plugins/taskgraph/skills/taskgraph/tests --backend=${{ matrix.backend }}
 
   taskgraph-ui:
     needs: changes
@@ -189,7 +189,7 @@ jobs:
 
       - name: Playwright and axe, against a real tg serve
         run: |
-          pnpm exec playwright install --with-deps chromium
+          pnpm exec playwright install --with-deps --only-shell chromium
           pnpm e2e
 
       - uses: actions/upload-artifact@v4
@@ -208,10 +208,6 @@ jobs:
         working-directory: apps/taskgraph-app/web
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
 
       - uses: actions/setup-node@v4
         with:
@@ -236,21 +232,60 @@ jobs:
       - name: Vitest
         run: pnpm test
 
+  taskgraph-app-python:
+    needs: changes
+    if: needs.changes.outputs.taskgraph-app == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Python tests, the API, the tg client, the sources, install.sh and the end-to-end flow
         working-directory: apps/taskgraph-app
         run: |
-          python -m pip install --quiet pytest==9.2.0
-          python -m pytest -q -p no:cacheprovider tests
+          python -m pip install --quiet pytest==9.2.0 pytest-xdist==3.9.0
+          python -m pytest -q -p no:cacheprovider -n 4 --dist loadgroup tests
+
+  taskgraph-app-e2e:
+    name: taskgraph-app-e2e (${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.taskgraph-app == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    defaults:
+      run:
+        working-directory: apps/taskgraph-app/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: apps/taskgraph-app/web/.nvmrc
+
+      - name: Install, with the locked versions
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
 
       - name: Playwright and axe, against the real app
         run: |
-          pnpm exec playwright install --with-deps chromium
-          pnpm e2e
+          pnpm exec playwright install --with-deps --only-shell chromium
+          pnpm e2e --shard=${{ matrix.shard }}/2
 
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: taskgraph-app-playwright-report
+          name: taskgraph-app-playwright-report-${{ matrix.shard }}
           path: apps/taskgraph-app/web/playwright-report
           if-no-files-found: ignore
 

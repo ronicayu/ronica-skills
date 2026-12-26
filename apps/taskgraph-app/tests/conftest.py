@@ -57,6 +57,10 @@ class FakeTg:
         return [r for r in starts if command is None or r["command"] == command]
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "xdist_group(name): pytest-xdist runs the tests of one group in one worker; without the plugin it does nothing")
+
+
 @pytest.fixture
 def fake(tmp_path):
     return FakeTg(tmp_path / "fake-tg")

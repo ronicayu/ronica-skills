@@ -9803,34 +9803,36 @@ class PrimeTest(Base):
         export.pop("exported_at", None)
         return export, files
 
-    def test_prime_shows_record_s_events_and_next_steps_for_each_state_and_writes_nothing(self):
-        for name in self.STATES:
-            with self.subTest(state=name):
-                self.fresh()
-                tid = getattr(self, f"fx_{name}")()
-                before = self.snapshot_of_state()
-                primed = json.loads(self.prime("--json"))
-                self.assertEqual(self.snapshot_of_state(), before, "prime wrote something")
-                row = next(r for r in primed["tasks"] if r["task"] == tid)
-                self.assertEqual("orders-changed:" in primed["text"], name == "orders_changed")
-                recorded = [{"event": e["event"], "detail": e["detail"], "next": e["next"]}
-                            for e in self.events("record") if e["task"] == tid or (e["event"] == "unmanaged" and e["detail"] == f"#{tid}")]
-                self.assertTrue(recorded or name in ("verifier_running",), f"record printed nothing for {name}")
-                if name in self.STOPS_FIRST:
-                    recorded = []
-                if name == "launching":  # prime stops after the line of the launch that record would write
-                    recorded = recorded[:1]
-                if name == "salvaged_verifier":  # prime files no row, so it has no id to show
-                    for e in recorded:
-                        e["detail"] = re.sub(r"result #\d+", "result (not filed yet)", e["detail"])
-                self.assertEqual(row["events"], recorded)
-                self.assertEqual(row["note"], self.NOTES.get(name))
-                line = self.prime_line(primed["text"], tid)
-                for e in recorded:
-                    self.assertIn(f"| {e['event']}: {e['detail']}" + (f" | next: {e['next']}" if e["next"] else ""), line)
+    def check_prime_shows_what_record_does(self, name):
+        tid = getattr(self, f"fx_{name}")()
+        before = self.snapshot_of_state()
+        primed = json.loads(self.prime("--json"))
+        self.assertEqual(self.snapshot_of_state(), before, "prime wrote something")
+        row = next(r for r in primed["tasks"] if r["task"] == tid)
+        self.assertEqual("orders-changed:" in primed["text"], name == "orders_changed")
+        recorded = [{"event": e["event"], "detail": e["detail"], "next": e["next"]}
+                    for e in self.events("record") if e["task"] == tid or (e["event"] == "unmanaged" and e["detail"] == f"#{tid}")]
+        self.assertTrue(recorded or name in ("verifier_running",), f"record printed nothing for {name}")
+        if name in self.STOPS_FIRST:
+            recorded = []
+        if name == "launching":  # prime stops after the line of the launch that record would write
+            recorded = recorded[:1]
+        if name == "salvaged_verifier":  # prime files no row, so it has no id to show
+            for e in recorded:
+                e["detail"] = re.sub(r"result #\d+", "result (not filed yet)", e["detail"])
+        self.assertEqual(row["events"], recorded)
+        self.assertEqual(row["note"], self.NOTES.get(name))
+        line = self.prime_line(primed["text"], tid)
+        for e in recorded:
+            self.assertIn(f"| {e['event']}: {e['detail']}" + (f" | next: {e['next']}" if e["next"] else ""), line)
+
+    # One test for each state, so that the parallel runner can spread them.
+    for _state in STATES:
+        locals()[f"test_prime_shows_record_s_events_and_next_steps_and_writes_nothing_{_state}"] = (
+            lambda self, name=_state: self.check_prime_shows_what_record_does(name))
+    del _state
 
     def test_prime_leaves_the_task_alone_that_record_would_change(self):
-        self.fresh()
         tid = self.fx_session_gone()
         out = self.prime()
         line = self.prime_line(out, tid)
@@ -9840,7 +9842,6 @@ class PrimeTest(Base):
         self.assertEqual(self.meta(tid)["phase"], "running")
 
     def test_a_merged_task_keeps_its_files_until_record(self):
-        self.fresh()
         tid = self.fx_merged_local()
         files = [os.path.join(self.root, ".agentic-team", name)
                  for name in (f"proof/task-{tid}-1/shot.png", f"inbox/{tid}-1.addr")]
@@ -10248,31 +10249,48 @@ class SafeRetryTest(Base):
 
     COMMANDS = {"launch": ["launch"], "stop": ["stop"], "drop": ["drop", "--why", "x"], "record": ["record"]}
 
-    def test_every_command_settles_a_launch_that_stopped_halfway(self):
-        for case in ("one", "results", "several", "young", "old", "unreadable"):
-            for name, argv in self.COMMANDS.items():
-                with self.subTest(case=case, command=name):
-                    self.fresh()
-                    task = self.unsettled(case)
-                    spawned = len(self.calls("--bg"))
-                    args = [argv[0], *([] if name == "record" else [str(task)]), *argv[1:]]
-                    held = case in ("several", "young")
-                    # stop needs a live session: with none to stop it refuses, after the settle
-                    rc = 2 if (held and name != "record") or (name == "stop" and case != "one") else 0
-                    out = self.sh(*args, rc=rc)
-                    meta = self.meta(task)
-                    self.assertEqual("launching" in meta, held, out.stdout + out.stderr)
-                    if held:
-                        self.assertEqual((meta["attempt"], self.calls("stop"), len(self.calls("--bg"))), (1, [], spawned))
-                        self.assertIn("human1" if case == "several" else "retry in a minute", out.stdout + out.stderr)
-                        continue
-                    settled = case in ("one", "results")
-                    relaunched = name == "launch" and not settled
-                    self.assertEqual(meta["attempt"], 2 if settled or relaunched else 1)
-                    self.assertEqual(len(self.calls("--bg")), spawned + relaunched)
-                    self.assertEqual(["stop", "sess-task-1-2"] in self.calls("stop"), case == "one" and name in ("stop", "drop"))
-                    if name == "drop":
-                        self.assertEqual(self.status_of(task), "dropped")
+    def check_every_command_settles(self, case):
+        for name, argv in self.COMMANDS.items():
+            with self.subTest(case=case, command=name):
+                self.fresh()
+                task = self.unsettled(case)
+                spawned = len(self.calls("--bg"))
+                args = [argv[0], *([] if name == "record" else [str(task)]), *argv[1:]]
+                held = case in ("several", "young")
+                # stop needs a live session: with none to stop it refuses, after the settle
+                rc = 2 if (held and name != "record") or (name == "stop" and case != "one") else 0
+                out = self.sh(*args, rc=rc)
+                meta = self.meta(task)
+                self.assertEqual("launching" in meta, held, out.stdout + out.stderr)
+                if held:
+                    self.assertEqual((meta["attempt"], self.calls("stop"), len(self.calls("--bg"))), (1, [], spawned))
+                    self.assertIn("human1" if case == "several" else "retry in a minute", out.stdout + out.stderr)
+                    continue
+                settled = case in ("one", "results")
+                relaunched = name == "launch" and not settled
+                self.assertEqual(meta["attempt"], 2 if settled or relaunched else 1)
+                self.assertEqual(len(self.calls("--bg")), spawned + relaunched)
+                self.assertEqual(["stop", "sess-task-1-2"] in self.calls("stop"), case == "one" and name in ("stop", "drop"))
+                if name == "drop":
+                    self.assertEqual(self.status_of(task), "dropped")
+
+    def test_every_command_settles_a_launch_that_stopped_with_one_session(self):
+        self.check_every_command_settles("one")
+
+    def test_every_command_settles_a_launch_that_stopped_with_filed_results(self):
+        self.check_every_command_settles("results")
+
+    def test_every_command_settles_a_launch_that_stopped_with_several_sessions(self):
+        self.check_every_command_settles("several")
+
+    def test_every_command_settles_a_launch_that_stopped_a_moment_ago(self):
+        self.check_every_command_settles("young")
+
+    def test_every_command_settles_a_launch_that_stopped_long_ago(self):
+        self.check_every_command_settles("old")
+
+    def test_every_command_settles_a_launch_that_stopped_with_an_unreadable_mark(self):
+        self.check_every_command_settles("unreadable")
 
     def test_stop_and_drop_stop_the_worker_of_a_first_launch_that_died(self):
         for argv in (["stop"], ["drop", "--why", "x"]):
