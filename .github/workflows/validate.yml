@@ -19,7 +19,7 @@ jobs:
     outputs:
       evidence-search: ${{ steps.filter.outputs.evidence-search }}
       architecture-design: ${{ steps.filter.outputs.architecture-design }}
-      rkit: ${{ steps.filter.outputs.agentic-team }}
+      rkit: ${{ steps.filter.outputs.rkit }}
       taskgraph: ${{ steps.filter.outputs.taskgraph }}
       taskgraph-app: ${{ steps.filter.outputs.taskgraph-app }}
       repo-healthcheck: ${{ steps.filter.outputs.repo-healthcheck }}
@@ -114,7 +114,7 @@ jobs:
   rkit:
     name: rkit (${{ matrix.shard }}/6)
     needs: changes
-    if: needs.changes.outputs.agentic-team == 'true'
+    if: needs.changes.outputs.rkit == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
