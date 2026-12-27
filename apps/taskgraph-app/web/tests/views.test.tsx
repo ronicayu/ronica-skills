@@ -109,6 +109,9 @@ describe("Decisions", () => {
     expect(screen.getByText("Loading…")).toBeInTheDocument();
     rerender(<DecisionsView {...props} names={["demo", "slow"]} data={{ demo: payload([]), slow: payload([]) }} />);
     expect(screen.getByText("No decision waits for you")).toBeInTheDocument();
+    rerender(<DecisionsView {...props} data={{ demo: payload([]) }} updating />);
+    expect(screen.getByRole("status")).toHaveTextContent("Updating…");
+    expect(screen.queryByText("No decision waits for you")).not.toBeInTheDocument();
   });
 });
 

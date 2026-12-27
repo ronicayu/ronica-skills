@@ -39,6 +39,8 @@ export interface DecisionsViewProps {
   data: Record<string, DecisionsPayload>;
   /** Some project has not answered yet. */
   loading: boolean;
+  /** What `data` holds is old, and a newer reply is on its way. */
+  updating?: boolean;
   picked: number | null;
   login: string | null;
   onAnswer: (project: string, id: number, body: AnswerBody) => Promise<AnswerReply>;
@@ -83,7 +85,7 @@ function Row({ id, scope, current, title, lang, from, detail, urgent, time, stro
   );
 }
 
-export function DecisionsView({ project, names, data, loading, picked, login, onAnswer, onReload, leaveAfterMs }: DecisionsViewProps) {
+export function DecisionsView({ project, names, data, loading, updating, picked, login, onAnswer, onReload, leaveAfterMs }: DecisionsViewProps) {
   const now = useNow(30_000);
   const all = project === null;
   const open = inbox(data, names);
@@ -167,7 +169,7 @@ export function DecisionsView({ project, names, data, loading, picked, login, on
               })}
             </ul>
           ) : (
-            complete && <EmptyState icon={<InboxIcon />} title={s.decisions.emptyTitle} description={s.decisions.emptyBody} />
+            complete && !updating && <EmptyState icon={<InboxIcon />} title={s.decisions.emptyTitle} description={s.decisions.emptyBody} />
           )
         ) : past.length ? (
           <ul>
@@ -189,7 +191,7 @@ export function DecisionsView({ project, names, data, loading, picked, login, on
         ) : (
           complete && <EmptyState title={s.decisions.emptyHistory} />
         )}
-        {loading && <p role="status" className="px-4 py-3 text-muted-foreground">{s.common.loading}</p>}
+        {(loading || (updating && tab === "open" && !open.length)) && <p role="status" className="px-4 py-3 text-muted-foreground">{loading ? s.common.loading : s.common.updating}</p>}
         {replans > 0 && tab === "open" && <p className="px-4 py-3 text-xs text-muted-foreground">{s.decisions.waitingReplan(replans)}</p>}
       </section>
       {(asked || answered) && (

@@ -36,6 +36,8 @@ export interface Card {
   context: string | null;
   description: string | null;
   evidence: { label: string; ref: string }[];
+  /** The links in the text and the evidence that the app can show as pictures. */
+  pictures?: string[];
   decider: string | null;
   approval?: boolean;
   answerable: boolean;
@@ -57,6 +59,7 @@ export interface HistoryRow {
   by_you: boolean;
   via: Via;
   at: string;
+  pictures?: string[];
   delivery: "socket" | "queued" | "failed" | "none" | null;
   picked_up_at: string | null;
   replanned_at: string | null;
@@ -212,6 +215,8 @@ export function apiPath(path: string, project: string, extra: Record<string, str
 }
 
 const RETRY_MS = [500, 2000];
+// Longer than the two `tg` calls of 45 s that one reply can take on the server. Without a limit, one lost reply stops the poll for ever.
+const READ_MS = 100_000;
 const GATEWAY = [502, 503, 504];
 
 const wait = (ms: number, signal?: AbortSignal) =>
@@ -227,13 +232,13 @@ const wait = (ms: number, signal?: AbortSignal) =>
     signal?.addEventListener("abort", stop, { once: true });
   });
 
-/** Reads. A lost connection or an error of a proxy is tried again; what the server itself says is not. */
+/** Reads. A lost connection or an error of a proxy is tried again; a timeout or what the server itself says is not. */
 export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   for (const pause of RETRY_MS) {
     try {
       return await readJson<T>(path, signal);
     } catch (e) {
-      const passing = e instanceof ApiError ? !e.problem && GATEWAY.includes(e.status) : true;
+      const passing = e instanceof ApiError ? !e.problem && GATEWAY.includes(e.status) : (e as Error).name !== "TimeoutError";
       if (signal?.aborted || !passing) throw e;
     }
     await wait(pause, signal);
@@ -242,7 +247,8 @@ export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T>
 }
 
 async function readJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(path, { headers: { Accept: "application/json" }, cache: "no-store", signal });
+  const limit = AbortSignal.timeout(READ_MS);
+  const res = await fetch(path, { headers: { Accept: "application/json" }, cache: "no-store", signal: signal ? AbortSignal.any([signal, limit]) : limit });
   if (!res.ok) {
     let problem: Problem | null = null;
     try {

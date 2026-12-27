@@ -2,6 +2,8 @@ import { useEffect, useId, useReducer, useRef, type ReactNode } from "react";
 import { ExternalLink, FileText, LoaderCircle } from "lucide-react";
 import type { AnswerBody, AnswerReply, Card, Option, Winner } from "@/lib/api";
 import { useAnnounce } from "@/lib/announce";
+import { apiPath } from "@/lib/api";
+import { picturesIn } from "@/lib/pictures";
 import { ago, hhmm, parse, when } from "@/lib/time";
 import { s } from "@/strings";
 import { Description } from "./Description";
@@ -140,7 +142,7 @@ export function DecisionCard({ card, project, now, login = null, draft, onDraft,
             {card.title}
           </h1>
         </header>
-        {card.description && <Description text={card.description} lang={card.lang} />}
+        {(card.description || !!card.pictures?.length) && <Description text={card.description ?? ""} lang={card.lang} clamp pictures={picturesIn(card.description ?? "", card.pictures, card.evidence)} src={(link) => apiPath("picture", project, { task: String(card.id), link })} />}
         {card.evidence.length > 0 && (
           <section className="max-xl:hidden">
             <EvidenceList card={card} />

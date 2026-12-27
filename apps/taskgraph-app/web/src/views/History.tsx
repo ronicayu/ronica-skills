@@ -2,8 +2,9 @@ import { Fragment, useId, useState, type ReactNode } from "react";
 import { Link } from "@/components/Link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/registry-button";
-import { Markdown } from "@/lib/markdown";
-import type { HistoryRow, Via } from "@/lib/api";
+import { Description } from "@/components/Description";
+import { apiPath, type HistoryRow, type Via } from "@/lib/api";
+import { picturesIn } from "@/lib/pictures";
 import { hhmm, when } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { s } from "@/strings";
@@ -85,9 +86,7 @@ export function HistoryDetail({ row, project, now }: { row: HistoryRow; project:
           </h1>
         </header>
         {row.description && (
-          <div className="leading-relaxed" lang={row.lang} data-description>
-            <Markdown text={row.description} />
-          </div>
+          <Description text={row.description} lang={row.lang} pictures={picturesIn(row.description, row.pictures)} src={(link) => apiPath("picture", project, { task: String(row.id), link })} />
         )}
       </div>
       <div className="flex min-w-0 flex-col gap-3 self-start rounded-lg border bg-card p-4">

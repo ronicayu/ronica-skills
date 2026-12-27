@@ -46,3 +46,13 @@ it("stops when the page no longer wants the reply", async () => {
   expect(await outcome(ctrl.signal)).toHaveProperty("error");
   expect(load).toHaveBeenCalledTimes(1);
 });
+
+it("ends a read that gets no reply, and does not repeat it", async () => {
+  const limit = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+  load.mockImplementation((...[, init]: unknown[]) => new Promise((_, reject) => (init as RequestInit).signal!.addEventListener("abort", () => reject((init as RequestInit).signal!.reason))));
+  setTimeout(() => limit.abort(new DOMException("late", "TimeoutError")), 100);
+  expect(await outcome(new AbortController().signal)).toHaveProperty("error.name", "TimeoutError");
+  expect(load).toHaveBeenCalledTimes(1);
+  vi.restoreAllMocks();
+});
