@@ -55,7 +55,12 @@ The Manager does not start work while the config check fails.
 - As the session's agent type: `claude --agent rkit:manager`. Or select
   `rkit:manager` in the agent picker, or mention
   `@agent-rkit:manager`.
-- In a session that is already running: type `/rkit:manager`, or ask
+  The agent type sets the model to Opus.
+- In the background: `claude --bg --name <project>-manager --model opus "/rkit:manager"`.
+  The skill cannot set the model, so without `--model` the session takes the
+  default of your account.
+- In a session that is already running: type `/model opus` if it runs on another
+  model, then `/rkit:manager`, or ask
   the session to switch to the Manager role. A session cannot change its agent
   type, so the skill makes it act as the Manager. It first hands over the work
   the session had started, as Taskgraph tasks or integration steps, and then
