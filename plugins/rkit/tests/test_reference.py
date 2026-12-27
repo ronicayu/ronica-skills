@@ -141,6 +141,13 @@ class ReferenceTest(unittest.TestCase):
                 self.assertTrue(front["description"].strip('"').strip())
                 self.assertEqual(front["disable-model-invocation"], "true")
 
+    def test_a_manager_runs_on_opus_however_it_starts(self):
+        self.assertIn("\nmodel: opus\n", read("agents/manager.md").split("---\n")[1])
+        for name in ("README.md", "CHANGELOG.md", "docs/operations.md", "skills/manager/SKILL.md"):
+            for line in read(name).splitlines():
+                if "claude --bg" in line and '"/rkit:manager' in line:
+                    self.assertIn("--model opus", line, name)
+
     def test_the_readme_is_a_quickstart(self):
         self.assertLessEqual(len(read("README.md").splitlines()), README_LINES_MAX)
 

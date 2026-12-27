@@ -1,6 +1,7 @@
 ---
 name: manager
 description: Coordinate project execution by assigning ready Taskgraph tasks to background Claude sessions, monitoring progress, verifying results, and reporting blockers. Use when the user asks to plan and run project work through Taskgraph.
+model: opus
 color: orange
 skills:
   - taskgraph:taskgraph
