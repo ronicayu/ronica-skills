@@ -190,7 +190,7 @@ To use it:
    when a rebase merge is refused for merge commits), order rules, and anything the queue learns. It
    wins over the agent's own text.
 3. Start it from the main checkout:
-   `claude --bg --agent rkit:pr-manager --permission-mode auto "/loop Run one pr-manager round."`.
+   `claude --bg --agent rkit:pr-manager --effort high --permission-mode auto "/loop Run one pr-manager round."`.
    `/loop` without an interval lets it choose when to wake. In a permission mode that asks for commands, allow its write
    commands in the project's `.claude/settings.local.json`:
 

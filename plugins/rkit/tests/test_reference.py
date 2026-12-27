@@ -141,12 +141,19 @@ class ReferenceTest(unittest.TestCase):
                 self.assertTrue(front["description"].strip('"').strip())
                 self.assertEqual(front["disable-model-invocation"], "true")
 
-    def test_a_manager_runs_on_opus_however_it_starts(self):
-        self.assertIn("\nmodel: opus\n", read("agents/manager.md").split("---\n")[1])
-        for name in ("README.md", "CHANGELOG.md", "docs/operations.md", "skills/manager/SKILL.md"):
-            for line in read(name).splitlines():
-                if "claude --bg" in line and '"/rkit:manager' in line:
-                    self.assertIn("--model opus", line, name)
+    def test_each_start_command_gives_the_model_and_the_effort(self):
+        for name, fields in (("manager", "\nmodel: opus\neffort: medium\n"), ("pr-manager", "\nmodel: haiku\neffort: high\n")):
+            self.assertIn(fields, read(f"agents/{name}.md").split("---\n")[1])
+        found = set()
+        for name in ("README.md", "CHANGELOG.md", "docs/merge.md", "docs/operations.md", "agents/pr-manager.md", "skills/manager/SKILL.md"):
+            for command in re.findall(r"`(claude --[^`]*rkit:[^`]*)`", read(name)):
+                role = "pr-manager" if "rkit:pr-manager" in command else "manager"
+                found.add(role)
+                with self.subTest(name, command=command):
+                    self.assertIn("--effort high" if role == "pr-manager" else "--effort medium", command)
+                    if "--agent" not in command:
+                        self.assertIn("--model opus", command)
+        self.assertEqual(found, {"manager", "pr-manager"})
 
     def test_the_readme_is_a_quickstart(self):
         self.assertLessEqual(len(read("README.md").splitlines()), README_LINES_MAX)

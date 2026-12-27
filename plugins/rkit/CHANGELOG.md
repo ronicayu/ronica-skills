@@ -17,6 +17,10 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.56.3
+
+- **A Manager runs at medium effort and a pr-manager at high.** The start commands give `--effort`, because Claude Code applies the `effort` of an agent file only when the agent runs as a subagent. Start a pr-manager with `claude --bg --agent rkit:pr-manager --effort high --permission-mode auto "/loop Run one pr-manager round."`.
+
 ## 0.56.2
 
 - **A Manager runs on Opus.** `--agent rkit:manager` sets the model. `/rkit:manager` cannot, so it says when the session runs on another model, and the README gives the start command with `--model opus`. Before, a Manager took the default model of the account.
@@ -32,7 +36,7 @@ To move:
 1. Install `rkit@ronica-skills`, and `project-foundation@ronica-skills` if you start new projects with it. Leave the old plugins installed.
 2. For each project, end the Manager and pr-manager sessions. **Never run an old and a new Manager on one project at the same time.** Workers and verifiers may keep running: their briefs name the old plugin, which is still there, and the new Manager takes their reports.
 3. In that project's settings, roles and standing orders, change `agentic-team:<name>` to `rkit:<name>` and `principles:<name>` to its new name (see 0.56.0), and permission rules that name `ronica-skills/agentic-team/` to `ronica-skills/rkit/`. Leave the names that 0.56.0 lists as unchanged.
-4. Start a new Manager: `claude --bg --name <project>-manager --model opus "/rkit:manager"`, or type `/rkit:manager` in a new session that runs on Opus. To go back, end it and start the old one: the data is the same.
+4. Start a new Manager: `claude --bg --name <project>-manager --model opus --effort medium "/rkit:manager"`, or type `/rkit:manager` in a new session that runs on Opus. To go back, end it and start the old one: the data is the same.
 5. When every project has moved and no old worker runs, uninstall `agentic-team` and `principles`.
 
 ## 0.56.0

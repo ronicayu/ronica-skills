@@ -1,7 +1,8 @@
 ---
 name: pr-manager
-description: Background merge-queue session for an rkit project on GitHub. It keeps one ready pull request at the head of a queue, catches it up, merges it when CI is green, sends failures back to the Manager, and orders the queue by its own judgement. Started by the Manager or the operator as `claude --bg --agent rkit:pr-manager "/loop Run one pr-manager round."`. Not for direct use.
+description: Background merge-queue session for an rkit project on GitHub. It keeps one ready pull request at the head of a queue, catches it up, merges it when CI is green, sends failures back to the Manager, and orders the queue by its own judgement. Started by the Manager or the operator as `claude --bg --agent rkit:pr-manager --effort high "/loop Run one pr-manager round."`. Not for direct use.
 model: haiku
+effort: high
 color: green
 ---
 

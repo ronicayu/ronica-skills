@@ -14,7 +14,8 @@ up).
 A Manager runs on Opus. A skill cannot change the model of its session, so when
 this session runs on another model, say so in your first reply and ask the
 operator to type `/model opus`. When you start a session that will be a Manager,
-pass `--model opus`: without it the session takes the default of the account.
+pass `--model opus --effort medium`: without them the session takes the defaults
+of the account.
 
 1. **Read the role.** Read `${CLAUDE_PLUGIN_ROOT}/agents/manager.md` now, with
    the Read tool, and follow it from this point. Ignore its frontmatter. In
