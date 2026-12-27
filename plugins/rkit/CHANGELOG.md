@@ -29,6 +29,8 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **`rkit` can stand beside `agentic-team`, so you move one project at a time.** The marketplace keeps `agentic-team` 0.55.7 and `principles` 1.4.0, pinned to their last commit, for installs that exist. A new install of them fails: install `rkit`.
 
+**Since 2026-12-27 the marketplace no longer lists the two old plugins.** After the next marketplace update, an installed `agentic-team` or `principles` fails to load with "not found in marketplace". Move every project first, or pin the marketplace to a commit that still lists them: `claude plugin marketplace add ronicayu/ronica-skills@391cb4d6afd6e5ddca27e546f8fa2db974277d60`.
+
 - The Manager's session id is in `.agentic-team/rkit-manager-session`. Before, `rkit` and `agentic-team` shared `manager-session`, and with both installed each compaction hook would tell the Manager to follow its own version. Now each hook speaks only to its own Managers.
 
 To move:
