@@ -52,13 +52,14 @@ The Manager does not start work while the config check fails.
 
 ## Start a Manager
 
-- As the session's agent type: `claude --agent rkit:manager`. Or select
+- As the session's agent type: `claude --agent rkit:manager --effort medium`. Or select
   `rkit:manager` in the agent picker, or mention
   `@agent-rkit:manager`.
-  The agent type sets the model to Opus.
-- In the background: `claude --bg --name <project>-manager --model opus "/rkit:manager"`.
-  The skill cannot set the model, so without `--model` the session takes the
-  default of your account.
+  The agent type sets the model to Opus. Claude Code applies the `effort` of an
+  agent file only to a subagent, so the command gives it.
+- In the background: `claude --bg --name <project>-manager --model opus --effort medium "/rkit:manager"`.
+  The skill can set neither, so without these options the session takes the
+  defaults of your account.
 - In a session that is already running: type `/model opus` if it runs on another
   model, then `/rkit:manager`, or ask
   the session to switch to the Manager role. A session cannot change its agent
