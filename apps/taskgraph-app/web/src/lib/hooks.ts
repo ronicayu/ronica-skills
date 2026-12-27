@@ -7,14 +7,20 @@ export function isVisible(): boolean {
 export interface Polled<T> {
   data: T | null;
   error: Error | null;
+  /** What is on screen is older than OLD_MS, and a newer reply is on its way: the page was hidden, or the device slept. */
+  updating: boolean;
   reload: () => void;
 }
+
+const OLD_MS = 60_000;
 
 // Loads at once, then every intervalMs while the page is visible. A hidden page makes no request at all.
 // A call that is still running is not started again, so a slow provider is never aborted by the next tick.
 export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs: number | null, key: string, enabled = true): Polled<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<Error | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const loadedAt = useRef<number | null>(null);
   const loader = useRef(load);
   loader.current = load;
   const run = useRef<() => void>(() => {});
@@ -29,18 +35,23 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs
     const once = async () => {
       if (busy || !alive) return;
       busy = true;
+      setUpdating(loadedAt.current !== null && Date.now() - loadedAt.current > OLD_MS);
       const mine = ++seq;
       const own = (ctrl = new AbortController());
       try {
         const next = await loader.current(own.signal);
         if (alive && mine === seq) {
+          loadedAt.current = Date.now();
           setData(next);
           setError(null);
         }
       } catch (e) {
         if (alive && mine === seq && !own.signal.aborted) setError(e instanceof Error ? e : new Error(String(e)));
       } finally {
-        if (mine === seq) busy = false;
+        if (alive && mine === seq) {
+          busy = false;
+          setUpdating(false);
+        }
       }
     };
     const stop = () => {
@@ -68,7 +79,7 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, intervalMs
   }, [intervalMs, key, enabled]);
 
   const reload = useCallback(() => run.current(), []);
-  return { data, error, reload };
+  return { data, error, updating, reload };
 }
 
 export function useNow(everyMs: number): number {
@@ -85,10 +96,15 @@ export interface Many<T> {
   errors: Record<string, Error>;
 }
 
+export interface PolledMany<T> extends Many<T> {
+  updating: boolean;
+  reload: () => void;
+}
+
 /** Polls the same thing for several projects. Each one shows when it answers; one that fails keeps its last data. */
-export function usePollMany<T>(names: string[], load: (name: string, signal: AbortSignal) => Promise<T>, intervalMs: number | null, key: string): Many<T> & { reload: () => void } {
+export function usePollMany<T>(names: string[], load: (name: string, signal: AbortSignal) => Promise<T>, intervalMs: number | null, key: string): PolledMany<T> {
   const [many, setMany] = useState<Many<T>>({ data: {}, errors: {} });
-  const { reload } = usePoll<null>(
+  const { updating, reload } = usePoll<null>(
     async (signal) => {
       const one = async (name: string) => {
         try {
@@ -105,5 +121,5 @@ export function usePollMany<T>(names: string[], load: (name: string, signal: Abo
     `${key}:${names.join("\n")}`,
     names.length > 0,
   );
-  return { ...many, reload };
+  return { ...many, updating, reload };
 }

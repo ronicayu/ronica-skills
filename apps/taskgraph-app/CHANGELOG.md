@@ -2,6 +2,15 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.4.0
+
+Upgrading from 1.3.0: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. To see the pictures of a private repository, `gh` must be logged in on the computer that runs the app.
+
+- **A decision shows its pictures.** A link to a PNG, JPEG, GIF or WebP file in a GitHub repository (`https://github.com/<owner>/<repo>/blob/<ref>/<path>`) becomes a small picture above the text, and opens in the window, with the next one a swipe or an arrow key away. The app reads the file with the owner's `gh`, so the tablet or phone needs no GitHub login. It reads only links that stand in the decision that asks. A branch name with a `/` does not work: link a commit or `main`.
+- **Headings and tables** in the text of a decision, a task or a report are drawn as such.
+- **A page that comes back after more than a minute says "Updating…" until the new data is there.** A hidden page asks for nothing, so it first showed what it had, and an inbox that was empty before still said that nothing waits. A new decision looked as if it was missing.
+- **A read ends after 100 s without a reply.** Before, one lost reply could stop the page from asking again until it was hidden or loaded again.
+
 ## 1.3.0
 
 Upgrading from 1.2.2: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change.

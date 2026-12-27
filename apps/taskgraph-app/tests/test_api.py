@@ -1400,3 +1400,28 @@ def test_a_read_only_card_carries_its_description_too(fake_server):
                                                     "decisions": decisions_reply(item(1, "Legacy", notes="Old text.", meta={"options": None, "default": "do it"}))})
     (card,) = server.get("/api/decisions?project=demo")[2]["open"]
     assert card["read_only"] == "legacy" and card["description"] == "Old text."
+
+
+def test_a_picture_of_a_decision_is_read_with_gh_and_no_other_file(world, tmp_path):
+    link, other = "https://github.com/o/r/blob/main/a.png", "https://github.com/o/r/blob/main/secret.png"
+    asked = world.decision("Like this?", context=f"[look]({link})")
+    world.decision("Another", context=other)
+    gh = tmp_path / "bin" / "gh"
+    gh.parent.mkdir()
+    gh.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/gh.log\nprintf "\\211PNG\\r\\n\\032\\nabc"\n')
+    gh.chmod(0o755)
+    proc, port = start(app_env(world.home, world.providers, PATH=f"{gh.parent}:{os.environ['PATH']}"))
+    try:
+        app = Server(world, proc, port)
+        assert [c["pictures"] for c in app.get("/api/decisions?project=demo")[2]["open"] if c["id"] == asked] == [[link]]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        conn.request("GET", f"/api/picture?project=demo&task={asked}&link={link}")
+        res = conn.getresponse()
+        assert (res.status, res.getheader("Content-Type"), res.getheader("X-Content-Type-Options"), res.read()) == (200, "image/png", "nosniff", b"\x89PNG\r\n\x1a\nabc")
+        conn.close()
+        for query in (f"task={asked}&link={other}", f"link={link}", f"task={asked}"):
+            status, _, body = app.get(f"/api/picture?project=demo&{query}")
+            assert (status, body["error"]) == (404, "no_picture")
+        assert (tmp_path / "gh.log").read_text().splitlines() == ["api -H Accept: application/vnd.github.raw repos/o/r/contents/a.png?ref=main"]
+    finally:
+        stop(proc)

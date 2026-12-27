@@ -12,8 +12,9 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from taskgraph_app.pictures import PictureError, Pictures, links_in
 from taskgraph_app.providers import ProviderError, ProviderRunner, read_serve_toml, run_handler
-from taskgraph_app.sources import Project, Sources
+from taskgraph_app.sources import GITHUB_PREFIXES, Project, Sources
 from taskgraph_app.tgclient import TgClient
 
 MAX_BODY = 16 * 1024
@@ -179,6 +180,11 @@ def evidence_of(meta) -> list[dict]:
     return [{"label": str(e.get("label") or e["ref"]), "ref": e["ref"]} for e in (raw if isinstance(raw, list) else []) if isinstance(e, dict) and isinstance(e.get("ref"), str)]
 
 
+def pictures_of(item) -> dict:
+    """The picture links of a decision, in the order of its text, then of its evidence."""
+    return links_in([description_of(item), *(e["ref"] for e in evidence_of(item.get("meta") or {}))])
+
+
 def due_of(item) -> datetime | None:
     meta = item.get("meta") or {}
     given = parse_time(meta.get("due_at"))
@@ -266,10 +272,11 @@ def blocks_of(item) -> list[dict]:
 
 
 class Api:
-    def __init__(self, sources: Sources, client: TgClient, csrf: str, runner=None, gate=None):
+    def __init__(self, sources: Sources, client: TgClient, csrf: str, runner=None, gate=None, pictures=None):
         self.sources, self.client, self.csrf = sources, client, csrf
         self.runner = runner or ProviderRunner()
         self.gate = gate or Gate()
+        self.pictures = pictures or Pictures()
 
     def snapshot(self, project: Project) -> tuple[list[dict], dict]:
         """The decisions of the project and the store hint: tg --json decisions, cached by the change token."""
@@ -329,7 +336,7 @@ class Api:
                     "picked_up_at": t.get("decided_seen_at") if isinstance(seen_row, int) and seen_row >= won["id"] else None,
                     "replanned_at": replanned["at"] if replanned else None, "needs_replan": waiting,
                     "override": {k: override[k] for k in ("choice", "label", "custom", "at")} if override else None,
-                    "blocks": blocks if waiting else [],
+                    "pictures": list(pictures_of(t)), "blocks": blocks if waiting else [],
                 })
             elif not done and meta.get("approval_state") != "pending":
                 due = due_of(t)
@@ -343,7 +350,7 @@ class Api:
                     "due_at": due.isoformat() if due else None, "urgency": urgency_of(due, now),
                     "blocks": blocks[:MAX_BLOCKS], "blocks_open": len(blocks), "asked_by": asked if isinstance(asked, dict) else None,
                     "context": meta.get("context") if isinstance(meta.get("context"), str) else None, "description": description_of(t),
-                    "evidence": evidence_of(meta), "decider": meta.get("decider"), "approval": is_approval(meta),
+                    "pictures": list(pictures_of(t)), "evidence": evidence_of(meta), "decider": meta.get("decider"), "approval": is_approval(meta),
                     "answerable": reason is None, "read_only": reason,
                 })
         opened.sort(key=sort_key)
@@ -353,6 +360,14 @@ class Api:
                else "no_handler" if not handler else "no_identity" if not login else "not_allowed")
         return {"project": project.name, "at": iso(now), "answerable": ok, "read_only": top, "local_login": login if login and not self.gate.gated(headers) else None, "manager": self.runner.manager_of(project.name),
                 "store": hint, "projects": self.projects(), "open": opened, "needs_replan": replan, "history": history}
+
+    def picture(self, project: Project, decision_id: int, link: str) -> tuple[bytes, str]:
+        """(the picture, its type). Raises PictureError for a link that does not stand in this decision, so no other file can be read."""
+        items, _ = self.snapshot(project)
+        place = next((pictures_of(t).get(link) for t in items if t["id"] == decision_id), None)
+        if place is None:
+            raise PictureError("this decision has no such picture")
+        return self.pictures.read(place, {k: v for k, v in os.environ.items() if k in ("PATH", "HOME") or k.startswith(GITHUB_PREFIXES)})
 
     def graph(self, project: Project, finished: str = "slim") -> tuple[dict, dict]:
         """graph-data of the store, cached by the token: every project of the default store, or the one project of a config."""

@@ -9,7 +9,7 @@ The app (`apps/taskgraph-app/`) serves three views, Plan, Live and Decisions, an
 | `./data.json?project=P`, `./version?project=P` | What Plan and the graph page poll: `tg graph-data` (with `version` set to its token). `&finished=slim` gives `graph-data --finished=slim`, which the page asks for; `full` is the default, for a page from an older version that is still open; another value is 400, and `{"app": "taskgraph-app", "version": <token>}`. `./version` with no project only says who answers: `{"app": "taskgraph-app", "version": <token of the first project, or null>}`; `tg serve` and a second app read it when the port is taken |
 | `./details.json?project=P` | `tg graph-data --finished=details`: the notes and meta that the slim page and data leave out. The graph page asks for it when a finished task is opened or searched. `&task=412` gives that task only, for the task panel of Plan |
 | `./assets/<name>` | The app's hashed script and style, cached for a year |
-| `./api/projects`, `./api/live`, `./api/decisions`, `POST ./api/decisions/<id>/answer` | The API below |
+| `./api/projects`, `./api/live`, `./api/decisions`, `POST ./api/decisions/<id>/answer`, `./api/picture` | The API below |
 
 URLs are relative because page-gate mounts the app under a prefix. The UI is built from `web/` and the bundle is committed in `dist/`; Node is needed only to change the UI (`cd web && pnpm install --frozen-lockfile && pnpm build`). CI rebuilds the bundle and fails when it differs from the committed one.
 
@@ -161,6 +161,8 @@ Called as `<decide...> <id> (--choice KEY [--note-file PATH] | --custom-file PAT
 - `history`: decisions with a winning row in the last 30 days (and every one that waits for a re-plan), newest first. A decision whose winning row has `Via: run.py` is left out until the owner overrides it: `run.py` filed it for itself (the values of the merge rules in force), and nobody answered it. Fields: `outcome` (`answered`, `custom`, `defaulted`, `overridden`), `choice`, `label`, `custom`, `note`, `by_you`, `via`, `at`, `delivery` (meta `decided_delivery`, else null), `picked_up_at` (when meta `decided_seen` reached the row; from `decided_seen_at` of `tg decisions`, the change journal; on a GitHub-backed project each cache records the change when it pulls it, so the time is when that cache saw the change, and it is null when the cache was built after the change), `replanned_at`, `needs_replan`, `override`, `blocks`. `by_you` is true when the request has a valid identity and the row was written by `operator`; no login is stored in a row.
 - `manager` is the last `manager` object a provider reply carried, or `{online: null, last_drain: null}`.
 
+An open decision and a history row carry `pictures`: the picture links of their text, and of the evidence. `GET ./api/picture?project=P&task=<id>&link=<link>` gives the file, read with the owner's `gh`. It answers only a link that stands in that decision, a file of at most 10 MB, and content that is a PNG, JPEG, GIF or WebP; anything else is 404 `no_picture`.
+
 `POST ./api/decisions/<id>/answer?project=P` takes (task numbers repeat across stores, so the project is required) `{"choice": "B", "note": "..."}`, `{"choice": "custom", "custom": "..."}` (1 to 4,000 characters after trimming, no note) or either with `"override": true`. The reply is always JSON with `http_status`, `state`, `needs_replan`, `delivery`, `row`, `winner` and `message`. A refusal also has `code`: `no_identity`, `identity`, `proof_mode`, `origin`, `csrf`, `not_allowed`, `no_handler`, `legacy`, `project_error`, `content_type`, `too_large`, `bad_input`. For `already_decided` and `defaulted`, `winner` is `{choice, label, custom, via, at, row}`, read from the store.
 
 ## Decision card fields
@@ -175,7 +177,7 @@ Any tool may set these optional meta keys of a `decision` node; the card shows t
 | `long_term` | text | the Long-term right line |
 | `due_at` | ISO time (no offset means local time) | the deadline; without it the end of the `decide_by` day |
 | `asked_by` | `{"session": "…", "task": 412, "ask": 41}` | the Asked by line |
-| `context` | Markdown subset: paragraphs, lists, code, quotes (`>`), links | the description under the title (about six lines, "Show more" for the rest); without it the notes of the task are the description |
+| `context` | Markdown subset: paragraphs, headings, lists, tables, code, quotes (`>`), links. A link to a PNG, JPEG, GIF or WebP file in a GitHub repository (`https://github.com/<owner>/<repo>/blob/<ref>/<path>`, a `<ref>` without `/`) is shown as a picture | the description under the title (about six lines, "Show more" for the rest); without it the notes of the task are the description |
 | `evidence` | list of `{"label": "…", "ref": "path or URL"}` | links (a URL) or file names |
 | `decider` | a key of `[deciders]` | who may answer |
 

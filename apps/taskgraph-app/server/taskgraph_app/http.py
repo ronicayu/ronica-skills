@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from taskgraph_app.api import Api, problem
+from taskgraph_app.pictures import PictureError
 from taskgraph_app.sources import Project, Sources
 from taskgraph_app.tgclient import TgClient, TgError
 
@@ -102,7 +103,7 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
                 except TgError:
                     token = None
                 self.send_json({"app": APP_NAME, "version": token})
-            elif path in ("/graph", "/version", "/data.json", "/details.json", "/api/decisions", "/api/live"):
+            elif path in ("/graph", "/version", "/data.json", "/details.json", "/api/decisions", "/api/live", "/api/picture"):
                 task = (query.get("task") or [""])[0]
                 if task and not re.fullmatch(r"[0-9]+", task):  # str.isdigit() accepts "²" and int() then fails
                     return self.send_json({"error": "bad_task", "message": "task must be a number"}, 400)
@@ -122,6 +123,12 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
             if path == "/api/decisions":
                 self.send_json(api.decisions(project, self.headers))
                 sources.note(project.name, None)
+            elif path == "/api/picture":
+                try:
+                    data, kind = api.picture(project, task or 0, (query.get("link") or [""])[0])
+                except PictureError as e:
+                    return self.send_json(problem(404, "no_picture", str(e)), 404)
+                self.send(data, kind, extra=[("Cache-Control", "private, max-age=300")])
             elif path == "/api/live":
                 self.send_json(api.live(project, task))
             elif path == "/version":

@@ -72,6 +72,7 @@ export function App() {
   const causes = [...new Set(failures.map((f) => f.text))].map((text) => ({ text, names: failures.filter((f) => f.text === text).map((f) => f.name) }));
   const waits = ({ data, errors }: { data: object; errors: object }) => (listed ? scope.some((name) => !(name in data) && !(name in errors)) : !projects.error);
   const unknown = project !== null && listed !== null && !listed.some((p) => p.name === project);
+  const updating = decisions.updating || live.updating;
   const login = scope.map((name) => decisions.data[name]?.local_login).find(Boolean) ?? null;
   const count = (n: number) => (n ? String(n) : undefined);
 
@@ -141,22 +142,25 @@ export function App() {
           </div>
         }
         actions={
-          <ThemeMenu
-            label={s.frame.appearance}
-            mode={{
-              label: s.frame.mode,
-              value: mode,
-              options: [
-                { value: "light", label: s.frame.light },
-                { value: "dark", label: s.frame.dark },
-                { value: "system", label: s.frame.system },
-              ],
-              onValueChange: (next) => {
-                setMode(next);
-                showMode(next);
-              },
-            }}
-          />
+          <>
+            <span role="status" className="text-xs text-muted-foreground">{updating && s.common.updating}</span>
+            <ThemeMenu
+              label={s.frame.appearance}
+              mode={{
+                label: s.frame.mode,
+                value: mode,
+                options: [
+                  { value: "light", label: s.frame.light },
+                  { value: "dark", label: s.frame.dark },
+                  { value: "system", label: s.frame.system },
+                ],
+                onValueChange: (next) => {
+                  setMode(next);
+                  showMode(next);
+                },
+              }}
+            />
+          </>
         }
       >
         <div className={FRAME[view]}>
@@ -177,7 +181,7 @@ export function App() {
           ) : view === "live" ? (
             <LiveView key={project} project={project} live={live.data} loading={waits(live)} names={scope} taskId={id} />
           ) : (
-            <DecisionsView key={project} project={project} data={decisions.data} loading={waits(decisions)} names={scope} picked={id} login={login} onAnswer={answer} onReload={reload} />
+            <DecisionsView key={project} project={project} data={decisions.data} loading={waits(decisions)} updating={decisions.updating} names={scope} picked={id} login={login} onAnswer={answer} onReload={reload} />
           )}
         </div>
       </AppShell>
