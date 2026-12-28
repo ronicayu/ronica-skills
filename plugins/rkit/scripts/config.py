@@ -3,7 +3,8 @@
 
 Usage:
     config.py [--root DIR] get <dotted.key> [--json]
-    config.py [--root DIR] show [--json]
+    config.py [--root DIR] show [--json | --details]
+    config.py [--root DIR] set < change.json
     config.py [--root DIR] check
     config.py [--root DIR] model <tier|override key>
     config.py [--root DIR] hold-rate [--last 200]
@@ -15,7 +16,11 @@ kind "choice:a,b" must be one of the listed strings. `check` reads no git
 state and makes no network call; run.py detects the code host from [merge].
 
     get     print one value: a scalar plainly, a table or list as JSON
-    show    print the merged config with defaults, as TOML-like text or JSON
+    show    print the merged config with defaults, as TOML-like text or JSON; --details prints JSON for the Taskgraph app:
+            each key with its value (secrets hidden), the file that sets it and its meaning, and the problems of the config
+    set     change one key of config_edit.EDITABLE in the local file, for the Taskgraph app. stdin: {"version": 1, "section", "key",
+            "was": <the value that the caller saw>, "value"}, or "reset": true instead of "value" to take the local value out. stdout:
+            {"state", "message"}; exit 0 `saved`, 2 `refused`, 3 `changed` (the value is no longer `was`)
     check   list every problem, or print `ok`
     model   resolve a tier or a models.overrides key to
             {"model": ..., "effort": ...}
@@ -86,6 +91,7 @@ GIT_NEEDED = (2, 38)
 LOCAL = ".agentic-team.local.toml"
 TODO = "TODO"
 TIERS = ("mechanical", "implementation", "judgement", "verifier")
+MODEL_KINDS = ("model", "model?")
 RULES = "workflow_rule"  # an optional array of tables, `[[workflow_rule]]`: the hard rules of the workflows; not in SCHEMA
 RULE_KEYS = ("name", "match_paths", "match_area", "require_stage", "approval", "risk", "on_timeout")
 RISK_LEVELS = ("low", "medium", "high")
@@ -583,11 +589,13 @@ class ConfigError(Exception):
 class Config(dict):
     """The merged config, plus the file-level problems found while loading."""
 
-    def __init__(self, data, root, errors, missing=False):
+    def __init__(self, data, root, errors, missing=False, tracked=None, local=None):
         super().__init__(data)
         self.root = root
         self.errors = errors
         self.missing = missing  # the tracked file does not exist
+        self.tracked = tracked or {}  # the two files as they were read
+        self.local = local or {}
 
 
 # ---------------------------------------------------------------- loading
@@ -690,7 +698,7 @@ def load(root="."):
     """Return the merged Config with defaults filled in. Never raises for a
     bad config; problems(config) reports what is wrong."""
     root = os.path.abspath(root)
-    errors = []
+    errors: list[str] = []
     tracked_path = os.path.join(root, TRACKED)
     local_path = os.path.join(root, LOCAL)
 
@@ -701,6 +709,12 @@ def load(root="."):
     else:
         tracked = read_toml(tracked_path, errors)
     local = read_toml(local_path, errors) if os.path.isfile(local_path) else {}
+    return merge(root, tracked, local, errors, missing)
+
+
+def merge(root, tracked, local, errors=(), missing=False):
+    """The Config of two files that were read."""
+    errors = list(errors)
     errors += unknown_keys(tracked, TRACKED) + unknown_keys(local, LOCAL)
 
     merged = deep_merge(tracked, local)
@@ -713,20 +727,20 @@ def load(root="."):
                 value = given[key]
             else:
                 value = default() if callable(default) else json.loads(json.dumps(default))
-            if kind in ("model", "model?") and value is not None:
+            if kind in MODEL_KINDS and value is not None:
                 value = normalize_model(value) or value
             elif kind in ("overrides", "tiermap") and isinstance(value, dict):
                 value = {k: normalize_model(v) or v for k, v in value.items()}
             data[section][key] = value
 
     if isinstance(merged.get(RULES), list):
-        data[RULES] = json.loads(json.dumps(merged[RULES]))
+        data[RULES] = json.loads(json.dumps(merged[RULES], default=str))
     sessions = data["sessions"]
     if sessions["timezone"] == "":
         sessions["timezone"] = system_timezone()
     if not sessions["timezone_label"] and isinstance(sessions["timezone"], str):
         sessions["timezone_label"] = zone_label(sessions["timezone"])
-    return Config(data, root, errors, missing)
+    return Config(data, root, errors, missing, tracked, local)
 
 
 # ------------------------------------------------------------- validation
@@ -827,7 +841,7 @@ def problems(config):
                 found.append(f"{dotted} is TODO; set it, or \"\" / [] if it does not apply")
                 continue
             if not type_ok(kind, value):
-                found.append(f"{dotted} must be {type_name(kind)}, not {json.dumps(value)}")
+                found.append(f"{dotted} must be {type_name(kind)}, not {json.dumps(value, default=str)}")
                 continue
             if kind == "timezone":
                 try:
@@ -1232,6 +1246,73 @@ def show_text(config):
     return "\n".join(lines).rstrip() + "\n"
 
 
+def compiles(pattern):
+    try:
+        return bool(re.compile(pattern))
+    except re.error:
+        return False
+
+
+def details(config):
+    """What `show --details` prints. A config with problems is shown too: the page names them."""
+    import config_view  # noqa: PLC0415 - config_view.py imports this module
+    from transcript_tail import Redactor  # noqa: PLC0415
+    given = config["view"]["redact"]
+    patterns = [p for p in given if type_ok("regexes", [p]) and compiles(p)] if isinstance(given, list) else []
+    return config_view.describe(config, config.tracked, config.local, problems(config), Redactor.for_project(config.root, patterns).text)
+
+
+def write_text(path, text):
+    """Replace the file in one step. It keeps its mode; a symlink stays, and its target gets the text."""
+    path = os.path.realpath(path)
+    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644
+    fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".agentic-team-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        os.chmod(temp, mode)
+        os.replace(temp, path)
+    except BaseException:
+        os.unlink(temp)
+        raise
+
+
+def change(root, request):
+    """One change of the local file. Returns (exit code, reply)."""
+    import config_edit  # noqa: PLC0415 - config_edit.py imports this module
+    import fcntl  # noqa: PLC0415
+    if not isinstance(request, dict) or request.get("version") != 1 or "was" not in request or not all(
+            isinstance(request.get(name), str) for name in ("section", "key")):
+        return 2, {"state": "refused", "message": "The request is not one that this version of rkit knows."}
+    section, key, reset = request["section"], request["key"], request.get("reset") is True
+    root = os.path.abspath(root)
+    lock = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        before = load(root)
+        if before.missing or any("TOML syntax error" in e or "cannot read" in e for e in before.errors):
+            raise config_edit.Refused("The config files cannot be read. Run `config.py check`.")
+        current = before[section][key] if key in SCHEMA.get(section, {}) else None
+        value = None if reset and (section, key) in config_edit.EDITABLE else config_edit.new_value(section, key, current, request.get("value"))
+        if request["was"] != config_edit.plain(current):
+            return 3, {"state": "changed", "message": f"{section}.{key} has changed since the page read it. Look at the new value first."}
+        path, text = os.path.join(root, LOCAL), ""
+        if os.path.exists(path):
+            with open(path, encoding="utf-8", newline="") as fh:
+                text = fh.read()
+        text = config_edit.edited(text, section, key, value)
+        known = problems(before)
+        new = [p for p in problems(merge(root, before.tracked, tomllib.loads(text))) if p not in known]
+        if new:
+            raise config_edit.Refused("; ".join(new))
+        write_text(path, text)
+    except config_edit.Refused as exc:
+        return 2, {"state": "refused", "message": str(exc)}
+    finally:
+        os.close(lock)
+    return 0, {"state": "saved", "message": ""}
+
+
 def fail(message, code=2):
     print(f"config.py: {message}", file=sys.stderr)
     sys.exit(code)
@@ -1343,7 +1424,10 @@ def main(argv=None):
     get.add_argument("key", help="dotted key, for example sessions.max_parallel")
     get.add_argument("--json", action="store_true", help="always print JSON")
     show = sub.add_parser("show", help="print the merged config with defaults")
-    show.add_argument("--json", action="store_true")
+    form = show.add_mutually_exclusive_group()
+    form.add_argument("--json", action="store_true")
+    form.add_argument("--details", action="store_true", help="JSON for the Taskgraph app: value, source and meaning of each key")
+    sub.add_parser("set", help="change one key in the local file, from JSON on stdin")
     sub.add_parser("check", help="list problems, or print ok")
     model = sub.add_parser("model", help="resolve a tier or a models.overrides key")
     model.add_argument("name", help="mechanical, implementation, judgement, verifier, or a models.overrides key")
@@ -1351,6 +1435,14 @@ def main(argv=None):
     rate.add_argument("--last", type=positive, default=200, metavar="N", help="how many commits (default: 200)")
     args = parser.parse_args(argv)
 
+    if args.command == "set":
+        try:
+            request = json.load(sys.stdin)
+        except ValueError:
+            request = None
+        code, reply = change(args.root, request)
+        print(json.dumps(reply, ensure_ascii=False))
+        sys.exit(code)
     config = load(args.root)
     try:
         if args.command == "check":
@@ -1372,6 +1464,8 @@ def main(argv=None):
                 print("\n".join(found))
                 sys.exit(2)
             print("ok")
+        elif args.command == "show" and args.details:
+            print(json.dumps(details(config), ensure_ascii=False))
         elif args.command == "show":
             for problem in problems(config):
                 print(f"config.py: warning: {problem}", file=sys.stderr)

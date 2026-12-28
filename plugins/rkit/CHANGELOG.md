@@ -17,6 +17,12 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.57.0
+
+- **The Taskgraph app shows the config of a project** (view Settings, app 1.5.0). `config.py show --details` prints each key with its value, the file that sets it and its meaning, and the problems that `check` finds in the two files. Tokens, values of `.env` files and what `[view] redact` names are hidden. The provider file names the command in a new key, `settings`, and the one of the next entry in `change_settings`. It is written by the first `run.py` command of this version in a project, so a Manager that still runs on an older version must be started again.
+- **The owner can change the daily settings on that page.** `config.py set` changes one key in `.agentic-team.local.toml`: `sessions.max_parallel`, the four tiers of `[models]`, `advisor`, `merge.method`, `merge.draft`, `notifications.digest` and `rounds.cap`. The other lines and their comments stay. It refuses every other key, a value that the page does not offer, and a change of a value that is no longer the one the page showed. The new value counts from the next `run.py` command; running tasks keep what they started with.
+- `config.py check` names a date where another value belongs. Before, it ended with an unexpected error.
+
 ## 0.56.3
 
 - **A Manager runs at medium effort and a pr-manager at high.** The start commands give `--effort`, because Claude Code applies the `effort` of an agent file only when the agent runs as a subagent. Start a pr-manager with `claude --bg --agent rkit:pr-manager --effort high --permission-mode auto "/loop Run one pr-manager round."`.

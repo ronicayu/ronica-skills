@@ -6,6 +6,7 @@ it.each([
   ["?project=demo", "#/plan/412", { project: "demo", view: "plan", id: 412 }],
   ["", "#/decisions/57", { project: null, view: "decisions", id: 57 }],
   ["?project=", "", { project: null, view: "decisions", id: null }],
+  ["?project=demo", "#/settings", { project: "demo", view: "settings", id: null }],
   ["", "#/nonsense", { project: null, view: "decisions", id: null }],
 ] as const)("reads %s%s", (search, hash, route) => {
   expect(parseRoute(search, hash)).toEqual(route);

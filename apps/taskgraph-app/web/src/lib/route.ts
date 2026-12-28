@@ -1,6 +1,6 @@
 import { useSyncExternalStore, type MouseEvent } from "react";
 
-export type View = "plan" | "live" | "decisions";
+export type View = "plan" | "live" | "decisions" | "settings";
 
 // The address says everything: `?project=<name>#/<view>/<id>`. Without a project the page shows all of them.
 export interface Route {
@@ -10,7 +10,7 @@ export interface Route {
 }
 
 export function parseRoute(search: string, hash: string): Route {
-  const m = /^#\/(plan|live|decisions)(?:\/(\d+))?/.exec(hash);
+  const m = /^#\/(plan|live|decisions|settings)(?:\/(\d+))?/.exec(hash);
   return { project: new URLSearchParams(search).get("project") || null, view: m ? (m[1] as View) : "decisions", id: m?.[2] ? Number(m[2]) : null };
 }
 

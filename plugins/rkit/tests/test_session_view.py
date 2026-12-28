@@ -531,6 +531,15 @@ class TailReaderTest(unittest.TestCase):
 
 
 class RegistrationTest(Base):
+    def test_the_file_names_a_settings_command_that_prints_the_config_of_the_project(self):
+        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        self.ok("notify-queue")
+        record = self.provider()
+        done = subprocess.run(record["settings"], cwd=record["cwd"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        keys = {k["name"]: k["value"] for k in json.loads(done.stdout)["sections"][0]["keys"]}
+        self.assertEqual(keys, {"project": "demo"})
+
     def provider(self):
         with open(os.path.join(self.providers, "demo.json")) as fh:
             return json.load(fh)

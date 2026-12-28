@@ -103,7 +103,7 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
                 except TgError:
                     token = None
                 self.send_json({"app": APP_NAME, "version": token})
-            elif path in ("/graph", "/version", "/data.json", "/details.json", "/api/decisions", "/api/live", "/api/picture"):
+            elif path in ("/graph", "/version", "/data.json", "/details.json", "/api/decisions", "/api/live", "/api/settings", "/api/picture"):
                 task = (query.get("task") or [""])[0]
                 if task and not re.fullmatch(r"[0-9]+", task):  # str.isdigit() accepts "²" and int() then fails
                     return self.send_json({"error": "bad_task", "message": "task must be a number"}, 400)
@@ -131,6 +131,8 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
                 self.send(data, kind, extra=[("Cache-Control", "private, max-age=300")])
             elif path == "/api/live":
                 self.send_json(api.live(project, task))
+            elif path == "/api/settings":
+                self.send_json(api.settings(project, self.headers))
             elif path == "/version":
                 version = client.version(sources.store(project), project.name)
                 self.send_json({"app": APP_NAME, "version": version.token})
@@ -154,20 +156,23 @@ def make_handler(web: Path, sources: Sources, client: TgClient, api: Api, app_ve
                 return
             url = urlsplit(self.path)
             m = ANSWER_PATH.fullmatch(url.path)
-            if not m:
+            if not m and url.path != "/api/settings":
                 self.send_error(404)
             elif "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
                 self.send_json({"http_status": 411, "state": "refused", "message": "Chunked bodies are not accepted."}, 411)
             else:
-                self.guarded(lambda: self.answer(int(m[1]), parse_qs(url.query)))
+                self.guarded(lambda: self.answer(int(m[1]) if m else None, parse_qs(url.query)))
 
-        def answer(self, decision_id, query):
+        def answer(self, decision_id, query):  # without a decision, the POST changes a setting
             project = self.project_of(query)
             if project is None:
                 length = self.headers.get("Content-Length") or "0"
                 self.rfile.read(min(int(length), 64 * 1024) if length.isascii() and length.isdigit() else 0)  # drain: a close with unread data would reset the connection
                 return
-            status, payload = api.answer(project, decision_id, self.headers, self.rfile.read)
+            if decision_id is None:
+                status, payload = api.change_setting(project, self.headers, self.rfile.read)
+            else:
+                status, payload = api.answer(project, decision_id, self.headers, self.rfile.read)
             self.send_json(payload, status)
 
         def index(self):

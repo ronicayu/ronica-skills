@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import APP, FAKE_TG, PLUGIN_TG, TG_FOR_TESTS, FakeTg
+from conftest import APP, FAKE_TG, PLUGIN_TG, RUN_PY, TG_FOR_TESTS, FakeTg
 
 HERE = Path(__file__).resolve().parent
 ENTRY = APP / "server" / "taskgraph-app"
@@ -125,10 +125,11 @@ class Server:
             self._csrf = re.search(r'name="tg-csrf" content="([^"]+)"', self.request("GET", "/")[2])[1]
         return self._csrf
 
-    def post(self, decision, body, *, identity=True, origin=ORIGIN, csrf=True, content_type="application/json", headers=None, project="demo"):
+    def post(self, target, body, *, identity=True, origin=ORIGIN, csrf=True, content_type="application/json", headers=None, project="demo"):
         head = {"Content-Type": content_type, **(IDENTITY if identity else {}), **({"Origin": origin} if origin else {}), **({"X-Taskgraph-CSRF": csrf if isinstance(csrf, str) else self.csrf} if csrf else {}), **(headers or {})}
         data = body if isinstance(body, (bytes, str)) else json.dumps(body, ensure_ascii=False)
-        status, _, text = self.request("POST", f"/api/decisions/{decision}/answer?project={project}", data.encode() if isinstance(data, str) else data, head)
+        path = target if isinstance(target, str) else f"decisions/{target}/answer"
+        status, _, text = self.request("POST", f"/api/{path}?project={project}", data.encode() if isinstance(data, str) else data, head)
         return status, json.loads(text)
 
 
@@ -1425,3 +1426,88 @@ def test_a_picture_of_a_decision_is_read_with_gh_and_no_other_file(world, tmp_pa
         assert (tmp_path / "gh.log").read_text().splitlines() == ["api -H Accept: application/vnd.github.raw repos/o/r/contents/a.png?ref=main"]
     finally:
         stop(proc)
+
+
+SETTINGS = [str(RUN_PY.parent / "config"), "show", "--details"]
+
+
+def test_the_settings_of_a_project_come_from_its_own_command(world, server):
+    (world.work / ".agentic-team.toml").write_text('taskgraph.project = "demo"\n[sessions]\nmax_parallel = 4\n')
+    world.register(settings=SETTINGS)
+    status, _, body = server.get("/api/settings?project=demo")
+    assert (status, body["provider"], body["file"], body["problems"]) == (200, "ok", ".agentic-team.toml", [])
+    keys = {(s["name"], k["name"]): k for s in body["sections"] for k in s["keys"]}
+    assert (keys["sessions", "max_parallel"]["value"], keys["sessions", "max_parallel"]["source"]) == (4, ".agentic-team.toml")
+    assert keys["merge", "mode"]["source"] is None
+
+
+CHANGE = [str(RUN_PY.parent / "config"), "set"]
+
+
+def parallel_of(server):
+    body = server.get("/api/settings?project=demo", IDENTITY)[2]
+    return body["editable"], next(k for s in body["sections"] for k in s["keys"] if k["name"] == "max_parallel")
+
+
+def test_the_operator_changes_a_setting_and_restores_it(world, server):
+    tracked = 'taskgraph.project = "demo"\n[sessions]\nmax_parallel = 4\n'
+    (world.work / ".agentic-team.toml").write_text(tracked)
+    world.register(settings=SETTINGS, change_settings=CHANGE)
+    world.gate()
+    ask = {"section": "sessions", "key": "max_parallel", "was": 4}
+    status, reply = server.post("settings", {**ask, "value": 6})
+    assert (status, reply["state"]) == (200, "saved")
+    editable, row = parallel_of(server)
+    assert (editable, row["value"], row["source"], row["edit"]["restore"]) == (True, 6, ".agentic-team.local.toml", 4)
+    status, reply = server.post("settings", {**ask, "value": 5})
+    assert (status, reply["state"]) == (409, "changed")
+    status, reply = server.post("settings", {**ask, "was": 6, "value": 99})
+    assert (status, reply["state"]) == (400, "refused") and "from 1 to 30" in reply["message"]
+    assert server.post("settings", {**ask, "was": 6, "reset": True})[0] == 200
+    assert parallel_of(server)[1]["source"] == ".agentic-team.toml"
+    assert (world.work / ".agentic-team.toml").read_text() == tracked
+
+
+@pytest.mark.parametrize("deciders, sent, code", [
+    ((LOGIN,), {"identity": False}, "no_identity"),
+    ((LOGIN,), {"origin": "https://evil.example"}, "origin"),
+    ((LOGIN,), {"csrf": False}, "csrf"),
+    ((LOGIN,), {"content_type": "text/plain"}, "content_type"),
+    (("someone@else.example",), {}, "not_allowed"),
+])
+def test_a_setting_changes_only_for_the_operator_on_the_page(world, server, deciders, sent, code):
+    (world.work / ".agentic-team.toml").write_text('taskgraph.project = "demo"\n')
+    world.register(settings=SETTINGS, change_settings=CHANGE)
+    world.gate(deciders)
+    status, reply = server.post("settings", {"section": "sessions", "key": "max_parallel", "was": 2, "value": 3}, **sent)
+    assert (reply["state"], reply["code"]) == ("refused", code) and status in (403, 415)
+    assert not (world.work / ".agentic-team.local.toml").exists()
+
+
+def test_settings_are_read_only_without_a_command_that_changes_them(world, server):
+    (world.work / ".agentic-team.toml").write_text('taskgraph.project = "demo"\n')
+    world.register(settings=SETTINGS)
+    world.gate()
+    assert parallel_of(server)[0] is False
+    assert server.post("settings", {"section": "sessions", "key": "max_parallel", "was": 2, "value": 3})[1]["code"] == "no_handler"
+    world.register(settings=SETTINGS, change_settings=[sys.executable, "-c", "import sys; sys.exit('boom')"])
+    status, reply = server.post("settings", {"section": "sessions", "key": "max_parallel", "was": 2, "value": 3})
+    assert (status, reply["state"]) == (502, "failed") and "boom" not in reply["message"]
+
+
+def test_a_project_without_a_settings_command_has_none(world, server):
+    world.register()
+    assert server.get("/api/settings?project=demo")[2]["provider"] == "none"
+    world.register(settings=["/no/such/command"])
+    assert server.get("/api/settings?project=demo")[2]["provider"] == "none"
+
+
+@pytest.mark.parametrize("script, error", [
+    ("import sys; sys.exit('boom')", "provider failed: boom"),
+    ("print('no json')", "provider failed: invalid JSON"),
+    ("print('{\"version\": 2, \"sections\": []}')", "provider failed: unexpected reply"),
+])
+def test_a_settings_command_that_fails_says_why(world, server, script, error):
+    world.register(settings=[sys.executable, "-c", script])
+    body = server.get("/api/settings?project=demo")[2]
+    assert (body["provider"], body["error"], body["sections"]) == ("failed", error, [])

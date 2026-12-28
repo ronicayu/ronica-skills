@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FolderIcon, LayersIcon, TriangleAlertIcon } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { Link } from "@/components/Link";
@@ -17,6 +17,7 @@ import { s } from "@/strings";
 import { DecisionsView } from "@/views/Decisions";
 import { LiveView } from "@/views/Live";
 import { PlanView } from "@/views/Plan";
+import { SettingsView } from "@/views/Settings";
 
 const LIVE_MS = 5000;
 const LIVE_ALL_MS = 15_000;
@@ -27,6 +28,7 @@ const FRAME: Record<View, string> = {
   plan: "-m-4 flex h-[calc(100svh-var(--app-shell-header,3.5rem))] flex-col md:-m-6",
   decisions: "-m-4 flex flex-col md:-m-6 lg:h-[calc(100svh-var(--app-shell-header,3.5rem))]",
   live: "",
+  settings: "",
 };
 
 export function App() {
@@ -55,11 +57,16 @@ export function App() {
   }, [open, view, project]);
 
   const { reload } = decisions;
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    void nav.current?.querySelector("[aria-current=page]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); // the tabs scroll when they do not fit
+  }, [view, project, look, open]);
   const answer = useCallback(postAnswer, []);
   const tabs: [View, string, number, string][] = [
     ...(all ? [] : [["plan", s.tab.plan, 0, ""] as [View, string, number, string]]),
     ["live", s.tab.live, look, s.tabBadge.live(look)],
     ["decisions", s.tab.decisions, open, s.tabBadge.decisions(open)],
+    ...(all ? [] : [["settings", s.tab.settings, 0, ""] as [View, string, number, string]]),
   ];
 
   const mine = project ? decisions.data[project] : undefined;
@@ -93,7 +100,7 @@ export function App() {
           </a>
         )}
         navigation={[
-          { links: [{ label: s.frame.all, href: href({ project: null, view: view === "plan" ? "decisions" : view }), icon: <LayersIcon />, current: all, count: count(total) }] },
+          { links: [{ label: s.frame.all, href: href({ project: null, view: view === "plan" || view === "settings" ? "decisions" : view }), icon: <LayersIcon />, current: all, count: count(total) }] },
           {
             label: s.frame.projects,
             links: (listed ?? []).map((p) => ({
@@ -121,17 +128,17 @@ export function App() {
                 {s.project.stale}
               </Badge>
             )}
-            <nav aria-label={s.frame.views} className="-my-1.5 flex max-md:-ml-3">
+            <nav ref={nav} aria-label={s.frame.views} className="-my-1.5 flex max-md:-mx-1.5 max-md:max-w-[calc(100%+0.75rem)] max-md:overflow-x-auto max-md:[scrollbar-width:none]">
               {tabs.map(([key, label, n, say]) => (
                 <Link
                   key={key}
                   to={{ project, view: key }}
                   aria-current={view === key ? "page" : undefined}
-                  className="relative flex h-13 items-center gap-1.5 px-3 text-muted-foreground after:absolute after:inset-x-3 after:bottom-0 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring aria-[current=page]:text-foreground aria-[current=page]:after:border-b-2 aria-[current=page]:after:border-mark max-md:h-11"
+                  className="relative flex h-13 shrink-0 items-center gap-1.5 px-3 whitespace-nowrap text-muted-foreground after:absolute after:inset-x-3 after:bottom-0 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring aria-[current=page]:text-foreground aria-[current=page]:after:border-b-2 aria-[current=page]:after:border-mark max-md:h-11 max-md:gap-1 max-md:px-1.5 max-md:after:inset-x-1.5"
                 >
                   {label}
                   {n > 0 && (
-                    <span className="rounded-full bg-warning-subtle px-1.5 text-xs font-semibold text-warning">
+                    <span className="rounded-full bg-warning-subtle px-1.5 text-xs max-md:px-1 font-semibold text-warning">
                       <span aria-hidden>{n}</span>
                       <span className="sr-only">{say}</span>
                     </span>
@@ -165,7 +172,7 @@ export function App() {
       >
         <div className={FRAME[view]}>
           {(projects.error || unknown || causes.length > 0) && (
-            <div className={`flex flex-col gap-2 ${view === "live" ? "mb-4" : "p-4 md:px-6"}`}>
+            <div className={`flex flex-col gap-2 ${FRAME[view] === "" ? "mb-4" : "p-4 md:px-6"}`}>
               {projects.error && (
                 <Notice tone="error" role="alert" title={problemText(projects.error) ?? (listed ? s.error.server : s.error.projects)} actions={<Button variant="outline" size="sm" onClick={projects.reload}>{s.common.retry}</Button>} />
               )}
@@ -178,6 +185,8 @@ export function App() {
           )}
           {unknown ? null : view === "plan" ? (
             <PlanView key={project} project={project} projects={readable} picked={id} decisions={mine?.open ?? []} answered={(mine?.history ?? []).map((h) => h.id).join(",")} />
+          ) : view === "settings" ? (
+            <SettingsView key={project} project={project} />
           ) : view === "live" ? (
             <LiveView key={project} project={project} live={live.data} loading={waits(live)} names={scope} taskId={id} />
           ) : (

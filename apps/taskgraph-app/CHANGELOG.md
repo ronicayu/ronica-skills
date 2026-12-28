@@ -2,6 +2,15 @@
 
 Each entry says what a version changes and how to upgrade from the version before it. The newest version is first.
 
+## 1.5.0
+
+Upgrading from 1.4.0: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. Update rkit to 0.57.0 too; a project shows its settings after the first `run.py` command of that version in it.
+
+- **A project shows how its Manager is set up.** The new view Settings lists what the project sets in `.agentic-team.toml` (models, parallel sessions, merge rules, what the Manager may decide alone), what each key means, and the problems that `config.py check` finds. "All settings" adds the rest. A value from `.agentic-team.local.toml` says so.
+- **The owner can change the daily settings there.** Parallel sessions, the models, the advisor, the merge method, draft requests, the digest and the round cap have a "Change" button. The new value goes into `.agentic-team.local.toml` and counts from the next command of the Manager; "Back to" takes it out again. The same logins that answer decisions may do this. What loosens a permission, runs a command or names the project changes in the file only.
+- On a phone the four tabs stand on one line.
+- The app gets this from two new optional commands in the provider file, `settings` and `change_settings` (`docs/api.md`).
+
 ## 1.4.0
 
 Upgrading from 1.3.0: run `install/install.sh` again, then `launchctl kickstart -k gui/$UID/local.taskgraph-app`. The plist does not change. To see the pictures of a private repository, `gh` must be logged in on the computer that runs the app.
