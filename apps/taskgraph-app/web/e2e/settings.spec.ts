@@ -21,9 +21,20 @@ test("Settings shows how the Manager is set up, and every setting on request", a
   await expect(row(page, "permission_mode").getByRole("button", { name: /^Change/ })).toHaveCount(0);
   await noSidewaysScroll(page);
   await noAxeFaults(page);
+});
+
+test("the tabs stay on one line, and the current one is in view when they do not fit", async ({ page, app }) => {
+  await page.goto(`${app.url}/?project=vmt#/settings`);
   const nav = page.getByRole("navigation", { name: "Views" });
-  expect(await nav.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0); // the four tabs fit beside the two badges
+  const settings = nav.getByRole("link", { name: "Settings" });
+  await expect(settings).toBeInViewport({ ratio: 0.99 });
+  await page.evaluate(() => void (document.documentElement.style.fontSize = "20px"));
+  await nav.getByRole("link", { name: "Plan" }).click();
+  await expect(nav.getByRole("link", { name: "Plan" })).toBeInViewport({ ratio: 0.99 });
+  await settings.click();
+  await expect(settings).toBeInViewport({ ratio: 0.99 });
   for (const link of await nav.getByRole("link").all()) expect(await link.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+  await noSidewaysScroll(page);
 });
 
 test("a setting is changed and restored on the page", async ({ page, app }) => {

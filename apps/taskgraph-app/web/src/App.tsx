@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FolderIcon, LayersIcon, TriangleAlertIcon } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { Link } from "@/components/Link";
@@ -57,6 +57,10 @@ export function App() {
   }, [open, view, project]);
 
   const { reload } = decisions;
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    void nav.current?.querySelector("[aria-current=page]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); // the tabs scroll when they do not fit
+  }, [view, project, look, open]);
   const answer = useCallback(postAnswer, []);
   const tabs: [View, string, number, string][] = [
     ...(all ? [] : [["plan", s.tab.plan, 0, ""] as [View, string, number, string]]),
@@ -124,7 +128,7 @@ export function App() {
                 {s.project.stale}
               </Badge>
             )}
-            <nav aria-label={s.frame.views} className="-my-1.5 flex max-md:-mx-1.5 max-md:max-w-[calc(100%+0.75rem)] max-md:overflow-x-auto max-md:[scrollbar-width:none]">
+            <nav ref={nav} aria-label={s.frame.views} className="-my-1.5 flex max-md:-mx-1.5 max-md:max-w-[calc(100%+0.75rem)] max-md:overflow-x-auto max-md:[scrollbar-width:none]">
               {tabs.map(([key, label, n, say]) => (
                 <Link
                   key={key}
