@@ -1,6 +1,6 @@
 # The API of the Taskgraph app
 
-The app (`apps/taskgraph-app/`) serves four views, Plan, Live, Decisions and Settings, and a JSON API that other tools can fill: a *session provider*, a *decision handler* and a *settings command*. The app knows nothing about what they are. rkit supplies all three (`run.py session --json`, `run.py decide` and `config.py show --details`). It reads Taskgraph only by running `tg --json` (see [How the app reads Taskgraph](#how-the-app-reads-taskgraph)) and never imports Taskgraph's code. The first version of these views shipped in Taskgraph 1.25.0 as `tg serve`; the API below is that API, plus `?project=` on every route, `./api/projects` and the `store` field.
+The app (`apps/taskgraph-app/`) serves four views, Plan, Live, Decisions and Settings, and a JSON API that other tools can fill: a *session provider*, a *decision handler*, a *settings command* and a *change command*. The app knows nothing about what they are. rkit supplies all four (`run.py session --json`, `run.py decide`, `config.py show --details` and `config.py set`). It reads Taskgraph only by running `tg --json` (see [How the app reads Taskgraph](#how-the-app-reads-taskgraph)) and never imports Taskgraph's code. The first version of these views shipped in Taskgraph 1.25.0 as `tg serve`; the API below is that API, plus `?project=` on every route, `./api/projects` and the `store` field.
 
 | URL (relative to the page) | What it is |
 |---|---|
@@ -87,6 +87,7 @@ The app reads every `*.json` in `~/.taskgraph/providers/` (`$TASKGRAPH_PROVIDERS
   "sessions": ["/path/to/run", "session", "--json"],
   "decide": ["/path/to/run", "decide"],
   "settings": ["/path/to/config", "show", "--details"],
+  "change_settings": ["/path/to/config", "set"],
   "taskgraph_config": "/path/to/the/project/.taskgraph.toml",
   "claude_config_dir": "/home/me/.claude-b",
   "written_by": "agentic-team 0.36.0",
@@ -94,7 +95,7 @@ The app reads every `*.json` in `~/.taskgraph/providers/` (`$TASKGRAPH_PROVIDERS
 }
 ```
 
-A file with another `version`, bad JSON, or a `sessions` command that does not exist is ignored (Live then says `no session provider for <project>`), and so is a file that others can write. A `decide` command that does not exist counts as no handler, and a `settings` command that does not exist as none. `taskgraph_config` is optional: the absolute path of the project's `.taskgraph.toml` (rkit writes it when `tg` finds one from the project root). `claude_config_dir` is optional: the absolute path of the Claude Code config directory of the Manager (agentic-team 0.55.3 writes it when `CLAUDE_CONFIG_DIR` is set). Commands run with `cwd` as the working directory, without a shell, with the environment of the project (see [How the app reads Taskgraph](#how-the-app-reads-taskgraph)), and with `CLAUDE_CONFIG_DIR` set to `claude_config_dir` when the registration has one. The app's own `CLAUDE_CONFIG_DIR` is never passed on: one app serves projects of several accounts.
+A file with another `version`, bad JSON, or a `sessions` command that does not exist is ignored (Live then says `no session provider for <project>`), and so is a file that others can write. A `decide` command that does not exist counts as no handler, and a `settings` or `change_settings` command that does not exist as none. `taskgraph_config` is optional: the absolute path of the project's `.taskgraph.toml` (rkit writes it when `tg` finds one from the project root). `claude_config_dir` is optional: the absolute path of the Claude Code config directory of the Manager (agentic-team 0.55.3 writes it when `CLAUDE_CONFIG_DIR` is set). Commands run with `cwd` as the working directory, without a shell, with the environment of the project (see [How the app reads Taskgraph](#how-the-app-reads-taskgraph)), and with `CLAUDE_CONFIG_DIR` set to `claude_config_dir` when the registration has one. The app's own `CLAUDE_CONFIG_DIR` is never passed on: one app serves projects of several accounts.
 
 ## Session provider
 
@@ -150,20 +151,28 @@ Called as `<decide...> <id> (--choice KEY [--note-file PATH] | --custom-file PAT
 
 ## Settings command
 
-Optional. Called with nothing on stdin. It prints how the tool is set up in this project, as one JSON object, and exits 0. It must change nothing: the page only shows it.
+Optional. Called with nothing on stdin. It prints how the tool is set up in this project, as one JSON object, and exits 0. It must change nothing.
 
 ```json
 {
   "version": 1,
   "file": ".agentic-team.toml",
+  "local_file": ".agentic-team.local.toml",
   "problems": ["sessions.max_parallel must be a positive integer"],
   "sections": [{"name": "sessions", "about": "", "keys": [
-    {"name": "max_parallel", "value": 4, "source": ".agentic-team.local.toml", "about": "Cap on in-flight sessions."}
+    {"name": "max_parallel", "value": 4, "source": ".agentic-team.local.toml", "about": "Cap on in-flight sessions.",
+     "edit": {"type": "number", "min": 1, "max": 30, "value": 4, "restore": 2}}
   ]}]
 }
 ```
 
 `value` is any JSON value. `source` names the file that sets the key, or is null for a default. `file` is the file that the project shares; the page names the `source` of a key only when it is another one. `about` is text in the Markdown subset. The command hides secrets before it prints. The errors of the session provider apply: another exit code, a timeout (8 s) or another shape shows `provider failed: …`.
+
+`edit` is there only for a key that the page may change. `type` is `number` (with `min` and `max`), `switch`, `choice` (with `options`) or `model` (with `models` and `efforts`; its values are `{"model", "effort"}`, where `effort` may be null). `value` is the value as the change command takes it, and `restore` the value that comes back without the one of `local_file`; it is missing when that file does not set the key.
+
+## Change command
+
+Optional: `change_settings` in the registration. Called with one JSON object on stdin: `{"version": 1, "section": "sessions", "key": "max_parallel", "was": 4, "value": 6}`, or `"reset": true` instead of `value` to take the local value out. `was` is the `edit.value` that the page showed. It prints `{"state", "message"}` and exits 0 (`saved`), 2 (`refused`; the page shows `message`) or 3 (`changed`: the value is no longer `was`, and nothing was written). The command decides which keys may change and checks each value; the app passes on what the page sends.
 
 ## HTTP API
 
@@ -171,7 +180,9 @@ Optional. Called with nothing on stdin. It prints how the tool is set up in this
 
 `GET ./api/live?project=P[&task=N]` returns `{project, at, provider, error, store, tasks, manager?}`. `tasks` lists the in-progress tasks of `P` (type `task` or `issue`), or task `N` whatever its state, each as `{id, title, attempt, sessions}`. `provider` is `ok`, `none` (no registration) or `failed` (then `error` says why and every task has no sessions). `attempt` is the highest attempt of its sessions. `manager` is passed through from the provider.
 
-`GET ./api/settings?project=P` returns `{project, provider, error, file, problems, sections}`: the reply of the settings command, with `provider` as in `./api/live` (`none`: the registration names no such command). The command runs at each request.
+`GET ./api/settings?project=P` returns `{project, provider, error, file, local_file, editable, problems, sections}`: the reply of the settings command, with `provider` as in `./api/live` (`none`: the registration names no such command). The command runs at each request. `editable` is true when the registration has a `change_settings` command and the login of the request is one of `[deciders] operator`.
+
+`POST ./api/settings?project=P` takes the body of the [change command](#change-command) without `version`, after the same checks of login, origin and page token as an answer to a decision. The login must be one of `[deciders] operator`. The reply is `{http_status, state, message}`, with `state` `saved` (200), `refused` (400, or 403 and others with a `code`), `changed` (409) or `failed` (502). The log of the app names the project and the key, not the value or the login.
 
 `GET ./api/decisions?project=P` returns `{project, at, answerable, read_only, local_login, manager, store, projects, open, needs_replan, history}`. `projects` is the list of `./api/projects`.
 

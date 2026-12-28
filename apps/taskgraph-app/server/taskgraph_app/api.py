@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from taskgraph_app.pictures import PictureError, Pictures, links_in
-from taskgraph_app.providers import ProviderError, ProviderRunner, read_serve_toml, run_handler, run_settings
+from taskgraph_app.providers import ProviderError, ProviderRunner, read_serve_toml, run_change, run_handler, run_settings
 from taskgraph_app.sources import GITHUB_PREFIXES, Project, Sources
 from taskgraph_app.tgclient import TgClient
 
@@ -27,6 +27,7 @@ FIELD_RE = re.compile(r"^(Choice|Label|Note|Via|At|Custom|Plan):[ \t]?(.*)$")
 CJK_RE = re.compile(r"[぀-ヿ㐀-鿿]")
 DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 LEGACY_HINT = "This decision has a free-text default from before the card fields. Answer it in the Manager session, or run: run.py decide {id} --choice <key>"
+OPERATOR = "operator"  # the deciders who may change the settings of a project
 APPROVE = "approve"  # the one implicit option of an approval decision, as run.py has it
 GATE_HINT = "answer through page-gate, or run: run.py decide {id} --choice <key>"
 EXIT_STATES = {3: ("already_decided", 409), 4: ("closed", 410), 5: ("defaulted", 409)}
@@ -402,8 +403,8 @@ class Api:
             out["manager"] = reply["manager"]
         return out
 
-    def settings(self, project: Project) -> dict:
-        out: dict[str, Any] = {"project": project.name, "provider": "ok", "error": None, "file": None, "problems": [], "sections": []}
+    def settings(self, project: Project, headers) -> dict:
+        out: dict[str, Any] = {"project": project.name, "provider": "ok", "error": None, "file": None, "local_file": None, "editable": False, "problems": [], "sections": []}
         reg = self.sources.registration(project.name)
         if reg is None or not reg.settings:
             return dict(out, provider="none")
@@ -411,46 +412,80 @@ class Api:
             reply = run_settings(reg, self.sources.env(project))
         except ProviderError as e:
             return dict(out, provider="failed", error=str(e))
-        return dict(out, file=reply.get("file"), problems=reply.get("problems") or [], sections=reply["sections"])
+        editable = reg.change_settings is not None and self.gate.allowed(self.identity(headers), OPERATOR)
+        return dict(out, file=reply.get("file"), local_file=reply.get("local_file"), editable=editable, problems=reply.get("problems") or [], sections=reply["sections"])
 
-    def answer(self, project: Project, decision_id: int, headers, read) -> tuple[int, dict]:
-        def refuse(status, code, message):
-            return status, {"http_status": status, "state": "refused", "code": code, "needs_replan": False, "delivery": None, "row": None, "winner": None, "message": message}
+    def change_setting(self, project: Project, headers, read) -> tuple[int, dict]:
+        def reply(status, state, message, code=None):
+            return status, {"http_status": status, "state": state, "message": message, **({"code": code} if code else {})}
 
+        login, body, refusal = self.sender(headers, read, "Open the page through page-gate, or edit the file.")
+        if refusal:
+            return reply(refusal[0], "refused", refusal[2], refusal[1])
+        if project.error:
+            return reply(409, "refused", "This project cannot be read, so nothing was changed.", "project_error")
+        if not self.gate.allowed(login, OPERATOR):
+            return reply(403, "refused", "Your login may not change the settings.", "not_allowed")
+        reg = self.sources.registration(project.name)
+        if reg is None or not reg.change_settings:
+            return reply(403, "refused", f"The settings of {project.name} cannot be changed here.", "no_handler")
+        request = {"version": 1, **{k: body[k] for k in ("section", "key", "was", "value", "reset") if k in body}}
+        name = f"setting {project.name} {str(request.get('section'))[:40]!r} {str(request.get('key'))[:40]!r}"
+        try:
+            code, done = run_change(reg, request, self.sources.env(project))
+        except ProviderError as e:
+            print(f"taskgraph-app: {name} was not saved: {e}", file=sys.stderr)
+            return reply(502, "failed", "The setting may not be saved. Look at the value, then try again.")
+        if code == 0:
+            print(f"taskgraph-app: {name} was {'restored' if body.get('reset') is True else 'changed'}", file=sys.stderr)
+            return reply(200, "saved", "Saved")
+        return reply(409 if code == 3 else 400, "changed" if code == 3 else "refused", str(done.get("message") or "The setting was refused."))
+
+    def sender(self, headers, read, hint: str) -> tuple[str | None, dict, tuple[int, str, str] | None]:
+        """Who sends this POST, and its JSON body: (login, body, None), or (None, {}, refusal). `hint` is for a sender without identity."""
         fault = self.gate.fault(headers)
         if fault:
-            return refuse(403, fault[0], fault[1])
+            return None, {}, (403, fault[0], fault[1])
         gated = self.gate.gated(headers)
         if gated or not self.gate.trust()["on"]:
             login = self.gate.login(headers)
             if login is None:
-                return refuse(403, "no_identity", GATE_HINT.format(id=decision_id))
+                return None, {}, (403, "no_identity", hint)
             origin, _ = self.gate.settings()
             if not origin or headers.get("Origin") != origin:
-                return refuse(403, "origin", "The request does not come from the configured page origin.")
+                return None, {}, (403, "origin", "The request does not come from the configured page origin.")
         else:
             if self.gate.local_login(headers) is None:
-                return refuse(403, "no_identity", GATE_HINT.format(id=decision_id))
+                return None, {}, (403, "no_identity", hint)
             login = self.gate.local_login(headers, post=True)
             if login is None:
-                return refuse(403, "origin", "The request does not come from the page of this address.")
+                return None, {}, (403, "origin", "The request does not come from the page of this address.")
         if not hmac.compare_digest((headers.get("X-Taskgraph-CSRF") or "").encode(), self.csrf.encode()):
-            return refuse(403, "csrf", "The page token is stale. Reload the page and send again.")
+            return None, {}, (403, "csrf", "The page token is stale. Reload the page and send again.")
         if (headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
-            return refuse(415, "content_type", "The body must be application/json.")
+            return None, {}, (415, "content_type", "The body must be application/json.")
         try:
             length = int(headers.get("Content-Length") or "")
         except ValueError:
-            return refuse(411, "length", "Content-Length is required.")
+            return None, {}, (411, "length", "Content-Length is required.")
         if length < 0 or length > MAX_BODY:
             read(min(max(length, 0), 64 * MAX_BODY))  # drain it: a close with unread data would reset the connection under the reply
-            return refuse(413, "too_large", f"The body is larger than {MAX_BODY // 1024} KiB.")
+            return None, {}, (413, "too_large", f"The body is larger than {MAX_BODY // 1024} KiB.")
         try:
             body = json.loads(read(length).decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             body = None
         if not isinstance(body, dict):
-            return refuse(400, "bad_input", "The body must be a JSON object.")
+            return None, {}, (400, "bad_input", "The body must be a JSON object.")
+        return login, body, None
+
+    def answer(self, project: Project, decision_id: int, headers, read) -> tuple[int, dict]:
+        def refuse(status, code, message):
+            return status, {"http_status": status, "state": "refused", "code": code, "needs_replan": False, "delivery": None, "row": None, "winner": None, "message": message}
+
+        login, body, refusal = self.sender(headers, read, GATE_HINT.format(id=decision_id))
+        if refusal:
+            return refuse(*refusal)
         if project.error:
             return refuse(409, "project_error", "This project cannot be read, so nothing was recorded.")
 

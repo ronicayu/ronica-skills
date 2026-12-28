@@ -1,12 +1,13 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Setting, SettingsPayload } from "@/lib/api";
+import type { Setting, SettingEdit, SettingsPayload } from "@/lib/api";
 import { SettingsView } from "@/views/Settings";
 
 const FILE = ".agentic-team.toml";
+const LOCAL = ".agentic-team.local.toml";
 const setting = (name: string, value: Setting["value"], source: string | null = FILE, about = "") => ({ name, value, source, about });
-const payload = (over: Partial<SettingsPayload> = {}): SettingsPayload => ({ project: "demo", provider: "ok", error: null, file: FILE, problems: [], sections: [], ...over });
+const payload = (over: Partial<SettingsPayload> = {}): SettingsPayload => ({ project: "demo", provider: "ok", error: null, file: FILE, local_file: LOCAL, editable: false, problems: [], sections: [], ...over });
 
 function show(over: Partial<SettingsPayload>) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(payload(over)))));
@@ -52,4 +53,63 @@ it.each([
 ] as [Partial<SettingsPayload>, string][])("says why there is nothing: %j", async (over, text) => {
   show(over);
   expect(await screen.findByText(text)).toBeInTheDocument();
+});
+
+const parallel: SettingEdit = { type: "number", min: 1, max: 30, value: 3 };
+const editable = (value: Setting["value"], edit: SettingEdit, name = "max_parallel") => ({ editable: true, sections: [{ name: "sessions", about: "", keys: [{ ...setting(name, value), edit }] }] });
+
+/** The server: `reads` are the replies to the GETs, the last one again and again. */
+function serve(reads: Partial<SettingsPayload>[], reply: object, status = 200) {
+  const sent: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_: string, init?: RequestInit) => {
+    if (init?.method !== "POST") return new Response(JSON.stringify(payload(reads.length > 1 && sent.length ? reads[1] : reads[0])));
+    sent.push(JSON.parse(String(init.body)));
+    return new Response(JSON.stringify(reply), { status });
+  }));
+  render(<SettingsView project="demo" />);
+  return sent;
+}
+
+it("changes a number and shows the new value", async () => {
+  const sent = serve([editable(3, parallel), editable(5, { ...parallel, value: 5, restore: 3 })], { state: "saved", message: "" });
+  await userEvent.click(await screen.findByRole("button", { name: "Change max_parallel" }));
+  const input = screen.getByRole("spinbutton", { name: "max_parallel" });
+  expect(input).toHaveFocus();
+  await userEvent.clear(input);
+  await userEvent.type(input, "5{Enter}");
+  expect(await screen.findByText("5")).toBeInTheDocument();
+  expect(sent).toEqual([{ section: "sessions", key: "max_parallel", was: 3, value: 5 }]);
+  expect(screen.getByRole("button", { name: "Change max_parallel" })).toHaveFocus();
+  await userEvent.click(screen.getByRole("button", { name: /^Back to 3/ }));
+  expect(sent[1]).toEqual({ section: "sessions", key: "max_parallel", was: 5, reset: true });
+});
+
+it.each([
+  ["a model", { type: "model", models: ["sonnet", "opus"], efforts: ["low", "high"], value: { model: "sonnet", effort: "high" } }, async () => {
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "x: Model" }), "opus");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "x: Effort" }), "Default effort");
+  }, { model: "opus", effort: null }],
+  ["a switch", { type: "switch", value: false }, () => userEvent.selectOptions(screen.getByRole("combobox"), "On"), true],
+  ["a choice", { type: "choice", options: ["merge", "squash"], value: "merge" }, () => userEvent.selectOptions(screen.getByRole("combobox"), "squash"), "squash"],
+] as [string, SettingEdit, () => Promise<void>, unknown][])("sends %s in the form the server takes", async (_, edit, pick, value) => {
+  const sent = serve([editable("old", edit, "x")], { state: "saved", message: "" });
+  await userEvent.click(await screen.findByRole("button", { name: "Change x" }));
+  await pick();
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(sent).toEqual([{ section: "sessions", key: "x", was: edit.value, value }]);
+});
+
+it("keeps the form and says why when the change is refused", async () => {
+  serve([editable(3, parallel)], { state: "refused", message: "Not that one." }, 400);
+  await userEvent.click(await screen.findByRole("button", { name: "Change max_parallel" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Not that one.");
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+});
+
+it("has no way to change a setting for a reader who may not", async () => {
+  show({ ...editable(3, parallel), editable: false });
+  await row("max_parallel");
+  expect(screen.queryByRole("button", { name: /Change/ })).not.toBeInTheDocument();
 });

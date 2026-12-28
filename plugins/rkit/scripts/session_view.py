@@ -41,7 +41,8 @@ def provider_record(run):
     script = os.path.join(PLUGIN_ROOT, "scripts", "run")
     record = {"version": PROVIDER_VERSION, "project": run.project, "cwd": run.root,
               "sessions": [script, "session", "--json"], "decide": [script, "decide"],
-              "settings": [os.path.join(PLUGIN_ROOT, "scripts", "config"), "show", "--details"]}
+              "settings": [os.path.join(PLUGIN_ROOT, "scripts", "config"), "show", "--details"],
+              "change_settings": [os.path.join(PLUGIN_ROOT, "scripts", "config"), "set"]}
     config = taskgraph_file(run.root)  # the Taskgraph app reads the projects that this file lists
     if config and taskgraph_lists(config, run.project):  # a file that does not list this project would only send the app to the wrong store
         record["taskgraph_config"] = os.path.abspath(config)

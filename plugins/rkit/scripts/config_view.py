@@ -4,7 +4,8 @@
 
 import re
 
-from config import DESCRIPTIONS, LOCAL, RULES, SCHEMA, SECTION_NOTES, TRACKED
+from config import DESCRIPTIONS, LOCAL, RULES, SCHEMA, SECTION_NOTES, TRACKED, merge
+from config_edit import field
 
 VIEW_VERSION = 1
 MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\((?!https?://)[^)]*\)")  # a link relative to docs/ leads nowhere on the page
@@ -31,12 +32,26 @@ def source_of(section, key, tracked, local):
     return None
 
 
+def editing(config, tracked, local, section, key, redact):
+    """{"edit": ...} for a key that `config.py set` changes, else {}. `restore` is the value without the one of the local file."""
+    form = field(section, key, config[section][key])
+    if form is None or shown(form["value"], redact) != shown(form["value"], str):  # a hidden value would come back as the new one
+        return {}
+    if source_of(section, key, {}, local):
+        rest = {name: {k: v for k, v in body.items() if (name, k) != (section, key)} if isinstance(body, dict) else body
+                for name, body in local.items()}
+        form["restore"] = shown(merge(config.root, tracked, rest)[section][key], redact)
+    return {"edit": form}
+
+
 def describe(config, tracked, local, problems, redact=lambda text: text):
-    """`tracked` and `local` are the two files as they were read. `source` is the file that sets the key, or None for a default."""
+    """`tracked` and `local` are the two files as they were read. `source` is the file that sets the key, or None for a default.
+    `edit` is there for a key that the owner may change on the page."""
     sections = []
     for section, keys in SCHEMA.items():
         rows = [{"name": key, "value": shown(config[section][key], redact), "source": source_of(section, key, tracked, local),
-                 "about": MARKDOWN_LINK.sub(r"\1", DESCRIPTIONS[section][key])} for key in keys]
+                 "about": MARKDOWN_LINK.sub(r"\1", DESCRIPTIONS[section][key]),
+                 **editing(config, tracked, local, section, key, redact)} for key in keys]
         sections.append({"name": section, "about": MARKDOWN_LINK.sub(r"\1", SECTION_NOTES.get(section, "")), "keys": rows})
     rules = config.get(RULES) or []
     if rules:
@@ -44,4 +59,4 @@ def describe(config, tracked, local, problems, redact=lambda text: text):
         sections.append({"name": RULES, "about": "The hard rules of the workflows.", "keys": [
             {"name": str(rule.get("name") or n) if isinstance(rule, dict) else str(n), "value": shown(rule, redact), "source": source, "about": ""}
             for n, rule in enumerate(rules, 1)]})
-    return {"version": VIEW_VERSION, "file": TRACKED, "problems": [redact(p) for p in problems], "sections": sections}
+    return {"version": VIEW_VERSION, "file": TRACKED, "local_file": LOCAL, "problems": [redact(p) for p in problems], "sections": sections}

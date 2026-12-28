@@ -14,6 +14,7 @@ brief carries what they need.
 "${CLAUDE_PLUGIN_ROOT}/scripts/config" get models --json          # always JSON
 "${CLAUDE_PLUGIN_ROOT}/scripts/config" show                       # the merged config with defaults filled in
 "${CLAUDE_PLUGIN_ROOT}/scripts/config" show --details             # JSON for the Settings view of the Taskgraph app: value, source and meaning of each key, secrets hidden
+"${CLAUDE_PLUGIN_ROOT}/scripts/config" set < change.json          # for the same view: change one of the daily settings in the local file (config_edit.EDITABLE); every other key changes in the files only
 "${CLAUDE_PLUGIN_ROOT}/scripts/config" model implementation       # {"model": "sonnet", "effort": "high"}
 "${CLAUDE_PLUGIN_ROOT}/scripts/config" model "data migration"     # a models.overrides key, else a tier
 ```

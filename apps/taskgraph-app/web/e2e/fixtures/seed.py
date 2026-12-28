@@ -135,6 +135,7 @@ if "--no-provider" not in flags:
         "version": 1, "project": PROJECT, "cwd": str(folder), "written_by": "e2e",
         "sessions": [sys.executable, str(here / "fake_provider.py")],
         "settings": [str(here.parents[4] / "plugins" / "rkit" / "scripts" / "config"), "show", "--details"],
+        "change_settings": [str(here.parents[4] / "plugins" / "rkit" / "scripts" / "config"), "set"],
         **({} if "--no-handler" in flags else {"decide": [sys.executable, str(here / "fake_handler.py")]}),
     }
     (home / "providers" / f"{PROJECT}.json").write_text(json.dumps(registration))

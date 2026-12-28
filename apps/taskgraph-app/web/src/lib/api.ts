@@ -167,6 +167,32 @@ export interface Setting {
   /** The file that sets it, or null for a default. */
   source: string | null;
   about: string;
+  /** How to change it. Missing: the page only shows it. */
+  edit?: SettingEdit;
+}
+
+export type ModelChoice = { model: string; effort: string | null };
+/** `restore`: the value that comes back when the one of this computer goes; missing when there is none. */
+export type SettingEdit = { restore?: SettingValue } & (
+  | { type: "number"; min: number; max: number; value: number }
+  | { type: "switch"; value: boolean }
+  | { type: "choice"; options: string[]; value: string }
+  | { type: "model"; models: string[]; efforts: string[]; value: ModelChoice | null }
+);
+
+export interface SettingChange {
+  section: string;
+  key: string;
+  was: SettingEdit["value"];
+  value?: SettingEdit["value"];
+  reset?: true;
+}
+
+export interface SettingReply {
+  http_status: number;
+  state: "saved" | "refused" | "changed" | "failed";
+  message: string;
+  code?: string;
 }
 
 export interface SettingsPayload {
@@ -175,6 +201,9 @@ export interface SettingsPayload {
   error: string | null;
   /** The file that the project shares. A setting from another file says so. */
   file: string | null;
+  /** The file of this computer, which gets the changes of the page. */
+  local_file: string | null;
+  editable: boolean;
   problems: string[];
   sections: { name: string; about: string; keys: Setting[] }[];
 }
@@ -302,10 +331,11 @@ async function renewCsrf(): Promise<void> {
   }
 }
 
-export async function postAnswer(project: string, id: number, body: AnswerBody): Promise<AnswerReply> {
+/** One POST. `failure` makes the reply when the server gives none. */
+async function post<T extends { code?: string }>(path: string, body: unknown, failure: (status: number, code: string) => T): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(apiPath(`decisions/${id}/answer`, project), {
+    res = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Taskgraph-CSRF": csrfToken() },
       body: JSON.stringify(body),
@@ -313,9 +343,9 @@ export async function postAnswer(project: string, id: number, body: AnswerBody):
   } catch {
     return failure(0, "network");
   }
-  let reply: AnswerReply;
+  let reply: T;
   try {
-    reply = (await res.json()) as AnswerReply;
+    reply = (await res.json()) as T;
   } catch {
     return failure(res.status, "bad_reply");
   }
@@ -323,6 +353,8 @@ export async function postAnswer(project: string, id: number, body: AnswerBody):
   return { ...reply, http_status: res.status };
 }
 
-function failure(status: number, code: string): AnswerReply {
-  return { http_status: status, state: "failed", needs_replan: false, delivery: null, row: null, winner: null, message: "", code };
-}
+export const postAnswer = (project: string, id: number, body: AnswerBody) =>
+  post<AnswerReply>(apiPath(`decisions/${id}/answer`, project), body, (status, code) => ({ http_status: status, state: "failed", needs_replan: false, delivery: null, row: null, winner: null, message: "", code }));
+
+export const postSetting = (project: string, change: SettingChange) =>
+  post<SettingReply>(apiPath("settings", project), change, (status, code) => ({ http_status: status, state: "failed", message: "", code }));

@@ -94,6 +94,7 @@ run `npm install -g pele` once, then
 | `scripts/tg-path.sh` | Finds the installed Taskgraph CLI. `TASKGRAPH_TG` overrides it. |
 | `scripts/python-path.sh` | Finds a Python 3.11 or later. `AGENTIC_TEAM_PYTHON` overrides it. |
 | `scripts/config.py` | Reads, merges, and validates the project config; holds every default |
+| `scripts/config_view.py`, `scripts/config_edit.py` | What the Settings view of the Taskgraph app shows, and the keys that it may change, as pure functions |
 | `scripts/mailbox.py` | The worker's mailbox commands (`ask`, `inbox`, `ack`, and the `checkin` and `hook` commands that the `--settings` hooks run) |
 | `scripts/host.py` | The code host seam: GitHub through `gh`, GitLab through `glab` |
 | `scripts/run.py` | The command line of the workflow: the parser, the table of commands and `main` |

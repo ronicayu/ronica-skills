@@ -124,17 +124,17 @@ export function App() {
                 {s.project.stale}
               </Badge>
             )}
-            <nav aria-label={s.frame.views} className="-my-1.5 flex max-md:-ml-3">
+            <nav aria-label={s.frame.views} className="-my-1.5 flex max-md:-mx-1.5 max-md:max-w-[calc(100%+0.75rem)] max-md:overflow-x-auto max-md:[scrollbar-width:none]">
               {tabs.map(([key, label, n, say]) => (
                 <Link
                   key={key}
                   to={{ project, view: key }}
                   aria-current={view === key ? "page" : undefined}
-                  className="relative flex h-13 items-center gap-1.5 px-3 text-muted-foreground after:absolute after:inset-x-3 after:bottom-0 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring aria-[current=page]:text-foreground aria-[current=page]:after:border-b-2 aria-[current=page]:after:border-mark max-md:h-11"
+                  className="relative flex h-13 shrink-0 items-center gap-1.5 px-3 whitespace-nowrap text-muted-foreground after:absolute after:inset-x-3 after:bottom-0 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring aria-[current=page]:text-foreground aria-[current=page]:after:border-b-2 aria-[current=page]:after:border-mark max-md:h-11 max-md:gap-1 max-md:px-1.5 max-md:after:inset-x-1.5"
                 >
                   {label}
                   {n > 0 && (
-                    <span className="rounded-full bg-warning-subtle px-1.5 text-xs font-semibold text-warning">
+                    <span className="rounded-full bg-warning-subtle px-1.5 text-xs max-md:px-1 font-semibold text-warning">
                       <span aria-hidden>{n}</span>
                       <span className="sr-only">{say}</span>
                     </span>

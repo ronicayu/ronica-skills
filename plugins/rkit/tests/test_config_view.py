@@ -56,6 +56,20 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(view["sections"][-1]["keys"], [{"name": "billing", "about": "", "source": config.TRACKED,
                                                          "value": {"name": "billing", "match_paths": ["src/billing/**"], "risk": "high"}}])
 
+    def test_a_key_that_may_be_changed_says_how(self):
+        view = self.view("[models]\njudgement = 'claude-x'\n[sessions]\nmax_parallel = 3\n", "[sessions]\nmax_parallel = 5\n")
+        self.assertEqual(self.key(view, "sessions", "max_parallel")["edit"], {"type": "number", "min": 1, "max": 30, "value": 5, "restore": 3})
+        judgement = self.key(view, "models", "judgement")["edit"]
+        self.assertEqual((judgement["value"], judgement["models"][-1]), ({"model": "claude-x", "effort": None}, "claude-x"))
+        self.assertNotIn("restore", judgement)
+        self.assertEqual(self.key(view, "merge", "method")["edit"]["options"], ["merge", "squash", "rebase"])
+        for section, name in (("autonomy", "grant"), ("sessions", "permission_mode"), ("merge", "after_rebase"), ("taskgraph", "project")):
+            self.assertNotIn("edit", self.key(view, section, name))
+
+    def test_a_hidden_value_is_not_edited(self):
+        view = self.view("[advisor]\nmodel = 's3cret'\n", redact=lambda text: text.replace("s3cret", "[hidden]"))
+        self.assertNotIn("edit", self.key(view, "advisor", "model"))
+
     def test_a_relative_link_becomes_text(self):
         self.assertNotRegex(json.dumps(self.view()), r"\]\((?!https?://)")
 

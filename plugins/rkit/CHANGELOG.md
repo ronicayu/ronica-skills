@@ -19,7 +19,8 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 ## 0.57.0
 
-- **The Taskgraph app shows the config of a project** (view Settings, app 1.5.0). `config.py show --details` prints each key with its value, the file that sets it and its meaning, and the problems that `check` finds in the two files. Tokens, values of `.env` files and what `[view] redact` names are hidden. The provider file names the command in a new key, `settings`. It is written by the first `run.py` command of this version in a project, so a Manager that still runs on an older version must be started again.
+- **The Taskgraph app shows the config of a project** (view Settings, app 1.5.0). `config.py show --details` prints each key with its value, the file that sets it and its meaning, and the problems that `check` finds in the two files. Tokens, values of `.env` files and what `[view] redact` names are hidden. The provider file names the command in a new key, `settings`, and the one of the next entry in `change_settings`. It is written by the first `run.py` command of this version in a project, so a Manager that still runs on an older version must be started again.
+- **The owner can change the daily settings on that page.** `config.py set` changes one key in `.agentic-team.local.toml`: `sessions.max_parallel`, the four tiers of `[models]`, `advisor`, `merge.method`, `merge.draft`, `notifications.digest` and `rounds.cap`. The other lines and their comments stay. It refuses every other key, a value that the page does not offer, and a change of a value that is no longer the one the page showed. The new value counts from the next `run.py` command; running tasks keep what they started with.
 - `config.py check` names a date where another value belongs. Before, it ended with an unexpected error.
 
 ## 0.56.3

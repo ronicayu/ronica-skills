@@ -39,6 +39,7 @@ class Registration:
     file: str = ""
     claude_config_dir: str | None = None
     settings: tuple | None = None
+    change_settings: tuple | None = None
 
     def environ(self, env: dict) -> dict:
         """The environment of the project for this registration's commands: they read Claude Code's plugins and sessions from the
@@ -151,7 +152,7 @@ def load_registrations(folder: Path | None = None, warned: set | None = None) ->
             continue
         if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("project"), str):
             continue
-        sessions, decide, settings = (argv_of(data.get(k)) for k in ("sessions", "decide", "settings"))
+        sessions, decide, settings, change = (argv_of(data.get(k)) for k in ("sessions", "decide", "settings", "change_settings"))
         if sessions is None or not command_exists(sessions):
             continue
         cwd = str(data["cwd"]) if isinstance(data.get("cwd"), str) and os.path.isdir(data["cwd"]) else os.getcwd()
@@ -164,6 +165,7 @@ def load_registrations(folder: Path | None = None, warned: set | None = None) ->
         found.setdefault(data["project"], Registration(
             data["project"], cwd, sessions, decide if decide and command_exists(decide) else None, str(data.get("written_by") or ""),
             config if isinstance(config, str) and config else None, str(path), claude, settings if settings and command_exists(settings) else None,
+            change if change and command_exists(change) else None,
         ))
     return found
 
@@ -300,6 +302,18 @@ def run_settings(reg: Registration, env: dict) -> dict:
     if not isinstance(reply, dict) or reply.get("version") != 1 or not isinstance(reply.get("sections"), list):
         raise ProviderError("provider failed: unexpected reply")
     return reply
+
+
+def run_change(reg: Registration, request: dict, env: dict) -> tuple[int, dict]:
+    """Change one setting. Returns (exit code, reply): 0 saved, 2 refused, 3 the value is no longer the one that the page showed."""
+    done = run_json(reg.change_settings, stdin=json.dumps(request), cwd=reg.cwd, env=reg.environ(env), timeout=PROVIDER_TIMEOUT)
+    try:
+        reply = json.loads(done.stdout)
+    except ValueError:
+        reply = None
+    if done.returncode not in (0, 2, 3) or not isinstance(reply, dict):
+        raise ProviderError(first_line(done.stderr) or f"exit {done.returncode}")
+    return done.returncode, reply
 
 
 def run_handler(reg: Registration, argv_tail, env: dict):
