@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import APP, FAKE_TG, PLUGIN_TG, TG_FOR_TESTS, FakeTg
+from conftest import APP, FAKE_TG, PLUGIN_TG, RUN_PY, TG_FOR_TESTS, FakeTg
 
 HERE = Path(__file__).resolve().parent
 ENTRY = APP / "server" / "taskgraph-app"
@@ -1425,3 +1425,34 @@ def test_a_picture_of_a_decision_is_read_with_gh_and_no_other_file(world, tmp_pa
         assert (tmp_path / "gh.log").read_text().splitlines() == ["api -H Accept: application/vnd.github.raw repos/o/r/contents/a.png?ref=main"]
     finally:
         stop(proc)
+
+
+SETTINGS = [str(RUN_PY.parent / "config"), "show", "--details"]
+
+
+def test_the_settings_of_a_project_come_from_its_own_command(world, server):
+    (world.work / ".agentic-team.toml").write_text('taskgraph.project = "demo"\n[sessions]\nmax_parallel = 4\n')
+    world.register(settings=SETTINGS)
+    status, _, body = server.get("/api/settings?project=demo")
+    assert (status, body["provider"], body["file"], body["problems"]) == (200, "ok", ".agentic-team.toml", [])
+    keys = {(s["name"], k["name"]): k for s in body["sections"] for k in s["keys"]}
+    assert (keys["sessions", "max_parallel"]["value"], keys["sessions", "max_parallel"]["source"]) == (4, ".agentic-team.toml")
+    assert keys["merge", "mode"]["source"] is None
+
+
+def test_a_project_without_a_settings_command_has_none(world, server):
+    world.register()
+    assert server.get("/api/settings?project=demo")[2]["provider"] == "none"
+    world.register(settings=["/no/such/command"])
+    assert server.get("/api/settings?project=demo")[2]["provider"] == "none"
+
+
+@pytest.mark.parametrize("script, error", [
+    ("import sys; sys.exit('boom')", "provider failed: boom"),
+    ("print('no json')", "provider failed: invalid JSON"),
+    ("print('{\"version\": 2, \"sections\": []}')", "provider failed: unexpected reply"),
+])
+def test_a_settings_command_that_fails_says_why(world, server, script, error):
+    world.register(settings=[sys.executable, "-c", script])
+    body = server.get("/api/settings?project=demo")[2]
+    assert (body["provider"], body["error"], body["sections"]) == ("failed", error, [])

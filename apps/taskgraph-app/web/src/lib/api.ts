@@ -159,6 +159,26 @@ export interface LivePayload {
   manager?: Partial<ManagerState> & { workers?: number };
 }
 
+export type SettingValue = string | number | boolean | null | SettingValue[] | { [key: string]: SettingValue };
+
+export interface Setting {
+  name: string;
+  value: SettingValue;
+  /** The file that sets it, or null for a default. */
+  source: string | null;
+  about: string;
+}
+
+export interface SettingsPayload {
+  project: string;
+  provider: "ok" | "none" | "failed";
+  error: string | null;
+  /** The file that the project shares. A setting from another file says so. */
+  file: string | null;
+  problems: string[];
+  sections: { name: string; about: string; keys: Setting[] }[];
+}
+
 export interface Winner {
   choice: string | null;
   label: string | null;

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from taskgraph_app.pictures import PictureError, Pictures, links_in
-from taskgraph_app.providers import ProviderError, ProviderRunner, read_serve_toml, run_handler
+from taskgraph_app.providers import ProviderError, ProviderRunner, read_serve_toml, run_handler, run_settings
 from taskgraph_app.sources import GITHUB_PREFIXES, Project, Sources
 from taskgraph_app.tgclient import TgClient
 
@@ -401,6 +401,17 @@ class Api:
         if isinstance(reply.get("manager"), dict):
             out["manager"] = reply["manager"]
         return out
+
+    def settings(self, project: Project) -> dict:
+        out: dict[str, Any] = {"project": project.name, "provider": "ok", "error": None, "file": None, "problems": [], "sections": []}
+        reg = self.sources.registration(project.name)
+        if reg is None or not reg.settings:
+            return dict(out, provider="none")
+        try:
+            reply = run_settings(reg, self.sources.env(project))
+        except ProviderError as e:
+            return dict(out, provider="failed", error=str(e))
+        return dict(out, file=reply.get("file"), problems=reply.get("problems") or [], sections=reply["sections"])
 
     def answer(self, project: Project, decision_id: int, headers, read) -> tuple[int, dict]:
         def refuse(status, code, message):

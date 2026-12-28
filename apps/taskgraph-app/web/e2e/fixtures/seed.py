@@ -134,9 +134,12 @@ if "--no-provider" not in flags:
     registration = {
         "version": 1, "project": PROJECT, "cwd": str(folder), "written_by": "e2e",
         "sessions": [sys.executable, str(here / "fake_provider.py")],
+        "settings": [str(here.parents[4] / "plugins" / "rkit" / "scripts" / "config"), "show", "--details"],
         **({} if "--no-handler" in flags else {"decide": [sys.executable, str(here / "fake_handler.py")]}),
     }
     (home / "providers" / f"{PROJECT}.json").write_text(json.dumps(registration))
+(folder / ".agentic-team.toml").write_text('[taskgraph]\nproject = "vmt"\n[constraints]\nforbidden = ["Do not force push."]\n[models]\nimplementation = { model = "sonnet", effort = "high" }\n')
+(folder / ".agentic-team.local.toml").write_text("[sessions]\nmax_parallel = 4\n")
 if "--no-gate" not in flags:
     (home / "gate-proof").write_text("e2e-proof-0123456789\n")
     (home / "gate-proof").chmod(0o600)  # the app refuses a proof that others can read

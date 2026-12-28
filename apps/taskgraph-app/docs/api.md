@@ -1,15 +1,15 @@
 # The API of the Taskgraph app
 
-The app (`apps/taskgraph-app/`) serves three views, Plan, Live and Decisions, and a JSON API that two other tools can fill: a *session provider* and a *decision handler*. The app knows nothing about what they are. rkit supplies both (`run.py session --json` and `run.py decide`). It reads Taskgraph only by running `tg --json` (see [How the app reads Taskgraph](#how-the-app-reads-taskgraph)) and never imports Taskgraph's code. The first version of these views shipped in Taskgraph 1.25.0 as `tg serve`; the API below is that API, plus `?project=` on every route, `./api/projects` and the `store` field.
+The app (`apps/taskgraph-app/`) serves four views, Plan, Live, Decisions and Settings, and a JSON API that other tools can fill: a *session provider*, a *decision handler* and a *settings command*. The app knows nothing about what they are. rkit supplies all three (`run.py session --json`, `run.py decide` and `config.py show --details`). It reads Taskgraph only by running `tg --json` (see [How the app reads Taskgraph](#how-the-app-reads-taskgraph)) and never imports Taskgraph's code. The first version of these views shipped in Taskgraph 1.25.0 as `tg serve`; the API below is that API, plus `?project=` on every route, `./api/projects` and the `store` field.
 
 | URL (relative to the page) | What it is |
 |---|---|
-| `./` | The app. Views by hash: `#/plan`, `#/plan/412`, `#/live`, `#/live/412` (one task in any state, from `./api/live?task=412`), `#/decisions`, `#/decisions/57`. `?project=NAME` picks the project; without it, the first project of the list. The top bar lists every project and opens the one you pick. |
+| `./` | The app. Views by hash: `#/plan`, `#/plan/412`, `#/live`, `#/live/412` (one task in any state, from `./api/live?task=412`), `#/decisions`, `#/decisions/57`, `#/settings`. `?project=NAME` picks the project; without it, the first project of the list. The top bar lists every project and opens the one you pick. |
 | `./graph?project=P` | The graph page of the taskgraph plugin, which the app does not link to, from `tg graph --live --out -`, with a CSP that allows its inline script and style. Cached by change token. The default store shows all its projects (as before); a GitHub project shows alone |
 | `./data.json?project=P`, `./version?project=P` | What Plan and the graph page poll: `tg graph-data` (with `version` set to its token). `&finished=slim` gives `graph-data --finished=slim`, which the page asks for; `full` is the default, for a page from an older version that is still open; another value is 400, and `{"app": "taskgraph-app", "version": <token>}`. `./version` with no project only says who answers: `{"app": "taskgraph-app", "version": <token of the first project, or null>}`; `tg serve` and a second app read it when the port is taken |
 | `./details.json?project=P` | `tg graph-data --finished=details`: the notes and meta that the slim page and data leave out. The graph page asks for it when a finished task is opened or searched. `&task=412` gives that task only, for the task panel of Plan |
 | `./assets/<name>` | The app's hashed script and style, cached for a year |
-| `./api/projects`, `./api/live`, `./api/decisions`, `POST ./api/decisions/<id>/answer`, `./api/picture` | The API below |
+| `./api/projects`, `./api/live`, `./api/decisions`, `POST ./api/decisions/<id>/answer`, `./api/picture`, `./api/settings` | The API below |
 
 URLs are relative because page-gate mounts the app under a prefix. The UI is built from `web/` and the bundle is committed in `dist/`; Node is needed only to change the UI (`cd web && pnpm install --frozen-lockfile && pnpm build`). CI rebuilds the bundle and fails when it differs from the committed one.
 
@@ -86,6 +86,7 @@ The app reads every `*.json` in `~/.taskgraph/providers/` (`$TASKGRAPH_PROVIDERS
   "cwd": "/path/to/the/project",
   "sessions": ["/path/to/run", "session", "--json"],
   "decide": ["/path/to/run", "decide"],
+  "settings": ["/path/to/config", "show", "--details"],
   "taskgraph_config": "/path/to/the/project/.taskgraph.toml",
   "claude_config_dir": "/home/me/.claude-b",
   "written_by": "agentic-team 0.36.0",
@@ -93,7 +94,7 @@ The app reads every `*.json` in `~/.taskgraph/providers/` (`$TASKGRAPH_PROVIDERS
 }
 ```
 
-A file with another `version`, bad JSON, or a `sessions` command that does not exist is ignored (Live then says `no session provider for <project>`), and so is a file that others can write. A `decide` command that does not exist counts as no handler. `taskgraph_config` is optional: the absolute path of the project's `.taskgraph.toml` (rkit writes it when `tg` finds one from the project root). `claude_config_dir` is optional: the absolute path of the Claude Code config directory of the Manager (agentic-team 0.55.3 writes it when `CLAUDE_CONFIG_DIR` is set). Commands run with `cwd` as the working directory, without a shell, with the environment of the project (see [How the app reads Taskgraph](#how-the-app-reads-taskgraph)), and with `CLAUDE_CONFIG_DIR` set to `claude_config_dir` when the registration has one. The app's own `CLAUDE_CONFIG_DIR` is never passed on: one app serves projects of several accounts.
+A file with another `version`, bad JSON, or a `sessions` command that does not exist is ignored (Live then says `no session provider for <project>`), and so is a file that others can write. A `decide` command that does not exist counts as no handler, and a `settings` command that does not exist as none. `taskgraph_config` is optional: the absolute path of the project's `.taskgraph.toml` (rkit writes it when `tg` finds one from the project root). `claude_config_dir` is optional: the absolute path of the Claude Code config directory of the Manager (agentic-team 0.55.3 writes it when `CLAUDE_CONFIG_DIR` is set). Commands run with `cwd` as the working directory, without a shell, with the environment of the project (see [How the app reads Taskgraph](#how-the-app-reads-taskgraph)), and with `CLAUDE_CONFIG_DIR` set to `claude_config_dir` when the registration has one. The app's own `CLAUDE_CONFIG_DIR` is never passed on: one app serves projects of several accounts.
 
 ## Session provider
 
@@ -147,11 +148,30 @@ Called as `<decide...> <id> (--choice KEY [--note-file PATH] | --custom-file PAT
 | 2 | `refused` | Bad input, or `"reason": "identity"` when the login is not allowed | 400, or 403 for `identity` |
 | other, timeout (120 s, `TASKGRAPH_HANDLER_TIMEOUT`; a proxy before the app must wait longer), or no JSON | `failed` | The handler may have died after it wrote the row, so the app reads the decision again. The owner's own new row: `recorded` (200, `delivery` null, `needs_replan` for a custom answer). Another answer that won: `already_decided` or `defaulted` (409, with the winner). No row: `failed`, nothing is recorded | 502 |
 
+## Settings command
+
+Optional. Called with nothing on stdin. It prints how the tool is set up in this project, as one JSON object, and exits 0. It must change nothing: the page only shows it.
+
+```json
+{
+  "version": 1,
+  "file": ".agentic-team.toml",
+  "problems": ["sessions.max_parallel must be a positive integer"],
+  "sections": [{"name": "sessions", "about": "", "keys": [
+    {"name": "max_parallel", "value": 4, "source": ".agentic-team.local.toml", "about": "Cap on in-flight sessions."}
+  ]}]
+}
+```
+
+`value` is any JSON value. `source` names the file that sets the key, or is null for a default. `file` is the file that the project shares; the page names the `source` of a key only when it is another one. `about` is text in the Markdown subset. The command hides secrets before it prints. The errors of the session provider apply: another exit code, a timeout (8 s) or another shape shows `provider failed: …`.
+
 ## HTTP API
 
 `GET ./api/projects` returns `[{name, backend, error}]`, sorted by name.
 
 `GET ./api/live?project=P[&task=N]` returns `{project, at, provider, error, store, tasks, manager?}`. `tasks` lists the in-progress tasks of `P` (type `task` or `issue`), or task `N` whatever its state, each as `{id, title, attempt, sessions}`. `provider` is `ok`, `none` (no registration) or `failed` (then `error` says why and every task has no sessions). `attempt` is the highest attempt of its sessions. `manager` is passed through from the provider.
+
+`GET ./api/settings?project=P` returns `{project, provider, error, file, problems, sections}`: the reply of the settings command, with `provider` as in `./api/live` (`none`: the registration names no such command). The command runs at each request.
 
 `GET ./api/decisions?project=P` returns `{project, at, answerable, read_only, local_login, manager, store, projects, open, needs_replan, history}`. `projects` is the list of `./api/projects`.
 

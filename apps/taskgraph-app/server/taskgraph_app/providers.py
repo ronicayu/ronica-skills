@@ -38,6 +38,7 @@ class Registration:
     taskgraph_config: str | None = None
     file: str = ""
     claude_config_dir: str | None = None
+    settings: tuple | None = None
 
     def environ(self, env: dict) -> dict:
         """The environment of the project for this registration's commands: they read Claude Code's plugins and sessions from the
@@ -150,7 +151,7 @@ def load_registrations(folder: Path | None = None, warned: set | None = None) ->
             continue
         if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("project"), str):
             continue
-        sessions, decide = argv_of(data.get("sessions")), argv_of(data.get("decide"))
+        sessions, decide, settings = (argv_of(data.get(k)) for k in ("sessions", "decide", "settings"))
         if sessions is None or not command_exists(sessions):
             continue
         cwd = str(data["cwd"]) if isinstance(data.get("cwd"), str) and os.path.isdir(data["cwd"]) else os.getcwd()
@@ -162,7 +163,7 @@ def load_registrations(folder: Path | None = None, warned: set | None = None) ->
             claude = None
         found.setdefault(data["project"], Registration(
             data["project"], cwd, sessions, decide if decide and command_exists(decide) else None, str(data.get("written_by") or ""),
-            config if isinstance(config, str) and config else None, str(path), claude,
+            config if isinstance(config, str) and config else None, str(path), claude, settings if settings and command_exists(settings) else None,
         ))
     return found
 
@@ -282,6 +283,23 @@ class ProviderRunner:
         if not info:
             return {"online": None, "last_drain": None}
         return {"online": info.get("online"), "last_drain": info.get("last_drain")}
+
+
+def run_settings(reg: Registration, env: dict) -> dict:
+    """The settings of the tool that runs the sessions, as its own command prints them."""
+    try:
+        done = run_json(reg.settings, stdin="", cwd=reg.cwd, env=reg.environ(env), timeout=PROVIDER_TIMEOUT)
+    except ProviderError as e:
+        raise ProviderError(f"provider failed: {e}")
+    if done.returncode != 0:
+        raise ProviderError(f"provider failed: {first_line(done.stderr) or f'exit {done.returncode}'}")
+    try:
+        reply = json.loads(done.stdout)
+    except ValueError:
+        raise ProviderError("provider failed: invalid JSON")
+    if not isinstance(reply, dict) or reply.get("version") != 1 or not isinstance(reply.get("sections"), list):
+        raise ProviderError("provider failed: unexpected reply")
+    return reply
 
 
 def run_handler(reg: Registration, argv_tail, env: dict):

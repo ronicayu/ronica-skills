@@ -3,7 +3,7 @@
 
 Usage:
     config.py [--root DIR] get <dotted.key> [--json]
-    config.py [--root DIR] show [--json]
+    config.py [--root DIR] show [--json | --details]
     config.py [--root DIR] check
     config.py [--root DIR] model <tier|override key>
     config.py [--root DIR] hold-rate [--last 200]
@@ -15,7 +15,8 @@ kind "choice:a,b" must be one of the listed strings. `check` reads no git
 state and makes no network call; run.py detects the code host from [merge].
 
     get     print one value: a scalar plainly, a table or list as JSON
-    show    print the merged config with defaults, as TOML-like text or JSON
+    show    print the merged config with defaults, as TOML-like text or JSON; --details prints JSON for the Taskgraph app:
+            each key with its value (secrets hidden), the file that sets it and its meaning, and the problems of the config
     check   list every problem, or print `ok`
     model   resolve a tier or a models.overrides key to
             {"model": ..., "effort": ...}
@@ -583,11 +584,13 @@ class ConfigError(Exception):
 class Config(dict):
     """The merged config, plus the file-level problems found while loading."""
 
-    def __init__(self, data, root, errors, missing=False):
+    def __init__(self, data, root, errors, missing=False, tracked=None, local=None):
         super().__init__(data)
         self.root = root
         self.errors = errors
         self.missing = missing  # the tracked file does not exist
+        self.tracked = tracked or {}  # the two files as they were read
+        self.local = local or {}
 
 
 # ---------------------------------------------------------------- loading
@@ -720,13 +723,13 @@ def load(root="."):
             data[section][key] = value
 
     if isinstance(merged.get(RULES), list):
-        data[RULES] = json.loads(json.dumps(merged[RULES]))
+        data[RULES] = json.loads(json.dumps(merged[RULES], default=str))
     sessions = data["sessions"]
     if sessions["timezone"] == "":
         sessions["timezone"] = system_timezone()
     if not sessions["timezone_label"] and isinstance(sessions["timezone"], str):
         sessions["timezone_label"] = zone_label(sessions["timezone"])
-    return Config(data, root, errors, missing)
+    return Config(data, root, errors, missing, tracked, local)
 
 
 # ------------------------------------------------------------- validation
@@ -827,7 +830,7 @@ def problems(config):
                 found.append(f"{dotted} is TODO; set it, or \"\" / [] if it does not apply")
                 continue
             if not type_ok(kind, value):
-                found.append(f"{dotted} must be {type_name(kind)}, not {json.dumps(value)}")
+                found.append(f"{dotted} must be {type_name(kind)}, not {json.dumps(value, default=str)}")
                 continue
             if kind == "timezone":
                 try:
@@ -1232,6 +1235,22 @@ def show_text(config):
     return "\n".join(lines).rstrip() + "\n"
 
 
+def compiles(pattern):
+    try:
+        return bool(re.compile(pattern))
+    except re.error:
+        return False
+
+
+def details(config):
+    """What `show --details` prints. A config with problems is shown too: the page names them."""
+    import config_view  # noqa: PLC0415 - config_view.py imports this module
+    from transcript_tail import Redactor  # noqa: PLC0415
+    given = config["view"]["redact"]
+    patterns = [p for p in given if type_ok("regexes", [p]) and compiles(p)] if isinstance(given, list) else []
+    return config_view.describe(config, config.tracked, config.local, problems(config), Redactor.for_project(config.root, patterns).text)
+
+
 def fail(message, code=2):
     print(f"config.py: {message}", file=sys.stderr)
     sys.exit(code)
@@ -1343,7 +1362,9 @@ def main(argv=None):
     get.add_argument("key", help="dotted key, for example sessions.max_parallel")
     get.add_argument("--json", action="store_true", help="always print JSON")
     show = sub.add_parser("show", help="print the merged config with defaults")
-    show.add_argument("--json", action="store_true")
+    form = show.add_mutually_exclusive_group()
+    form.add_argument("--json", action="store_true")
+    form.add_argument("--details", action="store_true", help="JSON for the Taskgraph app: value, source and meaning of each key")
     sub.add_parser("check", help="list problems, or print ok")
     model = sub.add_parser("model", help="resolve a tier or a models.overrides key")
     model.add_argument("name", help="mechanical, implementation, judgement, verifier, or a models.overrides key")
@@ -1372,6 +1393,8 @@ def main(argv=None):
                 print("\n".join(found))
                 sys.exit(2)
             print("ok")
+        elif args.command == "show" and args.details:
+            print(json.dumps(details(config), ensure_ascii=False))
         elif args.command == "show":
             for problem in problems(config):
                 print(f"config.py: warning: {problem}", file=sys.stderr)

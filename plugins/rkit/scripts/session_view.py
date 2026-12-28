@@ -40,7 +40,8 @@ def provider_record(run):
     .taskgraph.toml that tg finds from the project root, when there is one."""
     script = os.path.join(PLUGIN_ROOT, "scripts", "run")
     record = {"version": PROVIDER_VERSION, "project": run.project, "cwd": run.root,
-              "sessions": [script, "session", "--json"], "decide": [script, "decide"]}
+              "sessions": [script, "session", "--json"], "decide": [script, "decide"],
+              "settings": [os.path.join(PLUGIN_ROOT, "scripts", "config"), "show", "--details"]}
     config = taskgraph_file(run.root)  # the Taskgraph app reads the projects that this file lists
     if config and taskgraph_lists(config, run.project):  # a file that does not list this project would only send the app to the wrong store
         record["taskgraph_config"] = os.path.abspath(config)
