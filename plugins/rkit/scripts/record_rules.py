@@ -11,7 +11,7 @@ from lifecycle import (BRANCH_LINE, DECISION_CARD, FLIGHT, GAP_FIX, HEAD_ANY, MO
                        SESSION_LINE, STATUS_LINE, WORKTREE_LINE, awaiting, cancel_next, carried_key, conflict_next, derive_phase,
                        hits_text, hold_of, ids_text, in_round, is_instance, is_sha, is_worker_result, latest_worker, limit_line,
                        lost_verifier, merge_gate, merged_by_of, newest_entry, older_head, one_line_text, parse_report,
-                       pinned_hint, recorded_sessions, retry_next, revise_start, revision_of, session_model, stop_reason,
+                       pinned_hint, quiet_background, recorded_sessions, retry_next, revise_start, revision_of, session_model, stop_reason,
                        stopped_next, stored_phase, stuck_hint, tail_or_none, task_branch, task_phase, task_rows, unmerged,
                        verdict_of, verifier_rows, wanted_attempt, work_filed)
 from mailrows import STEER, mailbox_table, message_rows
@@ -69,6 +69,7 @@ class RecordOps(Protocol):
     def resumed_now(self, attempt: int) -> bool: ...
     def has_transcript(self, session: Any) -> bool: ...
     def verifier_over(self, session: Any) -> bool: ...
+    def gone_quiet(self, session: Any) -> bool: ...
     def last_output(self, sid: str) -> list: ...
     def age_minutes(self, stamp: str) -> float: ...
     def thread(self, rows: list, attempt: int) -> Thread: ...
@@ -273,7 +274,10 @@ def follow_thread(task, ops, attempt, rows, mine):
     # --discard-unpushed the worktree goes too.)
     ghost = None if mine else ops.rowless_session(attempt)
     alive_somewhere = bool(mine) or bool(ghost and ops.has_worktree() and ops.has_transcript(ghost))  # no worktree: nowhere to resume it
-    holds = alive_somewhere and not prompt and not failed and (bool(thread.blocking()) or any(
+    asks = [] if thread.blocking() or not any(s.live and s.turn_over for s in mine) else thread.unanswered()
+    if asks and not prompt:  # an ask that does not block, but the turn is over: the worker waits all the same
+        ops.say("asking", f"#{asks[0]['id']} does not block, but the worker stopped and waits for the answer", attempt=attempt)
+    holds = alive_somewhere and not prompt and not failed and (bool(thread.blocking() or asks) or any(
         (table.get(str(r["id"])) or {}).get("via") in ("pending", "socket") for r in thread.unacked()))
     return Waiting(mine, holds, failed, tuple(r for r in thread.unacked() if r["kind"] == STEER))
 
@@ -282,14 +286,14 @@ def watch_verifiers(task, context, ops, attempt, rows, running):
     """A verifier that still runs, or one stopped with no verdict: report it. True when record waits for one."""
     tid, held = task["id"], False
     for s in running:
-        if s.stuck and work_filed(rows, attempt, s):
+        if (s.stuck or s.background) and work_filed(rows, attempt, s):
             # its verdict is filed, so the prompt is for a step after it: stop it, and the verdict stands
             ops.record_row(s, attempt)
             ops.stop_session(s.sid)
             ops.forget_sessions()
             ops.say("stopped-idle", f"verifier {s.describe()} waited on {s.waiting or s.state} with its verdict filed; stopped it",
                     attempt=attempt, session=s.sid)
-        elif s.stuck:
+        elif s.stuck or over_limit(ops, s):
             held = True
             ops.record_row(s, attempt)
             model = session_model(task, s.sid)
@@ -298,7 +302,9 @@ def watch_verifiers(task, context, ops, attempt, rows, running):
                     stuck_hint(s.sid, s.waiting, output, f"run.py verify {tid} --again") + pinned_hint(model), attempt=attempt, session=s.sid)
         else:
             held = True
-            ops.say("verifying", f"session {s.sid} ({s.name}, {s.status})", attempt=attempt, session=s.sid)
+            event, *line = ("unknown", *quiet_background(s, f"claude stop {s.sid}, then run.py verify {tid} --again")) \
+                if s.background and ops.gone_quiet(s) else ("verifying", f"session {s.sid} ({s.name}, {s.status})")
+            ops.say(event, *line, attempt=attempt, session=s.sid)
     return held
 
 
@@ -364,24 +370,30 @@ def report_verdict(task, ops, attempt, rows):
     return False
 
 
+def over_limit(ops, s):
+    """True when the turn ended at a usage limit while a background command keeps the row busy: nothing wakes it."""
+    return s.background and limit_line(ops.last_output(s.sid)) is not None
+
+
 def record_silent(task, context, ops, attempt, rows, waiting):
     """An attempt with no result: its worker is waiting, stuck, running, unknown or dead."""
     tid, mine = task["id"], waiting.sessions
-    if waiting.holds and not any(s.live and s.status == "busy" and not s.stuck for s in mine):
+    if waiting.holds and not any(s.live and s.status == "busy" and not s.stuck and not s.background for s in mine):
         return  # the messages said asked or asking, or one waits for its delivery: the worker is not dead
-    stuck = [s for s in mine if s.stuck]
+    stuck = [s for s in mine if s.stuck or over_limit(ops, s)]
     busy = [s for s in mine if s.live and s.status == "busy" and not s.stuck]
     unknown = [s for s in mine if s.unknown]
+    again = retry_next(tid, attempt, "stuck", before=f"run.py stop {tid}, then run.py record and ", task=task)
     if stuck:
         record_stuck_worker(task, context, ops, attempt, stuck[0])
+    elif busy and all(s.background and ops.gone_quiet(s) for s in busy):
+        ops.say("unknown", *quiet_background(busy[0], again), attempt=attempt, session=busy[0].sid)
     elif busy:
         ops.say("running", f"session {busy[0].sid} ({busy[0].name})", attempt=attempt, session=busy[0].sid)
     elif unknown:
         s = unknown[0]
         ops.say("unknown", f"session {s.sid} status={s.status} state={s.state}; not filed as DIED",
-                f"claude logs {s.sid}; if it has stopped working, "
-                + retry_next(tid, attempt, "stuck", before=f"run.py stop {tid}, then run.py record and ", task=task),
-                attempt=attempt, session=s.sid)
+                f"claude logs {s.sid}; if it has stopped working, {again}", attempt=attempt, session=s.sid)
     else:
         record_gone(task, context, ops, attempt, rows, waiting)
 

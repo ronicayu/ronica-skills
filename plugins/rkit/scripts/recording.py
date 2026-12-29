@@ -29,7 +29,7 @@ from pulls import request_context, RequestShell
 from report_rules import check_problems
 from reports import ReportShell
 from runtime import RECORD_SEEN, request_branch
-from sessions import (attempt_file, kept_rows, last_output, live_count, LockBusy, own_sessions, RECORD_LOCK_SECONDS,
+from sessions import (attempt_file, gone_quiet, kept_rows, last_output, live_count, LockBusy, own_sessions, RECORD_LOCK_SECONDS,
                       record_row, restore_sessions, Snapshot, stop_kept, stop_session, task_lock, verifier_over)
 from stages import approve_due, orphan_note
 from standing_orders import current_orders, sync_orders
@@ -116,6 +116,9 @@ class RecordShell(SalvageShell):
 
     def verifier_over(self, session):
         return verifier_over(self.run, session)
+
+    def gone_quiet(self, session):
+        return gone_quiet(self.run, session)
 
     def last_output(self, sid):
         return last_output(self.run, sid)

@@ -37,11 +37,12 @@ def session(kind="task", state="working", status="busy", sid="s1", label="", rev
     """A session with the attributes that run.Session derives from a `claude agents` row."""
     finished = state == "stopped" or (state in ("done", "failed") and status in ("idle", None, ""))
     live = not finished
-    stuck = live and (bool(waiting) or state == "blocked")
+    background = live and status == "busy" and state == "blocked" and not waiting
+    stuck = live and not background and (bool(waiting) or state == "blocked")
     data = {"id": sid, **({"startedAt": started} if started is not None else {}), **({"pid": pid} if pid else {})}
     return types.SimpleNamespace(
         row=data, sid=sid, name=name, status=status, state=state, waiting=waiting, kind=kind, attempt=attempt, label=label,
-        revision=revision, recorded=recorded, wtname="task-1", live=live, stuck=stuck, unknown=live and not stuck and status != "busy",
+        revision=revision, recorded=recorded, wtname="task-1", live=live, background=background, stuck=stuck, unknown=live and not stuck and status != "busy",
         turn_over=finished or (state == "blocked" and not waiting and status in ("idle", None, "")),
         worktree=lambda root: f"{root}/.claude/worktrees/task-1", describe=lambda: f"{sid} ({name}, {status}/{state})")
 
@@ -508,6 +509,19 @@ class VerifierTest(Case):
             ("file_result", "verify", 2, "BLOCKED", 'Session: v1\nWorktree: /repo/.claude/worktrees/task-1\nVerifier v1 stopped: waiting on permission prompt\nWaiting for: "permission prompt"\nModel: claude-opus-4\nLast output:\n    a\n    b'),
             say("stuck", "stopped verifier v1; filed verify BLOCKED (permission prompt)", "The session asked permission for a step it could not do alone; the BLOCKED row shows its last output (claude logs v1 if the row has none). Remove the need for it: add a standing order, narrow the brief or SCOPE, keep the step for the Manager's integration list, or set verify_mode=ci:<workflow> when the check needs the runner. Then run.py verify 1 --again. The session ran on the pinned model id claude-opus-4; a pinned id can drop auto mode to manual prompts. Use an alias such as sonnet.", attempt=2, session="v1")])
 
+    def test_a_verifier_whose_background_command_runs(self):
+        s = session("verify", sid="v1", label="verify-1-2", state="blocked", name="v")
+        self.assertEqual(self.watch([s], last_output=[], gone_quiet=False), (True, [
+            ("last_output", "v1"), ("gone_quiet", s), say("verifying", "session v1 (v, busy)", attempt=2, session="v1")]))
+        held, log = self.watch([s], last_output=[], gone_quiet=True)
+        self.assertEqual((held, log[-1]), (True, say(
+            "unknown", "session v1 waits for a background command and wrote nothing for 30 minutes; not stopped",
+            "claude logs v1; if the command hangs, claude stop v1, then run.py verify 1 --again", attempt=2, session="v1")))
+        held, log = self.watch([s], last_output=["You've hit your weekly limit"], file_result=filed())
+        self.assertEqual((held, log[-1][:3]), (True, ("say", "stuck", "stopped verifier v1; filed verify BLOCKED (usage limit)")))
+        held, log = self.watch([s], rows=[row(kind="verify", author="verify-1-2")])
+        self.assertEqual((held, log[1], log[-1][1]), (False, ("stop_session", "v1"), "stopped-idle"))
+
     def test_a_verifier_that_works_holds_the_line(self):
         running = [session("verify", sid="v1", name="a"), session("verify", sid="v2", name="b", status="idle")]
         held, log = self.watch(running)
@@ -629,6 +643,21 @@ class SilentTest(Case):
             ("carry_thread", 2), ("transition", "stopped"), say(
                 "stuck", "stopped s1; filed BLOCKED (permission prompt)",
                 lifecycle.PROMPT_HINT.format(sid="s1", cmd=lifecycle.retry_next(1, 2, "stuck")), attempt=2, session="s1")])
+
+    def test_a_worker_whose_background_command_runs_is_running(self):
+        s = session(sid="s1", state="blocked")
+        asked = [("last_output", "s1"), ("gone_quiet", s)]
+        self.assertEqual(self.silent([s], last_output=["waiting for the tests"], gone_quiet=False),
+                         [*asked, say("running", "session s1 (task-1-2)", attempt=2, session="s1")])
+        self.assertEqual(self.silent([s], last_output=[], gone_quiet=True), [*asked, say(
+            "unknown", "session s1 waits for a background command and wrote nothing for 30 minutes; not stopped",
+            "claude logs s1; if the command hangs, run.py stop 1, then run.py record and run.py launch 1", attempt=2, session="s1")])
+        self.assertEqual(self.silent([s], holds=True), [])
+
+    def test_a_usage_limit_stops_a_worker_whose_background_command_runs(self):
+        log = self.silent([session(sid="s1", state="blocked")], last_output=["You've hit your weekly limit · resets 8am"], file_result=filed())
+        self.assertIn(("stop_session", "s1"), log)
+        self.assertEqual(log[-1][:3], ("say", "stuck", "stopped s1; filed BLOCKED (usage limit)"))
 
     def test_a_session_in_no_known_state_is_not_filed_as_died(self):
         s = session(sid="s1", status="idle")
@@ -780,6 +809,15 @@ class ThreadTest(Case):
             with self.subTest(state=mine.state, waiting=mine.waiting, t=t):
                 waiting, log = self.waits(th, [mine], t, delivers)
                 self.assertEqual((waiting.holds, log), (False, asked))
+
+    def test_a_worker_that_stopped_on_a_non_blocking_ask_waits_for_the_answer(self):
+        th, read = thread(unanswered=[row(3, kind="ask")]), ("sessions", "task", 2)
+        told = say("asking", "#3 does not block, but the worker stopped and waits for the answer", attempt=2)
+        for mine, holds in ((session(state="blocked", status="idle"), True), (session(state="blocked", status=None), True),
+                            (session(), False), (session(state="blocked"), False), (session(state="stopped", status=None), False)):
+            with self.subTest(state=mine.state, status=mine.status):
+                waiting, log = self.waits(th, [mine])
+                self.assertEqual((waiting.holds, log), (holds, [read, told] if holds else [read]))
 
     def test_the_steers_with_no_ack_are_kept(self):
         steer, answer = row(3, kind="steer"), row(4, kind="answer")

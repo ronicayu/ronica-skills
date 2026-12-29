@@ -64,7 +64,7 @@
       "name": "rkit",
       "source": "rkit",
       "description": "A Manager that assigns Taskgraph tasks to Claude sessions, monitors progress and verifies results, and sixteen engineering principles that you and the agents work by.",
-      "version": "0.58.0",
+      "version": "0.58.1",
       "author": {
         "name": "Yu Rong",
         "url": "https://github.com/ronicayu"

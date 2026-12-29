@@ -171,7 +171,7 @@ def kept_reason(run, task, kind, rows, stopped_too=False):
     row = next((s for s in run.sessions() if s.sid == entry["id"]), None)
     # a verifier still in its turn after its row is kept: revise waits for it (busy_rows)
     if row is not None and (row.state in (("failed",) if stopped_too else ("failed", "stopped"))
-                            or (row.live and (row.stuck if kind == "verify" else not turn_ended(row, rows, attempt)))):
+                            or (row.live and ((row.stuck or row.background) if kind == "verify" else not turn_ended(row, rows, attempt)))):
         return f"the {word} session {row.describe()} is {'still running' if row.live else row.state}"
     if not stopped_too and entry["id"] in stopped_ids(run):
         return f"the {word} session {entry['id']} was stopped"
@@ -399,10 +399,11 @@ def idle_and_filed(run, tid, attempt, rows, s):
     """True for a live session of the task whose work for the attempt is filed. launch stops such a session itself
     instead of refusing. A verifier counts when it is idle, waits on nothing, and the attempt has a verify row
     (record stops a verifier that waits on a prompt after its verdict). A worker counts when it is idle or waits
-    on a prompt (Session.stuck), and work_filed: its report is filed, so the prompt is for a step after it."""
+    on a prompt (Session.stuck), or only a background command of it still runs, and work_filed: its report is filed, so
+    the prompt or the command is for a step after it."""
     if s.kind == "verify":
         return s.status == "idle" and not s.waiting and bool(task_rows(rows, attempt, "verify"))
-    return (s.status == "idle" or s.stuck) and work_filed(rows, attempt, s)
+    return (s.status == "idle" or s.stuck or s.background) and work_filed(rows, attempt, s)
 
 
 RECORD_LOCK_SECONDS = 2  # record goes on with the other tasks when a command holds one
@@ -494,6 +495,11 @@ def last_output(run, sid):
     lines = [line.rstrip() for line in ANSI.sub("", out.stdout).replace("\r", "").splitlines()]
     text = "\n".join([line for line in lines if line.strip()][-LOG_LINES:])[-LOG_CHARS:]
     return text.splitlines() or ["(no output)"]
+
+
+def gone_quiet(run, session):
+    """True when a session that waits for its background command wrote nothing for VERIFIER_QUIET_MINUTES."""
+    return quiet_for(run, session, VERIFIER_QUIET_MINUTES)
 
 
 def verifier_over(run, session):

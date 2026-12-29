@@ -208,9 +208,14 @@ class StatusTest(Base):
         (s,) = self.sessions_of(tid)
         self.assertEqual((s["ask"], s["decision"]), (ask["id"], decision))
 
-    def test_stuck_for_a_blocked_row_with_no_prompt_and_a_working_process(self):
+    def test_a_blocked_row_with_no_prompt_is_busy_while_a_background_command_runs_and_quiet_later(self):
         tid = self.started()
         self.agents(self.row(status="busy", state="blocked"))
+        path = self.transcript("sess-task-1-1", [text("hello")])
+        self.assertEqual(self.status_of(tid), "busy")
+        os.utime(path, (time.time() - 31 * 60,) * 2)
+        self.assertEqual(self.status_of(tid), "quiet")
+        self.agents(self.row(status="waiting", state="blocked"))
         self.assertEqual(self.status_of(tid), "stuck")
 
     def test_quiet_after_thirty_minutes_without_a_transcript_write_and_idle_before(self):

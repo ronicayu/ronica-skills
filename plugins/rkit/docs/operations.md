@@ -182,9 +182,9 @@ The Taskgraph app (`apps/taskgraph-app/` in this repository, installed with its 
 | `ghost` | a live row with no status and no process (checked before the live rules) |
 | `waiting_prompt` | live, `waitingFor` set (`waiting_for` is that text) |
 | `waiting_answer` | live, and the attempt has an ask row with no answer (`ask` names it and the decision made for it) |
-| `stuck` | live, state `blocked`, no `waitingFor`, and the turn is not over |
-| `busy` | live and `busy` |
-| `quiet` | live, not busy, no transcript write and no start for 30 minutes |
+| `stuck` | live, state `blocked`, no `waitingFor`, not `busy`, and the turn is not over |
+| `busy` | live and `busy`; with state `blocked` (a background command runs), only until it is `quiet` |
+| `quiet` | live, not busy or waiting for a background command, no transcript write and no start for 30 minutes |
 | `idle` | live, otherwise |
 
 The tail is read from the end of `~/.claude/projects/<folder>/<session>.jsonl` in 64 KiB blocks, at most 2 MiB, never the whole file. It keeps `assistant`, `user` and `system` records, skips sidechain records and `thinking` blocks (counted in `skipped`), shows each tool call as one line (`Bash` its first command line, `Read`, `Edit` and `Write` the path, `Grep` and `Glob` the pattern, `Agent` the description), and cuts a tool result to `max_chars` (`cut` counts the rest). A record longer than the 2 MiB budget shows as `(a record of at least N MB left out)`. Everything is redacted before it leaves, after the whole line is read and before it is cut: tokens and vendor keys (`sk-ant-`, `sk-`, `ghp_`, `gho_`, `ghs_`, `github_pat_`, `xox?-`, `xapp-`, `sk_live_`, `sk_test_`, `rk_live_`, `AIza`, `npm_`, `glpat-`, `AKIA`, JWT, `Bearer`), `Authorization: Basic` and `Authorization: token` headers, the password in a URL (`scheme://user:password@host`), private keys (PEM and PGP blocks), the value of `key = value` where the key holds `api key`, `token`, `secret`, `password` or `credential` (also a value whose quote is not closed), a `.netrc` `password`, the value of `mysql -p<secret>`, the content of a `Read` and the result of a `Bash` command that names `.env`, `.env.*`, `.envrc`, `.netrc`, `*.pem`, `*.key` or `id_rsa*`, each value of 8 or more characters in the `.env*` files of the project root, its subfolders (four levels, not `node_modules`, `.git` or virtual environments) and its task worktrees, and each regular expression of `[view] redact`. The reader keeps no cache between calls: Taskgraph caches a reply for 3 seconds.

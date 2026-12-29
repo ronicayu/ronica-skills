@@ -3391,6 +3391,13 @@ class RunTest(Base):
 
     # --- 0.12.0: every hint leads out (#56, #57, #58, #59, #61, #62)
 
+    def test_263_a_worker_that_waits_for_its_background_command_is_not_stopped(self):
+        task = self.running_task()
+        self.agents(self.row("task-1", status="busy", state="blocked"))
+        events = self.events("record")
+        self.assertEqual((self.one(events, "running")["task"], self.named(events, "stuck"), self.calls("stop")), (task, [], []))
+        self.assertEqual(self.results(task), [])
+
     def test_104_a_verifier_on_a_prompt_after_its_verdict_keeps_it(self):
         task = self.verifying_task(self.row("verify-1-1", status="waiting", state="blocked", waitingFor="permission prompt"))
         self.add_result(task, "PASS", "Status: PASS\nVerdict: test-verified\nRan: make test\n", kind="verify",

@@ -649,6 +649,13 @@ def limit_line(lines):
     return found[-1] if found else None
 
 
+def quiet_background(s, again):
+    """(detail, next) for a session whose background command runs and that wrote nothing for a long time. It is not stopped: a
+    long test run looks the same."""
+    return (f"session {s.sid} waits for a background command and wrote nothing for 30 minutes; not stopped",
+            f"claude logs {s.sid}; if the command hangs, {again}")
+
+
 def stuck_hint(sid, prompted, output, cmd):
     """The next step for a stuck session: a usage limit in its last output, a permission prompt, or a blocked state with none.
     The screen of a usage limit can set waitingFor too, so the limit goes first."""
