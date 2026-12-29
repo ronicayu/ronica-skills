@@ -627,6 +627,8 @@ class AddDecisionTest(Base):
             fh.write("Because.\n")
         by_file = self.add(*self.FULL, "--context-file", ctx, described=False)
         self.assertEqual(by_file.returncode, 0, by_file.stderr)
+        made = self.tg("ls", "--type", "decision")[0]
+        self.assertRegex(self.tg("show", str(made["id"]))["notes"], r"(?s)^Because\..*Options:.*Recommended: .*Without an answer: ")
         self.assertEqual(self.add(*self.FULL, title="By notes").returncode, 0)
         manager = self.run_cmd("--json", "add", "For the Manager", "--type", "decision", "--blocks", str(self.waiting), "--meta", "decider=manager")
         self.assertEqual(manager.returncode, 0, manager.stderr)

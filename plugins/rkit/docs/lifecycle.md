@@ -150,6 +150,9 @@ stopped after its write and before its sessions did finishes when run again.
 `tg reopen <id>` brings a dropped task back to open; a task that was in progress keeps its `abandoned` marker, so
 `launch` asks for the next attempt number.
 
+A `PASS` report whose `Head:` is not the commit of the worktree is not the attempt's result: `record` names both commits
+and files `DIED`, and the next attempt continues from the worktree.
+
 A verifier with no result gets the same search, once its turn is over. That
 means state `stopped`, `done` or `failed`, or state `blocked` with no
 `waitingFor`, and a status other than `busy`. A row in another state with no

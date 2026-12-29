@@ -202,6 +202,13 @@ class FieldsTest(rule_script.Case):
     def test_the_context_file_is_the_description(self):
         self.assertEqual(self.read(files={"c.md": "The worker asked."}, context_file="c.md", notes=None), {**self.WANT, "context": "The worker asked."})
 
+    def test_the_card_as_notes(self):
+        fields = self.read(files={"c.md": "The worker asked.\n"}, context_file="c.md", notes=None)
+        self.assertEqual(rules.card_notes(fields), "The worker asked.\n\nOptions:\n\n- A: Migrate first (costs a day)\n- B: Ship first\n\n"
+                         "Recommended: A. Long term: A, because it lasts.\n\nWithout an answer: B, on 2026-12-03T18:00:00+08:00.")
+        self.assertIn("Without an answer: hold.", rules.card_notes({**fields, "default": "hold", "due_at": None}))
+        self.assertEqual(rules.card_notes(self.read()), "")
+
     def test_everything_that_is_missing_is_named_in_one_refusal(self):
         two = '2 to 6 options with different keys (--option A="<label>" --option B="<label>")'
         recommend, default = "--recommend <option key>", "--default <option key>, or hold"

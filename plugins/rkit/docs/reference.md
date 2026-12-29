@@ -539,7 +539,7 @@ Polls and prints one `changed` line per change of what it watches; a change of a
 #### `run.py answer`
 
 ```text
-run.py answer ID [--ask ASK] [--file FILE] [--default] [--decision DECISION] [--supersede] [--by BY]
+run.py answer ID [--ask ASK] [--file FILE] [--default] [--decision DECISION] [--supersede] [--anyway] [--by BY]
 ```
 
 Answers a worker's `ask` row with `--file F`, `--default` (the ask's own `Default:` line) or `--decision <id>` (a done decision with `--meta ask=<ask id>`; its notes are the answer). Options: `--ask <row id>` (default: the newest open ask of the current attempt), `--supersede` (answer an ask again), `--by operator`. It refuses an ask of an ended attempt and a second answer without `--supersede`. It files the `answer` row, then delivers the doorbell.
@@ -552,12 +552,13 @@ Answers a worker's `ask` row with `--file F`, `--default` (the ask's own `Defaul
 | `--default` |  |  | answer with the ask's own Default line |
 | `--decision` | `DECISION` |  | a decision that is done and has --meta ask=\<ask id\>: its notes are the answer |
 | `--supersede` |  |  | answer an ask that is already answered |
+| `--anyway` |  |  | send a text that names a step a worker may not do (merge, rebase, push, amend, squash, reset), because it only mentions it |
 | `--by` | `BY` | `manager` | who sends it, as the row's author. One of `manager`, `operator`. |
 
 #### `run.py steer`
 
 ```text
-run.py steer ID --file FILE [--kind KIND] [--interrupt] [--by BY]
+run.py steer ID --file FILE [--kind KIND] [--anyway] [--interrupt] [--by BY]
 ```
 
 Sends a running worker a steer: `--file F`, `--kind info|redirect|wrap-up` (`finding` is refused: only `revise` files it), `--by operator`, `--interrupt` (stop and resume a busy worker). It refuses a verifier, and a task with no live worker in its current attempt (the message says to write the text in the task notes).
@@ -567,6 +568,7 @@ Sends a running worker a steer: `--file F`, `--kind info|redirect|wrap-up` (`fin
 | `ID` |  |  | the task id |
 | `--file` | `FILE` |  | the steer text. Required. |
 | `--kind` | `KIND` | `info` | info, redirect or wrap-up; finding is refused here, because only revise files it. One of `info`, `redirect`, `wrap-up`, `finding`. |
+| `--anyway` |  |  | send a text that names a step a worker may not do (merge, rebase, push, amend, squash, reset), because it only mentions it |
 | `--interrupt` |  |  | stop the worker and resume it with the doorbell, even when busy |
 | `--by` | `BY` | `manager` | who sends it, as the row's author. One of `manager`, `operator`. |
 

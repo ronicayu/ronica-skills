@@ -5,7 +5,7 @@ import argparse
 import add_rules as arules
 import workflows as wfl
 from brief_reports import write_paths
-from decision_rules import decision_fields, default_text
+from decision_rules import card_notes, decision_fields, default_text
 from decisions import answers_of, decision_line, meta_pairs, workflow_lock
 from lifecycle import meta_arg, Refused
 from notices import queue_notice
@@ -53,6 +53,8 @@ def cmd_add(run, args):
         independent, candidates = link_gate(run, args, is_decision, getattr(args, "quiet", False))
     for_owner = is_decision and meta_pairs(args.meta).get("decider") == "operator"
     structured = decision_fields(args, meta_pairs(args.meta), run.config["sessions"]["timezone"], read_text) if for_owner and not approval_for else {}
+    if structured and args.context_file and not (args.notes or "").strip():
+        args.notes = card_notes(structured)
     tid = run.tg(*arules.add_arguments(args, structured, independent))["id"]
     run.emit("added", tid, None, None, arules.added_line(args.title, args.depends, args.blocks, independent))
     if for_owner:

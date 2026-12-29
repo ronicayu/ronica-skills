@@ -6,8 +6,9 @@ import re
 import typing
 
 import mailrows as mail
+from decision_rules import card_notes
 from host import first_line
-from lifecycle import Refused, newest_entry, recorded_sessions, revision_of, session_model, stored_choice, task_rows, wanted_attempt
+from lifecycle import Refused, in_round, newest_entry, recorded_sessions, revision_of, session_model, stored_choice, task_rows, wanted_attempt
 from mailrows import mailbox_table
 
 DOORBELL = "rkit: task {tid} attempt {attempt} has message #{row} ({kind}). Run: {inbox}"
@@ -562,10 +563,41 @@ def decision_source(ctx: DeliveryContext, ops: DeliveryOps, did, ask):
         raise Refused(f"#{did} is not a decision that is done; answer it first (run.py decide {did} --choice <key>)")
     if str((node.get("meta") or {}).get("ask")) != str(ask["id"]):
         raise Refused(f"decision #{did} was not made for ask #{ask['id']}: it needs --meta ask={ask['id']}")
-    text = decision_answer_text(ctx, ops, node) or ctx.strip_comments(node.get("notes") or "").strip()
+    notes = ctx.strip_comments(node.get("notes") or "").strip()
+    text = decision_answer_text(ctx, ops, node) or notes.removeprefix(card_notes(node.get("meta") or {})).strip()
     if not text:
         raise Refused(f"decision #{did} has no notes; the answer goes in them")
     return text, f"decision #{did}"
+
+
+BRANCH = r"\b(?:branch|main|master|develop|origin|upstream|target|pull request|PR|MR)\b"
+OWN_COMMIT = "a worker adds a commit on top and rewrites none"
+NOT_THE_WORKER = (  # what agents/worker.md forbids: the words that ask for it, and who does it instead
+    ("merge", re.compile(rf"(?i)\bgit (?:merge|pull|cherry-pick)\b|\bmerge\b[^.;\n]{{0,40}}?{BRANCH}"), "run.py round {tid} rebase, after its report"),
+    ("rebase", re.compile(r"(?i)\brebase\b"), "run.py round {tid} rebase, after its report"),
+    ("push", re.compile(rf"(?i)\b(?:git|force)[- ]push\b|\bpush\b[^.;\n]{{0,30}}?(?:{BRANCH}|\bcommits?\b|\bremote\b)"),
+     "run.py, which pushes the branch itself"),
+    ("amend", re.compile(r"(?i)--amend\b|\bamend\b[^.;\n]{0,30}?\bcommits?\b"), OWN_COMMIT),
+    ("squash", re.compile(r"(?i)\bsquash\b[^.;\n]{0,30}?\b(?:commits?|branch|history)\b"), OWN_COMMIT),
+    ("reset", re.compile(r"(?i)\bgit reset\b|\breset --(?:hard|soft|mixed)\b"), OWN_COMMIT),
+)
+MENTIONED = re.compile(  # the words before a step in its clause that make it no request: denied, a time, a noun, somebody else's work
+    r"(?i)\b(?:not|never|without|instead of|no need to|I|Manager|pr-manager)\b|n['\u2019]t\b"
+    r"|\b(?:after|until|once|before|while|since)\s+(?:\w+\s+){0,3}$|\b(?:a|the|this|that|last|next)\s+$")
+
+
+def refuse_forbidden_step(task, text, anyway):
+    """Refuse a text of the Manager that asks a worker for a step that agents/worker.md forbids: the worker would stop and ask. The
+    words decide, so `--anyway` sends a text that only mentions the step. A rebase round has the merge and the rebase as its work."""
+    if anyway:
+        return
+    own = ("merge", "rebase") if in_round(task) and (task.get("meta") or {}).get("round") == "rebase" else ()
+    for step, words, instead in NOT_THE_WORKER:
+        for hit in words.finditer(text) if step not in own else ():
+            before = re.split(r"[.;:\n]", text[:hit.start()])[-1]
+            if not MENTIONED.search(before):
+                raise Refused(f"the text asks the worker to {step} (\"{hit.group(0)}\"), which its rules forbid, so it would stop and ask. "
+                              f"Instead: {instead.format(tid=task['id'])}. Pass --anyway when the text only mentions the step")
 
 
 def answer(task, ctx: DeliveryContext, ops: DeliveryOps, args):
@@ -580,6 +612,7 @@ def answer(task, ctx: DeliveryContext, ops: DeliveryOps, args):
         text, source = decision_source(ctx, ops, args.decision, ask)
     else:
         text, source = ops.read_text(args.file), args.by
+        refuse_forbidden_step(task, text, args.anyway)
     row = file_message(task, ops, attempt, mail.ANSWER, args.by, "ANSWERED",
                        f"Re: #{ask['id']}\nAnswer: {text}\nSource: {source}\n", rows=rows)
     word = deliver(task, ctx, ops, row)
@@ -610,6 +643,7 @@ def steer(task, ctx: DeliveryContext, ops: DeliveryOps, args):
     if s is None or (not s.live and not th.holds()):  # a waiting or parked worker (an open ask) still takes a steer
         raise Refused(gone)
     text = ops.read_text(args.file)
+    refuse_forbidden_step(task, text, args.anyway)
     row = file_message(task, ops, attempt, mail.STEER, args.by, "SENT", f"Steer: {text}\nKind: {args.kind}\n")
     word = deliver(task, ctx, ops, row, interrupt=args.interrupt)
     ops.say("steered", f"#{row['id']} {args.kind} by {args.by}; {DELIVERED[word]}",

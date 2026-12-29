@@ -19,7 +19,8 @@ brief carries what they need.
 "${CLAUDE_PLUGIN_ROOT}/scripts/config" model "data migration"     # a models.overrides key, else a tier
 ```
 
-`check` reports a missing file, TOML syntax errors with their line, `"TODO"`
+`check` reports a plugin that Claude Code does not load (its scripts still run from the cache, but no worker starts),
+a missing file, TOML syntax errors with their line, `"TODO"`
 values, an empty `taskgraph.project`, unknown sections or keys (with the
 closest known key), wrong types (a value outside a fixed choice reads `must be
 one of "local", "pr"`), and invalid time zones. It also

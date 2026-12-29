@@ -1047,6 +1047,33 @@ def installed_tg():
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
+def plugin_problems(root):
+    """A problem when Claude Code does not load the plugin that holds this script. The scripts of a plugin that was disabled, or
+    dropped from its marketplace, still run from the cache folder, but no worker starts with its agents. None for a checkout."""
+    marketplace, name = PLUGIN_ROOT.split(os.sep)[-3:-1]
+    if not os.path.dirname(os.path.dirname(os.path.dirname(PLUGIN_ROOT))).endswith(os.path.join("plugins", "cache")):
+        return []
+    try:
+        out = subprocess.run(["claude", "plugin", "list", "--json"], capture_output=True, text=True, timeout=30, cwd=root)
+        listed = json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return plugin_state(f"{name}@{marketplace}", listed)
+
+
+def plugin_state(plugin, listed):
+    """The problem of `plugin` in the reply of `claude plugin list --json`. One scope that loads it is enough."""
+    if not isinstance(listed, list):
+        return []
+    rows = [row for row in listed if isinstance(row, dict) and row.get("id") == plugin]
+    if any((row.get("enabled") or row.get("projectEnabled")) and not row.get("errors") for row in rows):
+        return []
+    errors = [str(e) for row in rows for e in row.get("errors") or []]
+    why = f"does not load: {errors[0]}" if errors else "is disabled" if rows else "is not installed"
+    return [f"plugin: {plugin} {why}. Its scripts still run from the cache, but Claude Code starts no worker with its agents. "
+            f"See `claude plugin list`"]
+
+
 def taskgraph_app_problems():
     """A problem when the installed Taskgraph is older than 1.25.0 (no `tg start --if-open`), than 1.27.0 (no `tg snapshot`
     and `tg apply`, which run.py reads and writes Taskgraph with), than 1.28.0 (no `tg drop` and no `dropped` status) or than
@@ -1459,7 +1486,7 @@ def main(argv=None):
                 print(f"config.py: warning: {warning}", file=sys.stderr)
             for note in notes:
                 print(f"config.py: note: {note}", file=sys.stderr)
-            found += workflow_check(config, args.root)
+            found += plugin_problems(config.root) + workflow_check(config, args.root)
             if found:
                 print("\n".join(found))
                 sys.exit(2)

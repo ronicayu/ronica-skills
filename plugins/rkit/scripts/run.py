@@ -430,6 +430,8 @@ def build_parser():
     how.add_argument("--default", action="store_true", help="answer with the ask's own Default line")
     how.add_argument("--decision", type=int, help="a decision that is done and has --meta ask=<ask id>: its notes are the answer")
     p.add_argument("--supersede", action="store_true", help="answer an ask that is already answered")
+    p.add_argument("--anyway", action="store_true",
+                   help="send a text that names a step a worker may not do (merge, rebase, push, amend, squash, reset), because it only mentions it")
     p.add_argument("--by", choices=("manager", "operator"), default="manager", help="who sends it, as the row's author")
 
     p = sub.add_parser("steer", help="send a running worker a message: change its focus, order or approach inside SCOPE")
@@ -437,6 +439,8 @@ def build_parser():
     p.add_argument("--file", required=True, help="the steer text")
     p.add_argument("--kind", choices=("info", "redirect", "wrap-up", "finding"), default="info",
                    help="info, redirect or wrap-up; finding is refused here, because only revise files it")
+    p.add_argument("--anyway", action="store_true",
+                   help="send a text that names a step a worker may not do (merge, rebase, push, amend, squash, reset), because it only mentions it")
     p.add_argument("--interrupt", action="store_true", help="stop the worker and resume it with the doorbell, even when busy")
     p.add_argument("--by", choices=("manager", "operator"), default="manager", help="who sends it, as the row's author")
 

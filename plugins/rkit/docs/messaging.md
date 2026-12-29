@@ -146,6 +146,10 @@ peer message for approval otherwise; a doorbell has no authority, so accepting i
 exec form with absolute paths. The `checkin` hook, not the worker, writes the address file. A verifier gets no
 `--settings`: it is read only, asks nothing and takes no steer.
 
+**What `steer` and `answer` refuse.** A text that asks the worker to merge, rebase, push, amend, squash or reset: its rules forbid
+these steps, so it would stop and ask. The refusal names what does it instead. The words decide, so a text that only mentions
+such a step may be refused too: `--anyway` sends it. A worker in a rebase round may be told about the merge and the rebase.
+
 **Limits.** A steer may change focus, order, approach and facts inside SCOPE. It never widens SCOPE and never
 overrides FORBIDDEN or STANDING ORDERS. Once a worker has started, its task's ACCEPTANCE does not change, and its SCOPE
 widens only to answer the worker's ask (Ask first, above): the Manager turns a requirement found later into a new task.

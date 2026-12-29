@@ -628,7 +628,7 @@ class SilentTest(Case):
              "Session s1 stopped: waiting on permission prompt\nWaiting for: \"permission prompt\"\nModel: unknown\nLast output:\n"),
             ("carry_thread", 2), ("transition", "stopped"), say(
                 "stuck", "stopped s1; filed BLOCKED (permission prompt)",
-                rules.PROMPT_HINT.format(sid="s1", cmd=lifecycle.retry_next(1, 2, "stuck")), attempt=2, session="s1")])
+                lifecycle.PROMPT_HINT.format(sid="s1", cmd=lifecycle.retry_next(1, 2, "stuck")), attempt=2, session="s1")])
 
     def test_a_session_in_no_known_state_is_not_filed_as_died(self):
         s = session(sid="s1", status="idle")
@@ -684,6 +684,19 @@ class GoneTest(Case):
             ("unacked_text", {"id": 3, "status": "PASS", "kind": "steer", "attempt": 2, "author": "task-1-2", "body": "", "at": "2026-01-01T10:00:00Z"}, [{"id": 5, "status": "PASS", "kind": "revise", "attempt": 2, "author": "manager", "body": "", "at": "2026-01-01T12:00:00Z"}]),
             ("file_result", "task", 2, "DIED", "session a idle/done; a report was found, but steer #3 has no ack, no result"),
             ("carry_thread", 2), ("transition", "died"), say("died", "filed DIED", "run.py launch 1", attempt=2, session="a")])
+
+    def test_a_pass_of_an_older_commit_is_no_result(self):
+        other = "f" * 40
+        report = f"Task: 1\nStatus: PASS\nHead: {HEAD}\nCheckpoint: c\n"
+        log = self.gone([session(sid="a", state="done", status="idle")], read_report=report, has_worktree=True, worktree_head=other)
+        self.assertIn(("file_result", "task", 2, "DIED", f"session a idle/done; a PASS report was found, but its Head is {HEAD[:7]} "
+                       f"and the worktree is at {other[:7]}, no result"), log)
+        self.assertIn(("transition", "died"), log)
+
+    def test_a_report_of_the_same_or_an_unknown_commit_counts(self):
+        for named, head in ((HEAD, HEAD), (HEAD[:9], HEAD), (HEAD, ""), ("None", HEAD)):
+            with self.subTest(named=named, head=head):
+                self.assertIsNone(lifecycle.older_head(f"Task: 1\nHead: {named}\n", head))
 
     def test_a_steer_with_no_report_is_a_plain_death(self):
         log = self.gone(steers=[row(3)])
@@ -916,11 +929,27 @@ class ReportTest(unittest.TestCase):
         self.assertIsNone(lifecycle.parse_report("Task: 1\nStatus: PASS\nVerdict: odd\nCheckpoint: x", 1, verifier=True))
 
     def test_the_hints_of_a_stuck_session(self):
-        self.assertEqual(lifecycle.stuck_hint(session(sid="s", waiting="x"), "c"), rules.PROMPT_HINT.format(sid="s", cmd="c"))
-        self.assertEqual(lifecycle.stuck_hint(session(sid="s", state="blocked"), "c"), lifecycle.NO_PROMPT_HINT.format(sid="s", cmd="c"))
+        self.assertEqual(lifecycle.stuck_hint("s", "x", ["Allow?"], "c"), lifecycle.PROMPT_HINT.format(sid="s", cmd="c"))
+        self.assertEqual(lifecycle.stuck_hint("s", None, [], "c"), lifecycle.NO_PROMPT_HINT.format(sid="s", cmd="c"))
         self.assertEqual(lifecycle.pinned_hint("opus"), "")
         self.assertEqual(lifecycle.pinned_hint(None), "")
         self.assertIn("claude-x;", lifecycle.pinned_hint("claude-x"))
+
+
+    def test_a_usage_limit_has_its_own_hint(self):
+        for line in ("You've hit your monthly spend limit \u00b7 /usage-credits to raise it", "  \u23bf  You've hit your weekly limit \u00b7 resets 8am",
+                     "\u25cf You\u2019ve hit your session limit \u00b7 resets 1:40am", "You've reached your Fable limit. Switch to another model",
+                     "You're out of extra usage"):
+            with self.subTest(line):
+                hint = lifecycle.stuck_hint("s", "x", ["work", line, "> "], "run.py launch 1")
+                self.assertIn(line[line.index("You"):], hint)
+                self.assertIn("run.py launch --cause retry-stopped 1", hint)
+        self.assertIn("run.py verify 1 --again", lifecycle.stuck_hint("s", None, ["You've hit your limit"], "run.py verify 1 --again"))
+
+    def test_a_text_about_a_limit_is_no_limit(self):
+        for line in ("The page says: You've hit your weekly limit", "raise the usage limit", "You've hit your stride. The limit is 3"):
+            with self.subTest(line):
+                self.assertIsNone(lifecycle.limit_line([line]))
 
 
 class FileStuckTest(Case):
@@ -929,15 +958,15 @@ class FileStuckTest(Case):
         return rules.file_stuck(context(), ops, 2, "task", s, "Session", model), ops.log
 
     def test_a_prompt_is_quoted_and_the_log_is_read_before_the_stop(self):
-        why, log = self.file(session(sid="s", waiting='permission "prompt"'), "opus")
-        self.assertEqual(why, "permission prompt")
+        (why, output), log = self.file(session(sid="s", waiting='permission "prompt"'), "opus")
+        self.assertEqual((why, output), ("permission prompt", ["one", "two"]))
         self.assertEqual(log, [("last_output", "s"), ("stop_session", "s"), ("file_result", "task", 2, "BLOCKED",
             'Session: s\nWorktree: /repo/.claude/worktrees/task-1\nSession s stopped: waiting on permission "prompt"\n'
             'Waiting for: "permission \\"prompt\\""\nModel: opus\nLast output:\n    one\n    two')])
 
     def test_other_waits_and_a_blocked_state(self):
-        self.assertEqual(self.file(session(sid="s", waiting="input"))[0], "waiting on input")
-        why, log = self.file(session(sid="s", state="blocked", status=None))
+        self.assertEqual(self.file(session(sid="s", waiting="input"))[0][0], "waiting on input")
+        (why, _), log = self.file(session(sid="s", state="blocked", status=None))
         self.assertEqual(why, "blocked, no prompt")
         self.assertEqual(log, [
             ("last_output", "s"), ("stop_session", "s"),
@@ -956,7 +985,7 @@ class ArrivedTest(Case):
                          [say("gated", 'PASS; waits for decision #3 "Which?"', attempt=2)])
 
     def test_a_stuck_row_of_the_manager_repeats_its_hint(self):
-        hint = lambda sid: rules.PROMPT_HINT.format(sid=sid, cmd=lifecycle.retry_next(1, 2, "stuck"))
+        hint = lambda sid: lifecycle.PROMPT_HINT.format(sid=sid, cmd=lifecycle.retry_next(1, 2, "stuck"))
         pinned = task(sessions=[{"id": "s1", "model": "claude-opus"}])
         cases = (("Session: s1\nModel: opus", task(), hint("s1")),
                  ("Session: s1\nModel: unknown", pinned, hint("s1")),
@@ -967,6 +996,14 @@ class ArrivedTest(Case):
             with self.subTest(body):
                 self.assertEqual(self.arrived(row(status="BLOCKED", author="manager", body=body), t),
                                  [say("stuck", "filed earlier", step, attempt=2)])
+
+    def test_a_stuck_row_repeats_the_hint_of_its_kind(self):
+        step = lifecycle.retry_next(1, 2, "stuck")
+        for body, hint in (("Session: s1\nLast output:\n    You've hit your weekly limit \u00b7 resets 8am", lifecycle.stuck_hint("s1", True, ["You've hit your weekly limit \u00b7 resets 8am"], step)),
+                           ("Session: s1\nWaiting for: no prompt recorded (state blocked, status none)", lifecycle.stuck_hint("s1", False, [], step))):
+            with self.subTest(body):
+                self.assertEqual(self.arrived(row(status="BLOCKED", author="manager", body=body)),
+                                 [say("stuck", "filed earlier", hint, attempt=2)])
 
     def test_a_blocked_report_whose_decision_was_answered_is_retried(self):
         log = self.arrived(row(status="BLOCKED", author=None), answered_decisions=[8, 9])
@@ -1730,7 +1767,7 @@ class SparseDataTest(Case):
     def test_a_result_with_no_body_is_read_as_empty(self):
         log = self.arrived(row(status="BLOCKED", author="manager", body=None))
         self.assertEqual(log, [say(
-            "stuck", "filed earlier", rules.PROMPT_HINT.format(sid="<sid>", cmd=lifecycle.retry_next(1, 2, "stuck", task=task())),
+            "stuck", "filed earlier", lifecycle.PROMPT_HINT.format(sid="<sid>", cmd=lifecycle.retry_next(1, 2, "stuck", task=task())),
             attempt=2)])
         result = row(body=None)
         log = self.arrived(result, frozen_checks=[], checked_row=None, verifier_reasons=[], round_carry=None, verify_kind="code")

@@ -16,6 +16,7 @@ import rule_boundaries  # noqa: E402
 import rule_script  # noqa: E402
 sys.path.insert(0, SCRIPTS)
 
+import decision_rules  # noqa: E402
 import delivery_rules as rules  # noqa: E402
 import lifecycle  # noqa: E402
 import mailrows  # noqa: E402
@@ -767,7 +768,38 @@ class FileTest(Case):
 
 def args(**more):
     return types.SimpleNamespace(**{"ask": None, "supersede": False, "default": False, "decision": None, "file": "f.md",
-                                    "by": "manager", "kind": "info", "interrupt": False, **more})
+                                    "by": "manager", "kind": "info", "interrupt": False, "anyway": False, **more})
+
+
+class ForbiddenStepTest(Case):
+    def check(self, text, t=None, anyway=False):
+        rules.refuse_forbidden_step(t or task(), text, anyway)
+
+    def test_a_step_that_a_worker_may_not_do_is_refused(self):
+        for text, step in (("Merge origin/main into your branch to clear the conflict.", "merge"), ("Then run git merge main", "merge"),
+                           ("When main has moved, merge main into it.", "merge"), ("Please rebase onto main first.", "rebase"),
+                           ("Fix it and push the branch.", "push"), ("git push -f", "push"), ("force-push when done", "push"),
+                           ("Amend the last commit.", "amend"), ("git commit --amend", "amend"), ("Squash your commits into one.", "squash"),
+                           ("git reset --hard HEAD~1", "reset"), ("Do not wait. Rebase now.", "rebase")):
+            with self.subTest(text):
+                message, _ = self.refused(lambda: self.check(text))
+                self.assertIn(f"asks the worker to {step} ", message)
+                self.assertIn("--anyway", message)
+                self.check(text, anyway=True)
+
+    def test_a_text_that_only_mentions_a_step_goes_out(self):
+        for text in ("Do not merge main into your branch.", "Don't rebase, amend the commit, or push the branch.", "Never git push.",
+                     "The merge conflict is in a.py; keep both lines.", "After the rebase, a.py has two imports.", "I will merge main into the branch later.",
+                     "Merge the two functions into one.", "Push the check down into the model.", "Reset the counter in the test.",
+                     "Amend the docs.", "Look at a.py first."):
+            with self.subTest(text):
+                self.check(text)
+
+    def test_a_rebase_round_may_speak_of_its_own_work(self):
+        t = task(round="rebase", round_from="a" * 40)
+        self.check("Rebase onto main and merge origin/main where it conflicts.", t)
+        self.assertIn("push", self.refused(lambda: self.check("Push the branch.", t))[0])
+        self.assertIn("rebase", self.refused(lambda: self.check("Rebase onto main.", task(round="ci-fix", round_from="a" * 40)))[0])
 
 
 class AskedRowTest(Case):
@@ -843,6 +875,10 @@ class DecisionTest(Case):
         self.assertEqual(refusal(self.node(meta=None)), "decision #9 was not made for ask #3: it needs --meta ask=3")
         self.assertEqual(refusal(self.node(notes="<!--x-->")), "decision #9 has no notes; the answer goes in them")
         self.assertEqual(refusal(self.node(notes=None)), "decision #9 has no notes; the answer goes in them")
+        card = {"ask": 3, "context": "Why.", "options": [{"key": "A", "label": "Go"}], "recommended": "A", "default": "hold", "long_term": "A."}
+        notes = decision_rules.card_notes(card)
+        self.assertEqual(refusal(self.node(meta=card, notes=notes)), "decision #9 has no notes; the answer goes in them")
+        self.assertEqual(self.source(self.node(meta=card, notes=notes + "\n\nTake A."))[0][0], "Take A.")
         self.assertEqual(self.source(self.node(), row("custom|||Mine|"), row("||||P"))[0][0], "Mine\n\nPlan: P")
 
 
