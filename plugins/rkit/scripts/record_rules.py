@@ -7,10 +7,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
 
-from lifecycle import (BRANCH_LINE, DECISION_CARD, FLIGHT, GAP_FIX, HEAD_ANY, MODEL_LINE, OWNER, PHASES, PROMPT_HINT, ROUND_FIELDS,
+from lifecycle import (BRANCH_LINE, DECISION_CARD, FLIGHT, GAP_FIX, HEAD_ANY, MODEL_LINE, OWNER, PHASES, ROUND_FIELDS,
                        SESSION_LINE, STATUS_LINE, WORKTREE_LINE, awaiting, cancel_next, carried_key, conflict_next, derive_phase,
-                       hits_text, hold_of, ids_text, in_round, is_instance, is_sha, is_worker_result, latest_worker, lost_verifier,
-                       merge_gate, merged_by_of, newest_entry, one_line_text, parse_report,
+                       hits_text, hold_of, ids_text, in_round, is_instance, is_sha, is_worker_result, latest_worker, limit_line,
+                       lost_verifier, merge_gate, merged_by_of, newest_entry, older_head, one_line_text, parse_report,
                        pinned_hint, recorded_sessions, retry_next, revise_start, revision_of, session_model, stop_reason,
                        stopped_next, stored_phase, stuck_hint, tail_or_none, task_branch, task_phase, task_rows, unmerged,
                        verdict_of, verifier_rows, wanted_attempt, work_filed)
@@ -293,9 +293,9 @@ def watch_verifiers(task, context, ops, attempt, rows, running):
             held = True
             ops.record_row(s, attempt)
             model = session_model(task, s.sid)
-            reason = file_stuck(context, ops, attempt, "verify", s, "Verifier", model)
+            reason, output = file_stuck(context, ops, attempt, "verify", s, "Verifier", model)
             ops.say("stuck", f"stopped verifier {s.sid}; filed verify BLOCKED ({reason})",
-                    stuck_hint(s, f"run.py verify {tid} --again") + pinned_hint(model), attempt=attempt, session=s.sid)
+                    stuck_hint(s.sid, s.waiting, output, f"run.py verify {tid} --again") + pinned_hint(model), attempt=attempt, session=s.sid)
         else:
             held = True
             ops.say("verifying", f"session {s.sid} ({s.name}, {s.status})", attempt=attempt, session=s.sid)
@@ -390,11 +390,11 @@ def record_stuck_worker(task, context, ops, attempt, s):
     tid = task["id"]
     ops.record_row(s, attempt)
     model = session_model(task, s.sid)
-    reason = file_stuck(context, ops, attempt, "task", s, "Session", model)
+    reason, output = file_stuck(context, ops, attempt, "task", s, "Session", model)
     ops.carry_thread(attempt)
     ops.transition("stopped")
     ops.say("stuck", f"stopped {s.sid}; filed BLOCKED ({reason})",
-            stuck_hint(s, retry_next(tid, attempt, "stuck", task=task)) + pinned_hint(model), attempt=attempt, session=s.sid)
+            stuck_hint(s.sid, s.waiting, output, retry_next(tid, attempt, "stuck", task=task)) + pinned_hint(model), attempt=attempt, session=s.sid)
 
 
 def record_gone(task, context, ops, attempt, rows, waiting):
@@ -408,14 +408,16 @@ def record_gone(task, context, ops, attempt, rows, waiting):
     if s is not None:  # filed for this attempt, either way
         ops.record_row(s, attempt)
     if found and waiting.open_steers:  # the same rule as `mailbox.py report`: no report while a steer has no ack
-        found, where_steer = None, f"a report was found, but {ops.unacked_text(waiting.open_steers[0], rows)}"
+        found, left_out = None, f"a report was found, but {ops.unacked_text(waiting.open_steers[0], rows)}"
+    elif found and found[0] == "PASS" and (older := older_head(found[1], ops.worktree_head() if ops.has_worktree() else "")):
+        found, left_out = None, f"a PASS report was found, but {older}"
     else:
-        where_steer = ""
+        left_out = ""
     if found:
         file_salvaged(task, context, ops, attempt, found, report, s)
         return
     where = (f"session {s.sid} {s.status}/{s.state}" if s
-             else f"no session recorded for attempt {attempt}") + (f"; {where_steer}" if where_steer else "")
+             else f"no session recorded for attempt {attempt}") + (f"; {left_out}" if left_out else "")
     file_died(task, ops, attempt, where, s, waiting.failed)
 
 
@@ -516,7 +518,7 @@ def keep_wrong_branch(task, ops, attempt, stopped, sid, wt, on, reason):
 
 
 def file_stuck(context, ops, attempt, kind, session, label, model=None):
-    """Stop a stuck session and file its BLOCKED row. Returns why it was stuck, for the event."""
+    """Stop a stuck session and file its BLOCKED row. Returns why it was stuck, for the event, and its last output."""
     reason = session.waiting or f"{session.state}, no prompt"
     waiting_for = json.dumps(session.waiting) if session.waiting else \
         f"no prompt recorded (state {session.state}, status {session.status or 'none'})"
@@ -527,9 +529,11 @@ def file_stuck(context, ops, attempt, kind, session, label, model=None):
                     f"{label} {session.sid} stopped: waiting on {reason}\n"
                     f"Waiting for: {waiting_for}\nModel: {model or 'unknown'}\nLast output:\n"
                     + "\n".join(f"    {line}" for line in tail))
+    if limit_line(tail):
+        return "usage limit", tail
     if not session.waiting:
-        return reason
-    return "permission prompt" if "prompt" in str(reason).lower() else f"waiting on {reason}"
+        return reason, tail
+    return "permission prompt" if "prompt" in str(reason).lower() else f"waiting on {reason}", tail
 
 
 # ------------------------------------------------------------------ a report that arrived
@@ -546,7 +550,8 @@ def record_arrived(task, context, ops, attempt, result):
         model = tail_or_none(MODEL_LINE.search(body))
         model = None if model == "unknown" else model or (session_model(task, found) if found else None)
         ops.say("stuck", "filed earlier",
-                PROMPT_HINT.format(sid=found or "<sid>", cmd=retry_next(tid, attempt, "stuck", task=task)) + pinned_hint(model),
+                stuck_hint(found or "<sid>", "Waiting for: no prompt recorded" not in body, body.splitlines(),
+                           retry_next(tid, attempt, "stuck", task=task)) + pinned_hint(model),
                 attempt=attempt)
         return
     answered = ops.answered_decisions() if status == "BLOCKED" else []

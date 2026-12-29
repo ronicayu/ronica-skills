@@ -115,6 +115,9 @@ NO_PROMPT_HINT = ("The session showed state blocked with no permission prompt re
                   "its last output in the BLOCKED row shows what it was doing (for example a CLI update check or a login "
                   "that stalled). Fix that on this machine if it repeats; the next attempt continues from its commits. "
                   "Then {cmd}.")
+LIMIT_HINT = ("The session reached a usage limit of the account ({limit}). Nothing is wrong with the task: do not change its "
+              "brief or SCOPE. When there is quota again, or with another model or account, {cmd}.")
+LIMIT_LINE = re.compile(r"(?i)^\W*(You(?:['\u2019]ve (?:hit|reached) your [^.]{0,40}?limit|['\u2019]re out of (?:extra usage|usage credits)).*)")
 PINNED_HINT = (" The session ran on the pinned model id {model}; a pinned id can drop auto mode to manual prompts. "
                "Use an alias such as sonnet.")
 
@@ -622,6 +625,15 @@ def parse_report(text, tid, verifier=False):
     return status.group(1), report
 
 
+def older_head(report, head):
+    """Why a PASS report that its session never filed is not the result of the attempt: the worktree, at `head`, has moved on
+    since. None when it has not, or when a commit is not known."""
+    named = HEAD_LINE.search(report)
+    if not named or not head or head.startswith(named.group(1)):
+        return None
+    return f"its Head is {named.group(1)[:7]} and the worktree is at {head[:7]}"
+
+
 def pinned_model(model):
     """True for a full model id such as claude-haiku-4-5-20251001; an alias (sonnet, opus[1m]) or None is not."""
     return str(model).startswith("claude-")
@@ -631,6 +643,16 @@ def pinned_hint(model):
     return PINNED_HINT.format(model=model) if pinned_model(model) else ""
 
 
-def stuck_hint(session, cmd):
-    """The next step for a stuck session: a permission prompt (waitingFor set) or a blocked state with none."""
-    return (PROMPT_HINT if session.waiting else NO_PROMPT_HINT).format(sid=session.sid, cmd=cmd)
+def limit_line(lines):
+    """The message of Claude Code that a usage limit is reached, from the last output of a session, else None."""
+    found = [m.group(1).strip() for line in lines if (m := LIMIT_LINE.match(line))]
+    return found[-1] if found else None
+
+
+def stuck_hint(sid, prompted, output, cmd):
+    """The next step for a stuck session: a usage limit in its last output, a permission prompt, or a blocked state with none.
+    The screen of a usage limit can set waitingFor too, so the limit goes first."""
+    if limit := limit_line(output):
+        return LIMIT_HINT.format(limit=limit, cmd=cmd.replace("run.py launch", "run.py launch --cause retry-stopped", 1)
+                                 if cmd.startswith("run.py launch") else cmd)
+    return (PROMPT_HINT if prompted else NO_PROMPT_HINT).format(sid=sid, cmd=cmd)

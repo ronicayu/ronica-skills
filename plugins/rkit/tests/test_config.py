@@ -789,5 +789,31 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(set(config.RUNTIME_META["local"]) & set(config.RUNTIME_META["deferred"]), set())
 
 
+class PluginTest(unittest.TestCase):
+    """The rows are those of `claude plugin list --json`."""
+    def state(self, *rows):
+        return config.plugin_state("p@m", [{"id": "other@m", "enabled": True}, *rows])
+
+    def test_a_plugin_that_loads_in_one_scope_is_fine(self):
+        self.assertEqual(self.state({"id": "p@m", "enabled": False}, {"id": "p@m", "enabled": True}), [])
+        self.assertEqual(self.state({"id": "p@m", "enabled": False, "projectEnabled": True}), [])
+
+    def test_a_plugin_that_does_not_load_is_named(self):
+        for rows, why in (([{"id": "p@m", "enabled": True, "errors": ["Plugin p not found in marketplace m"]}], "does not load: Plugin p not found"),
+                          ([{"id": "p@m", "enabled": False}], "is disabled"), ([], "is not installed")):
+            with self.subTest(why):
+                self.assertIn(f"p@m {why}", self.state(*rows)[0])
+
+    def test_a_reply_that_cannot_be_read_and_a_checkout_say_nothing(self):
+        self.assertEqual(config.plugin_state("p@m", {"new": "form"}), [])
+        with unittest.mock.patch("config.subprocess.run", side_effect=AssertionError("a checkout asks nobody")):
+            self.assertEqual(config.plugin_problems("."), [])
+
+    def test_the_copy_in_the_cache_is_asked_for_by_its_folders(self):
+        reply = unittest.mock.Mock(returncode=0, stdout=json.dumps([{"id": "rkit@shop", "enabled": False}]))
+        with unittest.mock.patch("config.PLUGIN_ROOT", "/h/.claude/plugins/cache/shop/rkit/1.0.0"), unittest.mock.patch("config.subprocess.run", return_value=reply):
+            self.assertIn("rkit@shop is disabled", config.plugin_problems(".")[0])
+
+
 if __name__ == "__main__":
     unittest.main()

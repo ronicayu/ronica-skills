@@ -303,6 +303,16 @@ def decision_fields(args, given, zone, read_text):
     return fields
 
 
+def card_notes(fields):
+    """The card of a decision as text, for its notes: the code host shows the notes of a decision, and hides its meta."""
+    if not fields.get("context"):
+        return ""
+    lines = [f"- {o['key']}: {o['label']}" + (f" ({o['detail']})" if o.get("detail") else "") for o in fields.get("options") or []]
+    due = f", on {fields['due_at']}" if fields.get("due_at") else ""
+    return (f"{fields['context'].strip()}\n\nOptions:\n\n" + "\n".join(lines)
+            + f"\n\nRecommended: {fields['recommended']}. Long term: {fields['long_term']}\n\nWithout an answer: {fields['default']}{due}.")
+
+
 def due_at_value(text, zone):
     """`--due-at`, or the same key of --meta, as an ISO time with its zone: a time with no zone is read in the project's time zone."""
     try:

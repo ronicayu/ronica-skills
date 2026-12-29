@@ -17,6 +17,15 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.58.0
+
+- **`record` does not take a PASS of an older commit.** A session that ended without filing its report may have left one from before its last commits. `record` filed it as `PASS`, and the verifier then judged the old commit. Now it names both commits and files `DIED`, so the next attempt continues from the worktree (#260).
+- **A usage limit has its own hint.** `record` said that the session had asked for a permission, and told the Manager to change the brief. It now shows the message of the limit and says to change nothing and start again with `--cause retry-stopped`. A stuck row that is read again keeps the hint of its kind (#260).
+- **`config.py check` fails when Claude Code does not load this plugin**: disabled, not installed, or dropped from its marketplace. The scripts still run from the cache then, but no worker starts (#260).
+- **`run steer` and `run answer` refuse a text that asks a worker to merge, rebase, push, amend, squash or reset**, and name what does it instead. The worker's rules forbid these steps, so it would stop and ask. `--anyway` sends a text that only mentions one (#259, a part of #197).
+- **A decision from `--context-file` can be read on GitHub.** Without `--notes`, `run add` writes the description, the options, the recommendation and the default into the notes too. Decisions that exist already stay as they are (#259).
+- The run playbook tells the Manager to rewrite notes that grew by appending into one brief before the first launch, and to hold the acceptance against the tests of the target branch (#259).
+
 ## 0.57.0
 
 - **The Taskgraph app shows the config of a project** (view Settings, app 1.5.0). `config.py show --details` prints each key with its value, the file that sets it and its meaning, and the problems that `check` finds in the two files. Tokens, values of `.env` files and what `[view] redact` names are hidden. The provider file names the command in a new key, `settings`, and the one of the next entry in `change_settings`. It is written by the first `run.py` command of this version in a project, so a Manager that still runs on an older version must be started again.

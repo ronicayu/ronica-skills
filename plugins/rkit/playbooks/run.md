@@ -228,6 +228,10 @@ critical section (a launch, a verification, a decision, a plan change), before e
    without one; ties by id), while `slots` has
    room: skip a task whose work needs a person or an outside party (a drafting
    task may prepare a request but never send it).
+   - **One current brief.** Before attempt 1, read the notes of a task whose notes grew after it was planned (follow-ups,
+     decisions, answers). Rewrite them as one brief: join what was appended, and remove what is stale, answered or already
+     built. Hold each acceptance line against the target branch. When an existing test pins a whole list or table that the task
+     changes, name the test and what may change in it.
    - **Dependency check.** Only for a task with `risk=high` or one that `--depends` on a task
      not merged yet; any other task launches at once. Before attempt 1, and before
      a later attempt on a different base than the attempt before it, start the
