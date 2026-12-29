@@ -101,15 +101,15 @@ def view_status(s, asked, last_write):
         return "waiting_prompt"
     if asked:
         return "waiting_answer"
-    if s.state == "blocked" and not s.turn_over:
+    if s.stuck and not s.turn_over:
         return "stuck"
-    if s.status == "busy":
+    if s.status == "busy" and not s.background:
         return "busy"
     started = s.row.get("startedAt")
     times = [t for t in (last_write, started / 1000 if isinstance(started, (int, float)) else None) if t]
     if times and time.time() - max(times) >= VIEW_QUIET_MINUTES * 60:
         return "quiet"
-    return "idle"
+    return "busy" if s.background else "idle"
 
 
 def blocked_reason(rows, attempt, sid):

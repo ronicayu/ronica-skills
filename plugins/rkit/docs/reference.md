@@ -688,9 +688,9 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `premise-hint` | A task failed twice on the same blocking category, or reported ISSUES twice: `launch` and `revise` refuse until the Manager writes the shared premise down (`--premise`) or says why none applies (`--no-premise`). |
 | `arrived` | A worker result arrived for the attempt. |
 | `running` | A worker session is busy on the attempt. |
-| `unknown` | A session has a status that run.py cannot read; it was not filed as DIED. |
+| `unknown` | A session has a status that run.py cannot read, or waits very long for a background command; it was not filed as DIED. |
 | `died` | A session ended with no result; run.py filed DIED. |
-| `stuck` | A session waits on a permission prompt; run.py filed BLOCKED. |
+| `stuck` | A session waits on a permission prompt, reached a usage limit, or stopped with nothing to wait for; run.py filed BLOCKED. |
 | `gated` | The task waits for a decision that blocks it. |
 | `salvaged` | run.py filed the report file of a session that ended without filing it. |
 | `stopping` | A session that run.py stopped has not exited yet. |

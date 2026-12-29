@@ -101,7 +101,8 @@ and goes on with the other tasks. A worker that waits on a permission prompt get
 no resume: `record` stops it once and files `BLOCKED`. `record` reads each task's rows, meta and session rows again under
 the task's lock, and files no `DIED` or salvaged report while a steer of the attempt has no ack. A blocking
 ask stays open until the worker acks its answer, not merely until an answer row exists, so a worker that was
-answered and has not acked is never filed `DIED` or `stuck`, and `launch` refuses its task. When a newer answer to an ask
+answered and has not acked is never filed `DIED` or `stuck`, and `launch` refuses its task. A worker that ended its turn
+with an ask that does not block still unanswered is `asking` too, not `stuck`. When a newer answer to an ask
 is acked, the older answers to it are settled. `steer` refuses an attempt that has a filed report, whatever the process
 shows, and takes a waiting or parked worker. The worker's `inbox` prints every unacked row of its attempt.
 

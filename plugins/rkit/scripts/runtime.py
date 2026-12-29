@@ -529,7 +529,10 @@ class Session:
         # A live row with no status and no pid has no process now (seen after the process is killed). The CLI can
         # start it again, so it is not finished: it is a ghost. The cap does not count it, and cleanup removes it.
         self.ghost = self.live and not self.status and not row.get("pid")
-        self.stuck = self.live and (bool(self.waiting) or self.state == "blocked")
+        # busy/blocked with no waitingFor: the turn ended while a background command of the session still runs. The CLI
+        # reports `blocked` whatever the last message says, and the session goes on when the command ends (#263).
+        self.background = self.live and self.status == "busy" and self.state == "blocked" and not self.waiting
+        self.stuck = self.live and not self.background and (bool(self.waiting) or self.state == "blocked")
         self.unknown = self.live and not self.stuck and self.status != "busy"
         # A blocked row with no waitingFor finished its turn: claude reads its last message as a question. Only a
         # row with waitingFor waits on a prompt. No status means that no process runs the session.

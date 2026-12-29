@@ -17,6 +17,11 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.58.1
+
+- **`record` does not stop a worker that waits for its own background command.** Claude Code lists such a session as `blocked` and `busy` with no prompt, whatever its last line says, and `record` stopped it as stuck and used up an attempt. It is `running` now (a verifier: `verifying`), and the Live view shows it as busy. `record` still stops it when its last output shows a usage limit, and prints `unknown` when it wrote nothing for 30 minutes (#263).
+- **A worker that stopped on an ask with `Blocking: no` is `asking`, not stuck.** It keeps its attempt and gets the answer when it comes (#263).
+
 ## 0.58.0
 
 - **`record` does not take a PASS of an older commit.** A session that ended without filing its report may have left one from before its last commits. `record` filed it as `PASS`, and the verifier then judged the old commit. Now it names both commits and files `DIED`, so the next attempt continues from the worktree (#260).

@@ -130,7 +130,12 @@ and the last lines of `claude logs`, read before the stop. The `stuck` hint
 names a pinned model id only when the session ran on one. A session that waits
 on a prompt after its result is filed is not stuck: its work is done. `launch`
 stops such a worker (`stopped-idle`), and `record` stops such a verifier and
-keeps its verdict. A worker that stays idle with no result is `unknown`; the
+keeps its verdict. A session that ended its turn while a background command of it
+still runs (`busy/blocked` in `claude agents`, no `waitingFor`) is `running` or
+`verifying`, not stuck: it goes on when the command ends. `record` stops it only when its
+last output shows a usage limit, and prints `unknown` after 30 minutes with no write to its
+transcript. A worker that ended its turn with an unanswered ask is `asking`, also
+when the ask says `Blocking: no`. A worker that stays idle with no result is `unknown`; the
 hint names `claude logs`, then `run.py stop`, `run.py record` and `run.py launch`. Attempt 3 is the
 last (`launch` refuses a fourth): when it fails, `run.py abandon` marks the task abandoned. At attempt 3,
 every `next:` hint that would retry the task names `run.py abandon <id> <mode>` and the
