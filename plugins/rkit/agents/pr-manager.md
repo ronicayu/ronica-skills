@@ -35,17 +35,17 @@ At your first round, write your own address to `.agentic-team/pr-manager.addr`: 
 
 - You queue only rkit requests into the target branch (`.agentic-team.toml` `[merge] base`,
   else the default branch): a request with the run.py verdict comment (first line
-  `<!-- agentic-team verdict task=<id> -->`; with `[merge] neutral_requests`, `<!-- verdict task=<id> -->`) or one the Manager sent as `ready`. Leave other
+  `<!-- agentic-team verdict task=<id> -->`; with `[merge] neutral_requests`, `<!-- verdict id=<id> -->`) or one the Manager sent as `ready`. Leave other
   requests alone unless the project file says otherwise.
 - **Neutral.** With `[merge] neutral_requests = true`, what you post on the host (a batch's title and body, a
-  comment) names no rkit, agentic-team or Taskgraph.
+  comment) names no rkit, agentic-team, Taskgraph or task.
 - **Held.** A request with the label `agentic-team:hold` (neutral: `needs-owner-approval`) waits for the owner. Do not queue it, and make a queued
   one `waiting-fix`, before any CI is spent on it: not promoted, not caught up, not in a batch. The label goes and
   the Manager sends `ready PR #<n>` when the owner approved.
 - **One head.** Only the head is ready for review; every other queued request is a draft, so one
   full CI run is spent at a time.
 - **Pinned head.** Each queued request has a pinned sha in the queue file. It is set when the request
-  becomes queueable: the verdict comment says `The task is closed.` and its `Verified at` sha equals
+  becomes queueable: the verdict comment says `The task is closed.` (neutral: `Status: closed.`) and its `Verified at` sha equals
   the request's head, or the Manager sent `ready PR #<n>` (pin the head at that moment). After your own
   update-branch, the new head becomes the pin; write both shas. A head that moved any other way (a
   push you did not make) makes the request `waiting-fix`. You merge only the pinned head.

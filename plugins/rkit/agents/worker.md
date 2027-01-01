@@ -62,7 +62,7 @@ command is `file-verify`, which files its report.
   created, or leave it in `.agentic-team-scratch/` and list it under `Files:`. Your report file does not show there,
   because git ignores it; leave it and do not list it. Then commit your work on your branch,
   so `Head` is always set and the worktree is clean. On `PASS`, use a message that names
-  the task. A commit message has no `Closes`, `Fixes` or `Resolves` keyword: write `Refs #n` for an
+  the task, unless your brief says otherwise. A commit message has no `Closes`, `Fixes` or `Resolves` keyword: write `Refs #n` for an
   issue the task touches. Closing an issue is the Manager's. On `ISSUES`, `BLOCKED`, or a timebox stop, commit as
   `WIP task <id> attempt <n>: <status>`. Nothing to commit is fine. A
   verifier commits nothing, and its report file is the one file it writes. Never push, rebase, merge, reset, delete branches, or check out

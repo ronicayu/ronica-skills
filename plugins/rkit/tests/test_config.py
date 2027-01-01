@@ -282,15 +282,15 @@ class ConfigTest(unittest.TestCase):
     def test_merge_branch_is_a_pattern_with_id_that_makes_a_valid_branch_name(self):
         self.write(MINIMAL)
         self.assertEqual(config.load(self.root)["merge"]["branch"], "task-{id}")
-        for good in ("task-{id}", "feat/{id}-{slug}", "at/{id}", "feat/{slug}", "{slug}"):
+        for good in ("task-{id}", "feat/{id}-{slug}", "at/{id}", "feat/{slug}", "{slug}", "{type}/{slug}", "{type}-{id}"):
             with self.subTest(good):
                 self.write(MINIMAL + f'[merge]\nbranch = "{good}"\n')
                 self.assertEqual(config.problems(config.load(self.root)), [])
         for bad in ("task", "task-{title}", "{id}-{slug}-{x}", "a..{id}", "{id}/", "{id}.lock", "a {id}", "/{id}", "a/{id}{", "",
-                    "a.lock/{id}", "x.{slug}/{id}", "{id}.{slug}", "{id}{slug}", "f/{slug}{id}"):
+                    "a.lock/{id}", "x.{slug}/{id}", "{id}.{slug}", "{id}{slug}", "f/{slug}{id}", "{type}", "{type}/x"):
             with self.subTest(bad):
                 self.write(MINIMAL + f'[merge]\nbranch = "{bad}"\n')
-                self.assertIn("merge.branch must be a branch name pattern with {id}, {slug} or both",
+                self.assertIn("merge.branch must be a branch name pattern with {id}, {slug} or both, and optionally {type}",
                               " ".join(config.problems(config.load(self.root))))
 
     def test_after_rebase_is_a_string_and_empty_by_default(self):

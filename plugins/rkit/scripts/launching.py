@@ -23,6 +23,7 @@ from standing_orders import current_orders, sync_orders, withdraw_question
 from task_facts import commit_stopped, TaskShell, verify_mode
 from worktrees import (add_worktree, detached_or_wrong, drift_warning, remove_worktree,
                        worktree_locks)
+from textutil import commit_text
 
 
 def launch_context(run):
@@ -301,7 +302,7 @@ class LaunchShell(TaskShell):
     def commit_all(self, message):
         wt = self._worktree()
         self.run.git("add", "-A", cwd=wt)
-        self.run.git("commit", "-q", "-m", message, cwd=wt)
+        self.run.git("commit", "-q", "-m", commit_text(message, self.run.config["merge"]["neutral_requests"]), cwd=wt)
         return self.run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
 
     def restack(self, branch, head, then):

@@ -17,6 +17,13 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.60.0
+
+- **`{type}` in `[merge] branch` names the kind of change**, from the task meta `branch_type` (`feat`, `fix`, `docs`, `refactor`, `chore` or another word; unset is `change`). The plan playbook sets it.
+- **`neutral_requests` leaves the word "task" out too.** The default branch is then `{type}/{slug}`, the verdict comment starts `<!-- verdict id=<id> -->` and says `Status: closed.` or `Status: open.`, WIP commits and a local merge commit name no task, and the worker's brief asks for commit messages that name none.
+- **Fixed: with `neutral_requests`, the evidence in the verdict comment no longer shows rkit's folders.** A `Proof:` path carried `.agentic-team/proof/task-<id>-<n>/` and the local path of the repository.
+- Upgrading from 0.59.0 with `neutral_requests` on: a request that is open gets a second verdict comment. Restart the pr-manager.
+
 ## 0.59.0
 
 - **New principle `rkit:principle-size-for-agents`: split and estimate tasks by what an agent can finish and prove in one attempt, not by human effort.** The plan playbook names it when tasks are cut.

@@ -109,6 +109,7 @@ class WorkerFacts:
     override_model: str
     grant: str
     always_pause: tuple
+    neutral: bool = False  # [merge] neutral_requests
 
 
 @dataclass(frozen=True)
@@ -505,6 +506,11 @@ def upstream_parts(facts):
     return parts
 
 
+NEUTRAL_COMMITS = ("\n- Your commit messages are published. Each describes its change and names no task, task id, attempt, "
+                   "rkit or Taskgraph. This replaces the commit message rules of your agent file; a WIP commit is "
+                   "`WIP: <status>`.")
+
+
 def worker_values(facts, verify, role_text, why):
     worker, task, rounding, attempt = facts.worker, facts.task, facts.rounding, facts.attempt
     tid, meta, base = task["id"], task.get("meta") or {}, worker.base
@@ -525,14 +531,15 @@ def worker_values(facts, verify, role_text, why):
         "SCOPE": (str(meta["scope"]).strip() + (
             f"\n\nAlso allowed outside SCOPE, nothing more: {adjacent}. List each such change under "
             "`Deviations:` as `adjacent: <kind>: <path>`." if adjacent else "")),
-        "SETUP": round_setup or (f"Attempt {attempt}. Your worktree is at `{base}` on branch `{task_branch(tid)}`. It holds the "
+        "SETUP": (round_setup or (f"Attempt {attempt}. Your worktree is at `{base}` on branch `{task_branch(tid)}`. It holds the "
                   "commits of the earlier attempts of this task. Read the previous report under UPSTREAM and build "
                   "on it; do not redo what passed. Do not reset the worktree or check out another commit. If "
                   f"`git rev-parse HEAD` is not `{base}`, report BLOCKED and change nothing."
                   if worker.retry else
                   f"Base commit: {base}. Your worktree is already at the base commit `{base}`, on branch "
                   f"`{task_branch(tid)}`. Do not reset it or check out another commit. If "
-                  f"`git rev-parse HEAD` is not `{base}`, report BLOCKED and change nothing."),
+                  f"`git rev-parse HEAD` is not `{base}`, report BLOCKED and change nothing."))
+                  + (NEUTRAL_COMMITS if worker.neutral else ""),
         "CHECKPOINT": checkpoint,
         "UPSTREAM": "\n\n".join(fit_carried(upstream_parts(facts), facts.carried_report_bytes, facts.carried_total_bytes,
                                              tg_command(facts))),

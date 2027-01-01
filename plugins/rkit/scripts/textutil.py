@@ -17,6 +17,20 @@ def title_slug(title):
     return slug or "task"
 
 
+def commit_text(message, neutral):
+    """A commit message of run.py as it goes out: with [merge] neutral_requests, a WIP commit names no task."""
+    return re.sub(r"^WIP task \d+ ", "WIP ", message) if neutral else message
+
+
+def without_run_paths(text, root=""):
+    """`text` with the folders of rkit taken out of its paths: a path in a worktree stays relative to the repository,
+    a path in the run folder or the scratch folder is its file name."""
+    if root:
+        text = text.replace(root.rstrip("/") + "/", "")
+    text = re.sub(r"(?:[^\s`\"'(]*/)?\.claude/worktrees/[^/\s`\"')]+/?", "", text)
+    return re.sub(r"(?:[^\s`\"'(]*/)?\.agentic-team(?:-scratch)?/(?:[^\s`\"')]*/)?", "", text)
+
+
 def minutes_since(stamp):
     """Minutes since an ISO time, or 0 when it cannot be read."""
     then = stamp_of(stamp)

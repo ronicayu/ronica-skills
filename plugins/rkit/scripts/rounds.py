@@ -24,6 +24,7 @@ from runtime import request_branch, task_worktree
 from sessions import own_sessions, restore_lost_sessions
 from task_facts import drop_ci_refs
 from worktrees import commit_of, detached_or_wrong, git_operation, push_cwd, registered_worktrees
+from textutil import commit_text
 
 
 def cmd_round(run, args):
@@ -83,7 +84,8 @@ def cancel_round(run, args):
                               + f"; then run.py round {tid} --cancel again")
         if run.git("status", "--porcelain", cwd=wt).stdout.strip():
             run.git("add", "-A", cwd=wt)
-            run.git("commit", "-q", "-m", f"WIP task {tid} attempt {attempt}: {kind} round cancelled", cwd=wt)
+            message = f"WIP task {tid} attempt {attempt}: {kind} round cancelled"
+            run.git("commit", "-q", "-m", commit_text(message, run.config["merge"]["neutral_requests"]), cwd=wt)
         head = run.git("rev-parse", "HEAD", cwd=wt).stdout.strip()
         run.git("update-ref", kept, head)
         run.git("reset", "--keep", start, cwd=wt)

@@ -9,7 +9,7 @@ from attempts import escalation_hint, NO_PREMISE, ROUND_KINDS, unlabelled_failur
 from lifecycle import retry_next, task_branch, unlabelled_next, verdict_of, VERIFY_WT
 from runtime import find_transcript, request_branch, task_worktree
 from sessions import idle_and_filed, transition
-from textutil import first_line
+from textutil import commit_text, first_line
 from worktrees import commit_of, detached_or_wrong, is_ancestor, registered_worktrees
 
 
@@ -191,7 +191,8 @@ class SalvageShell(TaskShell):
 
     def commit_wip(self, message):
         self.run.git("add", "-A", cwd=self._worktree())
-        self.run.git("commit", "-q", "-m", message, cwd=self._worktree())
+        neutral = self.run.config["merge"]["neutral_requests"]
+        self.run.git("commit", "-q", "-m", commit_text(message, neutral), cwd=self._worktree())
 
     def branch_fix(self, on):
         rel = f".claude/worktrees/task-{self.tid}"
