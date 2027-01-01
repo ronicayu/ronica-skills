@@ -169,7 +169,7 @@ spent at a time; it catches the head up, merges it when its CI is green and clea
 priorities, the Manager's wishes, the size of each change and its conflict history. It queues only
 rkit requests (with the run.py verdict comment, or sent by the Manager) and merges only with `run.py pr-merge`, the
 head it pinned: the verified head, or the result of its own update-branch from it. A head that moved
-any other way, a request it reported as failed, and one with the label `agentic-team:hold`, wait for a new `ready` from
+any other way, a request it reported as failed, and one with the hold label, wait for a new `ready` from
 the Manager. It changes no code and gives Taskgraph no command of its own; see "What `pr-merge` writes" below.
 
 **Prerequisites** in the CI workflow, or the draft queue saves nothing and `gh pr ready` starts no run:
@@ -429,7 +429,7 @@ it is the change since they forked. The check runs at `close` and again before e
 merge, `record`'s merge of a request, and `pr-merge`.
 
 A held change gets `held for owner: <rules>` on its merge gate and an operator decision, `approve` or `back`, which holds
-until answered. In `pr` mode the verdict comment says **Held** and the request gets the label `agentic-team:hold`. The
+until answered. In `pr` mode the verdict comment says **Held** and the request gets the label `agentic-team:hold` (`needs-owner-approval` with `[merge] neutral_requests`). The
 owner answers with `run.py decide <id> --choice approve` or `--choice back`, or on the Taskgraph page, and puts words in the note; an answer
 without a choice is refused. The newest answer counts, so `decide <id> --override --choice back` takes an approval back until the merge. A command reads
 the answers once, past the cache of a GitHub-backed Taskgraph; `record` therefore sees a later answer at its next run.

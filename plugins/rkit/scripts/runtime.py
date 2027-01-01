@@ -1,6 +1,7 @@
 """Run: what one command needs (paths, config, Taskgraph, claude, git, output), the Session rows it reads, and the text of the standing orders."""
 
 import glob
+import hashlib
 import json
 import mailbox as mbx
 import os
@@ -71,7 +72,12 @@ def task_worktree(run, tid):
 def request_branch(run, task):
     """The remote branch of the task's request: the one it was opened from, else [merge] branch filled in."""
     kept = (task.get("meta") or {}).get("pr_branch")
-    return kept or run.config["merge"]["branch"].format(id=task["id"], slug=title_slug(task.get("title")))
+    if kept:
+        return kept
+    pattern, slug = run.config["merge"]["branch"], title_slug(task.get("title"))
+    if slug == "task" and "{id}" not in pattern:  # no ASCII letter or digit in the title: one name per title
+        slug = "change-" + hashlib.sha1(str(task.get("title")).encode()).hexdigest()[:6]
+    return pattern.format(id=task["id"], slug=slug)
 
 
 class Run:

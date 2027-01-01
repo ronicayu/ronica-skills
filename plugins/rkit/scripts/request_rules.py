@@ -29,6 +29,7 @@ class RequestContext:
     rounds_cap: int
     after_rebase: str  # [merge] after_rebase, "" when it is not set
     ci_ref_prefix: str  # [verify] ci_ref_prefix
+    neutral: bool = False  # [merge] neutral_requests
 
 
 class MergeOps(Protocol):
@@ -495,8 +496,8 @@ def push_head(task, ctx: RequestContext, ops: BranchOps, branch, pr_branch, head
 def ensure_request(task, ctx: RequestContext, ops: BranchOps, pr_branch, target, head):
     """The number of a new request for `pr_branch`: the open one the host has, else one opened now. It gets its gate."""
     found = ops.find_request(pr_branch)
-    request = found if found and found.state == "OPEN" else ops.open_request(
-        pr_branch, target, f"{task['title']} (task #{task['id']})", head)
+    title = task["title"] if ctx.neutral else f"{task['title']} (task #{task['id']})"
+    request = found if found and found.state == "OPEN" else ops.open_request(pr_branch, target, title, head)
     number = request.number
     ops.write({"pr": number, "pr_branch": pr_branch})
     ops.say("published", f"{ctx.label(number)} {request.url}; head {head[:7]} on {ctx.remote}/{pr_branch}, base {target}",

@@ -35,9 +35,11 @@ At your first round, write your own address to `.agentic-team/pr-manager.addr`: 
 
 - You queue only rkit requests into the target branch (`.agentic-team.toml` `[merge] base`,
   else the default branch): a request with the run.py verdict comment (first line
-  `<!-- agentic-team verdict task=<id> -->`) or one the Manager sent as `ready`. Leave other
+  `<!-- agentic-team verdict task=<id> -->`; with `[merge] neutral_requests`, `<!-- verdict task=<id> -->`) or one the Manager sent as `ready`. Leave other
   requests alone unless the project file says otherwise.
-- **Held.** A request with the label `agentic-team:hold` waits for the owner. Do not queue it, and make a queued
+- **Neutral.** With `[merge] neutral_requests = true`, what you post on the host (a batch's title and body, a
+  comment) names no rkit, agentic-team or Taskgraph.
+- **Held.** A request with the label `agentic-team:hold` (neutral: `needs-owner-approval`) waits for the owner. Do not queue it, and make a queued
   one `waiting-fix`, before any CI is spent on it: not promoted, not caught up, not in a batch. The label goes and
   the Manager sends `ready PR #<n>` when the owner approved.
 - **One head.** Only the head is ready for review; every other queued request is a draft, so one

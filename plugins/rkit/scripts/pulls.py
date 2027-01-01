@@ -23,45 +23,59 @@ def request_body(run, task, head):
     tid, meta = task["id"], task.get("meta") or {}
     attempt = wanted_attempt(task) or 1
     mode = str(meta.get("verify_mode") or "")
+    neutral = run.config["merge"]["neutral_requests"]
     if mode.startswith("ci:"):
         how = f"Verification: CI ({mode[3:]})"
     else:
         rows = [r for r in task_rows(run.results_for(tid), attempt, "verify") if meta.get("verdict") and verdict_of(r) == meta["verdict"]]
-        how = f"Verdict: {meta['verdict']} by {rows[-1]['author']} (result #{rows[-1]['id']})" if rows else "Verdict pending"
+        by = "" if neutral or not rows else f" by {rows[-1]['author']} (result #{rows[-1]['id']})"
+        how = f"Verdict: {meta['verdict']}{by}" if rows else "Verdict pending"
+    if neutral:
+        return (f"{task['title']}\nAttempt {attempt}, head {head}, base {str(meta.get('base') or 'none')[:7]}.\n"
+                f"{how}\n")
     return (f"Taskgraph #{tid}: {task['title']}\nAttempt {attempt}, head {head}, base {str(meta.get('base') or 'none')[:7]}.\n"
             f"{how}\nOpened by rkit run.py.\n")
 
 
-def verdict_marker(tid):
-    return f"<!-- agentic-team verdict task={tid} -->"
+def verdict_marker(tid, neutral=False):
+    return f"<!-- {'' if neutral else 'agentic-team '}verdict task={tid} -->"
 
 
-def held_lines(task):
+def held_lines(task, neutral=False):
     hold = held_hold(task)
     if not hold:
         return []
-    return [f"**Held**: the owner approves this diff before it merges (Taskgraph decision {hold.get('decision')}).",
+    decision = "" if neutral else f" (Taskgraph decision {hold.get('decision')})"
+    return [f"**Held**: the owner approves this diff before it merges{decision}.",
             "```text", "\n".join(hold["hits"][:20]).replace("```", "'''"), "```", ""]
 
 
 def verdict_comment(run, task, attempt, level, ref, kind, source):
     """The Markdown body of the verdict comment. The first line is the hidden marker that a later verdict finds
     the comment by. `source` is the verify result the verdict comes from, or None."""
-    tid = task["id"]
-    closes = level in PASSING[kind]
-    state = "The task is closed." if closes else f"The task stays in progress; next: {unclosed_next(tid, level, attempt, kind, task, run)}."
+    tid, neutral = task["id"], run.config["merge"]["neutral_requests"]
+    if level in PASSING[kind]:
+        state = "The task is closed."
+    elif neutral:
+        state = "The task stays in progress."
+    else:
+        state = f"The task stays in progress; next: {unclosed_next(tid, level, attempt, kind, task, run)}."
     by = f"by {source['author']} (verify result #{source['id']})" if source else "with no verify result on file"
+    by = "" if neutral else f", {by}"
     evidence = ""
     if source:
         body = strip_comments(source.get("body") or "")
         parts = [f"{name}: {report_field(body, name)}" for name in COMMENT_FIELDS if report_field(body, name)]
         evidence = "\n".join(parts).replace("```", "'''")
         if len(evidence) > COMMENT_LIMIT:
-            evidence = evidence[:COMMENT_LIMIT] + f"\n[... cut at {COMMENT_LIMIT} characters; the full report is Taskgraph result #{source['id']}]"
-    lines = [verdict_marker(tid),
-             f"**Verdict: {level}** for Taskgraph #{tid} ({task['title']}), attempt {attempt}, verify kind `{kind}`, {by}.",
-             f"Verified at: `{ref}`. {state}", "", *held_lines(task), "Evidence:", "```text", evidence or "none on file", "```", "",
-             "Posted by rkit run.py. A later verdict on this task replaces this comment."]
+            rest = "" if neutral else f"; the full report is Taskgraph result #{source['id']}"
+            evidence = evidence[:COMMENT_LIMIT] + f"\n[... cut at {COMMENT_LIMIT} characters{rest}]"
+    what = f"{task['title']}" if neutral else f"for Taskgraph #{tid} ({task['title']})"
+    tool = "" if neutral else "Posted by rkit run.py. "
+    lines = [verdict_marker(tid, neutral),
+             f"**Verdict: {level}**{': ' if neutral else ' '}{what}, attempt {attempt}, verify kind `{kind}`{by}.",
+             f"Verified at: `{ref}`. {state}", "", *held_lines(task, neutral), "Evidence:", "```text", evidence or "none on file", "```", "",
+             f"{tool}A later verdict on this task replaces this comment."]
     return "\n".join(lines) + "\n"
 
 
@@ -88,7 +102,7 @@ def post_verdict(run, task, attempt, level, ref, kind):
     host = run.host()
     label = host.label(number)
     try:
-        where, replaced = host.comment(int(number), verdict_marker(tid), verdict_comment(run, task, attempt, level, ref, kind, source))
+        where, replaced = host.comment(int(number), verdict_marker(tid, run.config["merge"]["neutral_requests"]), verdict_comment(run, task, attempt, level, ref, kind, source))
     except codehost.HostError as exc:
         run.emit("comment-failed", tid, attempt, None, f"{label}: {exc}",
                  f"fix the cause, then run.py close {tid} (it posts the verdict again while the task is not merged); "
@@ -236,7 +250,8 @@ class RequestShell(TaskShell):
 def request_context(run):
     merge = run.config["merge"]
     return rrules.RequestContext(run.host().label, merge["remote"], merge["method"], merge["catch_up"], run.config["rounds"]["cap"],
-                                 merge["after_rebase"], run.config["verify"]["ci_ref_prefix"])
+                                 merge["after_rebase"], run.config["verify"]["ci_ref_prefix"],
+                                 merge["neutral_requests"])
 
 
 def restack(run, task, branch, head, then=None, stop=False):

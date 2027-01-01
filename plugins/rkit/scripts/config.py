@@ -207,6 +207,7 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
         "catch_up": ("choice:host,local", "host"),
         "after_rebase": ("str", ""),
         "draft": ("bool", False),
+        "neutral_requests": ("bool", False),
         "remove_worktrees": ("bool", True),
         "disposable": ("patterns", []),
     },
@@ -293,7 +294,7 @@ TYPE_NAMES = {
     "str": "a string",
     "nonempty": "a non-empty string",
     "refprefix": "a branch name prefix that ends with - or /",
-    "branchpattern": "a branch name pattern with {id} and optionally {slug}",
+    "branchpattern": "a branch name pattern with {id}, {slug} or both",
     "list": "a list of strings",
     "patterns": "a list of path patterns",
     "regexes": "a list of regular expressions",
@@ -369,9 +370,11 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "needs `host = \"gitlab\"`. Only read in `pr` mode."),
         "remote": "The git remote the host is reached through.",
         "branch": ("The pattern of the remote branch that `close` pushes and opens the request from, in `pr` mode. `{id}` is "
-         "the task id and must appear; `{slug}` is the task title as a slug (lowercase ASCII letters and digits, at most 40 "
+         "the task id; `{slug}` is the task title as a slug (lowercase ASCII letters and digits, at most 40 "
          "characters: every other run of characters becomes one `-`, so non-ASCII letters drop out; an empty slug is `task`); "
-         "`{id}` and `{slug}` may not touch. Example: `\"feat/{id}-{slug}\"` gives `feat/12-fix-login-timeout`. A task keeps the branch its "
+         "at least one of the two must appear, and they may not touch. Without `{id}` a title with no ASCII letter or digit "
+         "gets `change-<6 hex digits of the title>`, and two tasks with one slug share a name: the second push is refused "
+         "while the first branch exists. Example: `\"feat/{id}-{slug}\"` gives `feat/12-fix-login-timeout`. A task keeps the branch its "
          "request was opened from. Before it changes anything, `close` refuses a name that git does not take, the target branch or a path above or "
          "below it, or a name inside `[verify] ci_ref_prefix`. "
          "The local worktree branch keeps its name."),
@@ -401,6 +404,12 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
         "draft": ("`true` opens each request as a draft (GitHub `gh pr create --draft`, GitLab a `Draft: ` title), so it "
          "starts no full CI run until someone marks it ready; `record` reports `pr-draft` until it is. `false`: the "
          "request opens ready."),
+        "neutral_requests": ("`true` keeps the names rkit, agentic-team and Taskgraph out of what `run.py` writes on a request: the "
+         "description, the verdict comment (first line `<!-- verdict task=<id> -->`, no result or decision ids, no next "
+         "command), the title (no `(task #<id>)`) and the hold label (`needs-owner-approval`). The id stays in the hidden "
+         "first line only; for a branch without it set `branch` to a `{slug}` pattern. The task title, the task text and the evidence that a session "
+         "wrote are posted as they are. Change it while no request is open: an open request keeps its old comment and "
+         "label beside the new ones."),
         "remove_worktrees": ("`true`: after a merge, `run.py` removes the task's worktrees and sessions when they are safe to remove (no "
          "live session or container uses them, a clean tree whose ignored files are all disposable, a `HEAD` "
          "that is merged or that a branch holds); see the cleanup in [Lifecycle](lifecycle.md#verdict-and-close). `false`: it removes nothing, and prints `kept <folder>: "
@@ -766,7 +775,7 @@ def type_ok(kind, value):
         return (isinstance(value, str) and bool(REF_PREFIX.fullmatch(value))
                 and not any(bad in value for bad in ("..", "//", "/.", "./", ".lock/")))
     if kind == "branchpattern":
-        if not isinstance(value, str) or "{id}" not in value:
+        if not isinstance(value, str) or ("{id}" not in value and "{slug}" not in value):
             return False
         bare = re.sub(r"\{(id|slug)\}", "", value)
         if "{" in bare or "}" in bare or "{id}{slug}" in value or "{slug}{id}" in value:  # 1 + "2x" and 12 + "x" would meet

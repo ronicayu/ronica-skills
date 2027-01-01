@@ -4193,8 +4193,30 @@ class ProofTest(Base):
         self.assertIn("Proof", report_rules.PATH_FIELDS)
         task = {"id": 1, "title": "T"}
         source = {"id": 5, "author": "verifier", "body": "Status: PASS\nRan: make test\nProof:\n- cli: `x`: ok\n"}
-        comment = pulls.verdict_comment(types.SimpleNamespace(), task, 1, "test-verified", "abc", "code", source)
+        run = types.SimpleNamespace(config={"merge": {"neutral_requests": False}})
+        comment = pulls.verdict_comment(run, task, 1, "test-verified", "abc", "code", source)
         self.assertLess(comment.index("Proof: "), comment.index("Ran: "))
+
+    def test_a_branch_without_the_id_is_named_from_the_title(self):
+        run = types.SimpleNamespace(config={"merge": {"branch": "feat/{slug}"}})
+        name = lambda title: runtime.request_branch(run, {"id": 7, "title": title})
+        self.assertEqual(name("Fix the login"), "feat/fix-the-login")
+        self.assertRegex(name("修复登录"), r"^feat/change-[0-9a-f]{6}$")
+        self.assertNotEqual(name("修复登录"), name("修复超时"))
+
+    def test_neutral_requests_name_no_tool_on_the_request(self):
+        run = types.SimpleNamespace(config={"merge": {"neutral_requests": True}}, results_for=lambda tid: [])
+        hold = {"state": "pending", "decision": 9, "hits": ["CODEOWNERS"]}
+        task = {"id": 1, "title": "T", "meta": {"merge_hold": hold, "verify_mode": "ci:ci.yml"}}
+        source = {"id": 5, "author": "verifier", "body": "Status: PASS\nRan: make test\n"}
+        comment = pulls.verdict_comment(run, task, 1, "test-verified", "abc", "code", source)
+        self.assertIn("**Verdict: test-verified**: T, attempt 1", comment)
+        body = pulls.request_body(run, task, "abc")
+        self.assertEqual(comment.splitlines()[0], "<!-- verdict task=1 -->")
+        self.assertIn("**Held**", comment)
+        for text in (comment, body):
+            for word in ("rkit", "agentic", "taskgraph", "run.py", "result #", "decision"):
+                self.assertNotIn(word, text.lower())
 
 
 class PrTest(Base):
