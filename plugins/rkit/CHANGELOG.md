@@ -21,6 +21,7 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 - **`{type}` in `[merge] branch` names the kind of change**, from the task meta `branch_type` (`feat`, `fix`, `docs`, `refactor`, `chore` or another word; unset is `change`). The plan playbook sets it.
 - **`neutral_requests` leaves the word "task" out too.** The default branch is then `{type}/{slug}`, the verdict comment starts `<!-- verdict id=<id> -->` and says `Status: closed.` or `Status: open.`, WIP commits and a local merge commit name no task, and the worker's brief asks for commit messages that name none.
+- **A check holds the commit messages.** With `neutral_requests`, `check-report --neutral` refuses a worker PASS whose own commits name rkit, agentic-team, Taskgraph or a numbered task, and `run.py` does not push such a commit (`push-failed`, with the commit named). The word "task" alone passes.
 - **Fixed: with `neutral_requests`, the evidence in the verdict comment no longer shows rkit's folders.** A `Proof:` path carried `.agentic-team/proof/task-<id>-<n>/` and the local path of the repository.
 - Upgrading from 0.59.0 with `neutral_requests` on: a request that is open gets a second verdict comment. Restart the pr-manager.
 

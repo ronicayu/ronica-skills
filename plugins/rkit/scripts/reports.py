@@ -10,6 +10,7 @@ import tempfile
 
 import report_rules as reprules
 from effects import effect
+from host import COMMIT_LOG, message_problems
 from worktrees import git_ok
 
 
@@ -101,21 +102,34 @@ def dirty_files(cwd):
     return [line[3:] for line in (out or "").splitlines()]
 
 
-def own_changed_files(base, target, cwd):
-    """The files that the task's own commits changed, in `cwd`: `git diff --name-only <start>...HEAD`, a rename counted
-    as its new path and a deletion as the deleted path. <start> is the merge base of HEAD with `target` (what a rebase onto
-    the target moved forward), or `base`, whichever is newer: a stacked base that is still unmerged is newer than the
-    merge base. None when git cannot say (no repository, an unknown base)."""
+def own_start(base, target, cwd):
+    """Where the task's own commits start in `cwd` (see own_changed_files), or None."""
     merge = (git_ok(cwd, "merge-base", "HEAD", target) or "").strip() if target else ""
     known = (git_ok(cwd, "rev-parse", "--verify", "-q", f"{base}^{{commit}}") or "").strip()
     if known and merge and git_ok(cwd, "merge-base", "--is-ancestor", merge, known) is not None:
         start = known  # the base is newer than the merge base
     else:
         start = merge or known
+    return start or None
+
+
+def own_changed_files(base, target, cwd):
+    """The files that the task's own commits changed, in `cwd`: `git diff --name-only <start>...HEAD`, a rename counted
+    as its new path and a deletion as the deleted path. <start> is the merge base of HEAD with `target` (what a rebase onto
+    the target moved forward), or `base`, whichever is newer: a stacked base that is still unmerged is newer than the
+    merge base. None when git cannot say (no repository, an unknown base)."""
+    start = own_start(base, target, cwd)
     if not start:
         return None
     out = git_ok(cwd, "diff", "--name-only", "-z", "--find-renames", f"{start}...HEAD")
     return None if out is None else [f for f in out.split("\0") if f]
+
+
+def own_unfit_messages(base, target, cwd):
+    """message_problems of the task's own commits; [] when git cannot say (the push looks again)."""
+    start = own_start(base, target, cwd)
+    out = git_ok(cwd, "log", COMMIT_LOG, f"{start}..HEAD") if start else None
+    return message_problems(out or "")
 
 
 def unacked_steers_of(ctx_path):
@@ -135,6 +149,9 @@ class ReportShell:
 
     def changed_files(self, base, target):
         return own_changed_files(base, target, self.cwd)
+
+    def unfit_messages(self, base, target):
+        return own_unfit_messages(base, target, self.cwd)
 
     def in_worktree(self, path):
         root = os.path.join(os.path.realpath(self.cwd), "")
@@ -174,7 +191,8 @@ def cmd_check_report(args):
         sys.exit(2)
     check = reprules.ReportCheck(verifier=args.verifier, acceptance=args.acceptance, proof=args.proof, proof_dir=args.proof_dir,
                               require_ran=tuple(args.require_ran), checks=tuple(args.check), check_timeout=args.check_timeout,
-                              base=args.base, target=args.target, mailbox=args.mailbox)
+                              base=args.base, target=args.target, mailbox=args.mailbox,
+                              neutral=args.neutral)
     problems = reprules.report_problems(body, check, ReportShell(os.curdir))
     if warning := reprules.report_warning(body, args.verifier):
         print(f"run.py: warning: {warning}", file=sys.stderr)

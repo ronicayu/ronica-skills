@@ -407,7 +407,7 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
         "neutral_requests": ("`true` keeps the names rkit, agentic-team and Taskgraph out of what `run.py` writes on a request: the "
          "description, the verdict comment (no result or decision ids, no next "
          "command), the title (no `(task #<id>)`) and the hold label (`needs-owner-approval`). The id stays in the hidden "
-         "first line only (`<!-- verdict id=<id> -->`). The comment says `Status: closed.` or `Status: open.`, and rkit's folders are taken out of the paths in its evidence. WIP commits, a local merge commit (`Merge: <title>`) and the worker's brief name no task either, and the default `branch` becomes `{type}/{slug}`. The task title, the task text and the evidence that a session "
+         "first line only (`<!-- verdict id=<id> -->`). The comment says `Status: closed.` or `Status: open.`, and rkit's folders are taken out of the paths in its evidence. WIP commits, a local merge commit (`Merge: <title>`) and the worker's brief name no task either; `check-report` and every push of `run.py` refuse a commit message that names rkit, agentic-team, Taskgraph or a numbered task; and the default `branch` becomes `{type}/{slug}`. The task title, the task text and the evidence that a session "
          "wrote are posted as they are. Change it while no request is open: an open request keeps its old comment and "
          "label beside the new ones."),
         "remove_worktrees": ("`true`: after a merge, `run.py` removes the task's worktrees and sessions when they are safe to remove (no "

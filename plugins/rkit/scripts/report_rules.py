@@ -48,10 +48,12 @@ class ReportCheck:
     base: str | None = None
     target: str | None = None
     mailbox: str | None = None  # the context file of the worker's brief
+    neutral: bool = False  # [merge] neutral_requests: the commit messages are published as they are
 
 
 class ReportOps(Protocol):
     def changed_files(self, base: str, target: str | None) -> list[str] | None: ...
+    def unfit_messages(self, base: str, target: str | None) -> list[str]: ...
     def in_worktree(self, path: str) -> bool: ...
     def in_folder(self, path: str, folder: str) -> bool: ...
     def exists(self, path: str) -> bool: ...
@@ -360,6 +362,10 @@ def worker_problems(body, status, check, ops):
         if check.base and (changed := ops.changed_files(check.base, check.target)):
             problems += files_problems(body, changed)
         problems += proof_problems(body, check.proof, check.proof_dir, ops)
+        if check.neutral and check.base:
+            problems += [f"{text}: reword it (`git commit --amend`, or for an earlier commit of this attempt "
+                         "`git reset --soft <the commit before it>` and commit again), then run check-report again"
+                         for text in ops.unfit_messages(check.base, check.target)]
     if status in ("PASS", "ISSUES"):
         problems += path_problems(body, ops)
     return problems

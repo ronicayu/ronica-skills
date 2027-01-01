@@ -409,6 +409,8 @@ def build_parser():
                    "must name under `Files:` each file that `git diff --name-only <start>...HEAD` lists, <start> being "
                    "the newer of SHA and the merge base of HEAD with --target")
     p.add_argument("--target", metavar="REF", help="the branch the task merges into (with --base)")
+    p.add_argument("--neutral", action="store_true", help="with --base: a worker PASS is refused when a message of its "
+                   "own commits names rkit, agentic-team, Taskgraph or a numbered task ([merge] neutral_requests)")
 
     p = sub.add_parser("wait", help="poll until something changes that wakes the Manager, or a time limit; writes nothing")
     p.add_argument("--timeout", type=float, default=WAIT_TIMEOUT,

@@ -215,6 +215,7 @@ class Run:
         if self._host is None:
             cls, url = self.host_class()
             self._host = cls(host_sh, self.root, self.config["merge"]["remote"], url)
+            self._host.neutral = self.config["merge"]["neutral_requests"]
         return self._host
 
     def label(self, number):

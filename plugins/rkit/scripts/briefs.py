@@ -333,6 +333,8 @@ def check_command(facts, acceptance):
             args += f" --base {worker.own_base}"
             if worker.target:
                 args += f" --target {quote(worker.target)}"
+            if worker.neutral:
+                args += " --neutral"
         if not facts.rounding:
             args += f" --proof-dir {quote(worker.proof_dir)}" + (" --proof" if facts.verify_kind == "code" else "")
     else:
@@ -508,7 +510,9 @@ def upstream_parts(facts):
 
 NEUTRAL_COMMITS = ("\n- Your commit messages are published. Each describes its change and names no task, task id, attempt, "
                    "rkit or Taskgraph. This replaces the commit message rules of your agent file; a WIP commit is "
-                   "`WIP: <status>`.")
+                   "`WIP: <status>`. check-report refuses a `PASS` whose commits name rkit, Taskgraph or a numbered task. "
+                   "To reword a commit that you made in this attempt you may use `git commit --amend`, or `git reset "
+                   "--soft` to the commit before it and commit again.")
 
 
 def worker_values(facts, verify, role_text, why):

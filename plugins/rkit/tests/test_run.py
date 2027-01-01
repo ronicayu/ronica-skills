@@ -4228,6 +4228,15 @@ class ProofTest(Base):
         self.assertEqual(named("task-{id}", True, "Login loops", branch_type="Docs"), "docs/login-loops")
         self.assertEqual(named("{id}-{slug}", True, "修复登录"), "7-change")
 
+    def test_a_message_that_names_the_workflow_is_found(self):
+        for bad in ("WIP task 7 attempt 1: x", "Fix task #12", "Merge worktree-task-3", "see rkit: notes", "from Taskgraph."):
+            with self.subTest(bad):
+                self.assertEqual(len(codehost.message_problems(f"abc1234\0{bad}\0\n")), 1)
+        for fine in ("Add a task queue", "Edit plugins/rkit/x.py", "Read .agentic-team.toml", "WIP attempt 2: paused",
+                     "Split subtask 2 logic"):
+            with self.subTest(fine):
+                self.assertEqual(codehost.message_problems(f"abc1234\0{fine}\0\n"), [])
+
     def test_neutral_evidence_and_wip_commits_name_no_task(self):
         root = "/home/me/repo"
         text = (f"- shot: `{root}/.agentic-team/proof/task-7-1/a.png`: ok\n- `{root}/.claude/worktrees/task-7/src/a.py`\n"
@@ -4422,6 +4431,27 @@ class PrTest(Base):
         for word in ("rkit", "agentic", "Taskgraph"):
             self.assertNotIn(word, comment)
 
+    @both_hosts
+    def test_neutral_requests_push_no_commit_that_names_the_workflow(self):
+        task, wt, head = self.pr_task()
+        head = self.commit_file("more.txt", "y\n", cwd=wt, message=f"Finish task {task}")
+        self.write_config(f'[merge]\nmode = "pr"\nhost = "{self.host}"\nneutral_requests = true\n')
+        report = os.path.join(self.root, "report.md")
+        with open(report, "w") as fh:
+            fh.write(f"Task: {task}\nStatus: PASS\nSummary: s\nCheckpoint: {CHECKPOINT}\n")
+        base = self.meta(task)["base"]
+        flagged = subprocess.run([sys.executable, RUN, "check-report", report, "--base", base, "--neutral"], cwd=wt,
+                                 capture_output=True, text=True, env=self.env)
+        self.assertIn(f"names `task {task}` in its message", flagged.stderr)
+        self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nBranch: worktree-task-{task}\nHead: {head}\n"
+                        f"Worktree: {wt}\nCheckpoint: {CHECKPOINT}\n", attempt=1)
+        self.fake_host(head=head, merge_state="UNKNOWN")
+        out = self.run_cmd("close", str(task), "--verdict", "test-verified", "--ran", "make test")
+        self.assertIn("not pushed: commit ", out.stdout + out.stderr)
+        self.assertEqual(self.create_calls(), [])
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/change/*"), "")
+
+    @both_hosts
     def test_97_a_later_verdict_replaces_the_comment(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN")
