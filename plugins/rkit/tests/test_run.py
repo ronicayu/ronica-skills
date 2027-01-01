@@ -4372,6 +4372,22 @@ class PrTest(Base):
                         "Files: None\nIssues: None\nFollow-ups: None\n", kind="verify", by="verify-1-1")
 
     @both_hosts
+    def test_neutral_requests_and_a_slug_branch_end_to_end(self):
+        task, wt, head = self.pr_task()
+        self.write_config(f'[merge]\nmode = "pr"\nhost = "{self.host}"\nneutral_requests = true\nbranch = "feat/{{slug}}"\n')
+        self.fake_host(head=head, merge_state="UNKNOWN", branch="feat/slug")
+        self.ok("close", str(task), "--verdict", "test-verified", "--ran", "make test")
+        branch = self.meta(task)["pr_branch"]
+        self.assertTrue(branch.startswith("feat/"), branch)
+        (create,) = self.create_calls()
+        sent = " ".join(create)
+        self.assertIn(branch, sent)
+        self.assertNotIn("task #", sent)
+        (comment,) = self.comment_bodies()
+        self.assertTrue(comment.startswith(f"<!-- verdict task={task} -->"), comment)
+        for word in ("rkit", "agentic", "Taskgraph"):
+            self.assertNotIn(word, comment)
+
     def test_97_a_later_verdict_replaces_the_comment(self):
         task, wt, head = self.pr_task(verify_mode=f"ci:{self.ci}")
         self.fake_host(head=head, merge_state="UNKNOWN")
