@@ -1350,7 +1350,7 @@ def test_changes_since_and_scope(tg, raw, db):
     assert ids(tg("changes", "--since", "30d")["new"]) == [a]
     assert ids(tg("changes", "--since", "2026-10-01")["new"]) == [a]
     assert tg("changes", "--since", "-1w")["since"] == "2026-10-06"
-    assert raw("--project", "demo", "changes", "--since", "2027-01-01").stdout.strip() == "no changes since 2027-01-01"
+    assert raw("--project", "demo", "changes", "--since", "2099-01-01").stdout.strip() == "no changes since 2099-01-01"
 
 
 def test_changes_net_out_round_trips(tg, db):

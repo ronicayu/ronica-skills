@@ -20,6 +20,7 @@ LOGIN = "owner@example.com"
 PROOF = "proof-0123456789"
 ORIGIN = "https://gate.example.ts.net"
 IDENTITY = {"X-Page-Gate-Login": LOGIN, "X-Page-Gate-Proof": PROOF}
+YESTERDAY = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()  # an answer stays in the history for 30 days
 OPTIONS = [{"key": "A", "label": "先迁移，再发布", "detail": "晚一天"}, {"key": "B", "label": "先发布", "detail": "下周迁移"}]
 
 
@@ -1026,22 +1027,22 @@ def test_the_cards_are_built_from_the_decisions_reply(fake_server):
     server, world, fake = fake_server
     world.register()
     world.gate()
-    done = {"id": 5, "title": "Done", "status": "done", "done_at": "2026-12-02T08:11:04Z"}
-    row = {"id": 1199, "at": "2026-12-02T08:11:04Z", "status": "DECIDED", "author": "operator", "summary": "B: 先发布", "body": "Choice: B\nVia: page\nAt: 2026-12-02T08:11:04Z\n"}
+    done = {"id": 5, "title": "Done", "status": "done", "done_at": f"{YESTERDAY}T08:11:04Z"}
+    row = {"id": 1199, "at": f"{YESTERDAY}T08:11:04Z", "status": "DECIDED", "author": "operator", "summary": "B: 先发布", "body": f"Choice: B\nVia: page\nAt: {YESTERDAY}T08:11:04Z\n"}
     fake.set(version={"project": "demo"}, commands={
         "projects": [{"project": "demo", "backend": "sqlite"}],
         "decisions": decisions_reply(
             item(57, "Open one", meta={"decide_by": "2099-01-01", "recommended": "A"},
                  blocks=[{"id": 412, "title": "Editor", "status": "open"}, {"id": 413, "title": "Old", "status": "done"}]),
-            item(61, "Answered", status="done", meta={"decided_seen": 1199, "decided_delivery": "socket"}, rows=[row], seen="2026-12-02T08:15:00Z", **{k: v for k, v in done.items() if k == "done_at"}),
-            item(62, "Seen an older row", status="done", meta={"decided_seen": 1198}, rows=[row], seen="2026-12-02T08:15:00Z"),
+            item(61, "Answered", status="done", meta={"decided_seen": 1199, "decided_delivery": "socket"}, rows=[row], seen=f"{YESTERDAY}T08:15:00Z", **{k: v for k, v in done.items() if k == "done_at"}),
+            item(62, "Seen an older row", status="done", meta={"decided_seen": 1198}, rows=[row], seen=f"{YESTERDAY}T08:15:00Z"),
         )})
     data = server.get("/api/decisions?project=demo", headers=IDENTITY)[2]
     (card,) = data["open"]
     assert card["id"] == 57 and card["blocks"] == [{"id": 412, "title": "Editor"}] and card["blocks_open"] == 1
     assert card["due_at"].startswith("2099-01-01T23:59:59") and card["urgency"] == "later" and card["asked_by"] is None
     by_id = {h["id"]: h for h in data["history"]}
-    assert by_id[61]["picked_up_at"] == "2026-12-02T08:15:00Z" and by_id[61]["delivery"] == "socket" and by_id[61]["by_you"] is True
+    assert by_id[61]["picked_up_at"] == f"{YESTERDAY}T08:15:00Z" and by_id[61]["delivery"] == "socket" and by_id[61]["by_you"] is True
     assert by_id[62]["picked_up_at"] is None
     assert fake.calls("decisions")[0]["argv"][-1].startswith("--since=")
     since = datetime.fromisoformat(fake.calls("decisions")[0]["argv"][-1].split("=")[1])
@@ -1377,7 +1378,7 @@ def test_the_description_comes_from_the_context_else_from_the_notes_without_the_
     server, world, fake = fake_server
     world.register()
     world.gate()
-    row = {"id": 1199, "at": "2026-12-02T08:11:04Z", "status": "DECIDED", "author": "operator", "summary": "B: x", "body": "Choice: B\nVia: page\nAt: 2026-12-02T08:11:04Z\n"}
+    row = {"id": 1199, "at": f"{YESTERDAY}T08:11:04Z", "status": "DECIDED", "author": "operator", "summary": "B: x", "body": f"Choice: B\nVia: page\nAt: {YESTERDAY}T08:11:04Z\n"}
     fake.set(version={"project": "demo"}, commands={
         "projects": [{"project": "demo", "backend": "sqlite"}],
         "decisions": decisions_reply(
