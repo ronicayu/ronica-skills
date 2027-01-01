@@ -19,6 +19,7 @@ Read the ones that your instructions name. Without a name, find the rows that fi
 | Add a type, table, file format or shared state, or plan which task goes first | `principle-foundational-thinking` |
 | Fit a new requirement into a design that was made without it | `principle-redesign-from-first-principles` |
 | Choose an interaction or an architecture that has no precedent in the code | `principle-exhaust-the-design-space` |
+| Split work into tasks, estimate them, or judge a plan | `principle-size-for-agents` |
 | Write a command, migration or job that can be retried or interrupted | `principle-make-operations-idempotent` |
 | Replace an API, path, format, name or schema while old callers exist | `principle-no-compat-layers` |
 | Write or review comments, error handling, code behind a boundary, or tests | `principle-clean-code` |

@@ -99,7 +99,8 @@ adds what Taskgraph cannot decide.
    tasks must write the same file or area, record the order as a dependency.
    Tasks that every later task needs (shared types, the test harness, CI) go
    first (`rkit:principle-foundational-thinking`).
-   Record only a dependency that is real, and split a task that is too large to
+   Record only a dependency that is real. Size tasks for agents, not people
+   (`rkit:principle-size-for-agents`); split one that is too large to
    finish in one attempt (every slot busy: the run playbook, step 4).
    Settle both when you create the task, with `run.py add "<title>" ...`
    (`"${CLAUDE_PLUGIN_ROOT}/scripts/run" add`): it takes the options of `tg add`,
