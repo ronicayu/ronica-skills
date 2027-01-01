@@ -8,10 +8,10 @@ After a context compaction, the Manager would have only a summary. The plugin
 ships a `SessionStart` hook with the matcher `compact` (`hooks/hooks.json`,
 `scripts/recompact`, `scripts/recompact.py`) that sends the Manager back to its
 role and its state, in the Manager session only. `run.py` writes the Manager's session id
-(`$CLAUDE_CODE_SESSION_ID`) to `.agentic-team/rkit-manager-session` in `record --manager` and `prime` (the Manager's pickup steps) and `notify-to` (with a name or `--clear`), and in a plain `record` only when the file does not exist yet, so a `record` in another Claude session never takes the
+(`$CLAUDE_CODE_SESSION_ID`) to `.rkit/rkit-manager-session` in `record --manager` and `prime` (the Manager's pickup steps) and `notify-to` (with a name or `--clear`), and in a plain `record` only when the file does not exist yet, so a `record` in another Claude session never takes the
 Manager's place. The hook finds
 the project from the session's working directory (the nearest directory upward
-with `.agentic-team.toml`) and prints nothing unless the session id equals that
+with `.rkit.toml`) and prints nothing unless the session id equals that
 file's. In the Manager session it adds to the context a short fixed text: read
 `agents/manager.md` in full, run `run.py prime` now, then act on `record` and
 start `wait` again. The state and the orders come from `prime`, so they have one
@@ -26,7 +26,7 @@ The operator decides when a Manager session restarts: a context that has grown
 too large, a crash, or a handover to another account. Open a new session in the
 project and run the Manager skill. Its pickup steps run `run.py prime` and then
 `run.py record --manager`; run them in the Manager session only. `prime` writes
-the session id to `.agentic-team/rkit-manager-session`, as `record --manager` does,
+the session id to `.rkit/rkit-manager-session`, as `record --manager` does,
 and prints `replaced Manager session <old>` when it replaced a different id.
 That file and the Manager's own session are all it changes: it files no row,
 writes no Taskgraph meta, deletes nothing, takes no lock, fetches from no remote
@@ -44,7 +44,7 @@ its path when longer. The state is cut to fit, never the orders. It reads
 Taskgraph, local files, git and `claude agents`. When Taskgraph cannot be read,
 it prints `state unavailable: <error>`, the session line and both orders files,
 and exits 0. A handover between accounts is the same procedure on the other
-account, with the project checkout and `.agentic-team/` in place.
+account, with the project checkout and `.rkit/` in place.
 
 `prime` restores only what is written down. An instruction from the operator
 that must outlast a conversation goes into `manager-orders.md` in the same turn,
@@ -106,12 +106,12 @@ With `hooks.enabled = true`, `run.py launch` (and `round`) start each worker wit
 hooks. They belong to that one session: run.py writes them into the `--settings` of the start, there is no plugin-level
 `hooks/hooks.json` for them, and no other session on the machine sees them. Their scripts are in
 [scripts/hooks/](../scripts/hooks/) (Python 3, standard library only, about 20 ms a call for the `pre` hook), and each reads its settings from
-`.agentic-team/hooks/task-<id>-<attempt>.json`, which run.py writes at the start. A hook that fails for any reason exits 0
+`.rkit/hooks/task-<id>-<attempt>.json`, which run.py writes at the start. A hook that fails for any reason exits 0
 and changes nothing.
 
 | Hook | What it does |
 |------|--------------|
-| `PreToolUse` on `Bash` (`layered`) | Rewrites a command that is one of `commands` so that the command's own output and exit code reach a reducer. Output under `passthrough_chars` is left as it is. At exit 0 only the result lines stay (`60 passed in 1.20s`). At a failure the output keeps, in this order of priority: every distinct `FAILED` line (test id, up to 200; more are cut to the first and last 100); the assert, error, compiler (`error TS`), `make ***`, linker, crash (`Segmentation fault`, `Killed`, `Aborted`) and timeout lines (at most 60), with the first line with `Error:`, `Traceback`, `Caused by` or `E ` always kept; the detail blocks of the first 8 failures (below); then `file:line` references up to 90 lines in all; then the last 15 lines. All are copied from the full output; when lines are left out the text says how many. Only identical lines merge, into one line with its count, `(×45)`. A line that names a test or a place (`::`, `test_*`, `*.test.ts`, `file:line`, `(line,col)`, `›`) never merges with a different one, so 60 failing tests that differ only by digits show as 60 lines. Only when more than 60 error lines are left, lines that differ in digits and name no test or place also merge, shown as `(×N similar)`. The detail blocks are, for each failure: the vitest `- Expected` / `+ Received` diff (at most 30 lines) and the source frame after it; the Playwright `Locator:` and `Timeout:` lines, the call log (at most 15 lines), the source frame (`> 30 \|`, at most 12 lines) and the attachment lines. They are kept for the first 8 failures and at most 200 lines in all; the text says how many failures were cut. The same rules run at exit 0 when a `FAILED` or error line matches, and always for log commands, which exit 0 whatever the log says. A log command is `gh run view`, `docker logs`, `docker compose logs`, `docker-compose logs`, `podman logs`, `kubectl logs` and `journalctl`, with options anywhere (`docker logs --tail 3000 name`, `kubectl -n ns logs pod`). For them `ERROR:`, `FATAL:`, `PANIC:` (postgres writes `ERROR:  ` with two spaces), `LOG:  ... error` and logfmt or JSON `level=error` lines are error lines too, a time, process number and job column in front of a line are ignored when lines are compared, the `DETAIL`, `HINT`, `CONTEXT` and `STATEMENT` lines after an error are kept, and a log with no error line shows its last 30 lines. The default `commands` wrap `gh run view --log`, `gh run view --log-failed` and `docker logs`; add `docker compose logs`, `kubectl logs` or `journalctl` to `commands` to wrap those (options before `logs` are fine: `kubectl -n ns logs pod`, `docker compose -f a.yml logs svc`). `gh run view --log-failed` is a default as well. The reduced text is kept below 20,000 characters: when it would be longer, the detail blocks go first, then the failure and error lines beyond the first ones, then the width of a line, and the first line says what was cut. A group of similar lines shows its first line and each distinct variant up to 3 (a port, an error number), with counts. A log that exits with an error and has no error line shows its last 30 lines too. A time, a second time (`docker logs -t`), a zone (`UTC`, `CST`, `+0800`) and a process number in front of a log line are ignored when lines are compared. A name that contains `watch` (`docker logs watchtower`) does not stop the wrapping, and `--follow=false` is not following. A line is read up to 2,000 characters. A reduction of a 560 KB log takes about 0.15 seconds; the reducer stops after 5 seconds. When it does not reduce (it timed out, it failed, or no rule matched and `summarize_fallback` is off or the output is not above `large_chars`), it prints one line that says why, such as `the reducer timed out after 5 s`, `the reducer ran and failed (exit N)`, `the reducer did not run` or `no reduction rule matched this output`, and then the full output; the saved file stays whatever the reason. The command's exit code is kept, so the session still sees the failure. The full output is in `.agentic-team-scratch/hook-output/<tool call>.txt` of the worker's worktree; files older than three days go. A saved output over 20 MB is cut to its first and last 10 MB, with a marker. Before the command runs, one line says where the output is saved when it is reduced, so a timeout still shows the path (a short output is passed through and its file removed; an output above `passthrough_chars` is never removed). |
+| `PreToolUse` on `Bash` (`layered`) | Rewrites a command that is one of `commands` so that the command's own output and exit code reach a reducer. Output under `passthrough_chars` is left as it is. At exit 0 only the result lines stay (`60 passed in 1.20s`). At a failure the output keeps, in this order of priority: every distinct `FAILED` line (test id, up to 200; more are cut to the first and last 100); the assert, error, compiler (`error TS`), `make ***`, linker, crash (`Segmentation fault`, `Killed`, `Aborted`) and timeout lines (at most 60), with the first line with `Error:`, `Traceback`, `Caused by` or `E ` always kept; the detail blocks of the first 8 failures (below); then `file:line` references up to 90 lines in all; then the last 15 lines. All are copied from the full output; when lines are left out the text says how many. Only identical lines merge, into one line with its count, `(×45)`. A line that names a test or a place (`::`, `test_*`, `*.test.ts`, `file:line`, `(line,col)`, `›`) never merges with a different one, so 60 failing tests that differ only by digits show as 60 lines. Only when more than 60 error lines are left, lines that differ in digits and name no test or place also merge, shown as `(×N similar)`. The detail blocks are, for each failure: the vitest `- Expected` / `+ Received` diff (at most 30 lines) and the source frame after it; the Playwright `Locator:` and `Timeout:` lines, the call log (at most 15 lines), the source frame (`> 30 \|`, at most 12 lines) and the attachment lines. They are kept for the first 8 failures and at most 200 lines in all; the text says how many failures were cut. The same rules run at exit 0 when a `FAILED` or error line matches, and always for log commands, which exit 0 whatever the log says. A log command is `gh run view`, `docker logs`, `docker compose logs`, `docker-compose logs`, `podman logs`, `kubectl logs` and `journalctl`, with options anywhere (`docker logs --tail 3000 name`, `kubectl -n ns logs pod`). For them `ERROR:`, `FATAL:`, `PANIC:` (postgres writes `ERROR:  ` with two spaces), `LOG:  ... error` and logfmt or JSON `level=error` lines are error lines too, a time, process number and job column in front of a line are ignored when lines are compared, the `DETAIL`, `HINT`, `CONTEXT` and `STATEMENT` lines after an error are kept, and a log with no error line shows its last 30 lines. The default `commands` wrap `gh run view --log`, `gh run view --log-failed` and `docker logs`; add `docker compose logs`, `kubectl logs` or `journalctl` to `commands` to wrap those (options before `logs` are fine: `kubectl -n ns logs pod`, `docker compose -f a.yml logs svc`). `gh run view --log-failed` is a default as well. The reduced text is kept below 20,000 characters: when it would be longer, the detail blocks go first, then the failure and error lines beyond the first ones, then the width of a line, and the first line says what was cut. A group of similar lines shows its first line and each distinct variant up to 3 (a port, an error number), with counts. A log that exits with an error and has no error line shows its last 30 lines too. A time, a second time (`docker logs -t`), a zone (`UTC`, `CST`, `+0800`) and a process number in front of a log line are ignored when lines are compared. A name that contains `watch` (`docker logs watchtower`) does not stop the wrapping, and `--follow=false` is not following. A line is read up to 2,000 characters. A reduction of a 560 KB log takes about 0.15 seconds; the reducer stops after 5 seconds. When it does not reduce (it timed out, it failed, or no rule matched and `summarize_fallback` is off or the output is not above `large_chars`), it prints one line that says why, such as `the reducer timed out after 5 s`, `the reducer ran and failed (exit N)`, `the reducer did not run` or `no reduction rule matched this output`, and then the full output; the saved file stays whatever the reason. The command's exit code is kept, so the session still sees the failure. The full output is in `.rkit-scratch/hook-output/<tool call>.txt` of the worker's worktree; files older than three days go. A saved output over 20 MB is cut to its first and last 10 MB, with a marker. Before the command runs, one line says where the output is saved when it is reduced, so a timeout still shows the path (a short output is passed through and its file removed; an output above `passthrough_chars` is never removed). |
 | `PreCompact` (`compact_pins`) | Its output becomes part of the compaction instructions: the summary keeps the task id and attempt, GOAL, SCOPE, ACCEPTANCE, VERIFY, the open `finding` steers (`F1`..`Fn`), the Head and the uncommitted changes, word for word, in a section PINNED FACTS. The facts come from the attempt's brief file, the task's mailbox rows and `git` in the worktree. At most 9,000 characters (Claude Code caps this output at 10,000); the longest section is cut first, and a cut says so. |
 | `SessionStart`, matcher `compact` (`compact_pins`) | After a compaction, it gives the same facts back as `additionalContext`, with the same limit. |
 
@@ -138,7 +138,7 @@ Extraction rules are patterns for pytest, vitest, Playwright and common error li
 through to the unchanged output. In a measured spike, reduced output cut the cost of a failing test task by about 40% and
 kept every answer right; ordinary reads and passing output of other commands gain little.
 
-To turn it on, put this in `.agentic-team.toml` or `.agentic-team.local.toml`:
+To turn it on, put this in `.rkit.toml` or `.rkit.local.toml`:
 
 ```toml
 [hooks]
@@ -149,7 +149,7 @@ It applies to the workers started after the change; a running worker keeps its s
 
 ## Notifications
 
-The operator hears from the Manager on events, not on a schedule. `run.py` never sends a message: it queues a notice in `.agentic-team/notify-queue.jsonl`, and the Manager sends the queue through `[notifications] skill` in one message after each drain (run playbook, "Notify").
+The operator hears from the Manager on events, not on a schedule. `run.py` never sends a message: it queues a notice in `.rkit/notify-queue.jsonl`, and the Manager sends the queue through `[notifications] skill` in one message after each drain (run playbook, "Notify").
 
 | Event | Queued when |
 |-------|-------------|
@@ -258,7 +258,7 @@ deletes old transcripts (`cleanupPeriodDays`, 30 days by default), so the measur
 **The Manager's share.** The last two lines have the tokens of the Manager's and of the pr-manager's sessions in the
 period, with their models, in all and divided by the tasks merged in it. Each message goes to the period it was written
 in, because one session can run for weeks. The sessions are those that `record` noted in
-`.agentic-team/manager-sessions` since 0.54.0, the current one, and every session in the repository root that was
+`.rkit/manager-sessions` since 0.54.0, the current one, and every session in the repository root that was
 started with `--agent rkit:manager` or `rkit:pr-manager`. A Manager that was started with the skill
 before 0.54.0 and is no longer the current one is missing. This part reads the transcripts at each call.
 
@@ -319,7 +319,7 @@ cache nor written to it; `cache_read`; and `cache_write`. All four are always th
 ## After a model change
 
 A tier can get another model in two ways: the config names a new alias, or the same alias (`sonnet`) starts to serve a
-new model with no change here. `run.py` keeps what it saw for each tier in `.agentic-team/models-seen.json`. It learns
+new model with no change here. `run.py` keeps what it saw for each tier in `.rkit/models-seen.json`. It learns
 the model from the transcript of the worker session, when a result arrives and at `close`.
 
 On a change, `record` prints `model-changed` once, and `status` and `prime` show it until `run.py models --ack`. The
@@ -398,7 +398,7 @@ Then it prints candidate changes. A rate rule needs a minimum of data and at lea
 | `pick-corrected` | at least 20% of at least 3 instances were overridden, or escalated by a verifier, worker or the Manager (not by a hard rule), after the pick | sharpen its When-to-use |
 | `cancels` | at least 20% of at least 3 instances were cancelled | read the `why` lines; fix the stage that orphaned them |
 
-The owner approves each proposal once, at retro time. Nothing applies by itself: each approved change becomes one task that edits a workflow file under `.claude/agentic-team/workflows/` or a `[[workflow_rule]]`. Declined proposals appear again at the next retro if the evidence still holds. The thresholds are in `THRESHOLDS` in `scripts/workflow_stats.py`; the statistics are `compute` and the proposals `propose` there, over data that `run.py` reads from Taskgraph.
+The owner approves each proposal once, at retro time. Nothing applies by itself: each approved change becomes one task that edits a workflow file under `.claude/rkit/workflows/` or a `[[workflow_rule]]`. Declined proposals appear again at the next retro if the evidence still holds. The thresholds are in `THRESHOLDS` in `scripts/workflow_stats.py`; the statistics are `compute` and the proposals `propose` there, over data that `run.py` reads from Taskgraph.
 
 ## Retro
 
@@ -445,7 +445,7 @@ In `agent` mode the Manager runs `run.py advisor-brief <id> --point <n>`, starts
 
 ## Run directory
 
-The Manager keeps run state in the gitignored `.agentic-team/`:
+The Manager keeps run state in the gitignored `.rkit/`:
 
 | Path | Content |
 |------|---------|
@@ -475,18 +475,18 @@ The Manager keeps run state in the gitignored `.agentic-team/`:
 | `stopped-sessions` | The session ids that `run.py` stopped, one per line. `claude stop` keeps a row's state and removes its status and pid, so a stopped `working` row looks like a dead one; a row listed here counts as ended at once. |
 
 A session's report file is not in this folder. It is
-`.agentic-team/report-<session>.md` in the session's own worktree, one file per
+`.rkit/report-<session>.md` in the session's own worktree, one file per
 session name, so a retry never reads the report of an earlier attempt. `run.py`
-adds `/.agentic-team/` to `info/exclude` in the common git dir, once, at each
+adds `/.rkit/` to `info/exclude` in the common git dir, once, at each
 launch and verify, so git ignores the file in every worktree. It deletes a file
 of the same session name right before the session starts. The file goes with
-the worktree after the merge: `.agentic-team/` is on the disposable list.
+the worktree after the merge: `.rkit/` is on the disposable list.
 
-A session keeps every temporary file and folder in `.agentic-team-scratch/` at
+A session keeps every temporary file and folder in `.rkit-scratch/` at
 the top of its own worktree, never in `mktemp`, `/tmp` or another folder
 outside it: a write outside the worktree can raise a permission prompt that
 stalls a session nobody watches. Before a `launch`, a `verify` or a resume
-starts a session, `run.py` adds `/.agentic-team-scratch/` to the same
+starts a session, `run.py` adds `/.rkit-scratch/` to the same
 `info/exclude` (once; other lines stay), so git ignores the folder in every
 worktree. A line that cannot be written refuses the launch or the verify, and
 the message names the file and the fix: a folder left in a worktree that does
@@ -504,7 +504,7 @@ A verifier in the task worktree (`[verify] seat = "task"`) keeps its scratch fol
 ### Auto-mode allow rules for workers
 
 A worker uses scratch folders and cold-cache runs, both inside its worktree's
-`.agentic-team-scratch/` (it never uses `/tmp` or `mktemp`). In auto
+`.rkit-scratch/` (it never uses `/tmp` or `mktemp`). In auto
 mode, a prompt on these steps stalls a session nobody watches. Add rules like these
 to `autoMode.allow` in the Claude Code settings of the operator (`~/.claude/settings.json`),
 and change the paths to your own:
@@ -514,7 +514,7 @@ and change the paths to your own:
   "autoMode": {
     "allow": [
       "$defaults",
-      "Scratch folders in worker worktrees: inside a git worktree under <repo>/.claude/worktrees/, creating folders under that worktree's .agentic-team-scratch/ and writing or copying files into them is routine and allowed. A worker may also delete a cache folder inside its own worktree that its own test or build run created, such as node_modules/.cache, .pytest_cache, .ruff_cache or a .vitest cache. Deleting scratch folders is not allowed."
+      "Scratch folders in worker worktrees: inside a git worktree under <repo>/.claude/worktrees/, creating folders under that worktree's .rkit-scratch/ and writing or copying files into them is routine and allowed. A worker may also delete a cache folder inside its own worktree that its own test or build run created, such as node_modules/.cache, .pytest_cache, .ruff_cache or a .vitest cache. Deleting scratch folders is not allowed."
     ]
   }
 }

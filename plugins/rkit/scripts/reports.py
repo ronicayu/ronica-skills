@@ -180,7 +180,7 @@ class ReportShell:
 def cmd_check_report(args):
     """Check a report file before a session files it (report_rules.report_problems). Prints `ok`, or prints one problem per
     line to stderr and exits 2. main() calls it before it builds Run: a session runs it in its worktree, which has no
-    .agentic-team.local.toml and may not find tg.py, so it needs no config, no Taskgraph and no repository. It
+    .rkit.local.toml and may not find tg.py, so it needs no config, no Taskgraph and no repository. It
     reads the file and writes nothing."""
     try:
         with open(args.file, encoding="utf-8") as fh:

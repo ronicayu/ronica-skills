@@ -21,6 +21,7 @@ from lifecycle import FINISHED, Refused, strip_comments, VERIFY_WT, wanted_attem
 from notices import NOTIFY_DO, NOTIFY_LEAD, NOTIFY_OF_EMIT, queue_notice
 from report_summary import summarize
 from textutil import title_slug
+import names
 
 
 TASK_NAME = re.compile(r"^task-(\d+)-(\d+)(?:-[A-Za-z0-9][A-Za-z0-9-]*)?$")  # a worker session: task-<id>-<attempt>[-<keyword>]
@@ -30,7 +31,7 @@ SANDBOX_HINT = ("claude --bg writes session data under ~/.claude. Run run.py lau
                 "Bash sandbox, or allow writes to ~/.claude. Either change needs the operator's agreement.")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 DOCKER_TIMEOUT = 20  # seconds for each docker command of the cleanup check
-REPORT_DIR = ".agentic-team"  # in a worktree, the folder of the session's report file
+REPORT_DIR = ".rkit"  # in a worktree, the folder of the session's report file
 REPORT_EXCLUDE = f"/{REPORT_DIR}/"  # the line in info/exclude that ignores it in every worktree
 SCRATCH_EXCLUDE = f"/{SCRATCH_DIR}/"
 VERIFIER_QUIET_MINUTES = 30  # a verifier in no final state counts as ended after this long with no activity
@@ -106,8 +107,8 @@ class Run:
             if args.command != "prime":
                 raise
             self.tg_path = os.path.join(self.root, "tg.py-not-found")  # prime then says the state is unavailable
-        if not os.path.isfile(os.path.join(self.root, ".agentic-team.toml")):
-            raise Refused(f"no .agentic-team.toml in {self.root}; run from the repository root or pass --root <dir>")
+        if not os.path.isfile(names.path(self.root, "config")):
+            raise Refused(f"no {names.NEW['config']} in {self.root}; run from the repository root or pass --root <dir>")
         self.config = load(self.root)
         found = config_problems(self.config)
         if found:
@@ -118,7 +119,7 @@ class Run:
         store = taskgraph_store(self.root, self.project)
         self.local_meta = set(store["local"]) if store else set()  # the meta keys that tg keeps in this machine's cache only
         self.db = os.path.abspath(os.path.expanduser(os.environ.get("TASKGRAPH_DB") or "~/.taskgraph/tasks.db"))
-        self.run_dir = os.path.abspath(args.run_dir or os.path.join(self.root, ".agentic-team"))
+        self.run_dir = os.path.abspath(args.run_dir or names.path(self.root, "state"))
         self.wt_dir = os.path.realpath(os.path.join(self.root, ".claude", "worktrees"))
         self._host = self._default = None
         self._fetched = set()

@@ -40,7 +40,7 @@ The picture is older than one decision of 2026-12-23: the pr-manager session sta
 | [Manager](../agents/manager.md) | A short index: startup, playbook routing, principles, escalation, standing orders, and session rules. |
 | [Playbooks](../playbooks/) | One file per situation: `plan`, `run`, `report`, and `pause`. The Manager copies the matching playbook's steps into its todo list word for word, and marks any it skips with a reason. |
 | [Worker](../agents/worker.md) | Each task session runs as `--agent rkit:worker`, in its own worktree. The worker agent holds the fixed rules and the report format (`PASS`, `ISSUES`, or `BLOCKED`), so briefs carry only task content. |
-| [PR manager](../agents/pr-manager.md) | An optional background session (`rkit:pr-manager`, model `haiku`) that runs the merge queue on GitHub: one ready request at the head, catch-up, merge on green CI, failures back to the Manager. It orders the queue by its own judgement and keeps its state in `.agentic-team/pr-queue.md`. See [A PR manager session](merge.md#a-pr-manager-session). |
+| [PR manager](../agents/pr-manager.md) | An optional background session (`rkit:pr-manager`, model `haiku`) that runs the merge queue on GitHub: one ready request at the head, catch-up, merge on green CI, failures back to the Manager. It orders the queue by its own judgement and keeps its state in `.rkit/pr-queue.md`. See [A PR manager session](merge.md#a-pr-manager-session). |
 | [Dependency check](../agents/dependency-check.md) | A subagent (`rkit:dependency-check`, model `sonnet`), read-only by instruction (its frontmatter cannot limit Bash), that the Manager starts with the Agent tool before it launches a `risk=high` task or a task that depends on an unmerged task. It checks whether the code that the task's SCOPE touches or builds on is only in an open request or an unmerged branch, and whether a Taskgraph dependency is missing, and returns `ok` or one `missing:` line per dependency. |
 | [Advisor](../agents/advisor.md) | An optional subagent (`rkit:advisor`, model from `[advisor] model`), read-only by instruction, that gives a second opinion at four decision points in `agent` mode. The Manager gives it an index brief from `run.py advisor-brief` and files its answer with `run.py advise`. See [operations](operations.md#advisor). |
 | [Principles](../skills/) | Thirteen generic principles (`principle-<name>`) and three methods (`why`, `how`, `blast-radius`), one skill each, that only the user starts by name. Roles, briefs and agents name them as `rkit:<skill>` and read the file `skills/<skill>/SKILL.md`. The Manager keeps a one-line index and reads the full rule only when it applies. The skill `rkit:principles` is the index for any other session. |
@@ -168,11 +168,11 @@ flowchart TB
   project config only if they describe the project.
 - **A project setting.** Add the key, with its type and default, to `SCHEMA`
   in [scripts/config.py](../scripts/config.py), describe it in `DESCRIPTIONS` there, and add it to
-  [the template](../templates/agentic-team.toml). Then run `scripts/gen_reference.py`: it prints the key into
+  [the template](../templates/rkit.toml). Then run `scripts/gen_reference.py`: it prints the key into
   the [reference](reference.md#configuration). Read it with `config.py get`.
 - **An event.** Add its name and a one-line meaning to `EVENTS` in [scripts/events.py](../scripts/events.py)
   before `run.py` emits it (`Run.emit` refuses an unknown name), then run `scripts/gen_reference.py`.
-- **A role.** Add `.claude/agentic-team/roles/<name>.md` to the project (or `templates/roles/<name>.md` to the plugin), in the format under [Roles](roles-and-briefs.md#roles). Run `run.py roles` to check it. No release is needed for a project role. A project file with a shipped role's name replaces that role.
+- **A role.** Add `.claude/rkit/roles/<name>.md` to the project (or `templates/roles/<name>.md` to the plugin), in the format under [Roles](roles-and-briefs.md#roles). Run `run.py roles` to check it. No release is needed for a project role. A project file with a shipped role's name replaces that role.
 - **Preloading.** The Manager's `skills:` list preloads only when it runs as a
   subagent; as the main agent it loads them itself (see `agents/manager.md`).
   Use qualified `plugin:skill` names, and keep the list short. Skills with

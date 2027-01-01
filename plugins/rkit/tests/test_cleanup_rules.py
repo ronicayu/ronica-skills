@@ -468,7 +468,7 @@ class ScratchTest(Case):
 
     def test_the_base_checkout_of_a_verifier(self):
         self.assertEqual(rules.base_folder("task-1", "verify-1-2", 1, "/w", "/r/scratch"), "/r/scratch/verify-1-2/base")
-        self.assertEqual(rules.base_folder("verify-1-2", "verify-1-2", 1, "/w", "/r/scratch"), "/w/verify-1-2/.agentic-team-scratch/base")
+        self.assertEqual(rules.base_folder("verify-1-2", "verify-1-2", 1, "/w", "/r/scratch"), "/w/verify-1-2/.rkit-scratch/base")
 
     def test_the_files_to_archive(self):
         big, mib = rules.SCRATCH_KEEP_FILE, 1 << 20

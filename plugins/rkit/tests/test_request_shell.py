@@ -39,8 +39,8 @@ class ShellCase(unittest.TestCase):
         with open(os.path.join(self.root, ".git", "config"), "a") as fh:
             fh.write(f'[remote "origin"]\n\turl = {self.origin}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
-            fh.write(".claude/worktrees/\n.agentic-team/\n.agentic-team.toml\n")
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+            fh.write(".claude/worktrees/\n.rkit/\n.rkit.toml\n")
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write(CONFIG)
         identity = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "t"), ("EMAIL", "t@example.com"))}
         for patch in (unittest.mock.patch.dict(os.environ, {"HOME": folder, "GIT_CONFIG_NOSYSTEM": "1", **identity}),

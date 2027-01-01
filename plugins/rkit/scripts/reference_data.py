@@ -370,13 +370,13 @@ COMMAND_DOCS: dict[str, str] = {
      "old path, `launch` or `abandon`), under a STOP order (exit 3), while the verifier still works, and on a full "
      "session cap. Prints `revised`, and `verifier-leftovers` when it stashed the verifier's changes."),
     "prime": ("The restart read of a new Manager session; run it in the Manager session only, before `record --manager`. It writes this "
-     "session's id to `.agentic-team/rkit-manager-session` as `record --manager` does (and prints `replaced Manager session <old>` when it "
+     "session's id to `.rkit/rkit-manager-session` as `record --manager` does (and prints `replaced Manager session <old>` when it "
      "replaced another id), and nothing else: no row, no meta, no lock, no code host call. It then prints, state first and in under "
      "20,000 characters: the session id; each task in flight (or closed and waiting for its merge, abandoned ones left out) as `record` "
      "prints it, with the same events and `next:` steps, because it runs `record`'s own per-task code with every write held back (a "
      "step that would act, or needs the code host, shows as `record acts here`, with `next: run.py record`; the report checks of a "
      "PASS are not rerun); the open decisions; the open asks; in `pr` mode the head and the length of the pr-manager's queue "
-     "(`.agentic-team/pr-queue.md` itself is not printed); the time of the previous `record`; and `standing-orders.md` and "
+     "(`.rkit/pr-queue.md` itself is not printed); the time of the previous `record`; and `standing-orders.md` and "
      "`manager-orders.md`, each cut at 6,000 characters with its path when longer. The state is cut to fit (a section says how many "
      "lines it leaves out); the orders never are. It reads Taskgraph, local files, git and `claude agents`. When Taskgraph cannot be "
      "read it prints `state unavailable: <error>`, the session line and both orders files, and exits 0. The skill "
@@ -538,6 +538,13 @@ COMMAND_DOCS: dict[str, str] = {
      "instance, completion, adjustment, first-pass verify, stage-time, approval and pick figures, then candidate changes with their evidence; nothing is applied "
      "(see [Running a workflow retro](operations.md#running-a-workflow-retro)). "
      "See [Workflows](roles-and-briefs.md#workflows)."),
+    "migrate": ("Moves a project from the old names to the new ones: `.agentic-team.toml`, `.agentic-team.local.toml`, "
+                "`.agentic-team/` and `.claude/agentic-team/` become `.rkit.toml`, `.rkit.local.toml`, `.rkit/` and "
+                "`.claude/rkit/`, with `git mv` for a tracked file. It adds the new names to `.gitignore` and commits nothing. "
+                "The state folder leaves an untracked link at its old name, which running sessions need; `--links` leaves one "
+                "for each of the others too, for a machine that still runs an rkit before 0.61.0. It refuses (exit 2) when a "
+                "new name is taken. Until a project is moved, `run.py` keeps using the old names: the tracked file decides "
+                "the layout, and a file of the other layout beside it is a config problem."),
     "check-report": ("Checks a report file before a session files it: a `Status:` line with `PASS`, `ISSUES` or `BLOCKED`, a "
      "`Checkpoint:` line, and a label on each `Follow-ups:` line. A leading `- ` or `* ` is ignored; `None` and "
      "`leftover ...` lines pass. With `--acceptance <n>`, a `PASS` report also needs at least `<n>` non-empty lines "
@@ -575,7 +582,7 @@ COMMAND_DOCS: dict[str, str] = {
      "recovers from a transcript or a file; it does run the `[report] checks` of a worker `PASS` (see [Report "
      "checks](operations.md#report-checks)). With `--check`, the command also refuses a `PASS` while `git status "
      "--porcelain` lists changes before or after the checks."),
-    "wait": ("Polls and prints one `changed` line per change of what it watches; a change of any watched value ends it, except two. A new `ack`, `answer`, `steer`, `triage`, `note` or `check` OK result row, and a removed row, do not. While a pr-manager is live (its `.agentic-team/pr-manager.addr` socket accepts a connection, and `claude agents` has a live row of that socket's pid in this repository root, not waiting on a prompt), a change of a request whose base is the merge base (`[merge] base`, else the default branch) ends it only when the request is `MERGED` or `CLOSED`, or, with `[merge] after_rebase`, when its head changed; a request on another base ends it on any change. When it starts it takes, as the rows already seen, the rows the last `record` saw (`.agentic-team/record-seen.json`), so a row of a waking kind filed after that `record` ends it at the first poll. While a `wait` of the Manager's session runs it holds a lock on `.agentic-team/wait.pid`; workers ring the Manager only when no `wait` holds it. It prints `timeout` after "
+    "wait": ("Polls and prints one `changed` line per change of what it watches; a change of any watched value ends it, except two. A new `ack`, `answer`, `steer`, `triage`, `note` or `check` OK result row, and a removed row, do not. While a pr-manager is live (its `.rkit/pr-manager.addr` socket accepts a connection, and `claude agents` has a live row of that socket's pid in this repository root, not waiting on a prompt), a change of a request whose base is the merge base (`[merge] base`, else the default branch) ends it only when the request is `MERGED` or `CLOSED`, or, with `[merge] after_rebase`, when its head changed; a request on another base ends it on any change. When it starts it takes, as the rows already seen, the rows the last `record` saw (`.rkit/record-seen.json`), so a row of a waking kind filed after that `record` ends it at the first poll. While a `wait` of the Manager's session runs it holds a lock on `.rkit/wait.pid`; workers ring the Manager only when no `wait` holds it. It prints `timeout` after "
      "`--timeout` seconds (default 1800, at most 6600), or `nothing-in-flight` at once when no session runs and, in "
      "`pr` mode, no request is open and no CI run is read. It compares each poll with the start: the results "
      "of each task in progress, the state of each of their sessions, the open decisions, and in `pr` mode each open "
@@ -665,8 +672,8 @@ or `glab`.
 its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)."""
 
 CONFIG_INTRO = """\
-The project config is `.agentic-team.toml` in the repository root, in TOML. An optional, gitignored
-`.agentic-team.local.toml` holds private or machine-specific values. It is merged into the tracked file table by
+The project config is `.rkit.toml` in the repository root, in TOML. An optional, gitignored
+`.rkit.local.toml` holds private or machine-specific values. It is merged into the tracked file table by
 table; its keys win, and a list there replaces the tracked list. Omit a key to use its default. `""` or `[]` means the
 item does not apply. The string `"TODO"` marks a value someone still has to fill in. Never put credentials or
 secrets in either file.

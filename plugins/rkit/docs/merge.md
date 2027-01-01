@@ -185,7 +185,7 @@ To use it:
    when `run.py` first stored the approved values needs no change: its pr-manager may merge without a `MERGE:` line, also
    after another `MERGE:` line came and went. That permission ends when `MERGE: pr-manager` is approved; from then on
    the line decides. Set `[merge] draft = true`, so new requests open as drafts.
-2. Optional: write `.claude/agentic-team/pr-manager.md` (tracked) with the project's rules: which CI
+2. Optional: write `.claude/rkit/pr-manager.md` (tracked) with the project's rules: which CI
    jobs do the work and which only summarise, the merge method (for example: fall back to `--squash`
    when a rebase merge is refused for merge commits), order rules, and anything the queue learns. It
    wins over the agent's own text.
@@ -205,10 +205,10 @@ To use it:
    ` *` at the end: `:*` does not work in a rule that has a `*` in the path. It allows `pr-merge` and no other subcommand.
    Mode `auto` runs the command without a rule.
 4. The Manager sends `ready PR #<n> task <id>` after a passing `close` (of a held change, after `hold-approved`), and `fixing PR #<n>` before a
-   round on a published request, to the address the agent writes to `.agentic-team/pr-manager.addr`;
-   when that send fails, it appends the line to `.agentic-team/to-pr-manager.log`, which the agent
+   round on a published request, to the address the agent writes to `.rkit/pr-manager.addr`;
+   when that send fails, it appends the line to `.rkit/to-pr-manager.log`, which the agent
    reads every round. The agent reports `ci-failed`, `conflict`, `stuck` and judgement calls to the Manager's socket in
-   `.agentic-team/manager.addr`, and appends to `.agentic-team/pr-manager.log` when that send fails. It does not
+   `.rkit/manager.addr`, and appends to `.rkit/pr-manager.log` when that send fails. It does not
    report a merge: `record` reads it, and it ends `run.py wait`.
 
 With `[merge] after_rebase` set, `record` runs that check on every rebase the agent makes; a failure
@@ -233,7 +233,7 @@ built does not matter.
 to merge, for a member with the number and head of the batch, removed again when the host refuses the merge. When a `launch` or `round` of the task crashed, it settles that first, as every
 command does (see [Launch](lifecycle.md#launch)). It writes nothing else: `record` records the merge.
 
-Its state is the queue file `.agentic-team/pr-queue.md`, GitHub and the project file, so a new session
+Its state is the queue file `.rkit/pr-queue.md`, GitHub and the project file, so a new session
 picks up where the last one stopped. A session can end on its own; when a send to its address fails,
 the Manager starts a new one with the same command. To stop it, stop its session; nothing else needs undoing.
 
@@ -388,7 +388,7 @@ fetches and writes nothing.
 - a path in `hold_paths` changes (a rename counts by its old and its new path). The default list has only files that say who
   approves and what runs: `CODEOWNERS`, the GitHub workflows, `.gitlab-ci.yml`, `.gitattributes`, git hooks (`.githooks`,
   `.husky`), the settings and hooks of Claude Code and `.mcp.json`, the rkit config and run folder, and
-  `.claude/agentic-team/pr-manager.md`, which holds the project's merge rules. The rest of `.claude` (skills, agents,
+  `.claude/rkit/pr-manager.md`, which holds the project's merge rules. The rest of `.claude` (skills, agents,
   roles) is left out on purpose: tasks change it in normal work, and it neither approves nor merges anything. To hold more,
   such as `.claude/skills/**` or `**/migrations/**`, list the defaults and add them;
 - more than `max_files` files, or more than `max_lines` added plus deleted lines. Both limits are off by default.

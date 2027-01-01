@@ -23,7 +23,7 @@ from textutil import first_line
 
 AFTER_REBASE_TIMEOUT = 600  # seconds that [merge] after_rebase runs at most
 AFTER_REBASE_TAIL = 5  # lines of its output that an event keeps
-AFTER_REBASE_CACHE = 100  # results that .agentic-team/after-rebase-cache.json keeps
+AFTER_REBASE_CACHE = 100  # results that .rkit/after-rebase-cache.json keeps
 
 
 def push_cwd(run, tid, commit):
@@ -457,7 +457,7 @@ def check_cache_put(run, key, state, why):
 def check_head(run, task, sha, merge=None):
     """(state, why) of after_rebase for a commit that no task worktree holds: it runs in a temporary detached worktree
     of `sha`, which is removed again. With `merge`, that commit is merged into `sha` first, without a commit: the tree
-    a rebase onto `sha` would give. A pass or a failure is kept in .agentic-team/after-rebase-cache.json under the two
+    a rebase onto `sha` would give. A pass or a failure is kept in .rkit/after-rebase-cache.json under the two
     commits and the command, so a later `record` does not run the command again; CHECK_SKIPPED (a machine problem)
     is never kept."""
     command = run.config["merge"]["after_rebase"]

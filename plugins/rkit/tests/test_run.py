@@ -595,7 +595,7 @@ class Base(unittest.TestCase):
         with open(os.path.join(self.root, ".git", "config"), "a") as fh:  # what `git remote add origin` writes
             fh.write(f'[remote "origin"]\n\turl = {self.origin}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
-            fh.write(".claude/worktrees/\n.agentic-team/\n.agentic-team.toml\n")
+            fh.write(".claude/worktrees/\n.rkit/\n.rkit.toml\n")
         for name, text in (("claude", FAKE_CLAUDE), ("gh", FAKE_HOST), ("glab", FAKE_HOST), ("docker", FAKE_DOCKER)):
             fake = os.path.join(self.bin, name)
             with open(fake, "w") as fh:
@@ -644,7 +644,7 @@ class Base(unittest.TestCase):
         return out.stdout.strip()
 
     def write_config(self, extra="", sessions=""):
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n' + sessions
                      + textwrap.dedent(extra))
 
@@ -653,13 +653,13 @@ class Base(unittest.TestCase):
         if approved:
             for did in self.orders_decisions():
                 self.tg("rm", str(did))
-        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
-        with open(os.path.join(self.root, ".agentic-team", "standing-orders.md"), "w") as fh:
+        os.makedirs(os.path.join(self.root, ".rkit"), exist_ok=True)
+        with open(os.path.join(self.root, ".rkit", "standing-orders.md"), "w") as fh:
             fh.write(text)
 
     def accept_orders(self):
         """Store the present values of the orders as the first `record` of a project does."""
-        path, lines = os.path.join(self.root, ".agentic-team", "standing-orders.md"), []
+        path, lines = os.path.join(self.root, ".rkit", "standing-orders.md"), []
         if os.path.isfile(path):
             with open(path) as fh:
                 lines = [line.strip() for line in fh]
@@ -863,7 +863,7 @@ class Base(unittest.TestCase):
     def sweep_again(self):
         """Let the next `record` try the folders of merged tasks again, as after the sweep interval."""
         with contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(self.root, ".agentic-team", "last-sweep"))
+            os.remove(os.path.join(self.root, ".rkit", "last-sweep"))
 
     def events(self, *args, **kw):
         out = self.ok(*args, pre=["--json"], **kw)
@@ -886,15 +886,15 @@ class Base(unittest.TestCase):
     MAILBOX_PY = os.path.join(os.path.dirname(RUN), "mailbox.py")
 
     def inbox_file(self, name):
-        return os.path.join(self.root, ".agentic-team", "inbox", name)
+        return os.path.join(self.root, ".rkit", "inbox", name)
 
     def worker_settings(self, task, attempt, bypass=False):
         """The --settings JSON a launch passes: the check-in hook in exec form, and crossSessionInbound for bypass."""
         settings = {"hooks": {
             "SessionStart": [{"matcher": "startup|resume|fork", "hooks": [{"type": "command", "command": sys.executable, "args": [
                 self.MAILBOX_PY, "--ctx", self.inbox_file(f"{task}-{attempt}.ctx.json"), "checkin"]}]}]}}
-        paths = [os.path.join(self.root, ".agentic-team", "standing-orders.md"),
-                 os.path.join(self.root, ".agentic-team.toml"), os.path.join(self.root, ".agentic-team.local.toml")]
+        paths = [os.path.join(self.root, ".rkit", "standing-orders.md"),
+                 os.path.join(self.root, ".rkit.toml"), os.path.join(self.root, ".rkit.local.toml")]
         settings["permissions"] = {"deny": [f"Edit(/{p})" for p in dict.fromkeys(
             q for path in paths for q in (os.path.abspath(path), os.path.realpath(path)))]}
         if bypass:
@@ -958,7 +958,7 @@ class Base(unittest.TestCase):
 
     def hold_lock(self, name, seconds=1.0):
         """A process that holds a lock file of the run directory (`locks/<name>`) for a while. It prints `locked` first."""
-        lock = os.path.join(self.root, ".agentic-team", "locks", name)
+        lock = os.path.join(self.root, ".rkit", "locks", name)
         holder = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys,time\n"
                                    "os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)\n"
                                    "fh = open(sys.argv[1], 'a+'); fcntl.flock(fh, fcntl.LOCK_EX)\n"
@@ -1358,7 +1358,7 @@ class RunTest(Base):
         self.assertIn(sub, out.stderr)
 
     def test_02_config_problem(self):
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write('[taskgraph]\nproject = "TODO"\n')
         out = self.run_cmd("record")
         self.assertEqual(out.returncode, 2)
@@ -1475,7 +1475,7 @@ class RunTest(Base):
         stopped = [r for r in self.results(task) if r["status"] == "STOPPED"]
         head = re.search(r"(?m)^Head: (\S+)", stopped[-1]["body"]).group(1)
         self.assertIn("wip.txt", self.git("show", "--name-only", "--format=", head, cwd=wt))
-        with open(os.path.join(self.root, ".agentic-team", "briefs", f"task-{task}-2.md")) as fh:
+        with open(os.path.join(self.root, ".rkit", "briefs", f"task-{task}-2.md")) as fh:
             at = re.search(r"Attempt 2\. Your worktree is at `(\w+)` on branch `worktree-task-1`", fh.read()).group(1)
         self.git("merge-base", "--is-ancestor", head, at, cwd=wt)  # attempt 2 builds on the committed WIP
         self.assertIn("--worktree task-1 ", self.run_cmd("launch", str(task), "--dry-run").stderr)
@@ -1571,7 +1571,7 @@ class RunTest(Base):
                 self.assertEqual(self.calls("--bg"), [])
                 self.assertEqual(self.worktree_state(), before)
                 self.assertEqual(self.status_of(task), "open")
-                self.assertFalse(os.path.exists(os.path.join(self.root, ".agentic-team", "briefs", "task-1-1.md")))
+                self.assertFalse(os.path.exists(os.path.join(self.root, ".rkit", "briefs", "task-1-1.md")))
                 if case == "plain folder":
                     with open(os.path.join(self.wt_path("task-1"), "keep.txt")) as fh:
                         self.assertEqual(fh.read(), "mine\n")
@@ -1845,7 +1845,7 @@ class RunTest(Base):
         self.worktree("task-1")
         new = int(time.time() * 1000)
         self.agents(self.row("task-1", status=None, state="working", startedAt=new))
-        self.assertFalse(os.path.isfile(os.path.join(self.root, ".agentic-team", "stopped-sessions")))
+        self.assertFalse(os.path.isfile(os.path.join(self.root, ".rkit", "stopped-sessions")))
         events = self.events("record")
         self.assertEqual(self.one(events, "unknown")["task"], task)
         refused = self.run_cmd("launch", str(task), "--dry-run")
@@ -1860,7 +1860,7 @@ class RunTest(Base):
         self.agents(self.row("task-1"))
         out = self.run_cmd("stop", str(task), env=dict(self.env, FAKE_CLAUDE_STOP_FAIL="1"))
         self.assertNotEqual(out.returncode, 0)
-        path = os.path.join(self.root, ".agentic-team", "stopped-sessions")
+        path = os.path.join(self.root, ".rkit", "stopped-sessions")
         noted = ""
         if os.path.isfile(path):
             with open(path) as fh:
@@ -2276,7 +2276,7 @@ class RunTest(Base):
         ready = sections["Ready"]
         self.assertEqual(ready.splitlines()[0], "Ready (1)")
         self.assertNotIn("Pick a name", ready)
-        self.assertTrue(os.path.isfile(os.path.join(self.root, ".agentic-team", "last-report")))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, ".rkit", "last-report")))
         self.assertNotIn("Open gates", self.ok("status").stdout)
 
     def test_56_empty_project(self):
@@ -2490,7 +2490,7 @@ class RunTest(Base):
         subprocess.run(["git", "-C", other, "init", "-q"], check=True)
         out = self.run_cmd("record", root=other)
         self.assertEqual(out.returncode, 2)
-        self.assertIn(f"no .agentic-team.toml in {os.path.realpath(other)}; run from the repository root or pass --root <dir>", out.stderr)
+        self.assertIn(f"no .rkit.toml in {os.path.realpath(other)}; run from the repository root or pass --root <dir>", out.stderr)
         self.assertNotIn("taskgraph.project is empty", out.stderr)
 
     # --- one worktree, many sessions
@@ -2838,7 +2838,7 @@ class RunTest(Base):
 
     def write_report(self, wtname, session, text):
         """A session's report file, as the Write tool leaves it."""
-        path = os.path.join(self.wt_path(wtname), ".agentic-team", f"report-{session}.md")
+        path = os.path.join(self.wt_path(wtname), ".rkit", f"report-{session}.md")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(text)
@@ -2871,7 +2871,7 @@ class RunTest(Base):
     def test_110_a_scratch_line_that_cannot_be_written_refuses_the_launch(self):
         exclude = os.path.join(self.root, ".git", "info", "exclude")
         with open(exclude, "w") as fh:
-            fh.write("/.agentic-team/\n")
+            fh.write("/.rkit/\n")
         os.chmod(exclude, 0o444)
         self.add_task()
         try:
@@ -2900,11 +2900,19 @@ class RunTest(Base):
             block = re.search(r"```text\n(.*?)```", fh.read(), re.S).group(1)
         self.assertRegex(block, r"(?m)^Ran: .*\nEvidence: ")
 
+    def test_a_project_with_the_old_names_keeps_them_at_its_root(self):
+        os.rename(os.path.join(self.root, ".rkit.toml"), os.path.join(self.root, ".agentic-team.toml"))
+        task = self.add_task()
+        self.ok("launch", str(task))
+        self.assertTrue(os.path.isdir(os.path.join(self.root, ".agentic-team", "briefs")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".rkit")))
+        self.assertTrue(os.path.isdir(os.path.join(self.root, ".claude", "worktrees", f"task-{task}")))
+
     def test_101_a_missing_info_folder_is_created(self):
         shutil.rmtree(os.path.join(self.root, ".git", "info"))
         self.ok("launch", str(self.add_task()))
         with open(os.path.join(self.root, ".git", "info", "exclude")) as fh:
-            self.assertEqual(fh.read(), "/.agentic-team/\n/.agentic-team-scratch/\n")
+            self.assertEqual(fh.read(), "/.rkit/\n/.rkit-scratch/\n")
 
     def test_101_a_launch_deletes_a_report_of_the_same_session_name(self):
         task, wt, _ = self.retry_ready()
@@ -2989,7 +2997,7 @@ class RunTest(Base):
     WAKE = "run.py record, then run.py wait again while work is in flight"
 
     def test_102_notify_to_sets_shows_and_clears_the_address(self):
-        path = os.path.join(self.root, ".agentic-team", "notify-to")
+        path = os.path.join(self.root, ".rkit", "notify-to")
         shown = self.one(self.events("notify-to"), "notify-to")
         self.assertEqual((shown["detail"], shown["next"]),
                          ("none set", "run.py notify-to \"<this session's name from ListAgents>\""))
@@ -3065,7 +3073,7 @@ class RunTest(Base):
         task = self.running_task()
         self.agents(self.row("task-1"))
         self.ok("record")
-        self.assertTrue(os.path.isfile(os.path.join(self.root, ".agentic-team", "record-seen.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, ".rkit", "record-seen.json")))
         self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nHead: {SHA_A}\n")  # after record, before wait
         started = time.time()
         (event,) = self.events("wait", "--timeout", "60", "--interval", "30", "--tg-interval", "30")
@@ -3082,8 +3090,8 @@ class RunTest(Base):
 
     def manager_wait(self, session, *args):
         """start_wait in a session with this id, the Manager being session `mgr-1`."""
-        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
-        with open(os.path.join(self.root, ".agentic-team", "rkit-manager-session"), "w") as fh:
+        os.makedirs(os.path.join(self.root, ".rkit"), exist_ok=True)
+        with open(os.path.join(self.root, ".rkit", "rkit-manager-session"), "w") as fh:
             fh.write("mgr-1\n")
         saved = self.env
         self.env = dict(saved, CLAUDE_CODE_SESSION_ID=session)
@@ -3096,7 +3104,7 @@ class RunTest(Base):
         import mailbox as mbx
         self.running_task()
         self.agents(self.row("task-1"))
-        path = os.path.join(self.root, ".agentic-team", "wait.pid")
+        path = os.path.join(self.root, ".rkit", "wait.pid")
         proc = self.manager_wait("mgr-1", "--timeout", "6")  # long enough for the two checks below on a loaded machine
         with open(path) as fh:
             self.assertEqual(int(fh.read()), proc.pid)
@@ -3109,7 +3117,7 @@ class RunTest(Base):
         self.running_task()
         self.agents(self.row("task-1"))
         proc = self.manager_wait("operator-9", "--timeout", "1.5")
-        self.assertFalse(os.path.exists(os.path.join(self.root, ".agentic-team", "wait.pid")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".rkit", "wait.pid")))
         self.end_wait(proc)
 
     def test_102_a_row_that_record_filed_itself_does_not_wake_the_next_wait(self):
@@ -3217,7 +3225,7 @@ class RunTest(Base):
     # --- the scratch folders of in-task verifiers
 
     def scratch_folder(self, name="verify-1-1", big=3 << 20):
-        path = os.path.join(self.root, ".agentic-team", "scratch", name)
+        path = os.path.join(self.root, ".rkit", "scratch", name)
         os.makedirs(os.path.join(path, "base"))
         with open(os.path.join(path, "head.log"), "w") as fh:
             fh.write("1 passed\n")
@@ -3236,7 +3244,7 @@ class RunTest(Base):
         os.utime(path, old)
 
     def archived(self, name="verify-1-1"):
-        base = os.path.join(self.root, ".agentic-team", "archive", "scratch", name)
+        base = os.path.join(self.root, ".rkit", "archive", "scratch", name)
         return sorted(os.path.relpath(os.path.join(d, f), base) for d, _, files in os.walk(base) for f in files)
 
     def test_remove_worktrees_false_keeps_the_scratch_folder(self):
@@ -3251,7 +3259,7 @@ class RunTest(Base):
         self.assertEqual(self.archived(), [])
 
     def proof_folder(self, tid=1, attempt=1):
-        path = os.path.join(self.root, ".agentic-team", "proof", f"task-{tid}-{attempt}")
+        path = os.path.join(self.root, ".rkit", "proof", f"task-{tid}-{attempt}")
         os.makedirs(path)
         with open(os.path.join(path, "a.png"), "w") as fh:
             fh.write("png")
@@ -3493,7 +3501,7 @@ class RunTest(Base):
         self.assertNotIn("Traceback", missing.stderr)
 
     def test_107_check_report_needs_no_config(self):
-        empty = os.path.join(self.dir, "empty")  # not a repository, no .agentic-team.toml
+        empty = os.path.join(self.dir, "empty")  # not a repository, no .rkit.toml
         os.makedirs(empty)
         with open(os.path.join(empty, "report.md"), "w") as fh:
             fh.write(f"Task: 1\nStatus: ISSUES\nSummary: s\nAsked: #4\nFollow-ups: None\nCheckpoint: {CHECKPOINT}\n")
@@ -3504,10 +3512,10 @@ class RunTest(Base):
     def test_107_the_brief_names_check_report_with_the_report_file(self):
         task = self.add_task()
         report = self.section(self.brief(task), "REPORT")
-        path = os.path.join(self.root, ".claude", "worktrees", "task-1", ".agentic-team", "report-task-1-1.md")
+        path = os.path.join(self.root, ".claude", "worktrees", "task-1", ".rkit", "report-task-1-1.md")
         command = (f'"{sys.executable}" "{RUN}" check-report "{path}" '
                    f'--mailbox "{self.inbox_file("1-1.ctx.json")}" --acceptance 1 --base {self.git("rev-parse", "HEAD")} --target "main" '
-                   f'--proof-dir "{self.root}/.agentic-team/proof/task-1-1" --proof')  # 0.16.0: also its steers; 0.17.0: its evidence; 0.28.0: its base
+                   f'--proof-dir "{self.root}/.rkit/proof/task-1-1" --proof')  # 0.16.0: also its steers; 0.17.0: its evidence; 0.28.0: its base
         self.assertIn(f"\n`{command}`\n", report)
         self.assertLess(report.index("check-report"), report.index("report --status"))
         os.makedirs(os.path.dirname(path))
@@ -3535,7 +3543,7 @@ class RoleTest(Base):
             lines += ["## Method", "", method.format(name=name), ""]
         if review is not None:
             lines += ["## Review", "", review.format(name=name), ""]
-        folder = os.path.join(self.root, ".claude", "agentic-team", "roles")
+        folder = os.path.join(self.root, ".claude", "rkit", "roles")
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, f"{name}.md")
         with open(path, "w") as fh:
@@ -3766,7 +3774,7 @@ class RoleTest(Base):
                 mailbox = self.section(self.brief(task), "MAILBOX")
                 self.assertEqual("Ask. This task allows no asks." in mailbox, want == 0)
                 self.ok("launch", str(task))
-                with open(os.path.join(self.root, ".agentic-team", "inbox", f"{task}-1.ctx.json")) as fh:
+                with open(os.path.join(self.root, ".rkit", "inbox", f"{task}-1.ctx.json")) as fh:
                     self.assertEqual(json.load(fh)["asks_cap"], want)
 
     def test_12_asks_cap_is_given_the_tier(self):
@@ -4232,16 +4240,16 @@ class ProofTest(Base):
         for bad in ("WIP task 7 attempt 1: x", "Fix task #12", "Merge worktree-task-3", "see rkit: notes", "from Taskgraph."):
             with self.subTest(bad):
                 self.assertEqual(len(codehost.message_problems(f"abc1234\0{bad}\0\n")), 1)
-        for fine in ("Add a task queue", "Edit plugins/rkit/x.py", "Read .agentic-team.toml", "WIP attempt 2: paused",
+        for fine in ("Add a task queue", "Edit plugins/rkit/x.py", "Read .rkit.toml", "Read .agentic-team.toml", "WIP attempt 2: paused",
                      "Split subtask 2 logic"):
             with self.subTest(fine):
                 self.assertEqual(codehost.message_problems(f"abc1234\0{fine}\0\n"), [])
 
     def test_neutral_evidence_and_wip_commits_name_no_task(self):
         root = "/home/me/repo"
-        text = (f"- shot: `{root}/.agentic-team/proof/task-7-1/a.png`: ok\n- `{root}/.claude/worktrees/task-7/src/a.py`\n"
-                "- `.agentic-team-scratch/log.txt`; `.agentic-team.toml`")
-        self.assertEqual(textutil.without_run_paths(text, root), "- shot: `a.png`: ok\n- `src/a.py`\n- `log.txt`; `.agentic-team.toml`")
+        text = (f"- shot: `{root}/.rkit/proof/task-7-1/a.png`: ok\n- `{root}/.claude/worktrees/task-7/src/a.py`\n"
+                "- `.rkit-scratch/log.txt`; `.rkit.toml`")
+        self.assertEqual(textutil.without_run_paths(text, root), "- shot: `a.png`: ok\n- `src/a.py`\n- `log.txt`; `.rkit.toml`")
         message = "WIP task 7 attempt 2: stopped by pause"
         self.assertEqual(textutil.commit_text(message, True), "WIP attempt 2: stopped by pause")
         self.assertEqual(textutil.commit_text(message, False), message)
@@ -4769,8 +4777,8 @@ class PrTest(Base):
         """A pr-manager: its addr file names a socket that accepts, and `claude agents` lists its row."""
         bell = Doorbell(pid=self.PR_MANAGER_PID)
         self.addCleanup(bell.close)
-        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
-        with open(os.path.join(self.root, ".agentic-team", "pr-manager.addr"), "w") as fh:
+        os.makedirs(os.path.join(self.root, ".rkit"), exist_ok=True)
+        with open(os.path.join(self.root, ".rkit", "pr-manager.addr"), "w") as fh:
             fh.write(f"uds:{bell.path}\n")
         self.agents({"id": "sess-pr-manager", "name": "pr-manager", "cwd": self.root, "status": "busy",
                      "state": "working", "pid": self.PR_MANAGER_PID, **row})
@@ -5599,11 +5607,11 @@ class MessagingTest(Base):
         self.assertEqual(self.one(events, "notify-to")["detail"], "manager-7")
         os.remove(self.SOCK)  # the socket file is gone too
         self.assertEqual(self.one(self.events("notify-to", "manager-7"), "notify-to")["detail"], "manager-7")
-        with open(os.path.join(self.root, ".agentic-team", "manager.addr")) as fh:
+        with open(os.path.join(self.root, ".rkit", "manager.addr")) as fh:
             self.assertEqual(json.load(fh)["socket"], self.SOCK)  # the file itself is left for the next record to replace
 
     def test_07_run_py_writes_the_manager_address_except_for_wait_and_a_dry_run(self):
-        path = os.path.join(self.root, ".agentic-team", "manager.addr")
+        path = os.path.join(self.root, ".rkit", "manager.addr")
         task = self.add_task()
         self.ok("launch", str(task), "--dry-run", env=self.with_socket())
         self.ok("record")  # no socket variable
@@ -5745,7 +5753,7 @@ class DeliveryTest(Base):
                 f'"{sys.executable}" "{self.MAILBOX_PY}" --ctx "{self.inbox_file(f"{task}-{attempt}.ctx.json")}" inbox')
 
     def stopped_ids(self):
-        path = os.path.join(self.root, ".agentic-team", "stopped-sessions")
+        path = os.path.join(self.root, ".rkit", "stopped-sessions")
         if not os.path.isfile(path):
             return []
         with open(path) as fh:
@@ -5971,7 +5979,7 @@ class DeliveryTest(Base):
             self.assertGreater(time.monotonic() - start, 0.6)
         finally:
             self.release(holder)
-        self.assertTrue(os.path.isfile(os.path.join(self.root, ".agentic-team", "locks", "task-1.lock")))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, ".rkit", "locks", "task-1.lock")))
 
     def test_r4_6_a_lock_held_past_the_wait_skips_that_task_in_record_and_goes_on(self):
         first = self.running_task()
@@ -6070,7 +6078,7 @@ class DeliveryTest(Base):
                          "Revision: 1 (verify #9)\nF1: blocking: a\nF2: blocking: b\n", steer["id"]))
         self.add_result(task, "SEEN", f"Re: #{steer['id']}\nAction: one line per finding: F1\nF1: fix a\n", kind="ack",
                         by="task-1-1")
-        report = os.path.join(self.wt_path("task-1"), ".agentic-team", "report-task-1-1.md")
+        report = os.path.join(self.wt_path("task-1"), ".rkit", "report-task-1-1.md")
         os.makedirs(os.path.dirname(report), exist_ok=True)
         with open(report, "w") as fh:
             fh.write(f"Task: 1\nStatus: PASS\nCheckpoint: {CHECKPOINT}\n")
@@ -6084,7 +6092,7 @@ class DeliveryTest(Base):
         task = self.worker(status="busy", state="working", pid=4242)
         self.ok("steer", str(task), "--file", self.text_file("x"), "--interrupt")  # resumed: delivered, not acked
         (steer,) = [r for r in self.results(task) if r["kind"] == "steer"]
-        report = os.path.join(self.wt_path("task-1"), ".agentic-team", "report-task-1-1.md")
+        report = os.path.join(self.wt_path("task-1"), ".rkit", "report-task-1-1.md")
         os.makedirs(os.path.dirname(report), exist_ok=True)
         with open(report, "w") as fh:
             fh.write(f"Task: 1\nStatus: PASS\nCheckpoint: {CHECKPOINT}\n")
@@ -6102,7 +6110,7 @@ class DeliveryTest(Base):
         self.ok("steer", str(task), "--file", self.text_file("x"), "--interrupt")
         (steer,) = [r for r in self.results(task) if r["kind"] == "steer"]
         self.ack(steer["id"])
-        report = os.path.join(self.wt_path("task-1"), ".agentic-team", "report-task-1-1.md")
+        report = os.path.join(self.wt_path("task-1"), ".rkit", "report-task-1-1.md")
         os.makedirs(os.path.dirname(report), exist_ok=True)
         with open(report, "w") as fh:
             fh.write(f"Task: 1\nStatus: PASS\nCheckpoint: {CHECKPOINT}\n")
@@ -6110,7 +6118,7 @@ class DeliveryTest(Base):
         self.one(self.events("record"), "salvaged")
 
     def test_b7_only_record_launch_and_notify_to_note_the_managers_socket(self):
-        path = os.path.join(self.root, ".agentic-team", "manager.addr")
+        path = os.path.join(self.root, ".rkit", "manager.addr")
         env = dict(self.env, CLAUDE_CODE_MESSAGING_SOCKET="/tmp/at-test-manager.sock")
         task = self.worker(status="busy", state="working", pid=4242)
         text = self.text_file("x")
@@ -6274,14 +6282,14 @@ class DeliveryTest(Base):
         self.write_config('[models]\njudgement = { model = "opus", effort = "max" }\n' + hooks,
                           sessions="max_parallel = 3\n")
         for name, tier in role_files:
-            folder = os.path.join(self.root, ".claude", "agentic-team", "roles")
+            folder = os.path.join(self.root, ".claude", "rkit", "roles")
             os.makedirs(folder, exist_ok=True)
             with open(os.path.join(folder, name + ".md"), "w") as fh:
                 fh.write(f"---\nfits: x\ntier: {tier}\n---\n\n## Method\n\nDo it.\n")
         task = self.add_task(**meta)
         self.ok("launch", str(task), *launch_flags)
         for name, _ in role_files:  # the role file is gone before the resume
-            os.remove(os.path.join(self.root, ".claude", "agentic-team", "roles", name + ".md"))
+            os.remove(os.path.join(self.root, ".claude", "rkit", "roles", name + ".md"))
         entries = self.meta(task)["sessions"]
         entries[0]["sessionId"] = UUID1
         self.record_sessions(task, *entries)
@@ -6313,7 +6321,7 @@ class DeliveryTest(Base):
         self.ok("launch", str(self.add_task()))
         settings = self.settings_of(self.calls("--bg")[0])
         hooks_dir = os.path.join(os.path.dirname(HERE), "scripts", "hooks")
-        cfg_file = os.path.join(self.root, ".agentic-team", "hooks", "task-1-1.json")
+        cfg_file = os.path.join(self.root, ".rkit", "hooks", "task-1-1.json")
         (pre,) = settings["hooks"]["PreToolUse"]
         self.assertEqual(pre["matcher"], "Bash")
         self.assertEqual(pre["hooks"][0]["command"], sys.executable)
@@ -6328,9 +6336,9 @@ class DeliveryTest(Base):
             cfg = json.load(fh)
         self.assertEqual((cfg["task"], cfg["attempt"], cfg["commands"], cfg["passthrough_chars"], cfg["layered"],
                           cfg["compact_pins"], cfg["summarize_fallback"]), (1, 1, ["make test*"], 500, True, True, False))
-        self.assertEqual(cfg["brief"], os.path.join(self.root, ".agentic-team", "briefs", "task-1-1.md"))
-        self.assertEqual(cfg["ctx"], os.path.join(self.root, ".agentic-team", "inbox", "1-1.ctx.json"))
-        self.assertEqual(cfg["saved_dir"], os.path.join(self.wt_path("task-1"), ".agentic-team-scratch", "hook-output"))
+        self.assertEqual(cfg["brief"], os.path.join(self.root, ".rkit", "briefs", "task-1-1.md"))
+        self.assertEqual(cfg["ctx"], os.path.join(self.root, ".rkit", "inbox", "1-1.ctx.json"))
+        self.assertEqual(cfg["saved_dir"], os.path.join(self.wt_path("task-1"), ".rkit-scratch", "hook-output"))
         self.assertTrue(os.path.isfile(cfg["brief"]))
 
     def test_h3_each_hook_has_its_own_switch(self):
@@ -6535,7 +6543,7 @@ class PhaseTest(Base):
         self.assertEqual(event["event"], "timeout")
 
     def manager_session_file(self):
-        return os.path.join(self.root, ".agentic-team", "rkit-manager-session")
+        return os.path.join(self.root, ".rkit", "rkit-manager-session")
 
     def with_session(self, session=None):
         env = {k: v for k, v in self.env.items() if k != "CLAUDE_CODE_SESSION_ID"}
@@ -7028,7 +7036,7 @@ class RoundTest(Base):
         entry = meta["sessions"][-1]
         self.assertEqual((entry["round"], entry["role"], entry["attempt"], entry["verify_kind"]), ("rebase", "rebase", 2, "code"))
         self.assertEqual(len(self.create_calls()), 1)  # the close's; the round opens no request
-        with open(os.path.join(self.root, ".agentic-team", "briefs", "task-1-2.md")) as fh:
+        with open(os.path.join(self.root, ".rkit", "briefs", "task-1-2.md")) as fh:
             brief = fh.read()
         self.assertIn(f"Your worktree is at `{head}` on branch `worktree-task-1`: the head that passed.", brief)
         self.assertIn("ROLE names the one command that moves the branch in this round", brief)
@@ -7315,7 +7323,7 @@ class RoundTest(Base):
         meta = self.meta(task)
         self.assertFalse(set(meta) & {"round", "round_from", "round_verdict", "round_onto"})
         self.assertEqual((meta["rounds"], meta["attempt"], meta["phase"]), (1, 3, "running"))
-        with open(os.path.join(self.root, ".agentic-team", "briefs", "task-1-3.md")) as fh:
+        with open(os.path.join(self.root, ".rkit", "briefs", "task-1-3.md")) as fh:
             self.assertIn("Read the previous report under UPSTREAM and build on it", fh.read())
 
     def test_119_cancel_refuses_a_request_merged_after_a_ci_push(self):
@@ -7490,7 +7498,7 @@ class BriefWiringTest(Base):
         """
 
     def role(self):
-        folder = os.path.join(self.root, ".claude", "agentic-team", "roles")
+        folder = os.path.join(self.root, ".claude", "rkit", "roles")
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, "vars.md"), "w") as fh:
             fh.write("---\nfits: tests\n---\n\n## Method\n\nMethod of {{TASK_ID}}.\n\n## Review\n\nReview.\n")
@@ -7516,7 +7524,7 @@ class BriefWiringTest(Base):
                      "Write the `Summary:` line in Chinese.", "the documented public interface keeps the old form",
                      "- Standing grant: ship docs\n- Always pause for: money", f"Method of {task}.",
                      "start a non-fork Sonnet subagent", ' --require-ran "reuse:" --check="true" --check-timeout 90',
-                     os.path.join(self.wt_path(f"task-{task}"), ".agentic-team", f"ask-{session}.md"),
+                     os.path.join(self.wt_path(f"task-{task}"), ".rkit", f"ask-{session}.md"),
                      "blocking: finding 00", "brief.carried_total_bytes` (800 bytes)"):
             self.assertIn(want, text)
         for absent in ("blocking: finding 11", "\nRevision. After your report", "no external users"):
@@ -7528,7 +7536,7 @@ class BriefWiringTest(Base):
         self.assertIn("start a non-fork Sonnet subagent", text)
         self.assertIn("no external users", text)
         self.assertIn("\nRevision. After your report", text)
-        self.assertFalse(os.path.exists(os.path.join(self.root, ".agentic-team", "proof")))  # a dry run writes nothing
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".rkit", "proof")))  # a dry run writes nothing
 
     def test_the_required_ran_prefixes_are_those_of_the_verify_kind(self):
         self.write_config('[report]\nrequire_ran = { "code" = ["reuse:"], "design-doc" = ["self-check:"] }\n')
@@ -7873,7 +7881,7 @@ class RevisionTest(Base):
                          f"{new[:7]} on origin/ci-{task}-1; not the request's branch; a passing close or abandon deletes it")
         self.assertEqual(self.remote_sha(f"ci-{task}-1"), new)
         self.assertEqual(self.meta(task)["ci_refs"], [{"ref": f"ci-{task}-1", "head": new, "attempt": 1}])
-        with open(os.path.join(self.root, ".agentic-team", "briefs", f"task-{task}-1-verify-r1.md")) as fh:
+        with open(os.path.join(self.root, ".rkit", "briefs", f"task-{task}-1-verify-r1.md")) as fh:
             text = " ".join(fh.read().split())
         self.assertIn(f"CI ref: run.py pushed the head `{new}` to the scratch branch `ci-{task}-1`", text)
         self.assertIn(f"gh run list --branch ci-{task}-1 --commit {new}", text)
@@ -7917,21 +7925,21 @@ class RevisionTest(Base):
         return task, base, head
 
     def scratch_base(self, name="verify-1-1"):
-        return os.path.join(self.root, ".agentic-team", "scratch", name, "base")
+        return os.path.join(self.root, ".rkit", "scratch", name, "base")
 
     def listed(self, path):
         return [line for line in self.git("worktree", "list", "--porcelain").splitlines() if line == f"worktree {os.path.realpath(path)}"]
 
     def test_a_base_that_cannot_be_added_falls_back_to_the_archive_text_and_says_why(self):
         task, base, head = self.base_ready()
-        with open(os.path.join(self.root, ".agentic-team", "scratch"), "w") as fh:  # a file where the folder must go
+        with open(os.path.join(self.root, ".rkit", "scratch"), "w") as fh:  # a file where the folder must go
             fh.write("x")
         events = self.events("verify", str(task))
         fallback = self.one(events, "base-fallback")
         self.assertIn(f"could not check the base {base[:7]} out at {self.scratch_base()}", fallback["detail"])
         self.assertIn("git archive", fallback["detail"])
         self.assertNotIn("base worktree", self.one(events, "verifying")["detail"])
-        with open(os.path.join(self.root, ".agentic-team", "briefs", "task-1-1-verify.md")) as fh:
+        with open(os.path.join(self.root, ".rkit", "briefs", "task-1-1-verify.md")) as fh:
             text = fh.read()
         self.assertIn(f"`git archive {base} | tar -x -C {self.scratch_base()}` in the next", text)
         self.assertIn("`run` could not check the base out for you (", text)
@@ -7998,7 +8006,7 @@ class RevisionTest(Base):
 
     def test_revise_moves_old_report_aside_and_record_salvages_no_stale_pass(self):
         task, wt, head, _ = self.failed()
-        report = os.path.join(wt, ".agentic-team", "report-task-1-1.md")
+        report = os.path.join(wt, ".rkit", "report-task-1-1.md")
         os.makedirs(os.path.dirname(report), exist_ok=True)
         old = f"Task: 1\nStatus: PASS\nHead: {head}\nCheckpoint: {CHECKPOINT}\n"
         with open(report, "w") as fh:
@@ -8676,7 +8684,7 @@ class AdvisorTest(Base):
             self.assertIn(f"`{path}`", text)
         self.assertIn("tail -n 200", text)
         self.assertIn("`docs/design/cache.md`", text)
-        self.assertIn(os.path.join(self.root, ".agentic-team", "standing-orders.md"), text)
+        self.assertIn(os.path.join(self.root, ".rkit", "standing-orders.md"), text)
         self.assertIn(f"show {task}`", text)
         self.assertIn(f"result ls {task}`", text)
         evidence = self.section(text, "EVIDENCE")
@@ -8743,7 +8751,7 @@ class MaintenanceTest(Base):
         task = self.add_task()
         self.ok("launch", str(task))
         if edit_ctx:
-            path = os.path.join(self.root, ".agentic-team", "inbox", f"{task}-1.ctx.json")
+            path = os.path.join(self.root, ".rkit", "inbox", f"{task}-1.ctx.json")
             with open(path, encoding="utf-8") as fh:
                 ctx = json.load(fh)
             edit_ctx(ctx)
@@ -8772,7 +8780,7 @@ class MaintenanceTest(Base):
     def test_maintenance_due_needs_the_skill_and_no_open_or_recent_maintenance_task(self):
         self.assertEqual(self.named(self.events("record"), "maintenance-due"), [])  # no verify skill
         self.skill()
-        clock = os.path.join(self.root, ".agentic-team", "last-maintenance-verify-skill")
+        clock = os.path.join(self.root, ".rkit", "last-maintenance-verify-skill")
         self.assertEqual(self.named(self.events("record"), "maintenance-due"), [])  # the first drain starts the clock
         self.assertTrue(os.path.exists(clock))
         stamp = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -8803,8 +8811,8 @@ class MaintenanceTest(Base):
 
     def test_the_maintenance_hint_creates_a_launchable_task(self):
         self.skill()
-        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
-        with open(os.path.join(self.root, ".agentic-team", "last-maintenance-verify-skill"), "w") as fh:
+        os.makedirs(os.path.join(self.root, ".rkit"), exist_ok=True)
+        with open(os.path.join(self.root, ".rkit", "last-maintenance-verify-skill"), "w") as fh:
             fh.write("2020-01-01T00:00:00Z\n")
         (due,) = self.named(self.events("record"), "maintenance-due")
         argv = shlex.split(due["next"])
@@ -8944,14 +8952,14 @@ class NotifyTest(Base):
         import mailbox as mbx
         self.write_config(self.ALL)
         self.ok("notify-queue", "--add", "blocked", "First.")
-        lock = os.path.join(self.root, ".agentic-team", "notify-queue.lock")
+        lock = os.path.join(self.root, ".rkit", "notify-queue.lock")
         cmd = [sys.executable, self.logged_run(), "--root", self.root, "--tg", TG]
         with mbx.locked(lock):
             clear = subprocess.Popen(cmd + ["notify-queue", "--clear"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      text=True, cwd=self.dir, env=self.env)
             time.sleep(1.0)
             self.assertIsNone(clear.poll())  # it waits for the lock
-            queue = os.path.join(self.root, ".agentic-team", "notify-queue.jsonl")
+            queue = os.path.join(self.root, ".rkit", "notify-queue.jsonl")
             with open(queue, "a") as fh:  # a notice that arrives while it waits is read by the clear, printed and cleared with it
                 fh.write(json.dumps({"key": "k2", "event": "blocked", "task": None, "attempt": None, "line": "Second.",
                                      "do": "", "default": None, "due": None, "at": "x"}) + "\n")
@@ -8960,11 +8968,11 @@ class NotifyTest(Base):
         self.assertIn("[blocked] First.", out)
         self.assertIn("[blocked] Second.", out)
         self.assertEqual(self.queue(), [])
-        with open(os.path.join(self.root, ".agentic-team", "notify-sent")) as fh:
+        with open(os.path.join(self.root, ".rkit", "notify-sent")) as fh:
             self.assertEqual(len(fh.read().split()), 2)
 
     def digest_files(self):
-        folder = os.path.join(self.root, ".agentic-team")
+        folder = os.path.join(self.root, ".rkit")
         return [os.path.isfile(os.path.join(folder, n)) for n in ("notify-digest.pending", "notify-digest")]
 
     def test_the_digest_counts_as_made_only_after_sent_and_again_the_next_day(self):
@@ -8981,7 +8989,7 @@ class NotifyTest(Base):
         self.assertEqual(self.digest_files(), [False, True])
         self.assertTrue(self.one(self.events("notify-queue", "--digest"), "notify-digest")["detail"].startswith("already made for"))
         old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).isoformat(timespec="seconds")
-        with open(os.path.join(self.root, ".agentic-team", "notify-digest"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit", "notify-digest"), "w") as fh:
             fh.write(old + "\n")
         self.assertTrue(self.one(self.events("notify-queue", "--digest"), "notify-digest")["detail"].startswith("Daily digest "))
 
@@ -9501,7 +9509,7 @@ class DropTest(Base):
     def test_cleanup_scratch_removes_the_folder_of_a_dropped_task(self):
         task = self.add_task()
         self.ok("drop", str(task), "--why", "cut")
-        folder = os.path.join(self.root, ".agentic-team", "scratch", f"verify-{task}-1")
+        folder = os.path.join(self.root, ".rkit", "scratch", f"verify-{task}-1")
         os.makedirs(folder)
         with open(os.path.join(folder, "log.txt"), "w") as fh:
             fh.write("x\n")
@@ -9617,7 +9625,7 @@ def hook(event, args):
         if writes and not isinstance(path, int) and path != os.devnull and "rkit-manager-session" not in os.fsdecode(path):
             found.append(f"open for writing {{os.fsdecode(path)}}")
     elif event == "os.mkdir":
-        if not os.path.isdir(args[0]) and os.path.basename(os.fsdecode(args[0])) != ".agentic-team":  # holds the session id
+        if not os.path.isdir(args[0]) and os.path.basename(os.fsdecode(args[0])) != ".rkit":  # holds the session id
             found.append(f"mkdir {{args[0]}}")
     elif event == "os.kill":
         if args[1] != 0:
@@ -9668,12 +9676,12 @@ class PrimeTest(Base):
         return self.ok("prime", pre=list(pre), env=env or self.prime_env()).stdout
 
     def write_run_file(self, name, text):
-        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
-        with open(os.path.join(self.root, ".agentic-team", name), "w") as fh:
+        os.makedirs(os.path.join(self.root, ".rkit"), exist_ok=True)
+        with open(os.path.join(self.root, ".rkit", name), "w") as fh:
             fh.write(text)
 
     def manager_session_file(self):
-        return os.path.join(self.root, ".agentic-team", "rkit-manager-session")
+        return os.path.join(self.root, ".rkit", "rkit-manager-session")
 
     def prime_line(self, out, tid):
         return next(l for l in out.splitlines() if l.startswith(f"#{tid} "))
@@ -9794,7 +9802,7 @@ class PrimeTest(Base):
         self.git("worktree", "remove", "--force", self.wt_path(f"task-{task}"))
         self.agents()
         for name in (f"proof/task-{task}-1/shot.png", f"inbox/{task}-1.addr"):
-            os.makedirs(os.path.dirname(os.path.join(self.root, ".agentic-team", name)), exist_ok=True)
+            os.makedirs(os.path.dirname(os.path.join(self.root, ".rkit", name)), exist_ok=True)
             self.write_run_file(name, "x")
         return task
 
@@ -9803,7 +9811,7 @@ class PrimeTest(Base):
         self.record_sessions(task, self.entry(task), self.entry(task, kind="verify"))
         self.add_result(task, "PASS", f"Task: {task}\nStatus: PASS\nHead: {SHA_A}\nCheckpoint: {CHECKPOINT}\n")
         self.agents(self.finished(f"verify-{task}-1"))
-        path = os.path.join(self.wt_path(f"verify-{task}-1"), ".agentic-team", f"report-verify-{task}-1.md")
+        path = os.path.join(self.wt_path(f"verify-{task}-1"), ".rkit", f"report-verify-{task}-1.md")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(RunTest.VERIFIER_REPORT)
@@ -9903,7 +9911,7 @@ class PrimeTest(Base):
     def snapshot_of_state(self):
         """Everything prime must leave as it is: Taskgraph, and each file of the run directory but the Manager's session id."""
         files = {}
-        for folder, _, names in os.walk(os.path.join(self.root, ".agentic-team")):
+        for folder, _, names in os.walk(os.path.join(self.root, ".rkit")):
             for name in names:
                 path = os.path.join(folder, name)
                 if name != "rkit-manager-session":
@@ -9952,7 +9960,7 @@ class PrimeTest(Base):
 
     def test_a_merged_task_keeps_its_files_until_record(self):
         tid = self.fx_merged_local()
-        files = [os.path.join(self.root, ".agentic-team", name)
+        files = [os.path.join(self.root, ".rkit", name)
                  for name in (f"proof/task-{tid}-1/shot.png", f"inbox/{tid}-1.addr")]
         line = self.prime_line(self.prime(), tid)
         self.assertEqual([os.path.isfile(f) for f in files], [True] * 2)
@@ -10014,7 +10022,7 @@ class PrimeTest(Base):
         self.assertIn("1. Keep this rule.", out.stdout)
 
     def test_a_pass_whose_report_checks_are_due_says_they_did_not_run(self):
-        config_path = os.path.join(self.root, ".agentic-team.toml")
+        config_path = os.path.join(self.root, ".rkit.toml")
         with open(config_path, "a") as fh:
             fh.write('\n[report]\nchecks = ["true"]\n')
         task = self.running_task()
@@ -10045,8 +10053,8 @@ class PrimeTest(Base):
         self.ok("record")
         out = self.prime()
         marks = [f"## Manager session of demo\n{self.SESSION}", "## Tasks in flight (1)", "## Open decisions (1)", "## Open asks (1)",
-                 "## Last record", "## .agentic-team/standing-orders.md\n1. Never push to main.",
-                 "## .agentic-team/manager-orders.md\n1. Report in Chinese."]
+                 "## Last record", "## .rkit/standing-orders.md\n1. Never push to main.",
+                 "## .rkit/manager-orders.md\n1. Report in Chinese."]
         at = [out.find(m) for m in marks]
         self.assertNotIn(-1, at, out)
         self.assertEqual(at, sorted(at))
@@ -10100,7 +10108,7 @@ class PrimeTest(Base):
         out = self.prime()
         self.assertLessEqual(len(out), 20000)
         for name in ("standing-orders.md", "manager-orders.md"):
-            path = os.path.join(self.root, ".agentic-team", name)
+            path = os.path.join(self.root, ".rkit", name)
             self.assertIn(f"(cut at 6000 characters; read {path} in full)", out)
         self.assertTrue(out.rstrip().endswith("in full)"))
         self.assertNotIn("s" * 6001, out)
@@ -10114,7 +10122,7 @@ class PrimeTest(Base):
         out = self.prime()
         self.assertNotIn("cut at", out)
         self.assertIn("1. Short rule.", out)
-        self.assertIn("## .agentic-team/manager-orders.md\n(none)", out)
+        self.assertIn("## .rkit/manager-orders.md\n(none)", out)
 
     def test_no_record_yet_and_no_tasks(self):
         out = self.prime()
@@ -10415,7 +10423,7 @@ class SafeRetryTest(Base):
         task = self.add_task()
         self.crash_launch(task)
         import mailbox as mbx
-        with mbx.locked(os.path.join(self.root, ".agentic-team", "locks", f"task-{task}.lock")):
+        with mbx.locked(os.path.join(self.root, ".rkit", "locks", f"task-{task}.lock")):
             out = self.run_cmd("--json", "record", env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="0.2"))
         self.assertIn("another command holds this task", out.stdout, out.stderr)
         self.assertIn("launching", self.meta(task))
@@ -10542,7 +10550,7 @@ class SafeRetryTest(Base):
         for seat in ("own", "task"):
             with self.subTest(seat=seat):
                 self.fresh()
-                with open(os.path.join(self.root, ".agentic-team.toml"), "a") as fh:
+                with open(os.path.join(self.root, ".rkit.toml"), "a") as fh:
                     fh.write(f'\n[verify]\nseat = "{seat}"\n')
                 task = self.retry_ready("PASS")
                 folder = f"task-{task}" if seat == "task" else f"verify-{task}-1"

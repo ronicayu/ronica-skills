@@ -29,7 +29,7 @@ TEMPLATE = read("task-brief.md")
 METHODS = {kind: read(f"verify-{kind}.md").strip() for kind in ("code", "schema", "design-doc")}
 HEAD, BASE, ONTO, OLD = "a" * 40, "b" * 40, "c" * 40, "d" * 40
 CHECKPOINT = "2026-10-26 10:00 SGT — completed: a; next: b; blocker: none"
-REPORT = "/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md"
+REPORT = "/repo/.claude/worktrees/task-1/.rkit/report-task-1-1.md"
 TG = '"/py" "/tg.py" --db "/tasks.db" --project demo'
 MAILBOX = '"/py" "/plugin/mailbox.py" --ctx "/run/inbox/1-1.ctx.json"'
 
@@ -52,14 +52,14 @@ COMMON = dict(
     timezone="UTC", forbidden=(), orders="None yet.", role=None, verify_kind="code", carried_report_bytes=3000,
     carried_total_bytes=12000, adjacent=(), summary_lang="en", external_users=False, rounding=False)
 WORKER = dict(
-    ctx_file="/run/inbox/1-1.ctx.json", mailbox=MAILBOX, ask_file="/repo/.claude/worktrees/task-1/.agentic-team/ask-task-1-1.md",
+    ctx_file="/run/inbox/1-1.ctx.json", mailbox=MAILBOX, ask_file="/repo/.claude/worktrees/task-1/.rkit/ask-task-1-1.md",
     asks=3, revisions=False, require_ran=(), checks=(), check_timeout=600, premise=None, own_base=BASE, target="main",
     proof_dir="/run/proof/task-1-1", workflow=None, advisor_mode="off", premise_fresh=False, base=BASE, retry=False,
     previous=None, judged=None, open_thread="", dependencies=(), tier="implementation", override_model="", grant="",
     always_pause=())
 VERIFIER = dict(
     ref=HEAD, worker=row(1, f"Task: 1\nStatus: PASS\nHead: {HEAD}\nFiles: out.txt\n"), in_task=False,
-    scratch=".agentic-team-scratch", scratch_archive="/run/archive/scratch/verify-1-1", run_dir="/run", base_sha=BASE,
+    scratch=".rkit-scratch", scratch_archive="/run/archive/scratch/verify-1-1", run_dir="/run", base_sha=BASE,
     base_how="the task's base meta", base_fail=None, ci=None, method=METHODS["code"], skill_where=None, skill_place="",
     proof_required=True, edited_tests=())
 
@@ -534,7 +534,7 @@ class VerifierTest(unittest.TestCase):
                          "Check the real artifact, not the worker's report. Do not fix anything.")
         self.assertEqual(section(text, "SCOPE"), "Read only. You run in your own worktree. Change nothing: do not edit, commit, "
                          "or delete anything. You may write only your report file, which REPORT names, and new files and folders "
-                         "in .agentic-team-scratch/; delete nothing there either.")
+                         "in .rkit-scratch/; delete nothing there either.")
         context = section(text, "CONTEXT")
         self.assertIn(f"Output under review: {HEAD}. Your worktree is already at `{HEAD}`. Do not check out another commit. "
                       f"If `git rev-parse HEAD` is not `{HEAD}`, report BLOCKED.", context)
@@ -562,7 +562,7 @@ class VerifierTest(unittest.TestCase):
         self.assertIn(f"`run` removes `{scratch}` after the task's worktree is removed", context)
         self.assertIn("in `/run/archive/scratch/verify-1-1`. ", context)
         self.assertNotIn("removes it with the worktree", context)
-        for absent in ("mkdir -p", ".agentic-team-scratch/base"):
+        for absent in ("mkdir -p", ".rkit-scratch/base"):
             self.assertNotIn(absent, context)
 
     def test_the_base_commit_and_the_checkout_of_it(self):
@@ -571,7 +571,7 @@ class VerifierTest(unittest.TestCase):
                       f"`git diff {BASE} {HEAD}`; `git log --oneline {BASE}..{HEAD}` lists its commits. To run anything at the "
                       "base commit, first run every check of the head commit (the head's own test suites and the VERIFY "
                       "commands). Only then run the base-side checks, and only those, "
-                      f"in `.agentic-team-scratch/base`: `run` checked it out for you as a git worktree at `{BASE}`, so git "
+                      f"in `.rkit-scratch/base`: `run` checked it out for you as a git worktree at `{BASE}`, so git "
                       "commands work there. Do not edit its tracked files. Install what the run needs there", context)
         self.assertLess(context.index("first run every check of the head commit"), context.index("Only then run the base-side"))
         for want in ("Leave it in place", "`run` removes it with the worktree. ", "Never check out, reset, or add a worktree."):
@@ -583,8 +583,8 @@ class VerifierTest(unittest.TestCase):
     def test_a_base_that_could_not_be_checked_out_is_exported(self):
         text = verify_brief(base_fail="no room")
         self.assertIn("`run` could not check the base out for you (no room), so export it read only: run "
-                      "`mkdir -p .agentic-team-scratch/base` in one call, then "
-                      f"`git archive {BASE} | tar -x -C .agentic-team-scratch/base` in the next (the pipe is fine). The export has "
+                      "`mkdir -p .rkit-scratch/base` in one call, then "
+                      f"`git archive {BASE} | tar -x -C .rkit-scratch/base` in the next (the pipe is fine). The export has "
                       "no `.git`, so a check that calls git cannot run there: say so under Ran:. ", text)
 
     def test_no_base_commit(self):

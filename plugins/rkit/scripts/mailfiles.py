@@ -9,15 +9,16 @@ from briefs import SCRATCH_DIR
 from effects import effect
 from lifecycle import Refused
 from mailrows import mailbox_table, message_rows
-from runtime import (MANAGER_ADDR, MANAGER_SESSION, NOTIFY_FILE, NOTIFY_NAME, NOTIFY_REF, REPORT_DIR, REPORT_EXCLUDE,
+from runtime import (MANAGER_ADDR, MANAGER_SESSION, NOTIFY_FILE, NOTIFY_NAME, NOTIFY_REF, REPORT_EXCLUDE,
                      SCRATCH_EXCLUDE)
 from sessions import inbox_path
 from worktrees import add_exclude
+import names
 
 
 def report_path(run, worktree, session):
     """The session's report file: one per session name, so an attempt never reads the report of an earlier one."""
-    return os.path.join(run.wt_dir, worktree, REPORT_DIR, f"report-{session}.md")
+    return os.path.join(run.wt_dir, worktree, names.state_folder(os.path.join(run.wt_dir, worktree)), f"report-{session}.md")
 
 
 def ignore_reports(run):
@@ -34,6 +35,8 @@ def ignore_scratch(run):
     in place, so a worktree that does not ignore it shows it as uncommitted and keeps the worktree."""
     try:
         add_exclude(run, SCRATCH_EXCLUDE)
+        if names.legacy(run.root):  # such a project's own verify skill may still name the old folder
+            add_exclude(run, f"/{names.OLD_SCRATCH}/")
     except OSError as exc:
         raise Refused(f"cannot write {exc.filename}: {exc.strerror}; {SCRATCH_DIR}/ would show as uncommitted in "
                       f"the worktrees. Make the file writable (or add the line {SCRATCH_EXCLUDE} to it yourself), "

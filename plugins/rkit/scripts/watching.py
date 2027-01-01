@@ -325,7 +325,7 @@ def wake_result(row):
 
 
 def pr_manager_live(run):
-    """True when this repository's pr-manager is running: `.agentic-team/pr-manager.addr` (one line, `uds:<path>`)
+    """True when this repository's pr-manager is running: `.rkit/pr-manager.addr` (one line, `uds:<path>`)
     names a socket that accepts a connection, and `claude agents` has a row whose pid is the socket's file name
     (`<pid>.sock`) and whose cwd is this repository root, and that row is not finished and does not wait on a prompt
     (`waitingFor`). A name never counts. A row with state `blocked` and no `waitingFor` is live: a background session

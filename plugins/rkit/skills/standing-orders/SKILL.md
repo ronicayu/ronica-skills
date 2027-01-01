@@ -1,6 +1,6 @@
 ---
 name: standing-orders
-description: "Use whenever you add, edit or prune a standing order in .agentic-team/standing-orders.md: the line format, its scope, and the rules that keep the file short."
+description: "Use whenever you add, edit or prune a standing order in .rkit/standing-orders.md: the line format, its scope, and the rules that keep the file short."
 disable-model-invocation: true
 ---
 

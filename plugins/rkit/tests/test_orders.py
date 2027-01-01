@@ -154,7 +154,7 @@ class ConfigCheckTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = self._tmp.name
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n')
 
     def run_check(self):
@@ -169,8 +169,8 @@ class ConfigCheckTest(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def write_orders(self, text):
-        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
-        with open(os.path.join(self.root, ".agentic-team", "standing-orders.md"), "w") as fh:
+        os.makedirs(os.path.join(self.root, ".rkit"), exist_ok=True)
+        with open(os.path.join(self.root, ".rkit", "standing-orders.md"), "w") as fh:
             fh.write(text)
 
     def test_the_warnings_never_fail_the_check_and_the_comment_header_is_ignored(self):

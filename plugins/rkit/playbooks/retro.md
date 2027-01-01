@@ -38,7 +38,7 @@ period, group them by judgement, and propose one enforcer for each repeated mist
    the enforcer; and "fails on the past case of row <id> (a fixture, an old commit or recorded text) and passes at the head", with
    both outputs under `Evidence:`. For answer B, add the standing order yourself. For answers B and C,
    end the task: `"${CLAUDE_PLUGIN_ROOT}/scripts/run" drop <id> --why "<the answer>"`.
-6. **Prune the standing orders** (`${CLAUDE_PLUGIN_ROOT}/skills/standing-orders/SKILL.md`). Read `.agentic-team/standing-orders.md` and
+6. **Prune the standing orders** (`${CLAUDE_PLUGIN_ROOT}/skills/standing-orders/SKILL.md`). Read `.rkit/standing-orders.md` and
    run `"${CLAUDE_PLUGIN_ROOT}/scripts/config" check`. Delete each order that is stale, repeats `agents/worker.md`, a role or the
    config, or is now enforced by a check. Give each kept order its scope, source and date.
 7. **Report** the groups, the proposals, the card outcomes and the removed orders in the next report.

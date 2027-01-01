@@ -61,7 +61,7 @@ class Tree:
         self.plugin = os.path.join(self.dir, "plugin")
         self.root = os.path.join(self.dir, "repo")
         self.plugin_dir = os.path.join(self.plugin, "templates", "workflows")
-        self.project_dir = os.path.join(self.root, ".claude", "agentic-team", "workflows")
+        self.project_dir = os.path.join(self.root, ".claude", "rkit", "workflows")
         for path in (self.plugin_dir, self.project_dir):
             os.makedirs(path)
         self.write(self.plugin_dir, "stages.toml", LIBRARY)
@@ -545,10 +545,10 @@ class CommandTest(unittest.TestCase):
         T.copy_repository(self.root)
         self.config('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n')
         self.env = {**os.environ, "HOME": self.home, "CLAUDE_CONFIG_DIR": os.path.join(self.home, "claude")}
-        self.project_dir = os.path.join(self.root, ".claude", "agentic-team", "workflows")
+        self.project_dir = os.path.join(self.root, ".claude", "rkit", "workflows")
 
     def config(self, text):
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write(text)
 
     def project_file(self, name, text, folder=None):
@@ -611,7 +611,7 @@ class CommandTest(unittest.TestCase):
                                                    "that opens the frontmatter"])
 
     def test_a_role_that_is_broken_makes_the_workflow_that_uses_it_broken(self):
-        self.project_file("architect.md", "---\nnothing: here\n---\n", folder=os.path.join(self.root, ".claude", "agentic-team", "roles"))
+        self.project_file("architect.md", "---\nnothing: here\n---\n", folder=os.path.join(self.root, ".claude", "rkit", "roles"))
         out = self.run_py("workflows", "--check")
         self.assertEqual(out.returncode, 1)
         self.assertIn("role architect is broken", out.stdout)

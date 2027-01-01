@@ -301,7 +301,7 @@ class Base(T.Base):
         return json.loads(self.ok("cost", *args, "--json").stdout)
 
     def models_seen(self):
-        with open(os.path.join(self.root, ".agentic-team", "models-seen.json")) as fh:
+        with open(os.path.join(self.root, ".rkit", "models-seen.json")) as fh:
             return json.load(fh)
 
     def checked(self, model=NEW):
@@ -605,7 +605,7 @@ class ModelChangeTest(Base):
 
     def test_a_broken_file_of_models_warns_and_starts_over(self):
         self.note_old_model()
-        path = os.path.join(self.root, ".agentic-team", "models-seen.json")
+        path = os.path.join(self.root, ".rkit", "models-seen.json")
         for text in ("{", "[]", '{"implementation": 3}'):
             with self.subTest(text):
                 with open(path, "w") as fh:

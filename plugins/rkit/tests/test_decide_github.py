@@ -63,8 +63,8 @@ class GitHubDecisionTest(unittest.TestCase):
             os.makedirs(path)
         T.copy_repository(self.root)
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
-            fh.write(".claude/worktrees/\n.agentic-team/\n.agentic-team.toml\n")
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+            fh.write(".claude/worktrees/\n.rkit/\n.rkit.toml\n")
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n')
         with open(os.path.join(bin_dir, "claude"), "w") as fh:
             fh.write(FAKE_CLAUDE)
@@ -137,10 +137,10 @@ class GitHubDecisionTest(unittest.TestCase):
     # --- the approved values of the orders, which are the meta of a closed issue
 
     def write_orders(self, orders="", rules=""):
-        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
-        with open(os.path.join(self.root, ".agentic-team", "standing-orders.md"), "w") as fh:
+        os.makedirs(os.path.join(self.root, ".rkit"), exist_ok=True)
+        with open(os.path.join(self.root, ".rkit", "standing-orders.md"), "w") as fh:
             fh.write(orders)
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n' + rules)
 
     def orders_decisions(self, env=None):
@@ -234,7 +234,7 @@ class GitHubDecisionTest(unittest.TestCase):
         self.assertEqual(self.issue(did)["state"], "closed")
         self.assertEqual(sum("Choice: A" in c["body"] for c in self.comments(did)), 1)
         self.assertIn(task, self.ready(self.owner))
-        self.assertFalse(os.path.exists(os.path.join(self.root, ".agentic-team", "manager.addr")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".rkit", "manager.addr")))
         first = self.record()
         (line,) = self.named(first, "decided")
         self.assertEqual((line["task"], line["detail"]), (did, 'A "Migrate first" (operator via page)'))
@@ -269,7 +269,7 @@ class GitHubDecisionTest(unittest.TestCase):
         (again,) = [e for e in self.named(self.record(), "decision") if e["task"] == did]
         self.assertRegex(again["detail"], rf"^needs re-plan since .*; blocks #{task}$")
         self.assertNotIn(task, self.ready(self.manager))
-        with open(os.path.join(self.root, ".agentic-team", "rkit-manager-session"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit", "rkit-manager-session"), "w") as fh:
             fh.write("mgr-1\n")
         manager = dict(self.manager, CLAUDE_CODE_SESSION_ID="mgr-1")
         done = self.run_cmd(manager, "decide", str(did), "--replanned", "--note-file", self.file("p.md", "Task now exports first.\n"),

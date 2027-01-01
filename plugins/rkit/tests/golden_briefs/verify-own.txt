@@ -9,12 +9,12 @@ UTC
 [GOAL]
 Judge whether the output of task 1 (Sweep domains) meets every ACCEPTANCE line. Check the real artifact, not the worker's report. Do not fix anything.
 [SCOPE]
-Read only. You run in your own worktree. Change nothing: do not edit, commit, or delete anything. You may write only your report file, which REPORT names, and new files and folders in .agentic-team-scratch/; delete nothing there either.
+Read only. You run in your own worktree. Change nothing: do not edit, commit, or delete anything. You may write only your report file, which REPORT names, and new files and folders in .rkit-scratch/; delete nothing there either.
 [TASKGRAPH_COMMAND]
 "/py" "/tg.py" --db "/tasks.db" --project demo
 [SETUP]
 Output under review: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. Your worktree is already at `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`. Do not check out another commit. If `git rev-parse HEAD` is not `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, report BLOCKED.
-- Base commit: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (the task's base meta). Head commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. The change under review is `git diff bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`; `git log --oneline bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` lists its commits. To run anything at the base commit, first run every check of the head commit (the head's own test suites and the VERIFY commands). Only then run the base-side checks, and only those, in `.agentic-team-scratch/base`: `run` checked it out for you as a git worktree at `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, so git commands work there. Do not edit its tracked files. Install what the run needs there (it holds tracked files only, so untracked dependencies such as `node_modules` or a virtualenv are missing). Leave it in place: `run` removes it with the worktree. Never check out, reset, or add a worktree.
+- Base commit: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (the task's base meta). Head commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. The change under review is `git diff bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`; `git log --oneline bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` lists its commits. To run anything at the base commit, first run every check of the head commit (the head's own test suites and the VERIFY commands). Only then run the base-side checks, and only those, in `.rkit-scratch/base`: `run` checked it out for you as a git worktree at `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, so git commands work there. Do not edit its tracked files. Install what the run needs there (it holds tracked files only, so untracked dependencies such as `node_modules` or a virtualenv are missing). Leave it in place: `run` removes it with the worktree. Never check out, reset, or add a worktree.
 [CHECKPOINT]
 None
 [WORKFLOW]
@@ -62,10 +62,10 @@ None. You file no question and take no message: judge the output and report.
 [REPORT_NOTE]
 Add a `Verdict:` line after `Status:`: artifact-verified, test-verified, check-only, verify-blocked, or verify-failed. Add a `Summary:` line after `Verdict:`: whether the behaviour change is confirmed, and for verify-failed the main problem, in plain words (1-3 lines, no statistics). Write the `Summary:` line in English.
 [REPORT_FILE]
-/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md
+/repo/.claude/worktrees/task-1/.rkit/report-task-1-1.md
 [CHECK_NOTE]
  It also names an `ISSUES` report with an `Issues:` line that does not start with `blocking:`.
 [CHECK_COMMAND]
-"/py" "/plugin/launch.py" check-report "/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md" --verifier
+"/py" "/plugin/launch.py" check-report "/repo/.claude/worktrees/task-1/.rkit/report-task-1-1.md" --verifier
 [RESULT_COMMAND]
-"/py" "/plugin/mailbox.py" file-verify --tg "/tg.py" --db "/tasks.db" --project demo --task 1 --attempt 1 --by verify-1-1 --status <STATUS> --body-file "/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md" --run-dir "/run"
+"/py" "/plugin/mailbox.py" file-verify --tg "/tg.py" --db "/tasks.db" --project demo --task 1 --attempt 1 --by verify-1-1 --status <STATUS> --body-file "/repo/.claude/worktrees/task-1/.rkit/report-task-1-1.md" --run-dir "/run"

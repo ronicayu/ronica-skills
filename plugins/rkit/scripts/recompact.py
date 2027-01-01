@@ -2,7 +2,7 @@
 """The SessionStart(compact) hook: tell the Manager what to do again after a context compaction.
 
 Reads the hook input (JSON on stdin: session_id, cwd). Finds the project's run directory from cwd (the nearest
-directory upward that holds .agentic-team.toml, then its .agentic-team/). Prints nothing unless session_id equals the
+directory upward that holds .rkit.toml, then its .rkit/; the old names count too). Prints nothing unless session_id equals the
 first line of <run dir>/rkit-manager-session, which run.py writes from $CLAUDE_CODE_SESSION_ID. Then it prints
 hookSpecificOutput.additionalContext: a short fixed text that says to read agents/manager.md and to run `run.py prime`
 now. The state, the standing orders and the manager orders come from `prime`, so they have one source and this output
@@ -14,15 +14,15 @@ import json
 import os
 import sys
 
+import names
+
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TRACKED = ".agentic-team.toml"
-RUN_DIR = ".agentic-team"
 
 
 def find_root(cwd):
     here = os.path.abspath(cwd)
     while True:
-        if os.path.isfile(os.path.join(here, TRACKED)):
+        if os.path.isfile(names.path(here, "config")):
             return here
         parent = os.path.dirname(here)
         if parent == here:
@@ -51,7 +51,7 @@ def main():
     root = find_root(cwd)
     if not root:
         return
-    run_dir = os.path.join(root, RUN_DIR)
+    run_dir = names.path(root, "state")
     with open(os.path.join(run_dir, "rkit-manager-session"), encoding="utf-8") as fh:
         if fh.read().strip() != session:
             return

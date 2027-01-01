@@ -1,7 +1,7 @@
-# Agentic Team project config. Copy to .agentic-team.toml in the repository
+# Agentic Team project config. Copy to .rkit.toml in the repository
 # root, or run /rkit:setup. Replace every "TODO". Omit a key to use
 # its default. Never put credentials or secrets here. Private or
-# machine-specific values go in .agentic-team.local.toml (gitignored); its
+# machine-specific values go in .rkit.local.toml (gitignored); its
 # keys override these. Field reference: plugins/rkit/docs/reference.md.
 
 [taskgraph]

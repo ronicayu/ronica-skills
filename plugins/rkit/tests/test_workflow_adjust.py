@@ -453,7 +453,7 @@ class ReviewFixTest(Base):
 
     def hold(self, tid):
         import fcntl
-        path = os.path.join(self.root, ".agentic-team", "locks", f"task-{tid}.lock")
+        path = os.path.join(self.root, ".rkit", "locks", f"task-{tid}.lock")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fh = open(path, "a+")
         self.addCleanup(fh.close)

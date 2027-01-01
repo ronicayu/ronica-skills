@@ -119,7 +119,7 @@ class FolderTest(CleanupShellCase):
 
     def test_the_base_worktree_inside_a_folder_goes(self):
         self.worktree()
-        base = os.path.join(self.wt, ".agentic-team-scratch", "base")
+        base = os.path.join(self.wt, ".rkit-scratch", "base")
         self.git("worktree", "add", "-q", "--detach", base, self.base)
         self.assertIsNone(self.shell.drop_folder_base(self.wt))
         self.assertFalse(os.path.exists(base))

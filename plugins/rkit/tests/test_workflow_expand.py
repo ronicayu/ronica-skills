@@ -106,7 +106,7 @@ class ApprovalTest(Base):
             ## When to use
             Always.
             """)
-        with open(os.path.join(self.root, ".agentic-team.toml"), "a") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "a") as fh:
             fh.write('approval_floor = { code = "manager" }\n')
         inst = self.instance(self.add("plain"))
         self.assertEqual(self.meta(self.approval(inst, "impl"))["approval_level"], "manager")

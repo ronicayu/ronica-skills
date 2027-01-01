@@ -46,7 +46,7 @@ After installing `rkit`, select `rkit:manager` in the agent
 picker, invoke it with `@agent-rkit:manager`, or type
 `/rkit:manager` in an existing session. In each repository
 where you use the Manager, run `/rkit:setup` to create its
-`.agentic-team.toml` project config. See the
+`.rkit.toml` project config. See the
 [rkit README](plugins/rkit/README.md) for the quickstart and
 the [reference](plugins/rkit/docs/reference.md) for every setting.
 

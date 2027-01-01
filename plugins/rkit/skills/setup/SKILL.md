@@ -1,11 +1,11 @@
 ---
 name: setup
-description: "Create or complete the Agentic Team project config (.agentic-team.toml) for this repository. Use when setting up the Manager in a project, when .agentic-team.toml is missing, or when `config.py check` reports problems such as TODO values."
+description: "Create or complete the Agentic Team project config (.rkit.toml) for this repository. Use when setting up the Manager in a project, when .rkit.toml is missing, or when `config.py check` reports problems such as TODO values."
 ---
 
 # Set up an Agentic Team project
 
-Create or complete `.agentic-team.toml` in the repository root so the Manager
+Create or complete `.rkit.toml` in the repository root so the Manager
 can run. Key meanings are in the plugin reference under Configuration:
 `${CLAUDE_PLUGIN_ROOT}/docs/reference.md`. Check the config at any point with:
 
@@ -18,8 +18,10 @@ Python 3.11 or later, or to set `AGENTIC_TEAM_PYTHON` to its path.
 
 ## Steps
 
-1. **Start from the template.** If `.agentic-team.toml` does not exist, copy
-   `${CLAUDE_PLUGIN_ROOT}/templates/agentic-team.toml` to it. If it exists,
+1. **Start from the template.** If `.agentic-team.toml` exists and `.rkit.toml` does not, ask the user whether to
+   move to the new names (`"${CLAUDE_PLUGIN_ROOT}/scripts/run" migrate`, with `--links` when another machine runs an
+   rkit before 0.61.0); if not, keep the old file and its names. If neither exists, copy
+   `${CLAUDE_PLUGIN_ROOT}/templates/rkit.toml` to it. If it exists,
    keep it and fill in only what `"${CLAUDE_PLUGIN_ROOT}/scripts/config" check` reports. Do not overwrite
    values that are already set.
 2. **Edit the text, one key at a time.** Change each value in place with a
@@ -54,12 +56,12 @@ Python 3.11 or later, or to set `AGENTIC_TEAM_PYTHON` to its path.
    asks for it: it lets a worker make narrow changes outside SCOPE
    (`lower-ratchet`, `stale-exemption`, `own-lint`; see the reference, `[scope]`).
 6. **Keep private values and run state out of git.** Put machine-specific or
-   private values in `.agentic-team.local.toml`, with the same tables and
+   private values in `.rkit.local.toml`, with the same tables and
    only the keys that override. Its keys win; a list there replaces the
-   tracked list. Add `.agentic-team.local.toml`, `.agentic-team/` (the
+   tracked list. Add `.rkit.local.toml`, `.rkit/` (the
    Manager's run directory for briefs and standing orders), and
    `.claude/worktrees/` (where each worker's git worktree lives) to
-   `.gitignore` if they are not already ignored.
+   `.gitignore` if they are not already ignored. A project that keeps the old names ignores those instead.
 7. **Trust the workspace.** `claude --bg` refuses to start in a workspace that
    is not trusted. A trusted parent folder does not count. Tell the user to
    run `claude` once in the repository and accept the trust prompt.

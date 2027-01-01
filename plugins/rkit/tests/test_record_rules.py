@@ -533,12 +533,12 @@ class VerifierTest(Case):
         report = "Task: 1\nStatus: ISSUES\nVerdict: verify-failed\nCheckpoint: c\n"
         s = session("verify", sid="v1", label="verify-1-2")
         marks = [row(kind="revise", author="manager", at="2026-01-01T12:00:00Z")]
-        ops = Script(task(), report_path="/wt/.agentic-team/report-verify-1-2.md", fresh_rows=marks, read_report=report,
+        ops = Script(task(), report_path="/wt/.rkit/report-verify-1-2.md", fresh_rows=marks, read_report=report,
                      file_result={"id": 9})
         self.assertEqual(rules.salvage_verifier(ops.task, ops, 2, s), {"id": 9})
         self.assertEqual(ops.log, [
             ("report_path", "task-1", "verify-1-2"), ("fresh_rows",),
-            ("read_report", "/wt/.agentic-team/report-verify-1-2.md", datetime.datetime(2026, 1, 1, 12, tzinfo=datetime.timezone.utc)),
+            ("read_report", "/wt/.rkit/report-verify-1-2.md", datetime.datetime(2026, 1, 1, 12, tzinfo=datetime.timezone.utc)),
             ("record_row", s, 2), ("file_result", "verify", 2, "ISSUES", report, {"author": "verify-1-2"}),
             say("salvaged", "ISSUES from report-verify-1-2.md (result #9)", attempt=2, session="v1"),
             ("stop_session", "v1", {"check": False}), ("forget_sessions",)])

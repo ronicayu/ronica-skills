@@ -154,16 +154,17 @@ from status import cmd_notify_queue, cmd_status  # noqa: E402
 from usage import cmd_cost, cmd_models  # noqa: E402
 from verifying import cmd_revise, cmd_verify  # noqa: E402
 from watching import cmd_notify_to, cmd_prime, cmd_wait  # noqa: E402
+import names  # noqa: E402
 
 
 def build_parser():
     parser = argparse.ArgumentParser(prog="run.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--root", default=".", help="repository root holding .agentic-team.toml (default: .)")
+    parser.add_argument("--root", default=".", help="repository root holding .rkit.toml (default: .)")
     parser.add_argument("--tg", help="path to tg.py (default: $TASKGRAPH_TG, else scripts/tg-path.sh)")
-    parser.add_argument("--run-dir", help="default: <root>/.agentic-team")
+    parser.add_argument("--run-dir", help="default: <root>/.rkit")
     parser.add_argument("--json", action="store_true", help="print events as one JSON array")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,cost,models,session,decide,pr-merge}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{add,launch,adopt,verify,record,close,revise,round,merged,stop,abandon,status,roles,workflows,stage,check-report,wait,notify-to,notify-queue,answer,steer,inbox,depcheck,advisor-brief,advise,triage,cost,models,session,decide,pr-merge,migrate}")
 
     p = sub.add_parser("launch", help="start a worker for a task")
     p.add_argument("id", type=int, help="the task id")
@@ -385,6 +386,10 @@ def build_parser():
     p.add_argument("--meta", nargs="+", action="extend", default=[], metavar="KEY=VALUE", help="split: meta of the part; scope= is required. expand: scope= and verify= of the instance, when its record has none")
     p.add_argument("--depends", type=int, nargs="+", action="extend", default=[], metavar="ID", help="split: sibling parts that this part waits for; needed when their files overlap")
 
+    p = sub.add_parser("migrate", help="move a project from the .agentic-team names to the .rkit names; commits nothing")
+    p.add_argument("--links", action="store_true", help="also leave links at the old config names, for a machine that "
+                   "still runs an rkit before 0.61.0 (the state folder gets its link in every case)")
+
     p = sub.add_parser("check-report", help="check a report file before a session files it; needs no config, "
                                             "Taskgraph or repository")
     p.add_argument("file", help="the report file that the brief's REPORT section names")
@@ -504,6 +509,10 @@ def execute(run, args):
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    if args.command == "migrate":  # before Run: it moves the files that Run reads
+        ok, lines = names.migrate(os.path.abspath(args.root), args.links)
+        print("\n".join(lines if ok else [f"run.py: {line}" for line in lines]), file=sys.stdout if ok else sys.stderr)
+        sys.exit(0 if ok else 2)
     if args.command == "check-report":  # before Run: a session runs it in its worktree, with no config or Taskgraph
         cmd_check_report(args)
         return
