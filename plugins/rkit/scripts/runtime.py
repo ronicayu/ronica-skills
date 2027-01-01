@@ -53,7 +53,7 @@ SLIM_META = (  # the meta of a done task that the Board loads: what `record`, `s
     "abandoned", "abandoned_why", "approval_for", "approval_id", "approval_level", "approval_state", "area", "asks", "attempt", "base",
     "caught_up_from", "cleanup_kept", "cost", "decide_by", "decided_by", "decided_choice", "decided_delivery", "decided_row", "decided_seen",
     "decider", "default", "due_at", "gates", "host_rebase", "independent", "legacy_default_warned", "long_term", "maintenance",
-    "merge_hold", "hold_for", "hold_patch", "hold_values", "merge_requested", "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "opened_by", "options", "phase", "pr", "pr_branch", "premise", "pushed",
+    "slug", "merge_hold", "hold_for", "hold_patch", "hold_values", "merge_requested", "merged_at", "merged_by", "model", "needs_replan", "on_timeout", "opened_by", "options", "phase", "pr", "pr_branch", "premise", "pushed",
     "recommended", "replanned_at", "replanned_row", "revision",
     "revisions", "risk", "role", "round", "round_from", "round_onto", "round_verdict", "scope", "session", "stage", "stage_origin",
     "stage_part", "stage_state", "premise_for", "ask", "approval_stage", "approved_by", "approval_outcome", "answered_at",
@@ -74,7 +74,7 @@ def request_branch(run, task):
     kept = (task.get("meta") or {}).get("pr_branch")
     if kept:
         return kept
-    pattern, slug = run.config["merge"]["branch"], title_slug(task.get("title"))
+    pattern, slug = run.config["merge"]["branch"], title_slug((task.get("meta") or {}).get("slug") or task.get("title"))
     if slug == "task" and "{id}" not in pattern:  # no ASCII letter or digit in the title: one name per title
         slug = "change-" + hashlib.sha1(str(task.get("title")).encode()).hexdigest()[:6]
     return pattern.format(id=task["id"], slug=slug)

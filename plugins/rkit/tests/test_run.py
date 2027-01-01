@@ -4203,6 +4203,8 @@ class ProofTest(Base):
         self.assertEqual(name("Fix the login"), "feat/fix-the-login")
         self.assertRegex(name("修复登录"), r"^feat/change-[0-9a-f]{6}$")
         self.assertNotEqual(name("修复登录"), name("修复超时"))
+        task = {"id": 7, "title": "修复登录", "meta": {"slug": "fix login timeout"}}
+        self.assertEqual(runtime.request_branch(run, task), "feat/fix-login-timeout")
 
     def test_neutral_requests_name_no_tool_on_the_request(self):
         run = types.SimpleNamespace(config={"merge": {"neutral_requests": True}}, results_for=lambda tid: [])

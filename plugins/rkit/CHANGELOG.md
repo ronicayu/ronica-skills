@@ -20,7 +20,7 @@ Do these steps in order; the entries below give the details. A running Manager w
 ## 0.59.0
 
 - **`[merge] neutral_requests = true` keeps rkit, agentic-team and Taskgraph out of what `run.py` writes on a request.** The title, the description and the verdict comment show no task id, result or decision id and no next command, the comment's first line is `<!-- verdict task=<id> -->`, and the hold label is `needs-owner-approval`. The pr-manager reads both forms. The default, `false`, changes nothing. Task titles and the evidence that a session wrote are posted as they are. Turn it on while no request is open, and restart the pr-manager.
-- **`[merge] branch` no longer needs `{id}`: `{slug}` alone is enough**, as in `feat/{slug}`.
+- **`[merge] branch` no longer needs `{id}`: `{slug}` alone is enough**, as in `feat/{slug}`. The new meta `slug` gives `{slug}` a meaningful name when the title is not in English; the plan playbook sets it.
 
 ## 0.58.1
 

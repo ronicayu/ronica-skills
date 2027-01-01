@@ -370,7 +370,7 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "needs `host = \"gitlab\"`. Only read in `pr` mode."),
         "remote": "The git remote the host is reached through.",
         "branch": ("The pattern of the remote branch that `close` pushes and opens the request from, in `pr` mode. `{id}` is "
-         "the task id; `{slug}` is the task title as a slug (lowercase ASCII letters and digits, at most 40 "
+         "the task id; `{slug}` is the task's meta `slug`, else its title, as a slug (lowercase ASCII letters and digits, at most 40 "
          "characters: every other run of characters becomes one `-`, so non-ASCII letters drop out; an empty slug is `task`); "
          "at least one of the two must appear, and they may not touch. Without `{id}` a title with no ASCII letter or digit "
          "gets `change-<6 hex digits of the title>`, and two tasks with one slug share a name: the second push is refused "
