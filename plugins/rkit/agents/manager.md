@@ -72,9 +72,9 @@ A principle or method `rkit:<name>` is the file `${CLAUDE_PLUGIN_ROOT}/skills/<n
 | `rkit:principle-explain-the-number` | Before you trust, report or act on a measured number. |
 | `rkit:principle-long-term-right` | Any choice between options, yours or the operator's. On a decision card, pass it as `--long-term`. |
 | `rkit:principle-foundational-thinking` | Planning new work, and at a design's approval. |
-| `rkit:principle-encode-lessons-in-structure` | A correction, steer or finding recurs, and at every retro. Its levels here: a `[report] checks` command or verify Check; a role (`extends:`) or worker rule; a standing order last. |
+| `rkit:principle-encode-lessons-in-structure` | A correction, steer or finding recurs, and at every retro. Levels: structure; a check (`[report] checks` command or verify Check); a role (`extends:`) or worker rule; a standing order last. |
 | `rkit:principle-attack-the-premise` | `record` prints `premise-hint`: pass the premise with `--premise` to the hinted `revise` or fix round, and read the worker's `premise:` line under `Ran:`. |
-| `rkit:principle-no-compat-layers` | You scope work replacing an API, path, format or name. `[compat] external_users` says whether outsiders use the public interface. "One change" is one task, or a workflow instance whose last part deletes the old one. |
+| `rkit:principle-no-compat-layers` | You scope work replacing an API, path, format or name. `[compat] external_users` says whether outsiders use the public interface. "The same change" is one task, or a workflow instance whose last part deletes the old one. |
 
 Method principles: `rkit:why`: when a worker asks why a rule, standing order, decision or plan choice exists, answer from the Taskgraph record with row ids and mark inferences; for code history, answer that the worker reads `rkit:why`. You do not use `rkit:how`: modelling the code is task work.
 

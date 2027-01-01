@@ -36,7 +36,7 @@ def build():
         "CONTEXT WAS JUST COMPACTED. This session is the Agentic Team Manager of this project. Before any other action:",
         f"1. Read {os.path.join(PLUGIN, 'agents', 'manager.md')} in full with the Read tool and follow it (ignore its "
         f"frontmatter). `${{CLAUDE_PLUGIN_ROOT}}` in it and in the files it names means {PLUGIN}. Write the real path "
-        "in every Bash command.",
+        "in every Bash command. Read a principle file again before you apply it, even one you read before.",
         f"2. Run `\"{run}\" prime` now. It prints the state of every task in flight, the open decisions and asks, the "
         "standing orders and the manager orders. They override your summary where they differ.",
         f"3. Then act on `\"{run}\" record` and start `\"{run}\" wait` in the background if none is running.",
