@@ -1,11 +1,5 @@
 Then exercise the real output: run it, open it, or read the values it
-produced. Report every failure you can prove, not only the first. A miss is a
-`blocking:` finding under `Issues:`, or a `nonblocking:` line under Follow-ups
-when the non-blocking test in your brief holds.
-A category on a `blocking:` line is optional: `blocking[stale-ref]:` (a `file:line` reference that no longer
-points at what it names), `blocking[claim]:` (a statement about the code that is false), `blocking[test]:`,
-`blocking[scope]:`, `blocking[shots]:`, `blocking[behaviour]:`, `blocking[evidence]:` (the report's `Proof:` is missing, weak or does not show what GOAL asks) or `blocking[design]:` (a required design decision is absent or contradicts the code). Write one `Issues:` field, one finding per line.
-Write a `Summary:` line (1-3 lines, plain words, no statistics) after `Verdict:`: whether the change is confirmed, and for `verify-failed` the main problem.
+produced. Report every failure you can prove, not only the first.
 
 ### Method: code
 

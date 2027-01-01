@@ -20,6 +20,10 @@ Do these steps in order; the entries below give the details. A running Manager w
 ## 0.61.1
 
 - The Manager's principle table holds only when each principle applies and what is the Manager's own (config keys, options, where a level lives in rkit). The rules themselves are in the principle files, which it reads whole before it applies one.
+- A worker brief and a verifier brief no longer repeat the agent file or what `check-report` prints when it refuses: the revision steps,
+  the message rules and the list of refusals left the worker brief, the finding format left the three `verify-*` templates.
+- The workflow text moved to `playbooks/workflows.md` and the pr-manager text to `playbooks/pr-queue.md`. The Manager reads them only in a
+  project that uses the feature.
 
 ## 0.61.0
 

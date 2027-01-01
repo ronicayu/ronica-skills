@@ -38,7 +38,7 @@ The picture is older than one decision of 2026-12-23: the pr-manager session sta
 | Part | Role |
 |------|------|
 | [Manager](../agents/manager.md) | A short index: startup, playbook routing, principles, escalation, standing orders, and session rules. |
-| [Playbooks](../playbooks/) | One file per situation: `plan`, `run`, `report`, and `pause`. The Manager copies the matching playbook's steps into its todo list word for word, and marks any it skips with a reason. |
+| [Playbooks](../playbooks/) | One file per situation: `plan`, `run`, `report`, and `pause`, and one per optional feature (`workflows`, `pr-queue`). The Manager copies the matching playbook's steps into its todo list word for word, and marks any it skips with a reason. |
 | [Worker](../agents/worker.md) | Each task session runs as `--agent rkit:worker`, in its own worktree. The worker agent holds the fixed rules and the report format (`PASS`, `ISSUES`, or `BLOCKED`), so briefs carry only task content. |
 | [PR manager](../agents/pr-manager.md) | An optional background session (`rkit:pr-manager`, model `haiku`) that runs the merge queue on GitHub: one ready request at the head, catch-up, merge on green CI, failures back to the Manager. It orders the queue by its own judgement and keeps its state in `.rkit/pr-queue.md`. See [A PR manager session](merge.md#a-pr-manager-session). |
 | [Dependency check](../agents/dependency-check.md) | A subagent (`rkit:dependency-check`, model `sonnet`), read-only by instruction (its frontmatter cannot limit Bash), that the Manager starts with the Agent tool before it launches a `risk=high` task or a task that depends on an unmerged task. It checks whether the code that the task's SCOPE touches or builds on is only in an open request or an unmerged branch, and whether a Taskgraph dependency is missing, and returns `ok` or one `missing:` line per dependency. |
@@ -83,7 +83,7 @@ run `npm install -g pele` once, then
 | `agents/dependency-check.md` | The read-only subagent the Manager starts before the launch of a `risk=high` task or a task that depends on an unmerged task |
 | `agents/advisor.md` | The read-only advisor subagent (`[advisor] mode = "agent"`) |
 | `agents/pr-manager.md` | The optional merge-queue session (Haiku) for GitHub |
-| `playbooks/` | Step-by-step procedures the Manager follows (`plan`, `run`, `report`, `pause`, `retro`) |
+| `playbooks/` | Step-by-step procedures the Manager follows (`plan`, `run`, `report`, `pause`, `retro`, `workflows`, `pr-queue`) |
 | `skills/standing-orders/` | The format of a standing order, read by path |
 | `skills/manager/` | `/rkit:manager`, which makes a running session act as the Manager |
 | `skills/setup/` | `/rkit:setup`, which creates the project config |

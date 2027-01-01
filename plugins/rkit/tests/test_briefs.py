@@ -197,8 +197,7 @@ class BriefTest(unittest.TestCase):
         self.assertNotIn("<your report>", report)
         self.assertIn("Then run this one command, once. Replace `<STATUS>` with `PASS`, `ISSUES`, or\n`BLOCKED`.", report)
         self.assertTrue(report.endswith("follow the Report\nsection of your agent instructions."))
-        self.assertIn("does not exist in your worktree", report)
-        self.assertIn("`Asked:`", report)
+        self.assertIn("It prints each problem that it finds, with its fix.", report)
         self.assertIn('--acceptance 3 --base ', section(brief(task=task("Why: x.\n- [ ] one\n- [ ] two\n- [ ] three")), "REPORT"))
 
     def test_the_verifier_report_is_checked_and_filed_by_the_verifier_commands(self):
@@ -252,7 +251,6 @@ class BriefTest(unittest.TestCase):
         report = section(brief(), "REPORT")
         self.assertIn(' --proof-dir "/run/proof/task-1-1" --proof`\n', report.split("check-report", 1)[1])
         self.assertIn("Put the files for `Proof:` in `/run/proof/task-1-1` and write their absolute path.", report)
-        self.assertIn("a `PASS` report of a code task with no valid `Proof:` line, ", flat(report).replace("  ", " "))
         for kind in ("design-doc", "schema"):
             report = section(brief(verify_kind=kind), "REPORT")
             self.assertIn(' --proof-dir "/run/proof/task-1-1"`\n', report)
@@ -611,8 +609,7 @@ class VerifierTest(unittest.TestCase):
         for want in ("Each line under `Issues:` starts with `blocking:`", "`nonblocking: <finding>: <why it does not block>`",
                      "`real-tree instances: 0`", "report `PASS` and list them under `Follow-ups:`",
                      "neither the conclusion, the acceptance verdict, nor what the coders who follow would build",
-                     "A finding that fits neither list is blocking.", "a category is optional: `blocking[stale-ref]:`",
-                     "A category on a `blocking:` line is optional"):
+                     "A finding that fits neither list is blocking.", "a category is optional: `blocking[stale-ref]:`"):
             self.assertIn(want, text)
         self.assertNotIn("downstream scope", text)
         for kind in ("schema", "design-doc"):

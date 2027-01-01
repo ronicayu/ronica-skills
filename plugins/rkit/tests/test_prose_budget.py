@@ -10,10 +10,12 @@ import unittest
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CAPS = {
-    "agents/worker.md": 4496,  # 4366 words at merge
-    "agents/manager.md": 2819,  # 2884 words at merge; +12 for who writes a MERGE: line and how owner words are filed (0.53.0); +12 for projects that still use the .agentic-team names; principle table cut to triggers (0.61.1)
-    "playbooks/run.md": 5325,  # 5082 words at merge; +42 for needs-refine (#200); +16 for the wait doorbell (0.51.0); +3 for held changes (0.53.0); +30 for what to do after a model change (0.54.0)
-    "playbooks/plan.md": 1411,  # 1281 words at merge; +71 for skeleton tasks (#200); +8 for meta slug; +5 for sizing tasks for agents; +8 for meta branch_type
+    "agents/worker.md": 4526,  # 4366 words at merge; +30 for the two refusals that left the brief (0.61.1)
+    "agents/manager.md": 2742,  # 2884 words at merge; +12 for who writes a MERGE: line and how owner words are filed (0.53.0); +12 for projects that still use the .agentic-team names; principle table cut to triggers (0.61.1)
+    "playbooks/run.md": 4780,  # 5082 words at merge; +42 for needs-refine (#200); +16 for the wait doorbell (0.51.0); +3 for held changes (0.53.0); +30 for what to do after a model change (0.54.0)
+    "playbooks/plan.md": 891,  # 1281 words at merge; +71 for skeleton tasks (#200); +8 for meta slug; +5 for sizing tasks for agents; +8 for meta branch_type
+    "playbooks/pr-queue.md": 196,  # moved out of run.md (0.61.1): read only with a pr-manager
+    "playbooks/workflows.md": 926,  # moved out of plan.md, run.md and manager.md (0.61.1): read only with workflows on
     "playbooks/retro.md": 640,  # 604 words after the lessons table went
     "playbooks/pause.md": 295,  # 270 words at merge
     "playbooks/report.md": 376,  # 351 words at merge
