@@ -299,4 +299,4 @@ def close_context(run):
     merge = run.config["merge"]
     label = crules.NEUTRAL_HOLD_LABEL if merge["neutral_requests"] else crules.HOLD_LABEL
     return crules.CloseContext(run.pr_mode, run.dry_run, run.readonly, merge["remote"], merge["method"], run.config["rounds"]["cap"],
-                               label)
+                               label, merge["neutral_requests"])

@@ -294,7 +294,7 @@ TYPE_NAMES = {
     "str": "a string",
     "nonempty": "a non-empty string",
     "refprefix": "a branch name prefix that ends with - or /",
-    "branchpattern": "a branch name pattern with {id}, {slug} or both",
+    "branchpattern": "a branch name pattern with {id}, {slug} or both, and optionally {type}",
     "list": "a list of strings",
     "patterns": "a list of path patterns",
     "regexes": "a list of regular expressions",
@@ -372,7 +372,7 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
         "branch": ("The pattern of the remote branch that `close` pushes and opens the request from, in `pr` mode. `{id}` is "
          "the task id; `{slug}` is the task's meta `slug`, else its title, as a slug (lowercase ASCII letters and digits, at most 40 "
          "characters: every other run of characters becomes one `-`, so non-ASCII letters drop out; an empty slug is `task`); "
-         "at least one of the two must appear, and they may not touch. Without `{id}` a title with no ASCII letter or digit "
+         "at least one of the two must appear, and they may not touch. `{type}` is the task's meta `branch_type`, else `change`. Without `{id}` a title with no ASCII letter or digit "
          "gets `change-<6 hex digits of the title>`, and two tasks with one slug share a name: the second push is refused "
          "while the first branch exists. Example: `\"feat/{id}-{slug}\"` gives `feat/12-fix-login-timeout`. A task keeps the branch its "
          "request was opened from. Before it changes anything, `close` refuses a name that git does not take, the target branch or a path above or "
@@ -405,9 +405,9 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "starts no full CI run until someone marks it ready; `record` reports `pr-draft` until it is. `false`: the "
          "request opens ready."),
         "neutral_requests": ("`true` keeps the names rkit, agentic-team and Taskgraph out of what `run.py` writes on a request: the "
-         "description, the verdict comment (first line `<!-- verdict task=<id> -->`, no result or decision ids, no next "
+         "description, the verdict comment (no result or decision ids, no next "
          "command), the title (no `(task #<id>)`) and the hold label (`needs-owner-approval`). The id stays in the hidden "
-         "first line only; for a branch without it set `branch` to a `{slug}` pattern. The task title, the task text and the evidence that a session "
+         "first line only (`<!-- verdict id=<id> -->`). The comment says `Status: closed.` or `Status: open.`, and rkit's folders are taken out of the paths in its evidence. WIP commits, a local merge commit (`Merge: <title>`) and the worker's brief name no task either; `check-report` and every push of `run.py` refuse a commit message that names rkit, agentic-team, Taskgraph or a numbered task; and the default `branch` becomes `{type}/{slug}`. The task title, the task text and the evidence that a session "
          "wrote are posted as they are. Change it while no request is open: an open request keeps its old comment and "
          "label beside the new ones."),
         "remove_worktrees": ("`true`: after a merge, `run.py` removes the task's worktrees and sessions when they are safe to remove (no "
@@ -777,10 +777,10 @@ def type_ok(kind, value):
     if kind == "branchpattern":
         if not isinstance(value, str) or ("{id}" not in value and "{slug}" not in value):
             return False
-        bare = re.sub(r"\{(id|slug)\}", "", value)
+        bare = re.sub(r"\{(id|slug|type)\}", "", value)
         if "{" in bare or "}" in bare or "{id}{slug}" in value or "{slug}{id}" in value:  # 1 + "2x" and 12 + "x" would meet
             return False
-        names = [value.format(id="1", slug=slug) for slug in ("x", "lock")]  # a slug can be any [a-z0-9-] word
+        names = [value.format(id="1", slug=slug, type=slug) for slug in ("x", "lock")]  # a slug can be any [a-z0-9-] word
         return all(BRANCH_NAME.fullmatch(name) and not name.endswith(("/", "."))
                    and not any(part.endswith(".lock") for part in name.split("/"))
                    and not any(bad in name for bad in ("..", "//", "/.", "@{")) for name in names)

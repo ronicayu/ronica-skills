@@ -31,6 +31,7 @@ class CloseContext:
     method: str
     rounds_cap: int
     hold_label: str = HOLD_LABEL
+    neutral: bool = False  # [merge] neutral_requests
 
 
 class CloseOptions(NamedTuple):
@@ -477,7 +478,8 @@ def merge_branch(task, ctx: CloseContext, ops: MergeBranchOps, branch):
         ops.say("ready-to-merge", f"branch {branch}{why}", hint)
         return
     ops.mark_merge(str(task["meta"].get("verdict_ref") or ""), "manager")
-    if ops.merge_into_checkout(f"Merge {branch} (task #{tid})", source):
+    message = f"Merge: {task['title']}" if ctx.neutral else f"Merge {branch} (task #{tid})"
+    if ops.merge_into_checkout(message, source):
         ops.mark_merged("manager")
         ops.say("merged", f"{branch} into {target} at {ops.checkout_head()}")
         ops.cleanup()

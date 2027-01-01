@@ -7,6 +7,7 @@ import request_rules as rrules
 from attempts import landed_in_batch, verify_kind
 from cleanup import cleanup
 from effects import poll_pause
+from textutil import without_run_paths
 from holds import check_hold, landed_of, mark_merged, request_gate, request_merge, sync_label, unclosed_next
 from lifecycle import held_hold, PASSING, strip_comments, task_rows, verdict_of, wanted_attempt
 from report_rules import COMMENT_FIELDS, COMMENT_LIMIT, report_field
@@ -38,7 +39,7 @@ def request_body(run, task, head):
 
 
 def verdict_marker(tid, neutral=False):
-    return f"<!-- {'' if neutral else 'agentic-team '}verdict task={tid} -->"
+    return f"<!-- verdict id={tid} -->" if neutral else f"<!-- agentic-team verdict task={tid} -->"
 
 
 def held_lines(task, neutral=False):
@@ -54,10 +55,10 @@ def verdict_comment(run, task, attempt, level, ref, kind, source):
     """The Markdown body of the verdict comment. The first line is the hidden marker that a later verdict finds
     the comment by. `source` is the verify result the verdict comes from, or None."""
     tid, neutral = task["id"], run.config["merge"]["neutral_requests"]
-    if level in PASSING[kind]:
+    if neutral:
+        state = "Status: closed." if level in PASSING[kind] else "Status: open."
+    elif level in PASSING[kind]:
         state = "The task is closed."
-    elif neutral:
-        state = "The task stays in progress."
     else:
         state = f"The task stays in progress; next: {unclosed_next(tid, level, attempt, kind, task, run)}."
     by = f"by {source['author']} (verify result #{source['id']})" if source else "with no verify result on file"
@@ -67,6 +68,8 @@ def verdict_comment(run, task, attempt, level, ref, kind, source):
         body = strip_comments(source.get("body") or "")
         parts = [f"{name}: {report_field(body, name)}" for name in COMMENT_FIELDS if report_field(body, name)]
         evidence = "\n".join(parts).replace("```", "'''")
+        if neutral:
+            evidence = without_run_paths(evidence, getattr(run, "root", ""))
         if len(evidence) > COMMENT_LIMIT:
             rest = "" if neutral else f"; the full report is Taskgraph result #{source['id']}"
             evidence = evidence[:COMMENT_LIMIT] + f"\n[... cut at {COMMENT_LIMIT} characters{rest}]"
@@ -75,7 +78,7 @@ def verdict_comment(run, task, attempt, level, ref, kind, source):
     lines = [verdict_marker(tid, neutral),
              f"**Verdict: {level}**{': ' if neutral else ' '}{what}, attempt {attempt}, verify kind `{kind}`{by}.",
              f"Verified at: `{ref}`. {state}", "", *held_lines(task, neutral), "Evidence:", "```text", evidence or "none on file", "```", "",
-             f"{tool}A later verdict on this task replaces this comment."]
+             f"{tool}A later verdict{'' if neutral else ' on this task'} replaces this comment."]
     return "\n".join(lines) + "\n"
 
 

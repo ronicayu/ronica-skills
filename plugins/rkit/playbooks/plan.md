@@ -22,7 +22,8 @@ adds what Taskgraph cannot decide.
    - `--meta scope="<paths it may write; paths it may not>"`;
    - `--meta verify="<exact commands or checks>"`;
    - `--meta estimate=<hours>`. The worker's timebox is twice the estimate;
-   - `--meta slug=<english-words>` if `[merge] branch` has `{slug}`: names the branch;
+   - `--meta slug=<english-words> branch_type=<feat|fix|docs|refactor|chore|...>` if `[merge] branch`
+     has `{slug}` or `{type}`, or `neutral_requests` is on: they name the branch;
    - `--priority P0|P1|P2|P3` (optional; P0 is the highest, no priority is the
      default). `record` lists ready tasks in priority order, then by id. Never
      pass it with `--meta`;

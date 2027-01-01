@@ -318,6 +318,7 @@ def gather_brief(run, task, kind, attempt, session, ref, worker, base, retry, ca
     mode = advisor_mode(run)
     newest = max((f[0] for f in failure_rows(rows)), default=0)
     worker_facts = briefs.WorkerFacts(
+        neutral=run.config["merge"]["neutral_requests"],
         ctx_file=attempt_file(run, tid, attempt, "ctx.json"), mailbox=mailbox_command(run, tid, attempt),
         ask_file=os.path.join(run.wt_dir, f"task-{tid}", REPORT_DIR, f"ask-{session}.md"), asks=cap,
         revisions=revision_cap(run, task) > 0, require_ran=tuple(require_ran), checks=tuple(checks),

@@ -11,6 +11,8 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
       "session.")),
     (("slug",), "plan",
      "A short English name for the task. `{slug}` in `[merge] branch` uses it instead of the title. Read at the first publish."),
+    (("branch_type",), "plan",
+     "The kind of change, for `{type}` in `[merge] branch`: `feat`, `fix`, `docs`, `refactor`, `chore` or another word. Unset is `change`."),
     (("role",), "plan",
      ("The task's role: a name from `run.py roles`. Empty or absent means the config's `roles.default`, else no role. "
       "See [Roles](roles-and-briefs.md#roles).")),

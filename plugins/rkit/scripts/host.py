@@ -22,6 +22,22 @@ from dataclasses import dataclass
 from urllib.parse import quote as urlquote
 
 
+# a name of the tools, or a numbered task. The word "task" alone passes: many projects have tasks of their own. A path
+# (plugins/rkit/x, .agentic-team.toml) passes too.
+WORKFLOW_NAMES = re.compile(r"(?i)(?<![\w./-])(?:rkit|agentic-team|taskgraph)(?![\w/]|[.-]\w)|(?<![\w./])(?:worktree-)?task[ \t_-]*#?\d+")
+COMMIT_LOG = "--format=%h%x00%B%x00"
+
+
+def message_problems(log):
+    """One text for each commit of `log` (git log with COMMIT_LOG) whose message names the workflow."""
+    parts = log.split("\0")
+    found = []
+    for sha, message in zip(parts[::2], parts[1::2]):
+        if named := WORKFLOW_NAMES.search(message):
+            found.append(f"commit {sha.strip()} names `{named.group(0)}` in its message, which is published as it is")
+    return found
+
+
 class HostError(Exception):
     """A failure with an exit code: 1 a tool failed, 2 refused."""
 
@@ -92,6 +108,7 @@ class Host:
 
     def __init__(self, sh, root, remote, url=None):
         self.sh, self.root, self.remote, self.url = sh, root, remote, url
+        self.neutral = False  # [merge] neutral_requests: push refuses a commit message that names the workflow
 
     @classmethod
     def label(cls, number):
@@ -118,6 +135,15 @@ class Host:
         except ValueError:
             raise HostError(f"{self.cli} {what} failed: output is not JSON")
 
+    def unpublishable(self, local_ref, cwd=None):
+        """Why a push of `local_ref` must not go out: a commit that the remote does not have yet names the workflow.
+        "" when none does. Messages that cannot be read stop the push too."""
+        out = self.call(["git", "-C", cwd or self.root, "log", COMMIT_LOG, local_ref, "--not", f"--remotes={self.remote}"])
+        if out.returncode != 0:
+            return f"not pushed: the commit messages of {local_ref} cannot be read: {first_line(out.stderr)}"
+        found = message_problems(out.stdout)
+        return f"not pushed: {'; '.join(found[:3])}; reword it ([merge] neutral_requests)" if found else ""
+
     def push(self, local_ref, branch, expect, cwd=None):
         """Push `local_ref` to the remote branch, only if it is at `expect` ("" means: must not exist). git runs in
         `cwd` (a task worktree, so that worktree-local hook state applies), else in the root.
@@ -126,6 +152,8 @@ class Host:
         dropped during a long pre-push hook leaves none. `why` is git's ref status line (it starts with `!`) when
         there is one, else the first other line, for example a pre-push hook's message. git's "To <url>", "hint:" and
         "error: failed to push some refs" lines are used only when nothing else was said."""
+        if self.neutral and (why := self.unpublishable(local_ref, cwd)):
+            return False, why
         out = self.call(["git", "-C", cwd or self.root, "push", "--porcelain", self.remote,
                          f"{local_ref}:refs/heads/{branch}", f"--force-with-lease=refs/heads/{branch}:{expect}"])
         status = None
