@@ -1,8 +1,8 @@
 name: validate
 
+# Nothing runs on a push to main: the pull request already ran on the merge with main. That holds while branch
+# protection requires ci-ok and an up-to-date branch. To run every job on main, start the workflow by hand.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -12,8 +12,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A pull request runs a job only when it touches a path that the job reads. A push to main and a manual run
-  # run every job. A path that a job's tests read in another plugin is named here, so keep this list in step with them.
+  # A pull request runs a job only when it touches a path that the job reads. A manual run runs every job. A path that a job's tests read in another plugin is named here, so keep this list in step with them.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -309,3 +308,29 @@ jobs:
 
       - name: Unit tests
         run: python -m unittest discover -s plugins/repo-healthcheck/tests
+
+  # The one check that branch protection requires. It needs every job above (add a new job to the list), and it runs
+  # whatever happened to them: a skipped job counts as passed, a failed or cancelled one does not.
+  ci-ok:
+    if: always()
+    needs:
+      - changes
+      - validate
+      - evidence-search
+      - architecture-design
+      - rkit
+      - taskgraph
+      - taskgraph-page
+      - taskgraph-app
+      - taskgraph-app-python
+      - taskgraph-app-e2e
+      - typecheck
+      - repo-healthcheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.value.result)  \(.key)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null
