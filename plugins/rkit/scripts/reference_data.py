@@ -9,6 +9,8 @@ META_KEYS: list[tuple[tuple[str, ...], str, str]] = [
     (("scope", "verify", "tier", "risk"), "plan",
      ("Brief inputs. `tier` is a tier name or a `models.overrides` key. `risk=high` sends verification to a separate "
       "session.")),
+    (("slug",), "plan",
+     "A short English name for the task. `{slug}` in `[merge] branch` uses it instead of the title. Read at the first publish."),
     (("role",), "plan",
      ("The task's role: a name from `run.py roles`. Empty or absent means the config's `roles.default`, else no role. "
       "See [Roles](roles-and-briefs.md#roles).")),

@@ -22,6 +22,7 @@ adds what Taskgraph cannot decide.
    - `--meta scope="<paths it may write; paths it may not>"`;
    - `--meta verify="<exact commands or checks>"`;
    - `--meta estimate=<hours>`. The worker's timebox is twice the estimate;
+   - `--meta slug=<english-words>` if `[merge] branch` has `{slug}`: names the branch;
    - `--priority P0|P1|P2|P3` (optional; P0 is the highest, no priority is the
      default). `record` lists ready tasks in priority order, then by id. Never
      pass it with `--meta`;
@@ -98,7 +99,8 @@ adds what Taskgraph cannot decide.
    tasks must write the same file or area, record the order as a dependency.
    Tasks that every later task needs (shared types, the test harness, CI) go
    first (`rkit:principle-foundational-thinking`).
-   Record only a dependency that is real, and split a task that is too large to
+   Record only a dependency that is real. Size tasks for agents, not people
+   (`rkit:principle-size-for-agents`); split one that is too large to
    finish in one attempt (every slot busy: the run playbook, step 4).
    Settle both when you create the task, with `run.py add "<title>" ...`
    (`"${CLAUDE_PLUGIN_ROOT}/scripts/run" add`): it takes the options of `tg add`,

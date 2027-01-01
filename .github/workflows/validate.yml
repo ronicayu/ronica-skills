@@ -1,8 +1,8 @@
 name: validate
 
+# Nothing runs on a push to main: the pull request already ran on the merge with main. That holds while branch
+# protection requires ci-ok and an up-to-date branch. To run every job on main, start the workflow by hand.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -12,8 +12,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A pull request runs a job only when it touches a path that the job reads. A push to main and a manual run
-  # run every job. A path that a job's tests read in another plugin is named here, so keep this list in step with them.
+  # A pull request runs a job only when it touches a path that the job reads. A manual run runs every job. A path that a job's tests read in another plugin is named here, so keep this list in step with them.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -56,8 +55,10 @@ jobs:
           # marketplace.json alone (a version bump of another plugin) does not run them.
           touched rkit '^plugins/(rkit|taskgraph)/'
           touched taskgraph '^plugins/taskgraph/'
-          # The app tests run taskgraph's tg.py and fake gh, and rkit's run.py.
-          touched taskgraph-app '^apps/taskgraph-app/' '^plugins/(taskgraph|rkit)/'
+          # The app tests run taskgraph's tg.py and fake gh, and rkit's run.py. Docs and changelogs of the two plugins
+          # do not run them.
+          touched taskgraph-app '^apps/taskgraph-app/' '^plugins/(taskgraph|rkit)/(.*/)?(scripts|templates|\.claude-plugin)/' \
+            '^plugins/taskgraph/.*/tests/fake_gh\.py$'
           touched repo-healthcheck '^plugins/repo-healthcheck/'
 
   validate:
@@ -112,14 +113,14 @@ jobs:
         run: python plugins/architecture-design/skills/architecture-design/scripts/check_provenance.py
 
   rkit:
-    name: rkit (${{ matrix.shard }}/6)
+    name: rkit (${{ matrix.shard }}/3)
     needs: changes
     if: needs.changes.outputs.rkit == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -127,10 +128,13 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Unit tests, shard ${{ matrix.shard }} of 6, in parallel
-        run: python plugins/rkit/tests/run_parallel.py --shard ${{ matrix.shard }}/6
+      - name: Unit tests, shard ${{ matrix.shard }} of 3, in parallel
+        run: python plugins/rkit/tests/run_parallel.py --shard ${{ matrix.shard }}/3
 
+  # The jobs that cost CPU are split into shards, each on its own runner. Keep a full run at 20 jobs or fewer:
+  # more than that waits in the queue of a free account.
   taskgraph:
+    name: taskgraph (${{ matrix.backend }}, ${{ matrix.shard }}/2)
     needs: changes
     if: needs.changes.outputs.taskgraph == 'true'
     runs-on: ubuntu-latest
@@ -138,6 +142,7 @@ jobs:
       fail-fast: false
       matrix:
         backend: [sqlite, github-fake]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
 
@@ -148,12 +153,17 @@ jobs:
       - name: Unit tests, ${{ matrix.backend }} store
         run: |
           python -m pip install --quiet pytest==9.2.0 pytest-xdist==3.9.0
-          python -m pytest -q -p no:cacheprovider -n 4 plugins/taskgraph/skills/taskgraph/tests --backend=${{ matrix.backend }}
+          python -m pytest -q -p no:cacheprovider -n 4 plugins/taskgraph/skills/taskgraph/tests --backend=${{ matrix.backend }} --shard=${{ matrix.shard }}/2
 
   taskgraph-page:
+    name: taskgraph-page (${{ matrix.shard }}/2)
     needs: changes
     if: needs.changes.outputs.taskgraph == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
 
@@ -167,7 +177,7 @@ jobs:
         run: |
           python -m pip install --quiet pytest==9.2.0 pytest-xdist==3.9.0 playwright==1.66.1
           python -m playwright install --with-deps --only-shell chromium
-          python -m pytest -q -p no:cacheprovider -n 4 plugins/taskgraph/skills/taskgraph/tests/test_page.py plugins/taskgraph/skills/taskgraph/tests/test_export_svg.py
+          python -m pytest -q -p no:cacheprovider -n 4 plugins/taskgraph/skills/taskgraph/tests/test_page.py plugins/taskgraph/skills/taskgraph/tests/test_export_svg.py --shard=${{ matrix.shard }}/2
 
   taskgraph-app:
     needs: changes
@@ -220,14 +230,14 @@ jobs:
           python -m pytest -q -p no:cacheprovider -n 4 --dist loadgroup tests
 
   taskgraph-app-e2e:
-    name: taskgraph-app-e2e (${{ matrix.shard }}/2)
+    name: taskgraph-app-e2e (${{ matrix.shard }}/3)
     needs: changes
     if: needs.changes.outputs.taskgraph-app == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: apps/taskgraph-app/web
@@ -250,7 +260,7 @@ jobs:
       - name: Playwright and axe, against the real app
         run: |
           pnpm exec playwright install --with-deps --only-shell chromium
-          pnpm e2e --shard=${{ matrix.shard }}/2
+          pnpm e2e --shard=${{ matrix.shard }}/3
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -298,3 +308,29 @@ jobs:
 
       - name: Unit tests
         run: python -m unittest discover -s plugins/repo-healthcheck/tests
+
+  # The one check that branch protection requires. It needs every job above (add a new job to the list), and it runs
+  # whatever happened to them: a skipped job counts as passed, a failed or cancelled one does not.
+  ci-ok:
+    if: always()
+    needs:
+      - changes
+      - validate
+      - evidence-search
+      - architecture-design
+      - rkit
+      - taskgraph
+      - taskgraph-page
+      - taskgraph-app
+      - taskgraph-app-python
+      - taskgraph-app-e2e
+      - typecheck
+      - repo-healthcheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.value.result)  \(.key)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null

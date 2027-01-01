@@ -50,6 +50,8 @@ always_pause = []           # decisions that always need the operator
 # catch_up = "host"         # a request behind its target: "host" asks the host to rebase it; "local" rebases the worktree and pushes
 # after_rebase = ""        # a shell command run in the rebased tree after every rebase (e.g. test "$(alembic heads | wc -l)" -eq 1); a failure counts as a conflict
 # draft = false             # true opens each request as a draft (no full CI until someone marks it ready); record reports pr-draft
+# neutral_requests = false # true: no rkit, agentic-team, Taskgraph or task id in the request title, description, verdict comment and hold label
+# branch = "task-{id}"      # the remote branch; "feat/{slug}" leaves the task id out
 # remove_worktrees = true # false: keep every worktree and session of a merged task (run.py removes nothing)
 # disposable = []          # ignored paths that run.py may delete with a merged worktree, added to the defaults; "!build/" turns a default off (docs/configuration.md: Disposable patterns)
 

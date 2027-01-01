@@ -15,6 +15,7 @@ from lifecycle import (APPROVE, BRANCH_LINE, CLOSING, FINISHED, FULL_SHA, HEAD_A
                        tokens_text, unlabelled_next, unmerged, verdict_of, verifier_rows, wanted_attempt)
 
 HOLD_LABEL = "agentic-team:hold"
+NEUTRAL_HOLD_LABEL = "needs-owner-approval"  # [merge] neutral_requests
 HOLD_OPTIONS = [{"key": "approve", "label": "Approve this diff"},
                 {"key": "back", "label": "Send it back to the worker (say why in the note)"}]
 OVERRIDE_RANK = {"verify-blocked": 0, "check-only": 1, "test-verified": 2, "artifact-verified": 3}
@@ -29,6 +30,7 @@ class CloseContext:
     remote: str
     method: str
     rounds_cap: int
+    hold_label: str = HOLD_LABEL
 
 
 class CloseOptions(NamedTuple):
@@ -591,9 +593,9 @@ def sync_label(task, ctx: CloseContext, ops: HoldOps):
     if want == bool(hold.get("labelled")):
         return
     try:
-        ops.set_label(int(number), HOLD_LABEL, want)
+        ops.set_label(int(number), ctx.hold_label, want)
     except HostError as exc:
-        ops.say("warn", f"{ops.request_label(number)}: the label {HOLD_LABEL} was not {'added' if want else 'removed'}: {exc}")
+        ops.say("warn", f"{ops.request_label(number)}: the label {ctx.hold_label} was not {'added' if want else 'removed'}: {exc}")
         return
     ops.write({"merge_hold": {**hold, "labelled": want}}, unset=())
 

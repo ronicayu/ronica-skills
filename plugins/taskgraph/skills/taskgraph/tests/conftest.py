@@ -41,14 +41,26 @@ BACKEND_MODULES = ("test_tg", "test_contract", "test_snapshot_apply")
 def pytest_addoption(parser):
     parser.addoption("--backend", default="sqlite", choices=("sqlite", "github-fake"),
                      help="the store that the files in BACKEND_MODULES run against; github-fake runs only those files")
+    parser.addoption("--shard", default="1/1", help="I/N: run every Nth test, from the Ith; CI splits the suite over N runners")
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "sqlite_only(reason): the test needs something only the local SQLite store has; skipped on --backend=github-fake")
 
 
+def keep_shard(config, items):
+    index, count = (int(n) for n in config.getoption("--shard").split("/"))
+    if not 1 <= index <= count:
+        raise pytest.UsageError(f"--shard {index}/{count}: I must be from 1 to N")
+    kept = items[index - 1::count]
+    config.hook.pytest_deselected(items=[i for n, i in enumerate(items) if n % count != index - 1])
+    items[:] = kept
+
+
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
     if config.getoption("--backend") != "github-fake":
+        keep_shard(config, items)
         return
     config.hook.pytest_deselected(items=[i for i in items if i.module.__name__ not in BACKEND_MODULES])
     items[:] = [i for i in items if i.module.__name__ in BACKEND_MODULES]
@@ -56,6 +68,7 @@ def pytest_collection_modifyitems(config, items):
         mark = item.get_closest_marker("sqlite_only")
         if mark:
             item.add_marker(pytest.mark.skip(reason=f"sqlite_only: {mark.args[0] if mark.args else ''}"))
+    keep_shard(config, items)
 
 
 @pytest.fixture

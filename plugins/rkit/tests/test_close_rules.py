@@ -2,6 +2,7 @@
 host and Taskgraph: no test here starts a process.
 Run: "$PY" plugins/rkit/tests/run_parallel.py (all tests, in parallel)"""
 
+import dataclasses
 import ast
 import os
 import sys
@@ -1035,6 +1036,11 @@ class SyncLabelTest(Case):
             with self.subTest(on):
                 self.assertEqual(self.sync(waiting(pr="7", merge_hold=hold)),
                                  [("set_label", 7, "agentic-team:hold", on), saved({**hold, "labelled": on})])
+
+    def test_the_label_name_comes_from_the_context(self):
+        ctx = dataclasses.replace(PR_MODE, hold_label=rules.NEUTRAL_HOLD_LABEL)
+        self.assertEqual(self.sync(waiting(pr="7", merge_hold={"state": "back"}), ctx)[0],
+                         ("set_label", 7, "needs-owner-approval", True))
 
     def test_a_host_that_refuses_the_label_is_one_warning(self):
         for hold, word in (({"state": "pending"}, "added"), ({"state": "approved", "labelled": True}, "removed")):

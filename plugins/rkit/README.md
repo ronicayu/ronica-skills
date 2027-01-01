@@ -111,7 +111,7 @@ you or the Manager answer with `run answer`.
 | `/rkit:manager` | Make a running session act as the Manager. Model-invocable, so "switch to the Manager role" also works. |
 | `/rkit:setup` | Create or complete `.agentic-team.toml`. |
 | `standing-orders` | Sets the scoped line format of the standing orders and keeps the file short. Read by path. |
-| `/rkit:principle-<name>` | One skill for each of thirteen principles, such as `/rkit:principle-prove-it-works`; the three methods are `/rkit:why`, `/rkit:how` and `/rkit:blast-radius`. Only you start one by name. Roles, briefs and agents name them, and an agent reads the file. |
+| `/rkit:principle-<name>` | One skill for each of fourteen principles, such as `/rkit:principle-prove-it-works`; the three methods are `/rkit:why`, `/rkit:how` and `/rkit:blast-radius`. Only you start one by name. Roles, briefs and agents name them, and an agent reads the file. |
 | `rkit:principles` | The index: which principle fits which situation. Model-invocable, for a session that is not a Manager or a worker. |
 
 ## Where to look next
