@@ -88,7 +88,7 @@ class Base(unittest.TestCase):
             os.makedirs(path)
         T.copy_repository(self.root)
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
-            fh.write(".claude/worktrees/\n.agentic-team/\n.agentic-team.toml\n")
+            fh.write(".claude/worktrees/\n.rkit/\n.rkit.toml\n")
         with open(os.path.join(self.bin, "claude"), "w") as fh:
             fh.write(FAKE_CLAUDE)
         os.chmod(os.path.join(self.bin, "claude"), 0o755)
@@ -100,7 +100,7 @@ class Base(unittest.TestCase):
         self.config()
 
     def config(self, extra=""):
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n' + textwrap.dedent(extra))
 
     def tg(self, *args, env=None, stdin=None):
@@ -162,8 +162,8 @@ class Base(unittest.TestCase):
         return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def manager_session(self, session="mgr-1"):
-        os.makedirs(os.path.join(self.root, ".agentic-team"), exist_ok=True)
-        with open(os.path.join(self.root, ".agentic-team", "rkit-manager-session"), "w") as fh:
+        os.makedirs(os.path.join(self.root, ".rkit"), exist_ok=True)
+        with open(os.path.join(self.root, ".rkit", "rkit-manager-session"), "w") as fh:
             fh.write(session + "\n")
         return dict(self.env, CLAUDE_CODE_SESSION_ID=session)
 
@@ -171,7 +171,7 @@ class Base(unittest.TestCase):
         bell = Doorbell()
         self.addCleanup(bell.close)
         import mailbox as mbx
-        mbx.write_addr(os.path.join(self.root, ".agentic-team", "manager.addr"), bell.path)
+        mbx.write_addr(os.path.join(self.root, ".rkit", "manager.addr"), bell.path)
         return bell
 
     def tg_that_fails(self, command):
@@ -553,7 +553,7 @@ class ReviewFixesTest(Base):
         holder = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys,time\n"
                                    "p=sys.argv[1]; os.makedirs(os.path.dirname(p), exist_ok=True)\n"
                                    "fh=open(p,'a+'); fcntl.flock(fh, fcntl.LOCK_EX); print('locked', flush=True); time.sleep(8)",
-                                   os.path.join(self.root, ".agentic-team", "locks", f"decision-{stuck}.lock")], stdout=subprocess.PIPE, text=True)
+                                   os.path.join(self.root, ".rkit", "locks", f"decision-{stuck}.lock")], stdout=subprocess.PIPE, text=True)
         try:
             self.assertEqual(holder.stdout.readline().strip(), "locked")
             events = self.events("record", env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="0.5"))
@@ -577,7 +577,7 @@ class ReviewFixesTest(Base):
         holder = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys,time\n"
                                    "p=sys.argv[1]; os.makedirs(os.path.dirname(p), exist_ok=True)\n"
                                    "fh=open(p,'a+'); fcntl.flock(fh, fcntl.LOCK_EX); print('locked', flush=True); time.sleep(8)",
-                                   os.path.join(self.root, ".agentic-team", "locks", f"decision-{did}.lock")], stdout=subprocess.PIPE, text=True)
+                                   os.path.join(self.root, ".rkit", "locks", f"decision-{did}.lock")], stdout=subprocess.PIPE, text=True)
         try:
             self.assertEqual(holder.stdout.readline().strip(), "locked")
             events = self.events("record", env=dict(self.env, AGENTIC_TEAM_LOCK_SECONDS="0.5"))

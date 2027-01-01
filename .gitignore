@@ -7,3 +7,5 @@ node_modules/
 __pycache__/
 .agentic-team/
 plugins/rkit/tests/.durations.json
+.rkit.local.toml
+.rkit/

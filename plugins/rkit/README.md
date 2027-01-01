@@ -38,8 +38,8 @@ In the repository you want to manage:
 1. Run `claude` once and accept the trust prompt. `claude --bg`, which starts
    the workers, refuses an untrusted workspace, and a trusted parent folder does
    not count.
-2. Run `/rkit:setup`. It creates `.agentic-team.toml` from
-   [the template](templates/agentic-team.toml), fills what it can find, asks for
+2. Run `/rkit:setup`. It creates `.rkit.toml` from
+   [the template](templates/rkit.toml), fills what it can find, asks for
    the rest, gitignores the run directory and worktrees, and finishes when
    `config.py check` prints `ok`. Only `taskgraph.project` has no default; every
    other key is optional. The setup skill also offers a [project verify
@@ -93,7 +93,7 @@ CLI". The Manager runs the steps below; you can run any of them yourself with
    worker reports, and files a verdict (`artifact-verified`, `test-verified`,
    `check-only`, `verify-failed` or `verify-blocked`).
 4. **Close.** `run close 1` records the verdict. In `local` mode, a `MERGE:` line
-   in `.agentic-team/standing-orders.md` lets it merge into your clean main
+   in `.rkit/standing-orders.md` lets it merge into your clean main
    checkout; in `pr` mode (`[merge] mode = "pr"`) it pushes the branch and opens
    a pull request. The task is done when its change is merged.
 
@@ -109,7 +109,7 @@ you or the Manager answer with `run answer`.
 | Skill | Use |
 |-------|-----|
 | `/rkit:manager` | Make a running session act as the Manager. Model-invocable, so "switch to the Manager role" also works. |
-| `/rkit:setup` | Create or complete `.agentic-team.toml`. |
+| `/rkit:setup` | Create or complete `.rkit.toml`. |
 | `standing-orders` | Sets the scoped line format of the standing orders and keeps the file short. Read by path. |
 | `/rkit:principle-<name>` | One skill for each of fourteen principles, such as `/rkit:principle-prove-it-works`; the three methods are `/rkit:why`, `/rkit:how` and `/rkit:blast-radius`. Only you start one by name. Roles, briefs and agents name them, and an agent reads the file. |
 | `rkit:principles` | The index: which principle fits which situation. Model-invocable, for a session that is not a Manager or a worker. |

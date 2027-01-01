@@ -383,7 +383,7 @@ def proof_names(names: Iterable[str], tid: int):
 
 def base_folder(folder, session, tid, wt_dir, scratch_root):
     """Where the verifier's base checkout lives: <run dir>/scratch/<session>/base for a verifier in the task worktree,
-    else <worktree folder>/.agentic-team-scratch/base."""
+    else <worktree folder>/.rkit-scratch/base."""
     if folder == f"task-{tid}":
         return f"{scratch_root}/{session}/base"
     return f"{wt_dir}/{folder}/{SCRATCH_DIR}/base"

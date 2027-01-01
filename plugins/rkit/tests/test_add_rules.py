@@ -189,7 +189,7 @@ class ChoiceTest(rule_script.Case):
     def test_the_options_of_add_workflow(self):
         self.assertIsNone(rules.check_workflow_options(True, None))
         self.assertEqual(self.refused(lambda: rules.check_workflow_options(False, "decision"))[0],
-                         "workflows are off; set `enabled = true` under [workflow_policy] in .agentic-team.toml to use --workflow")
+                         "workflows are off; set `enabled = true` under [workflow_policy] in the project config to use --workflow")
         self.assertEqual(self.refused(lambda: rules.check_workflow_options(True, "task"))[0],
                          "--workflow creates tasks and decisions of its own; leave out --type")
 

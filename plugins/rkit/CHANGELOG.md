@@ -17,6 +17,12 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.61.0
+
+- **The files are named `.rkit*`.** `.rkit.toml`, `.rkit.local.toml`, `.rkit/` and `.claude/rkit/` replace the `.agentic-team` names. A project with `.agentic-team.toml` keeps its old names and works as before; `run.py migrate` moves it (`--links` for machines that still run an older rkit). Both names are on the hold list.
+- **For every project:** the folders inside a worktree are now `.rkit/` (report files) and `.rkit-scratch/`. A permission rule or a verify skill that names `.agentic-team-scratch/` needs the new name.
+- The template is `templates/rkit.toml`.
+
 ## 0.60.0
 
 - **`{type}` in `[merge] branch` names the kind of change**, from the task meta `branch_type` (`feat`, `fix`, `docs`, `refactor`, `chore` or another word; unset is `change`). The plan playbook sets it.

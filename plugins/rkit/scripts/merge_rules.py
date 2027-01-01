@@ -8,8 +8,10 @@ from __future__ import annotations
 import re
 
 DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-M", "-z")  # the git diff that the rules read
-HOLD_PATHS = ["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", ".gitlab-ci.yml", "**/.gitattributes", ".agentic-team.toml",
-              ".agentic-team.local.toml", ".agentic-team/**", ".claude/agentic-team/pr-manager.md", ".claude/settings*.json",
+HOLD_PATHS = ["CODEOWNERS", "**/CODEOWNERS", ".github/workflows/**", ".gitlab-ci.yml", "**/.gitattributes", ".rkit.toml",
+              ".rkit.local.toml", ".rkit", ".rkit/**", ".claude/rkit", ".claude/rkit/pr-manager.md", ".agentic-team.toml",
+              ".agentic-team.local.toml", ".agentic-team", ".agentic-team/**", ".claude/agentic-team",
+              ".claude/agentic-team/pr-manager.md", ".claude/settings*.json",
               ".claude/hooks/**", ".mcp.json", ".githooks/**", ".husky/**"]
 JS_FAMILY = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
 TEST_GLOBS = ["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/tests/**", "**/__tests__/**", "**/*_test.go",

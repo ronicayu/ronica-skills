@@ -196,7 +196,7 @@ def tg_command(facts):
 
 
 DEFAULT_TIMEBOX_HOURS = 2
-SCRATCH_DIR = ".agentic-team-scratch"  # in a worktree, the one folder for a session's temporary files
+SCRATCH_DIR = ".rkit-scratch"  # in a worktree, the one folder for a session's temporary files
 CHECK_WAIT_MARGIN = 60  # seconds added to the sum of the check timeouts in the worker brief
 OVERLAP_MAX = 30  # files of a round's overlap that its role text names
 

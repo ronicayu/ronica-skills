@@ -28,7 +28,7 @@ def without_run_paths(text, root=""):
     if root:
         text = text.replace(root.rstrip("/") + "/", "")
     text = re.sub(r"(?:[^\s`\"'(]*/)?\.claude/worktrees/[^/\s`\"')]+/?", "", text)
-    return re.sub(r"(?:[^\s`\"'(]*/)?\.agentic-team(?:-scratch)?/(?:[^\s`\"')]*/)?", "", text)
+    return re.sub(r"(?:[^\s`\"'(]*/)?\.(?:agentic-team|rkit)(?:-scratch)?/(?:[^\s`\"')]*/)?", "", text)
 
 
 def minutes_since(stamp):

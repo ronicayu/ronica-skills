@@ -29,6 +29,7 @@ import tomllib
 from typing import Any
 
 from vocabulary import APPROVAL_LEVELS, VERIFY_KINDS
+import names
 
 NAME = re.compile(r"[a-z0-9-]+")
 TOKEN = re.compile(r"[^\s,\[\]{}:#]+")
@@ -49,7 +50,7 @@ def plugin_folder(plugin_root: str) -> str:
 
 
 def project_folder(root: str) -> str:
-    return os.path.join(root, ".claude", "agentic-team", "workflows")
+    return os.path.join(names.path(root, "claude"), "workflows")
 
 
 def where(path: str, line: int | None) -> str:

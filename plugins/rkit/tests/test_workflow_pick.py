@@ -140,7 +140,7 @@ class PickAddTest(Base):
 
     def test_an_unsure_pick_shows_in_status_and_the_digest_and_queues_a_notice_when_asked(self):
         self.config("", policy="")
-        with open(os.path.join(self.root, ".agentic-team.toml"), "a") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "a") as fh:
             fh.write('[notifications]\nevents = ["workflow-pick"]\n')
         inst = self.instance(self.add_pick("fix,unsure"))
         queue = self.events("notify-queue")

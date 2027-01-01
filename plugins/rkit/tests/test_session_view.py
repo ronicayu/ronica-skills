@@ -48,7 +48,7 @@ class Base(unittest.TestCase):
             os.makedirs(path)
         T.copy_repository(self.root)
         with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as fh:
-            fh.write(".claude/worktrees/\n.agentic-team/\n.agentic-team.toml\n.env*\n")
+            fh.write(".claude/worktrees/\n.rkit/\n.rkit.toml\n.env*\n")
         with open(os.path.join(self.bin, "claude"), "w") as fh:
             fh.write(FAKE_CLAUDE)
         os.chmod(os.path.join(self.bin, "claude"), 0o755)
@@ -62,7 +62,7 @@ class Base(unittest.TestCase):
         self.config()
 
     def config(self, extra=""):
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write('[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "UTC"\n' + textwrap.dedent(extra))
 
     def tg(self, *args, stdin=None):
@@ -136,7 +136,7 @@ class ProofTest(Base):
 
     REPORT = ("Task: 1\nStatus: PASS\nSummary: s\nProof:\n"
               "- test: `tests/test_quota.py::test_over_limit_refused`: red at base (AssertionError: 200 != 429), green at head\n"
-              "- shot: `/abs/project/.agentic-team/proof/task-1-1/limit-banner.png`: the banner shows Quota reached\n"
+              "- shot: `/abs/project/.rkit/proof/task-1-1/limit-banner.png`: the banner shows Quota reached\n"
               "- url: https://ci.example/runs/9: green, key sk-ant-api03-abcdefghijklmnop\n"
               "Files: a.py\n")
 
@@ -153,7 +153,7 @@ class ProofTest(Base):
         self.assertEqual(s["proof"]["items"], [
             {"kind": "test", "text": "red at base (AssertionError: 200 != 429), green at head",
              "ref": "tests/test_quota.py::test_over_limit_refused"},
-            {"kind": "shot", "text": "the banner shows Quota reached", "ref": "/abs/project/.agentic-team/proof/task-1-1/limit-banner.png"},
+            {"kind": "shot", "text": "the banner shows Quota reached", "ref": "/abs/project/.rkit/proof/task-1-1/limit-banner.png"},
             {"kind": "url", "text": "green, key [redacted:anthropic-key]", "ref": "https://ci.example/runs/9"}])
 
     def test_at_most_three_items_and_a_ref_is_never_cut(self):
@@ -274,8 +274,8 @@ class SessionTest(Base):
 
     def test_the_managers_own_session_is_left_out(self):
         tid = self.started(self.entry(), {**self.entry(attempt=2), "id": "mgr-1"}, {**self.entry(attempt=3), "id": "x", "sessionId": "mgr-1"})
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
-        with open(os.path.join(self.root, ".agentic-team", "rkit-manager-session"), "w") as fh:
+        os.makedirs(os.path.join(self.root, ".rkit"))
+        with open(os.path.join(self.root, ".rkit", "rkit-manager-session"), "w") as fh:
             fh.write("mgr-1\n")
         self.agents(self.row(), self.row(attempt=2, id="mgr-1"))
         self.assertEqual([s["id"] for s in self.sessions_of(tid)], ["sess-task-1-1"])
@@ -537,7 +537,7 @@ class TailReaderTest(unittest.TestCase):
 
 class RegistrationTest(Base):
     def test_the_file_names_a_settings_command_that_prints_the_config_of_the_project(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        os.makedirs(os.path.join(self.root, ".rkit"))
         self.ok("notify-queue")
         record = self.provider()
         done = subprocess.run(record["settings"], cwd=record["cwd"], capture_output=True, text=True, env=self.env)
@@ -550,7 +550,7 @@ class RegistrationTest(Base):
             return json.load(fh)
 
     def test_a_taskgraph_toml_that_does_not_list_the_project_is_not_recorded(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        os.makedirs(os.path.join(self.root, ".rkit"))
         for text in ("version = 1\n", 'version = 1\n[projects."other"]\nbackend = "github"\nrepo = "o/r"\n', "not toml ["):
             with open(os.path.join(self.root, ".taskgraph.toml"), "w") as fh:
                 fh.write(text)
@@ -558,7 +558,7 @@ class RegistrationTest(Base):
             self.assertNotIn("taskgraph_config", self.provider(), text)
 
     def test_a_file_gains_and_loses_the_taskgraph_config_when_the_toml_comes_and_goes(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        os.makedirs(os.path.join(self.root, ".rkit"))
         self.ok("notify-queue")
         self.assertNotIn("taskgraph_config", self.provider())
         toml = os.path.join(self.root, ".taskgraph.toml")
@@ -571,7 +571,7 @@ class RegistrationTest(Base):
         self.assertNotIn("taskgraph_config", self.provider())
 
     def test_a_call_from_outside_a_session_keeps_the_claude_config_dir_of_the_file(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        os.makedirs(os.path.join(self.root, ".rkit"))
         session = dict(self.env, CLAUDE_CODE_SESSION_ID="11111111-2222-3333-4444-555555555555")
         other = os.path.join(self.dir, "claude-b")
         self.ok("notify-queue", env=dict(session, CLAUDE_CONFIG_DIR=other))
@@ -586,14 +586,14 @@ class RegistrationTest(Base):
         self.assertNotIn("claude_config_dir", self.provider())
 
     def test_taskgraph_providers_names_another_folder(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        os.makedirs(os.path.join(self.root, ".rkit"))
         elsewhere = os.path.join(self.dir, "elsewhere")
         self.ok("notify-queue", env=dict(self.env, TASKGRAPH_PROVIDERS=elsewhere))
         self.assertTrue(os.path.isfile(os.path.join(elsewhere, "demo.json")))
         self.assertFalse(os.path.exists(self.providers))
 
     def test_a_folder_that_cannot_be_written_does_not_fail_the_command(self):
-        os.makedirs(os.path.join(self.root, ".agentic-team"))
+        os.makedirs(os.path.join(self.root, ".rkit"))
         with open(os.path.join(self.home, ".taskgraph"), "w") as fh:  # a file where the folder should be
             fh.write("x")
         self.ok("notify-queue")

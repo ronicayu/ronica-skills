@@ -9,6 +9,7 @@ import workflows as wfl
 from config import ConfigError, resolve_model
 from effects import PLUGIN_ROOT
 from lifecycle import Refused, stored_choice, VERIFY_KINDS
+import names
 
 
 ROLE_KEYS = ("fits", "tier", "verify_kind", "skills", "extends")
@@ -201,7 +202,7 @@ def role_files(run):
     whose name is not lowercase letters, digits and `-` is kept under its name, with its error set."""
     found = {}
     for source, folder in (("plugin", os.path.join(PLUGIN_ROOT, "templates", "roles")),
-                           ("project", os.path.join(run.root, ".claude", "agentic-team", "roles"))):
+                           ("project", os.path.join(names.path(run.root, "claude"), "roles"))):
         for path in sorted(glob.glob(os.path.join(glob.escape(folder), "*.md"))):
             name = os.path.basename(path)[:-3]
             found[name] = Role(name, path, source, overrides=name in found, hidden=found.get(name))

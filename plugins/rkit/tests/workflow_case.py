@@ -39,12 +39,12 @@ class WorkflowCase(unittest.TestCase):
         self.env.pop("TASKGRAPH_TG", None)
 
     def config(self, extra, policy="", enabled=True, timezone="UTC"):
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write(f'[taskgraph]\nproject = "demo"\n[sessions]\ntimezone = "{timezone}"\n'
                      f"[workflow_policy]\nenabled = {str(enabled).lower()}\n{policy}" + textwrap.dedent(extra))
 
     def project_workflow(self, name, text):
-        folder = os.path.join(self.root, ".claude", "agentic-team", "workflows")
+        folder = os.path.join(self.root, ".claude", "rkit", "workflows")
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, f"{name}.md"), "w") as fh:
             fh.write(textwrap.dedent(text))

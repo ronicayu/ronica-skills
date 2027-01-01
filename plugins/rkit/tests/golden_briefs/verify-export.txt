@@ -9,12 +9,12 @@ UTC
 [GOAL]
 Judge whether the output of task 1 (Sweep domains) meets every ACCEPTANCE line. Check the real artifact, not the worker's report. Do not fix anything.
 [SCOPE]
-Read only. You run in your own worktree. Change nothing: do not edit, commit, or delete anything. You may write only your report file, which REPORT names, and new files and folders in .agentic-team-scratch/; delete nothing there either.
+Read only. You run in your own worktree. Change nothing: do not edit, commit, or delete anything. You may write only your report file, which REPORT names, and new files and folders in .rkit-scratch/; delete nothing there either.
 [TASKGRAPH_COMMAND]
 "/py" "/tg.py" --db "/tasks.db" --project demo
 [SETUP]
 Output under review: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. Your worktree is already at `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`. Do not check out another commit. If `git rev-parse HEAD` is not `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, report BLOCKED.
-- Base commit: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (the task's base meta). Head commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. The change under review is `git diff bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`; `git log --oneline bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` lists its commits. To run anything at the base commit, first run every check of the head commit (the head's own test suites and the VERIFY commands). Only then run the base-side checks, and only those, in an export of the base. `run` could not check the base out for you (no room), so export it read only: run `mkdir -p .agentic-team-scratch/base` in one call, then `git archive bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | tar -x -C .agentic-team-scratch/base` in the next (the pipe is fine). The export has no `.git`, so a check that calls git cannot run there: say so under Ran:. Install what the run needs there (it holds tracked files only, so untracked dependencies such as `node_modules` or a virtualenv are missing). Leave it in place: `run` removes it with the worktree. Never check out, reset, or add a worktree.
+- Base commit: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (the task's base meta). Head commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. The change under review is `git diff bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`; `git log --oneline bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` lists its commits. To run anything at the base commit, first run every check of the head commit (the head's own test suites and the VERIFY commands). Only then run the base-side checks, and only those, in an export of the base. `run` could not check the base out for you (no room), so export it read only: run `mkdir -p .rkit-scratch/base` in one call, then `git archive bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | tar -x -C .rkit-scratch/base` in the next (the pipe is fine). The export has no `.git`, so a check that calls git cannot run there: say so under Ran:. Install what the run needs there (it holds tracked files only, so untracked dependencies such as `node_modules` or a virtualenv are missing). Leave it in place: `run` removes it with the worktree. Never check out, reset, or add a worktree.
 - CI ref: run.py pushed the head `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` to the scratch branch `ci-1-1` on `origin`, not to the request's branch, so CI runs on it as on any push. Find the runs of that commit with `glab ci list --ref ci-1-1`, wait for each with `glab ci status --branch ci-1-1 --live`, and read a failed job with `glab ci trace <job id>`. A run can take a few minutes to show up: list again every 30 seconds for at least 5 minutes before you decide that there is none. A watch can outlast the 10-minute limit of one Bash call: run it in the background, or run it again until the run has finished. Push, re-run, cancel and dispatch nothing. Judge the runs: a green run that exercises the changed workflow or job is `test-verified`; a red run is `verify-failed`, with a `blocking:` line for each failed job; no run of that commit on that branch, or no run that exercises the change, is `check-only` with the reason. Put the URL of each run you judged under `Ran:`.
 [CHECKPOINT]
 None
@@ -64,10 +64,10 @@ None. You file no question and take no message: judge the output and report.
 [REPORT_NOTE]
 Add a `Verdict:` line after `Status:`: artifact-verified, test-verified, check-only, verify-blocked, or verify-failed. Add a `Summary:` line after `Verdict:`: whether the behaviour change is confirmed, and for verify-failed the main problem, in plain words (1-3 lines, no statistics). Write the `Summary:` line in English.
 [REPORT_FILE]
-/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md
+/repo/.claude/worktrees/task-1/.rkit/report-task-1-1.md
 [CHECK_NOTE]
  It also names an `ISSUES` report with an `Issues:` line that does not start with `blocking:`.
 [CHECK_COMMAND]
-"/py" "/plugin/launch.py" check-report "/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md" --verifier
+"/py" "/plugin/launch.py" check-report "/repo/.claude/worktrees/task-1/.rkit/report-task-1-1.md" --verifier
 [RESULT_COMMAND]
-"/py" "/plugin/mailbox.py" file-verify --tg "/tg.py" --db "/tasks.db" --project demo --task 1 --attempt 1 --by verify-1-1 --status <STATUS> --body-file "/repo/.claude/worktrees/task-1/.agentic-team/report-task-1-1.md" --run-dir "/run"
+"/py" "/plugin/mailbox.py" file-verify --tg "/tg.py" --db "/tasks.db" --project demo --task 1 --attempt 1 --by verify-1-1 --status <STATUS> --body-file "/repo/.claude/worktrees/task-1/.rkit/report-task-1-1.md" --run-dir "/run"

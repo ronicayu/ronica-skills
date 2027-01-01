@@ -221,7 +221,7 @@ def render():
              "generated from the code. For the quickstart see the [README](../README.md); for how the parts work see "
              "[Lifecycle](lifecycle.md).", "",
              "- [`run.py`](#runpy): commands, options, events, exit codes",
-             "- [Configuration](#configuration): every key of `.agentic-team.toml`",
+             "- [Configuration](#configuration): every key of `.rkit.toml`",
              "- [Task metadata](#task-metadata): the `meta` keys of a task and their class on the GitHub backend",
              "- [Results](#results): the result kinds and their statuses", "",
              run_section(), "", config_section(), "", meta_section(), "", results_section()]

@@ -24,9 +24,9 @@ class RecompactTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = os.path.realpath(self._tmp.name)
-        self.run_dir = os.path.join(self.root, ".agentic-team")
+        self.run_dir = os.path.join(self.root, ".rkit")
         os.makedirs(self.run_dir)
-        with open(os.path.join(self.root, ".agentic-team.toml"), "w") as fh:
+        with open(os.path.join(self.root, ".rkit.toml"), "w") as fh:
             fh.write('[taskgraph]\nproject = "x"\n')
         self.write("rkit-manager-session", MANAGER + "\n")
         self.write("standing-orders.md", "1. Never push to main.\n")
@@ -98,7 +98,7 @@ class RecompactTest(unittest.TestCase):
     def test_no_run_directory_gets_nothing(self):
         with tempfile.TemporaryDirectory() as other:
             self.silent(self.hook(self.event(cwd=os.path.realpath(other))))
-        os.remove(os.path.join(self.root, ".agentic-team.toml"))
+        os.remove(os.path.join(self.root, ".rkit.toml"))
         self.silent(self.hook(self.event(cwd=self.sub)))
 
     def test_broken_input_gets_nothing(self):

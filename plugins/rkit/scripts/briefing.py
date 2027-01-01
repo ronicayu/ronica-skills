@@ -20,11 +20,12 @@ from lifecycle import (HEAD_LINE, in_round, is_sha, is_worker_result, latest_wor
 from mailfiles import report_path
 from report_rules import report_checks, short_field
 from roles import choose
-from runtime import HOOKS_DIR, INBOX_DIR, REPORT_DIR
+from runtime import HOOKS_DIR, INBOX_DIR
 from sessions import advisor_mode, attempt_file, lock_file, revision_cap
 from standing_orders import current_orders
 from task_facts import verify_base, verify_skill
 from worktrees import commit_of, diff_output, read_diff, stale_base
+import names
 
 
 def proof_required(run, tid, attempt):
@@ -320,7 +321,7 @@ def gather_brief(run, task, kind, attempt, session, ref, worker, base, retry, ca
     worker_facts = briefs.WorkerFacts(
         neutral=run.config["merge"]["neutral_requests"],
         ctx_file=attempt_file(run, tid, attempt, "ctx.json"), mailbox=mailbox_command(run, tid, attempt),
-        ask_file=os.path.join(run.wt_dir, f"task-{tid}", REPORT_DIR, f"ask-{session}.md"), asks=cap,
+        ask_file=os.path.join(run.wt_dir, f"task-{tid}", names.state_folder(os.path.join(run.wt_dir, f"task-{tid}")), f"ask-{session}.md"), asks=cap,
         revisions=revision_cap(run, task) > 0, require_ran=tuple(require_ran), checks=tuple(checks),
         check_timeout=config["report"]["check_timeout_seconds"], premise=premise, own_base=own_base, target=target,
         proof_dir=proof_folder(run, tid, attempt), workflow=workflow, advisor_mode=mode,
@@ -403,4 +404,4 @@ def test_edits(run, task, head):
 def owner_files(run):
     """The files whose values or rules the owner sets; a worker's settings deny edits of them."""
     return [os.path.join(run.run_dir, "standing-orders.md"),
-            os.path.join(run.root, ".agentic-team.toml"), os.path.join(run.root, ".agentic-team.local.toml")]
+            names.path(run.root, "config"), names.path(run.root, "local")]

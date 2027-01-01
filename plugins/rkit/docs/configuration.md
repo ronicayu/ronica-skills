@@ -2,6 +2,14 @@
 
 What the per-key tables of the [reference](reference.md#configuration) do not say: how agents read the config, how the verifier model is picked, which ignored files a cleanup may delete, and the project verify skill.
 
+## Names before 0.61.0
+
+A project with `.agentic-team.toml` and no `.rkit.toml` keeps the old names at its root
+(`.agentic-team.local.toml`, `.agentic-team/`, `.claude/agentic-team/`) and needs no change. `run.py migrate`
+moves it; see the [reference](reference.md#configuration). The folders inside a worktree are `.rkit/` and
+`.rkit-scratch/` in every project, so a permission rule of yours that names `.agentic-team-scratch/` needs the new
+name.
+
 ## Reading config
 
 Agents read config only through [scripts/config.py](../scripts/config.py), by
@@ -68,13 +76,13 @@ list:
 - Other build output and caches: `.cache/`, `dist/`, `build/`, `target/`,
   `.gradle/`.
 - Operating system files: `.DS_Store`, `Thumbs.db`.
-- Session report and scratch files: `.agentic-team/`, `.agentic-team-scratch/`.
+- Session report and scratch files: `.rkit/`, `.rkit-scratch/`.
 
 The list holds nothing that can be data: no `.env` file, log, database or
 editor file. `[merge] disposable` adds this project's patterns, for example
 `disposable = [".sdk-wheels/", "*.sqlite-journal"]`. An entry `"!<pattern>"`
 turns off that default pattern, for example `"!build/"` when `build/` holds
-files that no command rebuilds. A list in `.agentic-team.local.toml` replaces
+files that no command rebuilds. A list in `.rkit.local.toml` replaces
 the tracked list.
 
 The pattern rules are close to `.gitignore`:

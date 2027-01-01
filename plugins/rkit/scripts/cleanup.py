@@ -18,6 +18,7 @@ from sessions import cwd_in, cwd_users, own_sessions, pid_alive, status_reason
 from task_facts import TaskShell
 from textutil import first_line
 from worktrees import git_remove, merge_refs, merged_into, registered_worktrees, same_change, worktree_locks
+import names
 
 
 def task_folders(run, tid):
@@ -265,7 +266,8 @@ class CleanupShell(TaskShell):
         return os.path.isdir(path)
 
     def drop_folder_base(self, path):
-        drop_base(self.run, os.path.join(path, SCRATCH_DIR, "base"))
+        for scratch in (SCRATCH_DIR, names.OLD_SCRATCH):  # a verifier that started before 0.61.0 used the old one
+            drop_base(self.run, os.path.join(path, scratch, "base"))
 
     def remove_worktree(self, path):
         return git_remove(self.run, path)

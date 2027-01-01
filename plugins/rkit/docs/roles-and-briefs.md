@@ -27,7 +27,7 @@ base commit first runs every check of the head commit (the head's test suites
 and the VERIFY commands), then runs only the base-side checks in the base
 checkout. `run.py` makes that checkout before the session starts, with
 `git worktree add --detach` at the base commit, so git commands work in it, and
-the verifier installs untracked dependencies there. It is `.agentic-team-scratch/base` in the
+the verifier installs untracked dependencies there. It is `.rkit-scratch/base` in the
 verifier's own worktree, and `<run dir>/scratch/<session>/base`, outside
 the repository, for a verifier in the task worktree (`[verify] seat = "task"`), so the task's
 test runner never collects it. The verifier leaves it in place; `run.py` removes
@@ -81,7 +81,7 @@ A code worker's `check-report` also gets `--proof` and `--proof-dir <run dir>/pr
 
 The worker runs `mailbox.py report` and `run.py check-report` from its own session, so
 its permission mode must allow both. Allow only a `--body-file` path in the
-worktree's `.agentic-team/` folder if you write a permission rule for it. In `auto` mode nothing enforces that rule: the
+worktree's `.rkit/` folder if you write a permission rule for it. In `auto` mode nothing enforces that rule: the
 brief gives the worker the paths to `mailbox.py`, its context file, `tg.py` and the database, and only the
 worker's instructions keep it to the one report command. A verifier files with `mailbox.py file-verify`, which takes every value on its command line and runs the same `tg result add`; it needs no context file. It runs `tg.py` with the interpreter that runs `mailbox.py`, and refuses a `--tg` that is not an existing file named `tg.py`.
 
@@ -115,7 +115,7 @@ A round's kind names its role: `run.py round <id> rebase` gives the worker the M
 
 A role has a name of lowercase letters, digits and `-`, and a file `<name>.md`. `run.py` looks in two places and the first wins:
 
-1. The project: `.claude/agentic-team/roles/<name>.md` in the main checkout. Track it in git. It is not `.agentic-team/`, which is run state and is git-ignored.
+1. The project: `.claude/rkit/roles/<name>.md` in the main checkout. Track it in git. It is not `.rkit/`, which is run state and is git-ignored.
 2. The plugin: `templates/roles/<name>.md`.
 
 The roles a project has are the union of both folders. A project file with the name of a shipped role replaces it completely, unless it sets `extends` (see [Extending a role](#extending-a-role)).
@@ -211,8 +211,8 @@ Six workflows ship with the plugin, in [templates/workflows/](../templates/workf
 
 | What | Plugin default | Project override (track it in git) |
 |---|---|---|
-| Workflows | `templates/workflows/<name>.md` | `.claude/agentic-team/workflows/<name>.md` |
-| Stage library | `templates/workflows/stages.toml` | `.claude/agentic-team/workflows/stages.toml` |
+| Workflows | `templates/workflows/<name>.md` | `.claude/rkit/workflows/<name>.md` |
+| Stage library | `templates/workflows/stages.toml` | `.claude/rkit/workflows/stages.toml` |
 
 The project folder is the one that holds the project's roles. The workflows a project has are the union of both folders, and a project file replaces a plugin file of the same name, unless it sets `extends`. A project `stages.toml` adds stage types or overrides fields of a shipped type.
 

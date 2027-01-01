@@ -32,14 +32,16 @@ class HitsTest(unittest.TestCase):
 
     def test_a_hold_path_hits_by_its_new_and_by_its_old_path(self):
         for path in ("CODEOWNERS", "docs/CODEOWNERS", ".github/workflows/ci.yml", ".gitlab-ci.yml", "web/.gitattributes",
-                     ".mcp.json", ".claude/agentic-team/pr-manager.md",
-                     ".agentic-team.toml", ".agentic-team.local.toml", ".agentic-team/standing-orders.md", ".claude/settings.json",
+                     ".mcp.json", ".claude/rkit/pr-manager.md",
+                     ".claude/rkit", ".rkit", ".agentic-team", ".agentic-team.toml", ".agentic-team.local.toml",
+                     ".agentic-team/standing-orders.md", ".claude/agentic-team/pr-manager.md",
+                     ".rkit.toml", ".rkit.local.toml", ".rkit/standing-orders.md", ".claude/settings.json",
                      ".claude/settings.local.json", ".claude/hooks/x.py", ".githooks/pre-push", ".husky/pre-commit"):
             with self.subTest(path):
                 self.assertEqual(self.hits(self.change("M", path)), [f"hold path {path}"])
         self.assertEqual(self.hits(self.change("R", "tmp/a", ".githooks/a")), ["hold path .githooks/a"])
         self.assertEqual(self.hits(self.change("R", ".githooks/a", "tmp/a")), ["hold path .githooks/a"])
-        for path in ("db/migrations/0001.sql", ".claude/skills/verify/SKILL.md", ".claude/agentic-team/roles/x.md", "tests/test_a.py", "docs/CODEOWNERS.md"):
+        for path in ("db/migrations/0001.sql", ".claude/skills/verify/SKILL.md", ".claude/rkit/roles/x.md", "tests/test_a.py", "docs/CODEOWNERS.md"):
             with self.subTest(path):
                 self.assertEqual(self.hits(self.change("M", path)), [])
 
@@ -196,7 +198,7 @@ class LocalHoldTest(Base):
         return task, wt
 
     def send_back(self, task, why="name the column user_id"):
-        note = os.path.join(self.root, ".agentic-team", "note.txt")
+        note = os.path.join(self.root, ".rkit", "note.txt")
         with open(note, "w") as fh:
             fh.write(why)
         self.ok("decide", str(self.decision_of(task)), "--choice", "back", "--note-file", note)
@@ -252,7 +254,7 @@ class LocalHoldTest(Base):
 
     def test_the_owner_picks_one_of_the_choices_and_puts_words_in_the_note(self):
         task, _ = self.closed_task()
-        path = os.path.join(self.root, ".agentic-team", "words.txt")
+        path = os.path.join(self.root, ".rkit", "words.txt")
         with open(path, "w") as fh:
             fh.write("fine by me, ship it")
         out = self.run_cmd("decide", str(self.decision_of(task)), "--custom-file", path)
@@ -325,7 +327,7 @@ class OrdersTest(Base):
         self.write_config("")
         self.events("record")
         (did,) = [d["id"] for d in self.tg("ls", "--type", "decision")]
-        path = os.path.join(self.root, ".agentic-team", "words.txt")
+        path = os.path.join(self.root, ".rkit", "words.txt")
         with open(path, "w") as fh:
             fh.write("yes, turn it off")
         out = self.run_cmd("decide", str(did), "--custom-file", path)

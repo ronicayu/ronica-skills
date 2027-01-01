@@ -9,8 +9,8 @@ Usage:
     config.py [--root DIR] model <tier|override key>
     config.py [--root DIR] hold-rate [--last 200]
 
-Merges <root>/.agentic-team.toml with the optional, gitignored
-<root>/.agentic-team.local.toml (local keys win; local lists replace tracked
+Merges <root>/.rkit.toml with the optional, gitignored
+<root>/.rkit.local.toml (local keys win; local lists replace tracked
 lists), fills in defaults from SCHEMA, and validates the result. A value of
 kind "choice:a,b" must be one of the listed strings. `check` reads no git
 state and makes no network call; run.py detects the code host from [merge].
@@ -83,12 +83,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import merge_rules  # noqa: E402
+import names  # noqa: E402
 from vocabulary import APPROVAL_LEVELS, VERIFY_KINDS  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TRACKED = ".agentic-team.toml"
+TRACKED = names.NEW["config"]
 GIT_NEEDED = (2, 38)
-LOCAL = ".agentic-team.local.toml"
+LOCAL = names.NEW["local"]
 TODO = "TODO"
 TIERS = ("mechanical", "implementation", "judgement", "verifier")
 MODEL_KINDS = ("model", "model?")
@@ -135,7 +136,7 @@ DISPOSABLE_DEFAULT = (
     # operating system files
     ".DS_Store", "Thumbs.db",
     # the session report files of rkit (each report is in Taskgraph), and the scratch folder of a session
-    ".agentic-team/", ".agentic-team-scratch/",
+    ".rkit/", ".rkit-scratch/", ".agentic-team/", ".agentic-team-scratch/",
 )
 
 
@@ -393,7 +394,7 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "10-minute timeout; an event keeps the last 5 lines of its output. A timeout, and a problem on this machine "
          "(a temporary worktree that cannot be made), are not a failure: nothing is accepted, pushed or started, a "
          "line says the check could not run, and the result is not kept. A pass or a failure is kept per (head, "
-         "target, command) in `.agentic-team/after-rebase-cache.json`, so `record` runs the command once for each "
+         "target, command) in `.rkit/after-rebase-cache.json`, so `record` runs the command once for each "
          "head. A non-zero exit counts as a conflict: `run.py round <id> rebase` starts a round when the merge of the "
          "head into the target passes `git merge-tree` but fails the check (the check runs in a temporary worktree of "
          "that merge); a local catch-up rebase (`catch_up = \"local\"`) runs it in the task worktree and, on a failure, "
@@ -708,8 +709,9 @@ def load(root="."):
     bad config; problems(config) reports what is wrong."""
     root = os.path.abspath(root)
     errors: list[str] = []
-    tracked_path = os.path.join(root, TRACKED)
-    local_path = os.path.join(root, LOCAL)
+    tracked_path = names.path(root, "config")
+    local_path = names.path(root, "local")
+    errors += names.conflicts(root)
 
     missing = not os.path.isfile(tracked_path)
     if missing:
@@ -724,7 +726,8 @@ def load(root="."):
 def merge(root, tracked, local, errors=(), missing=False):
     """The Config of two files that were read."""
     errors = list(errors)
-    errors += unknown_keys(tracked, TRACKED) + unknown_keys(local, LOCAL)
+    found = names.layout(root)
+    errors += unknown_keys(tracked, found["config"]) + unknown_keys(local, found["local"])
 
     merged = deep_merge(tracked, local)
     data = {}
@@ -1302,7 +1305,7 @@ def write_text(path, text):
     """Replace the file in one step. It keeps its mode; a symlink stays, and its target gets the text."""
     path = os.path.realpath(path)
     mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644
-    fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".agentic-team-")
+    fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".rkit-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
@@ -1332,7 +1335,7 @@ def change(root, request):
         value = None if reset and (section, key) in config_edit.EDITABLE else config_edit.new_value(section, key, current, request.get("value"))
         if request["was"] != config_edit.plain(current):
             return 3, {"state": "changed", "message": f"{section}.{key} has changed since the page read it. Look at the new value first."}
-        path, text = os.path.join(root, LOCAL), ""
+        path, text = names.path(root, "local"), ""
         if os.path.exists(path):
             with open(path, encoding="utf-8", newline="") as fh:
                 text = fh.read()
@@ -1365,7 +1368,7 @@ def workflow_check(config, root):
     a workflow file in the project. Empty otherwise, or while the config itself is broken."""
     if getattr(config, "missing", False) or problems(config):
         return []
-    folder = os.path.join(root, ".claude", "agentic-team", "workflows")
+    folder = os.path.join(names.path(root, "claude"), "workflows")
     if config["workflow_policy"]["enabled"] is not True and not (os.path.isdir(folder) and os.listdir(folder)):
         return []
     import roles  # noqa: PLC0415 - roles.py imports this module, so it is imported here, not at the top
@@ -1378,7 +1381,7 @@ def orders_warnings(root, run_dir=None):
     of worker.md or a role, and a brief that would hold more than the budget (scripts/orders.py). Never an error."""
     import glob  # noqa: PLC0415
     import orders  # noqa: PLC0415 - the module beside this one
-    path = os.path.join(run_dir or os.path.join(root, ".agentic-team"), "standing-orders.md")
+    path = os.path.join(run_dir or names.path(root, "state"), "standing-orders.md")
     try:
         with open(path, encoding="utf-8") as fh:
             text = re.sub(r"<!--.*?-->", "", fh.read(), flags=re.S)
@@ -1387,7 +1390,7 @@ def orders_warnings(root, run_dir=None):
     references = {}
     for name, pattern in (("worker.md", os.path.join(PLUGIN_ROOT, "agents", "worker.md")),
                           ("a shipped role", os.path.join(PLUGIN_ROOT, "templates", "roles", "*.md")),
-                          ("a project role", os.path.join(root, ".claude", "agentic-team", "roles", "*.md"))):
+                          ("a project role", os.path.join(names.path(root, "claude"), "roles", "*.md"))):
         for number, file in enumerate(sorted(glob.glob(glob.escape(os.path.dirname(pattern)) + os.sep + os.path.basename(pattern)))):
             try:
                 with open(file, encoding="utf-8") as fh:
@@ -1454,7 +1457,7 @@ def positive(text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--root", default=".", help="repository root holding .agentic-team.toml (default: .)")
+    parser.add_argument("--root", default=".", help="repository root holding .rkit.toml (default: .)")
     sub = parser.add_subparsers(dest="command", required=True)
     get = sub.add_parser("get", help="print one value")
     get.add_argument("key", help="dotted key, for example sessions.max_parallel")

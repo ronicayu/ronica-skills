@@ -29,7 +29,7 @@ def refuse_unless_agent_mode(run, command):
     mode = advisor_mode(run)
     if mode != "agent":
         raise Refused(f'`run.py {command}` works only with [advisor] mode = "agent", and it is "{mode}": set `mode = "agent"` under '
-                      "[advisor] in .agentic-team.toml"
+                      "[advisor] in the project config"
                       + ("; in builtin mode the sessions consult the advisor tool themselves" if mode == "builtin" else ""))
 
 

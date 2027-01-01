@@ -70,7 +70,7 @@ For a busy worker, a row that is still `pending` or `socket` after `pending_minu
 - **The socket post.** Every Claude Code session binds a Unix socket in `/tmp/cc-socks/`;
   only the same OS user can connect. `run.py` posts one JSON line (`{"type":"user","message":{...}}`). A busy
   worker reads it between tool calls; an idle one starts a new turn. The `SessionStart` check-in hook writes
-  `.agentic-team/inbox/<task>-<attempt>.addr` (the socket from `$CLAUDE_CODE_MESSAGING_SOCKET` and the hook's
+  `.rkit/inbox/<task>-<attempt>.addr` (the socket from `$CLAUDE_CODE_MESSAGING_SOCKET` and the hook's
   `session_id`). `run.py` posts only when the worker's process runs, that id equals the `sessionId` of the `claude agents`
   row, and the file is not older than the row's start. A post that works proves nothing: only the worker's `ack` row does.
 - **Stop plus resume.** `claude stop <id>` (when its process runs), then `claude --bg --resume <sessionId> <options> "<doorbell>"`,
@@ -133,7 +133,7 @@ revision (the rows after the newest `revise` row). One doorbell wakes the kept w
 conflicts with SCOPE, FORBIDDEN, STANDING ORDERS or ACCEPTANCE is reported `BLOCKED`, as for any steer (after an ask, when one is left).
 
 **A worker sends the Manager no message of its own.** A new result or `ask` row ends `run.py wait` (it reads Taskgraph
-every 5 seconds). When no `wait` of the Manager's session runs (nothing holds the lock on `.agentic-team/wait.pid`; the kernel drops it when a `wait` dies), `mailbox.py report`,
+every 5 seconds). When no `wait` of the Manager's session runs (nothing holds the lock on `.rkit/wait.pid`; the kernel drops it when a `wait` dies), `mailbox.py report`,
 `mailbox.py ask` and `mailbox.py file-verify` post one line to the socket in `manager.addr` after they file the row:
 `rkit: task <id> attempt <n> <kind> filed <STATUS>; run record`. A failed post is silent; `record` reads every
 row at the next wake. A row filed during the Manager's own turn, between `record` and the next `wait`, may wake it twice (the ring, then the first check of `wait`). A worker kept from before 0.51.0 has an old ctx and gets no ring until relaunched; run `wait` to cover it. A brief rendered before 0.51.0 may still tell its worker to send one line to the Manager
@@ -159,7 +159,7 @@ A worker asks first, and reports `BLOCKED` when a steer conflicts with a rule an
 worker could file a row `--by manager`; `inbox` ignores every row whose id `run.py` did not list.
 
 **One lock per task.** `launch`, `adopt`, `verify`, `close`, `merged`, `stop`, `abandon`, `answer`, `steer`, each task's
-part of `record`, and the worker's report command hold `.agentic-team/locks/task-<id>.lock` (an `flock`, waited for at
+part of `record`, and the worker's report command hold `.rkit/locks/task-<id>.lock` (an `flock`, waited for at
 most 2 minutes, by `record` 2 seconds), so the operator's terminal and the Manager cannot interleave a stop or a close with a resume, and a
 steer cannot arrive between the check and the filing of a report.
 

@@ -59,7 +59,7 @@ command is `file-verify`, which files its report.
 - **Your worktree.** Work and commit only inside your worktree, on its branch. Write
   nothing outside it except the report command and the proof folder that REPORT names. Before you write any
   result, run `git status --porcelain`. Commit anything your own VERIFY
-  created, or leave it in `.agentic-team-scratch/` and list it under `Files:`. Your report file does not show there,
+  created, or leave it in `.rkit-scratch/` and list it under `Files:`. Your report file does not show there,
   because git ignores it; leave it and do not list it. Then commit your work on your branch,
   so `Head` is always set and the worktree is clean. On `PASS`, use a message that names
   the task, unless your brief says otherwise. A commit message has no `Closes`, `Fixes` or `Resolves` keyword: write `Refs #n` for an
@@ -68,16 +68,16 @@ command is `file-verify`, which files its report.
   verifier commits nothing, and its report file is the one file it writes. Never push, rebase, merge, reset, delete branches, or check out
   another branch or commit. A verifier's worktree
   otherwise stays at the head and unchanged.
-- **Scratch files.** Keep every temporary file and folder in `.agentic-team-scratch/` at the top
+- **Scratch files.** Keep every temporary file and folder in `.rkit-scratch/` at the top
   of your worktree (git ignores it). Do not use `mktemp`, `/tmp` or another folder outside your
   worktree, except a folder your brief names. Delete nothing you put there; `run` removes the folder with the worktree after the
   merge. The one exception: a worker may delete a cache folder in its own worktree that its own
   run made. A verifier deletes nothing at all.
   - A second copy of the tree (a mutation copy) goes in
-    `.agentic-team-scratch/<name>/`. Give tools its absolute path (`git -C`, `uv run --project`,
+    `.rkit-scratch/<name>/`. Give tools its absolute path (`git -C`, `uv run --project`,
     `pnpm -C`) and do not `cd` into it, so later commands still run in the worktree.
   - For a run with a cold cache, point the tool at a new empty folder in
-    `.agentic-team-scratch/` (for example `--cache-location`, `VITEST_CACHE_DIR`,
+    `.rkit-scratch/` (for example `--cache-location`, `VITEST_CACHE_DIR`,
     `XDG_CACHE_HOME`) instead of deleting a cache. Never delete a shared cache or a cache outside
     your worktree.
 - **One command per step.** Do not change directory: give the tool the path (`git -C <dir>`,
@@ -118,7 +118,7 @@ command is `file-verify`, which files its report.
     folder in it loses that data. Use the instance that the project runs from its main checkout,
     as the project's docs say. If you need your own instance, give it its own project name,
     container names and ports (`docker compose -p <your worktree name>`), keep its data in a
-    folder in `.agentic-team-scratch/`, and stop its containers before you report (start them with `--rm`, or stop them with
+    folder in `.rkit-scratch/`, and stop its containers before you report (start them with `--rm`, or stop them with
     `docker compose -p <your worktree name> down`). Leave its data folder in place.
 - **Shared repository state.** All worktrees of a repository share one git config, and the
   `core.hooksPath` in it applies to every checkout. Do not write that config from your

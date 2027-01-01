@@ -31,10 +31,10 @@ class ProseLinesTest(unittest.TestCase):
 
     def test_the_manager_writes_down_what_must_outlast_the_conversation(self):
         manager, playbook = read("agents", "manager.md"), read("playbooks", "run.md")
-        self.assertIn("goes into `.agentic-team/manager-orders.md` in the same turn", manager)
+        self.assertIn("goes into `.rkit/manager-orders.md` in the same turn", manager)
         self.assertIn("standing-orders.md", manager)
         self.assertIn("task's notes", manager)
-        self.assertIn("goes into `.agentic-team/manager-orders.md` in the same turn", playbook)
+        self.assertIn("goes into `.rkit/manager-orders.md` in the same turn", playbook)
         self.assertIn("task's notes", playbook)
 
     def test_the_pickup_steps_run_prime_then_record_manager(self):

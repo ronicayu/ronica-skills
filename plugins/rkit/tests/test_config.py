@@ -158,7 +158,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(self.run_cli("check")[:2], (0, "ok\n"))
 
     def test_template_needs_filling(self):
-        with open(os.path.join(config.PLUGIN_ROOT, "templates", "agentic-team.toml")) as fh:
+        with open(os.path.join(config.PLUGIN_ROOT, "templates", "rkit.toml")) as fh:
             self.write(fh.read())
         found = config.problems(config.load(self.root))
         self.assertEqual(len(found), 2, found)
@@ -330,7 +330,7 @@ class ConfigTest(unittest.TestCase):
         self.write(MINIMAL + '[merge]\ndisposable = ["TODO"]\n')
         self.assertEqual(config.problems(config.load(self.root)),
                          ['merge.disposable is TODO; set it, or "" / [] if it does not apply'])
-        self.assertEqual(len(config.DISPOSABLE_DEFAULT), 37)
+        self.assertEqual(len(config.DISPOSABLE_DEFAULT), 39)
         for pattern in config.DISPOSABLE_DEFAULT:
             self.assertEqual(config.pattern_problems("x", [pattern, "!" + pattern]), [], pattern)
 
@@ -402,8 +402,8 @@ class ConfigTest(unittest.TestCase):
         loaded = config.load(self.root)
         self.assertEqual(config.problems(loaded), [])
         self.assertEqual((loaded["compat"]["external_users"], loaded["maintenance"]["verify_skill_days"]), (True, 0))
-        for text, wanted in (('[lessons]\nwarn_days = 14\n', "remove [lessons] from .agentic-team.toml: "),
-                             ('[maintenance]\nlessons_days = 7\n', "remove lessons_days from [maintenance] in .agentic-team.toml: "),
+        for text, wanted in (('[lessons]\nwarn_days = 14\n', "remove [lessons] from .rkit.toml: "),
+                             ('[maintenance]\nlessons_days = 7\n', "remove lessons_days from [maintenance] in .rkit.toml: "),
                              ('[maintenance]\nverify_skill_days = -1\n', "maintenance.verify_skill_days must be an integer that is 0 or more, not -1"),
                              ('[maintenance]\nverify_skill_days = "monthly"\n', "maintenance.verify_skill_days must be an integer"),
                              ('[compat]\nexternal_users = "no"\n', "compat.external_users must be true or false"),
@@ -495,7 +495,7 @@ class ConfigTest(unittest.TestCase):
         self.write(MINIMAL + '[profiles]\napi = "/somewhere"\n', local=True)
         self.write(MINIMAL)
         found = config.problems(config.load(self.root))
-        self.assertEqual(found, ["remove [profiles] from .agentic-team.local.toml: one Manager runs all sessions under "
+        self.assertEqual(found, ["remove [profiles] from .rkit.local.toml: one Manager runs all sessions under "
                                  "its own account (0.50.0)"])
         self.assertEqual(self.run_cli("check")[0], 2)
         os.remove(os.path.join(self.root, config.LOCAL))
@@ -508,7 +508,7 @@ class ConfigTest(unittest.TestCase):
             judgement = { model = "opus", profile = "nope" }
         """)
         found = config.problems(config.load(self.root))
-        tail = "in .agentic-team.toml: one Manager runs all sessions under its own account (0.50.0)"
+        tail = "in .rkit.toml: one Manager runs all sessions under its own account (0.50.0)"
         self.assertEqual(found, [f"remove profile from models.mechanical {tail}",
                                  f"remove profile from models.overrides.data migration {tail}",
                                  f"remove profile from models.verifier_by_tier.judgement {tail}"])
@@ -525,7 +525,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.problems(config.load(self.root)), [])  # 0 forbids asks
         for bad, text in (('asks_per_attempt = -1', "asks_per_attempt must be an integer that is 0 or more"),
                           ('pending_minutes = 0', "pending_minutes must be a positive integer"),
-                          ('doorbell = "socket"', "remove doorbell from [messaging] in .agentic-team.toml"),
+                          ('doorbell = "socket"', "remove doorbell from [messaging] in .rkit.toml"),
                           ('tg_poll = 5', "unknown key messaging.tg_poll")):
             self.write(MINIMAL + "[messaging]\n" + bad + "\n")
             self.assertIn(text, " ".join(config.problems(config.load(self.root))))

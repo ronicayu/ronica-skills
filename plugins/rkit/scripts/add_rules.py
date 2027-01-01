@@ -217,7 +217,7 @@ def without_keys(pairs: list[str], *skip: str) -> list[str]:
 
 def check_workflow_options(enabled: bool, kind: str | None) -> None:
     if not enabled:
-        raise Refused("workflows are off; set `enabled = true` under [workflow_policy] in .agentic-team.toml to use --workflow")
+        raise Refused("workflows are off; set `enabled = true` under [workflow_policy] in the project config to use --workflow")
     if kind:
         raise Refused("--workflow creates tasks and decisions of its own; leave out --type")
 

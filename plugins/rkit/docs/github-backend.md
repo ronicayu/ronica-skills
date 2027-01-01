@@ -41,7 +41,7 @@ What you do:
 3. Answer again the asks that `record` prints, and steer again what a worker
    had not acked.
 
-The run folder `.agentic-team/` (the standing orders, the inbox files, the list of stopped sessions) and the worktrees are not in
+The run folder `.rkit/` (the standing orders, the inbox files, the list of stopped sessions) and the worktrees are not in
 Taskgraph either: they stay on the old machine. Copy the standing orders on the new one.
 
 ## Result kinds on the Taskgraph GitHub backend

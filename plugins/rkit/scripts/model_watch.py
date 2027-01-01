@@ -1,6 +1,6 @@
 """Which model serves each tier, and the tasks that a verifier must check after it changed.
 
-`run.py` keeps the state in `.agentic-team/models-seen.json` and holds a lock around every change. The state is, for each
+`run.py` keeps the state in `.rkit/models-seen.json` and holds a lock around every change. The state is, for each
 tier, {"alias", "aliases", "since", "models", "change"}:
 - `alias` is what the config names now, and `aliases` maps each alias the tier had to the model last seen behind it, or None;
 - `since` is when the first session on the present model started to use it;
