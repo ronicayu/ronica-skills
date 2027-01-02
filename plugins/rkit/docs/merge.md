@@ -181,7 +181,7 @@ the Manager. It changes no code and gives Taskgraph no command of its own; see "
 To use it:
 
 1. Make the `MERGE:` line of `standing-orders.md` exactly `MERGE: pr-manager`, so `record` does not merge as well, and
-   approve it when `record` asks (any other text after `MERGE:` lets `record` merge too). A project whose queue file existed
+   approve it when `record` asks (a `MERGE:` line that does not name the pr-manager lets `record` merge too). A project whose queue file existed
    when `run.py` first stored the approved values needs no change: its pr-manager may merge without a `MERGE:` line, also
    after another `MERGE:` line came and went. That permission ends when `MERGE: pr-manager` is approved; from then on
    the line decides. Set `[merge] draft = true`, so new requests open as drafts.

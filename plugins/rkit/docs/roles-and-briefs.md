@@ -36,7 +36,7 @@ with `merge.remove_worktrees = false`), and keeps the small log files of that fo
 `<run dir>/archive/scratch/<session>/`. If `git worktree add` fails, `run.py` emits `base-fallback` and the brief
 tells the verifier to export the base with `git archive` instead. The verifier runs git with
 `--no-optional-locks`. A worker brief, while revisions are on, has a
-`Revision.` paragraph in MAILBOX: after its report the worker stays idle; a
+`Revision.` line in MAILBOX that points to Revision in `agents/worker.md`: after its report the worker stays idle; a
 later pointer can be a revision, whose one `finding` steer it acks once with
 one `F<n>: <action>` line per finding, fixes in SCOPE with new commits, and
 answers with a new, complete report (`Revision: <n>` after `Status:`, each

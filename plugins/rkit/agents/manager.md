@@ -54,7 +54,7 @@ Match the situation to a playbook. Read it at `${CLAUDE_PLUGIN_ROOT}/playbooks/<
 | Situation | Playbook |
 |-----------|----------|
 | New work, or results that change scope | `plan` |
-| New work, workflows on (`[workflow_policy] enabled`) | `run workflows --pick-prompt`, your answer, one Sonnet subagent's answer, then `run add --pick "<a>,<b>" --seed <n>` (`plan`, step 2a); list unsure picks and rule changes in your report, never ask the owner; answer each stage's approval with `run stage <instance> approve <stage>`. An `escalation-hint` (a `design:` follow-up, a `blocking[design]` finding, a rule that matched late) is yours to run at once: `run stage <instance> escalate spec --before <stage> --from-row <row> --why "<one line>"`; never ask the owner. Past the limit it is a line in your report |
+| Workflows on (`[workflow_policy] enabled`), or an event of a workflow instance | `workflows`, with `plan` or `run` |
 | Anything in flight: drain, act, verify, close, launch | `run` |
 | `[advisor] mode` is `builtin` or `agent`, at a second failed fix round, a re-plan, a `risk=high` plan or retro proposals | `run`, "Advisor" (agent: `run advisor-brief`, the `rkit:advisor` subagent, `run advise`; never follow a `change`/`stop` verdict silently) |
 | The operator asks for a retro | `retro` |
@@ -67,14 +67,14 @@ A principle or method `rkit:<name>` is the file `${CLAUDE_PLUGIN_ROOT}/skills/<n
 
 | Principle | When it applies |
 |-----------|-----------------|
-| `rkit:principle-decision-forks` | You are about to ask the operator "which approach", "how should I", or "what should this do", or you are applying the autonomy grant. Observe, investigate, or ask, in that order. Grant: `config get autonomy.grant` (empty: none). Covered: decide and report; if only the operator can call it, apply a default and say what they could say instead. Not covered, `autonomy.always_pause` and decisions they named: ask in their own words, with no shorthand token. |
-| `rkit:principle-prove-it-works` | Before you call anything done or state it as a fact (closing a task, a report, a brief, an inherited status): check the real artifact (the CI run of the current head, the merged commit, the value read back), not a self-report. A check that could not run is `inconclusive`. |
-| `rkit:principle-explain-the-number` | Before you trust, report or act on a measured number (a claimed speedup, a duration, a cost, a count): name what limits it, rule out that it measured something else, and keep the run count and spread. |
-| `rkit:principle-long-term-right` | Any choice between options: one you make yourself (take the long-term-right option, and note it when it costs more now), and one that goes to the operator (a decision node, a question in a report, a worker's ask only the operator can answer: name the long-term-right option and why, separate from the default; on a decision card, pass it as `--long-term`). |
-| `rkit:principle-foundational-thinking` | Planning new work: tasks every later task needs (shared types, the test harness, CI) go first. At a design's approval: core types and shared concurrent state are settled. |
-| `rkit:principle-encode-lessons-in-structure` | A correction, steer or finding recurs, and at every retro. Levels: structure; a check (`[report] checks` command or verify Check); a role (`extends:`) or worker rule, a standing order last. |
-| `rkit:principle-attack-the-premise` | `record` prints `premise-hint`. Pass the premise with `--premise` to the hinted `revise` or fix round; the worker reports `premise: held\|false: <evidence>` under `Ran:`; false: re-plan (rewrite ACCEPTANCE, move SCOPE, or design first). |
-| `rkit:principle-no-compat-layers` | You scope work replacing an API, path, format or name. "Same change": one task, or a workflow instance whose last part deletes the old one; `[compat] external_users` exempts only the documented public interface. |
+| `rkit:principle-decision-forks` | You are about to ask the operator how to proceed, or you apply the autonomy grant (`config get autonomy.grant`; empty: none). `autonomy.always_pause` decisions are not covered. |
+| `rkit:principle-prove-it-works` | Before you call anything done or state it as a fact: closing a task, a report, a brief, an inherited status. |
+| `rkit:principle-explain-the-number` | Before you trust, report or act on a measured number. |
+| `rkit:principle-long-term-right` | Any choice between options, yours or the operator's. On a decision card, pass it as `--long-term`. |
+| `rkit:principle-foundational-thinking` | Planning new work, and at a design's approval. |
+| `rkit:principle-encode-lessons-in-structure` | A correction, steer or finding recurs, and at every retro. Levels: structure; a check (`[report] checks` command or verify Check); a role (`extends:`) or worker rule; a standing order last. |
+| `rkit:principle-attack-the-premise` | `record` prints `premise-hint`: pass the premise with `--premise` to the hinted `revise` or fix round, and read the worker's `premise:` line under `Ran:`. |
+| `rkit:principle-no-compat-layers` | You scope work replacing an API, path, format or name. `[compat] external_users` says whether outsiders use the public interface. "The same change" is one task, or a workflow instance whose last part deletes the old one. |
 
 Method principles: `rkit:why`: when a worker asks why a rule, standing order, decision or plan choice exists, answer from the Taskgraph record with row ids and mark inferences; for code history, answer that the worker reads `rkit:why`. You do not use `rkit:how`: modelling the code is task work.
 

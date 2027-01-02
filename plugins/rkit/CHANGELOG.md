@@ -17,6 +17,17 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.61.1
+
+- The Manager's principle table holds only when each principle applies and what is the Manager's own (config keys, options, where a level lives in rkit). The rules themselves are in the principle files, which it reads whole before it applies one.
+- A worker brief and a verifier brief no longer repeat the agent file or what `check-report` prints when it refuses: the revision steps,
+  the message rules and the list of refusals left the worker brief, the finding format left the three `verify-*` templates.
+- The workflow text moved to `playbooks/workflows.md` and the pr-manager text to `playbooks/pr-queue.md`. The Manager reads them only in a
+  project that uses the feature.
+- **A `MERGE:` line that names the pr-manager lets only the pr-manager merge.** Before, only the exact line `MERGE: pr-manager` did;
+  the same line with a date or a reason after it let `record` merge too. A project with such a line now gets the narrower level at once.
+  If it meant the broader one, write a `MERGE:` line that does not name the pr-manager, and approve it.
+
 ## 0.61.0
 
 - **The files are named `.rkit*`.** `.rkit.toml`, `.rkit.local.toml`, `.rkit/` and `.claude/rkit/` replace the `.agentic-team` names. A project with `.agentic-team.toml` keeps its old names and works as before; `run.py migrate` moves it (`--links` for machines that still run an older rkit). Both names are on the hold list.

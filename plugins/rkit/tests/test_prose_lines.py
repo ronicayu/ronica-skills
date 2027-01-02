@@ -37,6 +37,11 @@ class ProseLinesTest(unittest.TestCase):
         self.assertIn("goes into `.rkit/manager-orders.md` in the same turn", playbook)
         self.assertIn("task's notes", playbook)
 
+    def test_the_rules_that_left_the_brief_are_in_the_worker_file(self):
+        worker = " ".join(read("agents", "worker.md").split())
+        self.assertIn("`check-report` refuses a report while a steer has no ack.", worker)
+        self.assertIn("The report command refuses while the ack does not name every finding.", worker)
+
     def test_the_pickup_steps_run_prime_then_record_manager(self):
         for text in (read("agents", "manager.md"), read("skills", "manager", "SKILL.md")):
             first, second = text.find("run\" prime"), text.find("run\" record --manager")
