@@ -173,7 +173,7 @@ Lists the model that serves each tier, its last change, and for each new model h
 #### `run.py revise`
 
 ```text
-run.py revise ID [--premise SENTENCE] [--no-premise WHY]
+run.py revise ID [--drop DROP] [--premise SENTENCE] [--no-premise WHY]
 ```
 
 After a verifier session's `verify-failed` verdict with `blocking:` lines, or a held change the owner sent back, files a `revise` row, sets `revision`, moves the phase to `running` with no verdict, files one `finding` steer that lists the blocking lines as `F1` to `Fn` and wakes the attempt's own worker session: a revision (see [Revisions](lifecycle.md#revisions-fix-in-place)). Refused while `record` shows a `premise-hint` and neither `--premise` nor `--no-premise` is given (`--premise` adds a `P0: premise: ...` line to the steer, which the worker's ack must name like each `F<n>`). Refused when no revision is possible (the message names the old path, `launch` or `abandon`), under a STOP order (exit 3), while the verifier still works, and on a full session cap. Prints `revised`, and `verifier-leftovers` when it stashed the verifier's changes.
@@ -181,6 +181,7 @@ After a verifier session's `verify-failed` verdict with `blocking:` lines, or a 
 | Option | Argument | Default | Meaning |
 |---|---|---|---|
 | `ID` |  |  | the task id |
+| `--drop` | `DROP` |  | leave out the n-th blocking: line of the verdict, with the reason (repeatable; never all of them) |
 | `--premise` | `SENTENCE` |  | the one sentence that every failed fix took for granted (principle attack-the-premise): the worker tests it first. Required while `record` shows an open premise-hint |
 | `--no-premise` | `WHY` |  | instead of --premise: why no shared premise applies; the worker is told nothing |
 
@@ -647,7 +648,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 145 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 146 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -698,6 +699,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `unclosed` | A verdict exists and the task is not closed; the next step names the command. |
 | `override` | The Manager changed a verifier's verdict with `close --override-verifier`. |
 | `verdict` | `close` recorded a verdict that does not close the task. |
+| `finding` | One `blocking:` line of a verify-failed verdict that `revise` can send, numbered as `revise --drop` takes it. |
 | `revised` | A revision started: the blocking findings went to the attempt's own worker session. |
 | `premise-hint` | A task failed twice on the same blocking category, or reported ISSUES twice: `launch` and `revise` refuse until the Manager writes the shared premise down (`--premise`) or says why none applies (`--no-premise`). |
 | `arrived` | A worker result arrived for the attempt. |
@@ -931,7 +933,7 @@ The grant never overrides safety rules, required approvals, or constraints. See 
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `adjacent` | a list of adjacent-change kinds | `[]` | Kinds of change outside a task's SCOPE that a worker may make without `BLOCKED`. `"lower-ratchet"`: only lower a baseline, ratchet or allow-list count (never raise it, never add an entry). `"stale-exemption"`: delete an exemption or baseline row that a scanner run in this attempt proves stale. `"own-lint"`: fix lint or format errors that this attempt's change caused in files outside SCOPE. `"own-dependents"`: change a caller, test, fixture, generated file, doc or API sample of the code that this attempt changes, as far as an ACCEPTANCE line, a VERIFY command or a gate that the brief names needs it. `"own-registry"`: add the entry that a check requires for a file this attempt adds, in a table that must list every file (never an exemption, a baseline row or an allow-list entry). `"convention-place"`: put new code in the file where the repository's conventions place it, for example a schema file or a facade, when that file is outside SCOPE. `"moved-path"`: change the code that a SCOPE path meant, when that path does not exist at the base and `git grep` finds that code in exactly one other place. When set, the worker brief's SCOPE gains one line that names the kinds, and the worker lists each such change under `Deviations:` as `adjacent: <kind>: <path>`. The verifier brief names the same kinds and checks each `adjacent:` line. |
+| `adjacent` | a list of adjacent-change kinds | `["own-dependents"]` | Kinds of change outside a task's SCOPE that a worker may make without `BLOCKED`. `"lower-ratchet"`: only lower a baseline, ratchet or allow-list count (never raise it, never add an entry). `"stale-exemption"`: delete an exemption or baseline row that a scanner run in this attempt proves stale. `"own-lint"`: fix lint or format errors that this attempt's change caused in files outside SCOPE. `"own-dependents"`: change a caller, test, fixture, generated file, doc or API sample of the code that this attempt changes, as far as an ACCEPTANCE line, a VERIFY command or a gate that the brief names needs it. `"own-registry"`: add the entry that a check requires for a file this attempt adds, in a table that must list every file (never an exemption, a baseline row or an allow-list entry). `"convention-place"`: put new code in the file where the repository's conventions place it, for example a schema file or a facade, when that file is outside SCOPE. `"moved-path"`: change the code that a SCOPE path meant, when that path does not exist at the base and `git grep` finds that code in exactly one other place. When set, the worker brief's SCOPE gains one line that names the kinds, and the worker lists each such change under `Deviations:` as `adjacent: <kind>: <path>`. The verifier brief names the same kinds and checks each `adjacent:` line. `[]` allows none. |
 
 ### `[report]`
 

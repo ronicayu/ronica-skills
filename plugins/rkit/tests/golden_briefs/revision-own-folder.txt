@@ -6,6 +6,7 @@ The task session fixed your blocking findings in the same attempt. Judge the new
 - The change since your last verdict: `(no commit range: compare the output again)`.
 - A CI run counts only for the commit it ran on: a run of the old head, or of any commit but `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, proves nothing about the new head.
 - Rerun every VERIFY command and every `Checks` command of the project verify skill (`.claude/skills/verify/SKILL.md`: lint, type check, tests) at the new head. Then check that each of your findings below is fixed, and check the code that the diff above touched. Do not run the rest of the method again: a line that the diff does not touch keeps your earlier result.
+- A `finding F<n>: disputed: <evidence>` line under the worker's `Deviations:` means it changed nothing for F<n>. Test the evidence. Withdraw the finding when it holds; keep it only with an observation that answers it.
 - Your rules from the first brief stand: read only, scratch files only where it said.
 
 ## ACCEPTANCE

@@ -10,7 +10,7 @@ import host as codehost
 import record_rules as recrules
 import request_rules as rrules
 from answers import apply_decision_defaults, pickup_decisions
-from attempts import (escalation_hint, frozen_checks, landed_in_batch, premise_state, revision_gap, revision_possible,
+from attempts import (say_findings, escalation_hint, frozen_checks, landed_in_batch, premise_state, revision_gap, revision_possible,
                       round_carry, verify_kind)
 from briefs import quote
 from cleanup import cleanup, sweep_due
@@ -202,6 +202,9 @@ class RecordShell(SalvageShell):
 
     def revision_possible(self, rows):
         return revision_possible(self.run, self.task, rows)
+
+    def say_findings(self, attempt, rows):
+        say_findings(self.run, self.task, attempt, rows)
 
     # --- the task's worktree and the repository
 

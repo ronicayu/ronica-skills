@@ -906,6 +906,16 @@ class ReviseTest(Case):
                          "Steer: 2 blocking findings and the premise P0, to test first of verify #7; fix each, and ack this steer "
                          "once with one line per finding\nKind: finding\nRevision: 2 (verify #7)\nP0: premise: p\nF1: a\nF2: b\n")
 
+    def test_the_manager_may_drop_some_findings_never_all(self):
+        lines = ["blocking: a", "blocking: b"]
+        self.assertEqual(rules.drop_findings(lines, []), ([("F1", "blocking: a"), ("F2", "blocking: b")], []))
+        kept, dropped = rules.drop_findings(lines, [["F1", "no  ACCEPTANCE line asks it"]])
+        self.assertEqual((kept, dropped), ([("F2", "blocking: b")], [("F1", "blocking: a", "no ACCEPTANCE line asks it")]))
+        self.assertIn("F2: blocking: b\n", rules.finding_steer({"id": 7}, ["blocking: b"], 1, ids=["F2"]))
+        for drops in ([["F3", "x"]], [["F1", " "]], [["F1", "x"], ["F1", "y"]], [["F1", "x"], ["F2", "y"]]):
+            with self.subTest(drops=drops), self.assertRaises(rules.Refused):
+                rules.drop_findings(lines, drops)
+
     def revisable(self, t=None, phase="verdict_failed", a=None, drop="", **given):
         t = t or task(phase=phase)
         base = {"orders": types.SimpleNamespace(stop=False, stop_line=""), "refuse_unless_running": 2, "rows": [worker()],

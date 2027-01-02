@@ -75,7 +75,7 @@ def ask_problems(text):
 
 def action_prompt(finding_id):
     """The text after the id in an `--action` example: a premise is tested, a finding is changed."""
-    return "<how you will test the premise>" if finding_id == "P0" else "<what you will change>"
+    return "<how you will test the premise>" if finding_id == "P0" else "<what you will change, or disputed: evidence>"
 
 
 def unacked_text(steer, rows):

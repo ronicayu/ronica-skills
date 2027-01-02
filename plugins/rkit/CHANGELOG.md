@@ -17,6 +17,21 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.62.0
+
+- **A worker may dispute a finding.** It acks `F<n>: disputed: <evidence>` and changes nothing for it; the verifier tests the evidence and
+  withdraws the finding or answers it. `run.py revise --drop F<n> "<why>"` lets the Manager leave a finding out (recorded, shown to the
+  verifier, never all of them). `close` and `record` print each line as `finding F<n>`. A `blocking:` line now names what it breaks: an ACCEPTANCE line, a gate or standing order, or a failing
+  input or command.
+- **`[scope] adjacent` defaults to `["own-dependents"]`** (it was `[]`): a worker may change the callers, tests and docs that its change
+  needs; `[]` restores the old rule. A `;` before "also" no longer ends the writable part of SCOPE, and `read-only:` does.
+- **Two form rules are gone.** The one-command-per-Bash-call rule is in a brief only when `sessions.permission_mode` is neither `auto`
+  nor `bypassPermissions`. `check-report` no longer asks for the words "red" and "green" in a `test:` proof line.
+- **A change outside SCOPE needs a verifier.** Before, only a verifier looked for one, and a `risk=low` code task went to none. Now `record`
+  names the files and hints `run.py verify`, and `close` refuses a passing `--verdict` when no verifier judged the change. It needs no
+  setting, and no `adjacent` kind exempts a file: the worker's own label is not evidence. It refuses no report. Expect more verifier runs where a task's SCOPE is narrower than what its change needs; write the paths,
+  directories or globs the task may write. A SCOPE that names no path is not judged.
+
 ## 0.61.1
 
 - The Manager's principle table holds only when each principle applies and what is the Manager's own (config keys, options, where a level lives in rkit). The rules themselves are in the principle files, which it reads whole before it applies one.

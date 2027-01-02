@@ -73,6 +73,9 @@ TG = os.path.join(PLUGINS, "taskgraph", "skills", "taskgraph", "scripts", "tg.py
 with open(os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")) as fh:
     PLUGIN_VERSION = json.load(fh)["version"]
 
+# The default SCOPE of a test task: the fixtures commit files anywhere, and the glob keeps every one inside SCOPE
+ANY_FILE = "src/ **"
+
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, re, signal, subprocess, sys, time
 
@@ -685,7 +688,7 @@ class Base(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         return json.loads(stdout)
 
-    def add_task(self, title="Sweep domains", notes="Why: reason.\n- [ ] done", scope="src/", verify="make test",
+    def add_task(self, title="Sweep domains", notes="Why: reason.\n- [ ] done", scope=ANY_FILE, verify="make test",
                  start=False, depends=(), env=None, **meta):
         pairs = [f"scope={scope}", f"verify={verify}", "estimate=1"] + [f"{k}={v}" for k, v in meta.items()]
         args = ["add", title, "--notes", notes, "--meta", *pairs]
@@ -1975,6 +1978,24 @@ class RunTest(Base):
         self.assertIn("Verdict: test-verified", filed["body"])
         self.assertIn("Ran: pytest ok", filed["body"])
         self.assert_awaiting(task)
+
+    def test_a_change_outside_scope_needs_a_verifier(self):
+        task = self.running_task(scope="src/", base=json.dumps(self.git("rev-parse", "HEAD")))
+        self.pass_report(task)  # it commits out.txt
+        self.assertIn(f"run.py verify {task} (it changes files outside SCOPE: out.txt)",
+                      self.one(self.events("record"), "arrived")["next"])
+        out = self.run_cmd("close", str(task), "--verdict", "test-verified", "--ran", "pytest ok")
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("needs one: it changes files outside SCOPE: out.txt", out.stderr)
+        self.add_result(task, "PASS", "Verdict: test-verified\nHead: " + self.git("rev-parse", "HEAD", cwd=self.task_wt(task)),
+                        kind="verify", by="verify-1-1")
+        self.ok("close", str(task))
+
+    def test_a_change_inside_scope_takes_the_managers_verdict(self):
+        task = self.running_task(scope="out.txt", base=json.dumps(self.git("rev-parse", "HEAD")))
+        self.pass_report(task)
+        self.assertNotIn("SCOPE", self.one(self.events("record"), "arrived")["next"])
+        self.ok("close", str(task), "--verdict", "test-verified", "--ran", "pytest ok")
 
     def test_45_failed_and_blocked_verdicts_map_to_statuses(self):
         task = self.running_task()
@@ -7631,6 +7652,48 @@ class RevisionTest(Base):
         out = self.run_cmd(*args)
         self.assertEqual(out.returncode, code, out.stdout + out.stderr)
         return out.stderr
+
+    def test_close_and_record_number_the_findings_as_drop_takes_them(self):
+        task, wt, head, events = self.failed(lines=("src/a.py:1: a check fails", "README.md: " + "x" * 400))
+        lines = [e["detail"] for e in self.named(events, "finding")]
+        self.assertEqual(lines[0], "F1: blocking: src/a.py:1: a check fails")
+        self.assertTrue(lines[1].startswith("F2: blocking: README.md: xxx") and lines[1].endswith("x…") and len(lines) == 2, lines)
+        self.assertEqual([e["detail"] for e in self.named(self.events("record"), "finding")], lines)
+        self.ok("revise", str(task), "--drop", "F2", "no ACCEPTANCE line asks it")
+        self.assertNotIn("finding", [e["event"] for e in self.events("record")])
+
+    def test_revise_drops_a_finding_and_the_verifier_is_told(self):
+        task, wt, head, _ = self.failed(lines=("src/a.py:1: a check fails", "README.md: wants more than ACCEPTANCE"))
+        self.assertIn("names every finding", self.refused("revise", str(task), "--drop", "F1", "a", "--drop", "F2", "b"))
+        out = self.one(self.events("revise", str(task), "--drop", "F2", "no ACCEPTANCE line asks it"), "revised")
+        self.assertIn("F2 dropped: no ACCEPTANCE line asks it", out["detail"])
+        steer = [r for r in self.results(task) if r["kind"] == "steer"][-1]["body"]
+        self.assertIn("F1: blocking: src/a.py", steer)
+        self.assertNotIn("README.md", steer)
+        row = [r for r in self.results(task) if r["kind"] == "revise"][-1]["body"]
+        self.assertIn("Dropped: F2: blocking: README.md", row)
+        self.second_pass(task, wt)
+        self.ok("record")
+        self.ok("verify", str(task))
+        with open(os.path.join(self.root, ".rkit", "briefs", f"task-{task}-1-verify-r1.md")) as fh:
+            text = fh.read()
+        self.assertIn("The Manager dropped these findings.", text)
+        self.assertIn("F2: blocking: README.md: wants more than ACCEPTANCE (the Manager: no ACCEPTANCE line asks it)", text)
+
+    def test_a_revision_that_only_disputes_goes_to_the_verifier_at_the_same_head(self):
+        task, wt, head, _ = self.revised()
+        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nRevision: 1\nBranch: worktree-task-1\nHead: {head}\n"
+                        f"Worktree: {wt}\nDeviations: finding F1: disputed: the check passes, exit 0\nCheckpoint: {CHECKPOINT}\n",
+                        by="task-1-1")
+        rows = json.load(open(self.agents_file))
+        for row in rows:
+            if row["id"].startswith("sess-copy"):
+                row.update(status="idle", state="done")
+        self.agents(*rows)
+        self.ok("record")
+        self.ok("verify", str(task))
+        with open(os.path.join(self.root, ".rkit", "briefs", f"task-{task}-1-verify-r1.md")) as fh:
+            self.assertIn("finding F1: disputed: the check passes, exit 0", fh.read())
 
     def test_a_revise_that_died_after_the_resume_starts_no_second_worker(self):
         task, wt, head, _ = self.failed()

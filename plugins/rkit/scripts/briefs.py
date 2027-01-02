@@ -162,6 +162,7 @@ class BriefFacts:
     round_stale_base: str = ""
     worker: WorkerFacts | None = None
     verifier: VerifierFacts | None = None
+    one_command: bool = False  # the permission mode asks for each chained command
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,7 @@ class RevisionFacts:
     edited_tests: tuple
     ci: CiRun | None
     summary_lang: str
+    dropped: tuple = ()  # the `Dropped:` lines of the attempt's revise rows
 
 
 def tg_command(facts):
@@ -519,7 +521,7 @@ def worker_values(facts, verify, role_text, why):
                   f"Base commit: {base}. Your worktree is already at the base commit `{base}`, on branch "
                   f"`{task_branch(tid)}`. Do not reset it or check out another commit. If "
                   f"`git rev-parse HEAD` is not `{base}`, report BLOCKED and change nothing."))
-                  + (NEUTRAL_COMMITS if worker.neutral else ""),
+                  + (NEUTRAL_COMMITS if worker.neutral else "") + (ONE_COMMAND if facts.one_command else ""),
         "CHECKPOINT": checkpoint,
         "UPSTREAM": "\n\n".join(fit_carried(upstream_parts(facts), facts.carried_report_bytes, facts.carried_total_bytes,
                                              tg_command(facts))),
@@ -586,16 +588,20 @@ VERIFIER_FINDINGS = """### Findings
 
 Label every finding. Write one `Issues:` field, one finding per line. Each line under `Issues:` starts with `blocking:` and says why it blocks; a category is optional: `blocking[stale-ref]:`, `blocking[claim]:`, `blocking[test]:`, `blocking[scope]:`, `blocking[shots]:`, `blocking[behaviour]:`, `blocking[evidence]:` (the report's `Proof:` is missing, weak, from another commit, or does not show what GOAL asks) or `blocking[design]:` (a required design decision is absent, or contradicts the code: on a workflow stage the Manager puts a spec stage in front of it). Blocking: a real defect \
 (behaviour, output, red test), a design gap (an undefined decision, a contradiction), an acceptance line not met, a \
-scope breach, an error that reaches product output or user-visible text, any security or data-correctness risk. A \
+scope breach, an error that reaches product output or user-visible text, any security or data-correctness risk. Each \
+`blocking:` line names what it breaks: an ACCEPTANCE line, a gate or standing order, or an input or command with the expected \
+and the actual result; a concern that names none of these is non-blocking, whatever its category. A \
 non-blocking finding goes under `Follow-ups:` as `nonblocking: <finding>: <why it does not block>`. Non-blocking: a \
 theoretical gap with 0 instances in the real tree and no security or data risk (the line states `real-tree instances: 0` \
 and how you counted them); any finding whose correction changes neither the conclusion, the acceptance \
 verdict, nor what the coders who follow would build (for example a wrong number or cross-reference, or a missing \
 diagram edge that no later task depends on); on a task that is not `risk=high` (a two-way door, `rkit:principle-one-way-door`), a long-term \
-concern about a change that works today and can be reverted. A finding that fits neither list is blocking. Report `ISSUES` only when at least one blocking finding exists; with only \
+concern about a change that works today and can be reverted. A finding that fits neither list, and names what it breaks, is blocking. Report `ISSUES` only when at least one blocking finding exists; with only \
 non-blocking findings, report `PASS` and list them under `Follow-ups:`. `check-report --verifier` refuses an `ISSUES` \
 report whose `Issues:` lines do not all start with `blocking:`."""
 BLAST_RADIUS = "rkit:blast-radius"
+ONE_COMMAND = ("\n- This session asks for permission in a way a chain of commands can stall: run one command per Bash call, "
+               "with no `&&`, `||` or `;`.")
 
 
 def blast_radius_text(task):
@@ -670,7 +676,7 @@ def verifier_values(facts, verify):
                   ("Read only. You run in your own worktree. Change nothing: do not edit, commit, or delete "
                   f"anything. You may write only your report file, which REPORT names, and new files and folders in {SCRATCH_DIR}/; "
                   "delete nothing there either.")),
-        "SETUP": verifier_setup(facts),
+        "SETUP": verifier_setup(facts) + (ONE_COMMAND if facts.one_command else ""),
         "CHECKPOINT": "None",
         "UPSTREAM": "\n\n".join(fit_carried(
             [{"head": f"### Worker report ({describe_result(v.worker)})", "row": v.worker, "task": tid, "rank": 0,
@@ -768,6 +774,10 @@ def render_revision(facts):
              "(`.claude/skills/verify/SKILL.md`: lint, type check, tests) at the new head. Then check that each of your "
              "findings below is fixed, and check the code that the diff above touched. Do not run the rest of the method "
              "again: a line that the diff does not touch keeps your earlier result.",
+             "- A `finding F<n>: disputed: <evidence>` line under the worker's `Deviations:` means it changed nothing for F<n>. "
+             "Test the evidence. Withdraw the finding when it holds; keep it only with an observation that answers it.",
+             *(["- The Manager dropped these findings. Do not raise one again unless an input or command now shows the defect:",
+                *(f"  - {line}" for line in facts.dropped)] if facts.dropped else []),
              "- Your rules from the first brief stand: read only, scratch files only where it said.", "",
              "## ACCEPTANCE", "", "\n".join(f"- {item}" for item in acceptance), "",
              "## VERIFY", "", str(meta.get("verify", "")).strip(), "",

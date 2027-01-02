@@ -6,6 +6,7 @@ import unittest
 
 import rule_script
 
+import brief_reports  # noqa: E402
 import report_rules as rules  # noqa: E402
 
 GOOD = "Status: PASS\nSummary: It works now.\nCheckpoint: done\n"
@@ -69,6 +70,39 @@ class FieldsTest(unittest.TestCase):
         self.assertEqual((rules.report_checks(config, "code"), rules.report_checks(config, "schema")), (["make", "lint"], ["make"]))
 
 
+class ScopeTest(unittest.TestCase):
+    def outside(self, scope, *changed):
+        return brief_reports.outside_scope(scope, changed)
+
+    def test_a_path_a_directory_and_a_glob_of_scope_are_inside(self):
+        for scope, changed in (("src/a.py tests/test_a.py", ("src/a.py", "tests/test_a.py")), ("src/", ("src/deep/a.py",)),
+                               ("the module src/calc and `docs/x.md`.", ("src/calc/a.py", "docs/x.md")),
+                               ("./src/a.py, Makefile", ("src/a.py", "Makefile")), ("Dockerfile", ("Dockerfile",)),
+                               (".github/workflows/", (".github/workflows/ci.yml",)),
+                               ("src/**/*.{ts,tsx}", ("src/a/b.ts", "src/c.tsx")), ("**", ("a.py", "deep/b.py")),
+                               ("scripts/*.py and tests", ("tests/t.py",)), ("src and its tests", ("src/a.py", "tests/b.py")),
+                               ("src/a.py; may also touch src/b.py", ("src/b.py",)), ("src/a.py; also src/b.py", ("src/b.py",))):
+            with self.subTest(scope):
+                self.assertEqual(self.outside(scope, *changed), [])
+
+    def test_what_scope_does_not_name_is_outside(self):
+        for scope, changed, found in (("src/a.py", ("src/a.py", "src/b.py"), ["src/b.py"]),
+                                      ("src/", ("srcs/a.py", "src.py"), ["src.py", "srcs/a.py"]),
+                                      ("src/*.py", ("src/deep/a.py", "src/a.js"), ["src/a.js", "src/deep/a.py"]),
+                                      ("src/; do not change src/api.py", ("src/api.py",), []),
+                                      ("src/a.py; tests/b.py stays", ("tests/b.py",), ["tests/b.py"]),
+                                      ("Makefile", ("Makefile", "x.py"), ["x.py"]),
+                                      ("src/a.py; also not src/b.py", ("src/b.py",), ["src/b.py"]),
+                                      ("src/a.py (read-only: src/b.py)", ("src/b.py",), ["src/b.py"]), ("* src/a.py", ("b.py",), ["b.py"]), ("the parser module", ("parser/a.py", "src/b.py"), ["src/b.py"])):
+            with self.subTest(scope):
+                self.assertEqual(self.outside(scope, *changed), found)
+
+    def test_a_scope_that_names_no_path_is_not_judged(self):
+        for scope in (None, "", "the parser module", "."):
+            with self.subTest(scope=scope):
+                self.assertEqual(self.outside(scope, "src/a.py"), [])
+
+
 class PathsTest(Case):
     def test_which_backticked_words_are_paths(self):
         for token, path in (
@@ -118,11 +152,9 @@ class ProofTest(Case):
                 self.assertEqual(self.problems(body), [])
 
     def test_the_form_of_a_line(self):
-        test = "a test proof shows the red run at base and the green run at head"
         for line, found in (
                 ("- free text", [f"Proof line with no kind: `free text`; start it with one of {KINDS} and a colon"]),
-                ("test: Red then GREEN", []), ("test: red", [f"Proof line `test: red`: {test}"]),
-                ("test: green", [f"Proof line `test: green`: {test}"]), ("cli: red", []), ("url: https://x", []),
+                ("test: fails at base, passes at head", []), ("cli: red", []), ("url: https://x", []),
                 ("url: http://x", ["Proof line `url: http://x` has an http:// URL; use https://"]),
                 ("url: HTTP://x", ["Proof line `url: HTTP://x` has an http:// URL; use https://"]),
                 ("doc: `docs/a.md`", []), ("doc: `/p/a b`", [])):

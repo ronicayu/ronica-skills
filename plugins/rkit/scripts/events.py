@@ -54,6 +54,7 @@ EVENTS: dict[str, str] = {
     "unclosed": "A verdict exists and the task is not closed; the next step names the command.",
     "override": "The Manager changed a verifier's verdict with `close --override-verifier`.",
     "verdict": "`close` recorded a verdict that does not close the task.",
+    "finding": "One `blocking:` line of a verify-failed verdict that `revise` can send, numbered as `revise --drop` takes it.",
     "revised": "A revision started: the blocking findings went to the attempt's own worker session.",
     "premise-hint": "A task failed twice on the same blocking category, or reported ISSUES twice: `launch` and `revise` refuse until the Manager writes the shared premise down (`--premise`) or says why none applies (`--no-premise`).",
     # session state seen by record

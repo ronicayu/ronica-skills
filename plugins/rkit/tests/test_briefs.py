@@ -82,6 +82,13 @@ def verify_brief(**changes):
     return briefs.render(build("verify", changes))
 
 
+class OneCommandTest(unittest.TestCase):
+    def test_only_a_permission_mode_that_asks_limits_a_bash_call_to_one_command(self):
+        for render in (brief, verify_brief):
+            self.assertNotIn("one command per Bash call", render())
+            self.assertIn("one command per Bash call", render(one_command=True))
+
+
 def section(text, name):
     match = re.search(rf"(?ms)^## {name}\n\n(.*?)(?=^## |\Z)", text)
     return match.group(1).strip() if match else None
@@ -609,7 +616,7 @@ class VerifierTest(unittest.TestCase):
         for want in ("Each line under `Issues:` starts with `blocking:`", "`nonblocking: <finding>: <why it does not block>`",
                      "`real-tree instances: 0`", "report `PASS` and list them under `Follow-ups:`",
                      "neither the conclusion, the acceptance verdict, nor what the coders who follow would build",
-                     "A finding that fits neither list is blocking.", "a category is optional: `blocking[stale-ref]:`"):
+                     "A finding that fits neither list, and names what it breaks, is blocking.", "a category is optional: `blocking[stale-ref]:`"):
             self.assertIn(want, text)
         self.assertNotIn("downstream scope", text)
         for kind in ("schema", "design-doc"):

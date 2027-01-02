@@ -80,13 +80,12 @@ command is `file-verify`, which files its report.
     `.rkit-scratch/` (for example `--cache-location`, `VITEST_CACHE_DIR`,
     `XDG_CACHE_HOME`) instead of deleting a cache. Never delete a shared cache or a cache outside
     your worktree.
-- **One command per step.** Do not change directory: give the tool the path (`git -C <dir>`,
+- **Commands.** Do not change directory: give the tool the path (`git -C <dir>`,
   `make -C <dir>`, `npm --prefix <dir>`, `pytest <dir>`, or an absolute path inside your
   worktree). If a tool has no such option, `cd` into the folder in its own call, run the tool,
-  then `cd` back to the worktree root in its own call before anything else. Run one command per
-  Bash call: no `&&`, `||` or `;` chains, and never a deletion together with another command. A
-  pipe into a filter (`| tail`, `| grep`) is fine. A permission prompt
-  stalls a session that nobody watches for hours.
+  then `cd` back to the worktree root in its own call before anything else. Never run a deletion
+  together with another command: a permission prompt stalls a session that nobody watches for
+  hours.
 - **No wait loops.** Do not use `sleep`, countdowns or polling loops in Bash. Run a long
   command in the foreground with a timeout, or start it in the background and wait for its
   completion notification. To wait for a service you started, use the tool's own wait option
@@ -277,7 +276,10 @@ report `ISSUES` with the evidence. A fresh attempt gets the same as a PREMISE li
    a new result in the same attempt.
 5. End your turn.
 
-You do not answer the verifier, and you do not argue a finding in the ack. A finding that
+A finding that you can show is wrong, or that asks for more than ACCEPTANCE, a gate or a standing
+order does, you may dispute: ack it as `F<n>: disputed: <evidence you observed>`, change nothing
+for it, and repeat that line as `finding F<n>: disputed: <evidence>` under `Deviations:`. The
+verifier judges the evidence. Disagreeing without evidence is not a dispute. A finding that
 conflicts with SCOPE, FORBIDDEN, STANDING ORDERS or ACCEPTANCE follows the steer rule:
 ask first when you have an ask left; else report `BLOCKED` and name the conflict and its
 evidence. The Manager decides.

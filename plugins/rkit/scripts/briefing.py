@@ -7,6 +7,7 @@ import re
 import sys
 
 import briefs
+from brief_reports import outside_scope
 import host as codehost
 import merge_rules as mrules
 import verify_rules as vrules
@@ -15,8 +16,8 @@ from briefs import quote, SCRATCH_DIR
 from config import ADJACENT_KINDS, resolve_model
 from delivery_rules import Thread
 from effects import effect, PLUGIN_ROOT
-from lifecycle import (HEAD_LINE, in_round, is_sha, is_worker_result, latest_worker, Refused, stored_choice, strip_comments,
-                       tail_or_none, verifier_rows, wanted_attempt)
+from lifecycle import (HEAD_LINE, in_round, is_sha, is_worker_result, latest_worker, Refused, REVISE, stored_choice, strip_comments,
+                       tail_or_none, verifier_rows, wanted_attempt, task_rows)
 from mailfiles import report_path
 from report_rules import report_checks, short_field
 from roles import choose
@@ -291,6 +292,7 @@ def gather_brief(run, task, kind, attempt, session, ref, worker, base, retry, ca
         carried_report_bytes=config["brief"]["carried_report_bytes"],
         carried_total_bytes=config["brief"]["carried_total_bytes"], adjacent=adjacent_kinds(config),
         summary_lang=config["report"]["summary_lang"], external_users=bool(config["compat"]["external_users"]),
+        one_command=config["sessions"]["permission_mode"] not in ("auto", "bypassPermissions"),
         rounding=rounding, round_old_base=round_facts[0], round_overlap=round_facts[1], round_stale_base=round_facts[2])
     if kind == "verify":
         vkind = verify_kind(run, task)
@@ -360,7 +362,9 @@ def render_revision(run, task, attempt, revision, name, folder, old, new, worker
         check_script=os.path.join(PLUGIN_ROOT, "scripts", "launch.py"), mailbox_script=mailbox_script(), report_file=report,
         carried_report_bytes=run.config["brief"]["carried_report_bytes"],
         carried_total_bytes=run.config["brief"]["carried_total_bytes"], edited_tests=edited,
-        ci=gather_ci(run, task, attempt, new), summary_lang=run.config["report"]["summary_lang"]))
+        ci=gather_ci(run, task, attempt, new), summary_lang=run.config["report"]["summary_lang"],
+        dropped=tuple(line[len("Dropped: "):] for row in task_rows(run.results_for(task["id"]), attempt, REVISE, history=True)
+                      for line in (row.get("body") or "").splitlines() if line.startswith("Dropped: "))))
 
 
 def carried_text(rows, task, attempt):
@@ -399,6 +403,18 @@ def test_edits(run, task, head):
         return [f"not known ({how})"]
     return mrules.test_edits(rules, *read_diff(run, base, head),
                              lambda paths: diff_output(run, base, head, "-U0", "--no-color", paths=paths))
+
+
+def scope_overrun(run, task, head):
+    """The files that the change under review writes outside the task's SCOPE. A rename writes both its names."""
+    scope = (task.get("meta") or {}).get("scope")
+    if not scope or not is_sha(head) or not commit_of(run, head):
+        return []
+    base, how = verify_base(run, task, head)
+    if not base:
+        return [f"not known ({how})"]
+    entries = mrules.parse_names(diff_output(run, base, head, "--name-status"))
+    return outside_scope(scope, [path for status, old, new in entries for path in ((old, new) if status == "R" else (new,))])
 
 
 def owner_files(run):

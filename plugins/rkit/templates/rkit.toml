@@ -73,7 +73,7 @@ always_pause = []           # decisions that always need the operator
 # ci_ref_prefix = "ci-"     # verify --ci-ref pushes the worker's head to <prefix><id>-<attempt>; ends with - or /; match your CI's push filter
 
 [scope]
-# adjacent = []             # changes a worker may make outside a task's SCOPE without BLOCKED; off by default. Kinds:
+# adjacent = ["own-dependents"]  # changes a worker may make outside a task's SCOPE without BLOCKED (the verifier checks them); [] allows none. Kinds:
 #   "lower-ratchet"         #   only lower a baseline, ratchet or allow-list count (never raise it, never add an entry)
 #   "stale-exemption"       #   delete an exemption or baseline row that a scanner run in this attempt proves stale
 #   "own-lint"              #   fix lint or format errors that this attempt's change caused in files outside SCOPE
