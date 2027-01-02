@@ -4,6 +4,7 @@ to its share of the brief, and whether its files are the ones that SCOPE names. 
 import re
 
 from lifecycle import strip_comments
+from merge_rules import matches
 from report_summary import SECTION_PATTERN
 
 
@@ -166,6 +167,25 @@ def write_paths(scope):
     head = NOT_WRITE.split(str(scope or ""), maxsplit=1)[0]
     dirs = {strip_dot_slash(w).rstrip(".,").rstrip("/") for w in SCOPE_TOKEN.findall(head) if w.endswith("/")}
     return scope_files(head) | (dirs - {""})
+
+
+GLOB_WORD = re.compile(r"(?:[A-Za-z0-9_./@+~?*-]|\{[^{}\s]*\})+")
+
+
+def outside_scope(scope, changed):
+    """The paths of `changed` that a SCOPE value does not let the task write, sorted. SCOPE is free text: a path is inside
+    when SCOPE names it, names a directory above it or holds a glob that matches it. [] when SCOPE names no path at all,
+    so that it cannot be judged."""
+    head = NOT_WRITE.split(str(scope or ""), maxsplit=1)[0]
+    globs = {strip_dot_slash(w).rstrip(".,") for w in GLOB_WORD.findall(head) if "*" in w and (w.strip("*?") or w == "**")}
+    plain = GLOB_WORD.sub(lambda m: " " if "*" in m.group(0) else m.group(0), head)
+    words = {strip_dot_slash(w).rstrip(".,").rstrip("/") for w in SCOPE_TOKEN.findall(plain)} - {""}
+    paths = write_paths(plain)
+    # a bare word counts as a directory too ("src", "and its tests"): the miss costs less than a verifier for every test
+    named = {f for f in changed if f in words or any(f.startswith(w + "/") for w in words | paths)}
+    if not paths and not globs and not named:
+        return []
+    return sorted(f for f in set(changed) - named if not matches(f, globs))
 
 
 def shares_scope(report, scope):

@@ -7,6 +7,7 @@ import re
 import sys
 
 import briefs
+from brief_reports import outside_scope
 import host as codehost
 import merge_rules as mrules
 import verify_rules as vrules
@@ -399,6 +400,18 @@ def test_edits(run, task, head):
         return [f"not known ({how})"]
     return mrules.test_edits(rules, *read_diff(run, base, head),
                              lambda paths: diff_output(run, base, head, "-U0", "--no-color", paths=paths))
+
+
+def scope_overrun(run, task, head):
+    """The files that the change under review writes outside the task's SCOPE. A rename writes both its names."""
+    scope = (task.get("meta") or {}).get("scope")
+    if not scope or not is_sha(head) or not commit_of(run, head):
+        return []
+    base, how = verify_base(run, task, head)
+    if not base:
+        return [f"not known ({how})"]
+    entries = mrules.parse_names(diff_output(run, base, head, "--name-status"))
+    return outside_scope(scope, [path for status, old, new in entries for path in ((old, new) if status == "R" else (new,))])
 
 
 def owner_files(run):

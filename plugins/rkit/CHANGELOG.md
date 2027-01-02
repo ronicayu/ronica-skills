@@ -17,6 +17,13 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 **Rollback.** First remove a `MERGE: pr-manager` line from `standing-orders.md`: an older `run.py` reads any `MERGE:` line as permission for `record` to merge. Put the `gh pr merge` rule and its permission back. Install the old agentic-team version, then end the Manager and pr-manager sessions and start both again. Taskgraph may stay at 1.29. Put back the config keys that step 4 removed, if the project used them. The merge rules stop when you go back past 0.53.0: a change that was held is no longer held, so look at each one first. A task that still has the `launching` meta may have a live session that the older version does not know: check `claude agents` before you launch it again.
 
+## 0.62.0
+
+- **A change outside SCOPE needs a verifier.** Before, only a verifier looked for one, and a `risk=low` code task went to none. Now `record`
+  names the files and hints `run.py verify`, and `close` refuses a passing `--verdict` when no verifier judged the change. It needs no
+  setting. It refuses no report. Expect more verifier runs where a task's SCOPE is narrower than what its change needs; write the paths,
+  directories or globs the task may write. A SCOPE that names no path is not judged.
+
 ## 0.61.1
 
 - The Manager's principle table holds only when each principle applies and what is the Manager's own (config keys, options, where a level lives in rkit). The rules themselves are in the principle files, which it reads whole before it applies one.

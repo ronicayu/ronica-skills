@@ -179,8 +179,11 @@ inside the worker's worktree. For a `risk=high` task, `run.py verify` starts a
 verifier in a worktree of its own, created at the `Head` commit, and its brief adds the
 principle `rkit:blast-radius`: prove the one fact the change is safe because of by running real code. A `schema` or
 `design-doc` task always goes to `run.py verify`, whatever its `risk`. So does a task whose `arrived` line gives a reason: the
-model of its tier changed ([After a model change](operations.md#after-a-model-change)), or it edits existing tests or test configuration ([Merge
-rules](merge.md#merge-rules)). The brief
+model of its tier changed ([After a model change](operations.md#after-a-model-change)), it edits existing tests or test configuration ([Merge
+rules](merge.md#merge-rules)), or it changes files outside the task's SCOPE. The last one needs no setting. SCOPE is free text: a file is
+inside when SCOPE names it, names a directory above it or holds a glob that matches it; what follows a `;` or a "do not" names paths the task
+must not change. A SCOPE that names no path is not judged. The verifier decides whether a change outside SCOPE is right (`[scope] adjacent`
+names the kinds the project allows). The brief
 carries the method for the task's verify kind, names the base and head commits, and names the project verify skill (`.claude/skills/verify/SKILL.md` at the commit under review, else in the main checkout, else none). Only `artifact-verified` closes those two kinds. Then
 `run.py close` records the verdict and the token counts, stops the task's
 sessions, and then follows `merge.mode`. A task is done only when its change is

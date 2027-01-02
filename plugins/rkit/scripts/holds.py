@@ -4,7 +4,7 @@ import board as brd
 import close_rules as crules
 import merge_rules as mrules
 from attempts import revision_possible
-from briefing import test_edits
+from briefing import scope_overrun, test_edits
 from decisions import open_approval
 from lifecycle import (APPROVE, CLOSING, held_hold, hits_text, hold_of, MERGE_GATE, merge_gate, PASSING, Refused, retry_next,
                        task_branch, task_phase)
@@ -40,9 +40,10 @@ def unclosed_next(task_id, verdict, attempt, kind="code", task=None, run=None):
 
 def verifier_reasons(run, task, head):
     """Why the change at `head` needs a verifier's verdict whatever the risk of the task, one text each."""
-    due, edited = checks_due(run, task), test_edits(run, task, head)
+    due, edited, outside = checks_due(run, task), test_edits(run, task, head), scope_overrun(run, task, head)
     return ([f"the model of its tier changed: {due} more code tasks go to a verifier"] if due else []) + (
-        [f"it edits existing tests or test configuration: {hits_text(edited, 10)}"] if edited else [])
+        [f"it edits existing tests or test configuration: {hits_text(edited, 10)}"] if edited else []) + (
+        [f"it changes files outside SCOPE: {hits_text(outside, 10)}"] if outside else [])
 
 
 def rules_target(run, task, branch=None):

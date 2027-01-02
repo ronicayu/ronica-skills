@@ -73,6 +73,9 @@ TG = os.path.join(PLUGINS, "taskgraph", "skills", "taskgraph", "scripts", "tg.py
 with open(os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")) as fh:
     PLUGIN_VERSION = json.load(fh)["version"]
 
+# The default SCOPE of a test task: the fixtures commit files anywhere, and the glob keeps every one inside SCOPE
+ANY_FILE = "src/ **"
+
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, re, signal, subprocess, sys, time
 
@@ -685,7 +688,7 @@ class Base(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         return json.loads(stdout)
 
-    def add_task(self, title="Sweep domains", notes="Why: reason.\n- [ ] done", scope="src/", verify="make test",
+    def add_task(self, title="Sweep domains", notes="Why: reason.\n- [ ] done", scope=ANY_FILE, verify="make test",
                  start=False, depends=(), env=None, **meta):
         pairs = [f"scope={scope}", f"verify={verify}", "estimate=1"] + [f"{k}={v}" for k, v in meta.items()]
         args = ["add", title, "--notes", notes, "--meta", *pairs]
@@ -1975,6 +1978,24 @@ class RunTest(Base):
         self.assertIn("Verdict: test-verified", filed["body"])
         self.assertIn("Ran: pytest ok", filed["body"])
         self.assert_awaiting(task)
+
+    def test_a_change_outside_scope_needs_a_verifier(self):
+        task = self.running_task(scope="src/", base=json.dumps(self.git("rev-parse", "HEAD")))
+        self.pass_report(task)  # it commits out.txt
+        self.assertIn(f"run.py verify {task} (it changes files outside SCOPE: out.txt)",
+                      self.one(self.events("record"), "arrived")["next"])
+        out = self.run_cmd("close", str(task), "--verdict", "test-verified", "--ran", "pytest ok")
+        self.assertEqual(out.returncode, 2, out.stdout)
+        self.assertIn("needs one: it changes files outside SCOPE: out.txt", out.stderr)
+        self.add_result(task, "PASS", "Verdict: test-verified\nHead: " + self.git("rev-parse", "HEAD", cwd=self.task_wt(task)),
+                        kind="verify", by="verify-1-1")
+        self.ok("close", str(task))
+
+    def test_a_change_inside_scope_takes_the_managers_verdict(self):
+        task = self.running_task(scope="out.txt", base=json.dumps(self.git("rev-parse", "HEAD")))
+        self.pass_report(task)
+        self.assertNotIn("SCOPE", self.one(self.events("record"), "arrived")["next"])
+        self.ok("close", str(task), "--verdict", "test-verified", "--ran", "pytest ok")
 
     def test_45_failed_and_blocked_verdicts_map_to_statuses(self):
         task = self.running_task()
