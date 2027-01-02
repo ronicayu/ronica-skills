@@ -7653,6 +7653,15 @@ class RevisionTest(Base):
         self.assertEqual(out.returncode, code, out.stdout + out.stderr)
         return out.stderr
 
+    def test_close_and_record_number_the_findings_as_drop_takes_them(self):
+        task, wt, head, events = self.failed(lines=("src/a.py:1: a check fails", "README.md: " + "x" * 400))
+        lines = [e["detail"] for e in self.named(events, "finding")]
+        self.assertEqual(lines[0], "F1: blocking: src/a.py:1: a check fails")
+        self.assertTrue(lines[1].startswith("F2: blocking: README.md: xxx") and lines[1].endswith("x…") and len(lines) == 2, lines)
+        self.assertEqual([e["detail"] for e in self.named(self.events("record"), "finding")], lines)
+        self.ok("revise", str(task), "--drop", "F2", "no ACCEPTANCE line asks it")
+        self.assertNotIn("finding", [e["event"] for e in self.events("record")])
+
     def test_revise_drops_a_finding_and_the_verifier_is_told(self):
         task, wt, head, _ = self.failed(lines=("src/a.py:1: a check fails", "README.md: wants more than ACCEPTANCE"))
         self.assertIn("names every finding", self.refused("revise", str(task), "--drop", "F1", "a", "--drop", "F2", "b"))

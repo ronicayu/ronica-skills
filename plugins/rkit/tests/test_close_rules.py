@@ -437,14 +437,18 @@ class NotClosedTest(Case):
         return [("unclosed_next", level, 2, "code"), ("say", "verdict", f"{level}; not closed", "the step", {"attempt": 2}),
                 ("post_verdict", 2, level, HEAD, "code")]
 
+    def failed(self):
+        *said, posted = self.begin("verify-failed")
+        return [*said, ("say_findings", 2), posted]
+
     def test_a_failed_verdict_that_can_be_revised_keeps_the_verifiers_seat(self):
         self.assertEqual(self.judge("verify-failed", revision_possible=True, verifier_seat="/w/verify-1-2"),
-                         [*self.begin("verify-failed"), ("revision_possible",), ("verifier_seat", 2),
+                         [*self.failed(), ("revision_possible",), ("verifier_seat", 2),
                           ("drop_verifier_folders", {"keep": "/w/verify-1-2"})])
 
     def test_no_seat_is_kept_without_a_revision(self):
         self.assertEqual(self.judge("verify-failed", revision_possible=False),
-                         [*self.begin("verify-failed"), ("revision_possible",), ("drop_verifier_folders", {"keep": None})])
+                         [*self.failed(), ("revision_possible",), ("drop_verifier_folders", {"keep": None})])
         self.assertEqual(self.judge("verify-blocked"), [*self.begin("verify-blocked"), ("drop_verifier_folders", {"keep": None})])
 
 
@@ -1456,7 +1460,7 @@ class PrMergeTest(Case):
 SHELLS = {"CloseShell": rules.CloseOps, "PrMergeShell": rules.PrMergeOps}
 # The shell methods that still reach a helper of run.py that prints, and those whose helper decides or refuses without printing.
 # Both only get shorter. `say` is the one method that prints for the rules.
-SHELL_PRINTS = {"cleanup", "count_model_check", "drop_ci_refs", "drop_verifier_folders", "finish_merged", "mark_merged",
+SHELL_PRINTS = {"cleanup", "say_findings", "count_model_check", "drop_ci_refs", "drop_verifier_folders", "finish_merged", "mark_merged",
                 "post_verdict", "publish", "report_ready", "report_tokens", "restore_sessions", "settle_launch", "stash_leftovers",
                 "stop_live", "verifier_reasons", "verify_kind"}
 SHELL_DECIDES = {"approved_after_all", "branch_at", "branch_gate", "change_of", "check_request_branch", "rules_target",

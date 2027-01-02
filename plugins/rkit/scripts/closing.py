@@ -5,7 +5,7 @@ import os
 import re
 
 import close_rules as crules
-from attempts import (readiness, refuse_unless_running, revision_possible, round_carry, unlabelled_failure, verify_kind,
+from attempts import (say_findings, readiness, refuse_unless_running, revision_possible, round_carry, unlabelled_failure, verify_kind,
                       worker_for)
 from briefing import test_edits
 from cleanup import cleanup, drop_verifier_folders
@@ -172,6 +172,9 @@ class CloseShell(HoldShell):
 
     def revision_possible(self):
         return revision_possible(self.run, self.task)[0]
+
+    def say_findings(self, attempt):
+        say_findings(self.run, self.task, attempt)
 
     def verifier_seat(self, attempt):
         return verifier_seat(self.run, self.task, attempt)

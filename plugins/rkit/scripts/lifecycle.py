@@ -237,6 +237,12 @@ def current_rows(rows, attempt):
     return mine[marks[-1] + 1:] if marks else mine
 
 
+def numbered(lines):
+    """[(F<n>, line)] of a verdict's blocking lines: the one numbering that `record` and `close` print, `revise --drop` takes and
+    the finding steer carries."""
+    return [(f"F{i}", line) for i, line in enumerate(lines, 1)]
+
+
 def task_rows(rows, attempt=None, kind="task", history=False):
     """The rows of one kind; of one attempt's current revision (current_rows), or with `history` of the whole attempt."""
     if attempt is not None and not history:

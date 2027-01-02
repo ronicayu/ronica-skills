@@ -93,6 +93,7 @@ class RecordOps(Protocol):
     def unclosed_next(self, verdict: str, attempt: int) -> str: ...
     def premise_state(self, rows: list) -> tuple | None: ...
     def revision_possible(self, rows: list) -> tuple: ...
+    def say_findings(self, attempt: int, rows: list) -> None: ...
     # the task's worktree and the repository
     def has_worktree(self) -> bool: ...
     def worktree_registered(self) -> bool: ...
@@ -365,6 +366,7 @@ def report_verdict(task, ops, attempt, rows):
         if verdicts:
             ops.escalation_hint(attempt, verdicts[-1])
         if meta["verdict"] == "verify-failed":
+            ops.say_findings(attempt, rows)
             premise_hint(task, ops, attempt, rows)
         return True
     return False
@@ -522,8 +524,7 @@ def keep_wrong_branch(task, ops, attempt, stopped, sid, wt, on, reason):
     tid, rel = task["id"], f".claude/worktrees/task-{task['id']}"
     at = ops.worktree_head()
     where = f"on {on}" if on else f"on a detached HEAD at {at[:7]}"
-    ops.file_result("task", attempt, "STOPPED",
-                    f"Session: {sid}\nWorktree: {wt}\nBranch: {on or 'None'}\nHead: None\n{reason}Files: None")
+    ops.file_result("task", attempt, "STOPPED", f"Session: {sid}\nWorktree: {wt}\nBranch: {on or 'None'}\nHead: None\n{reason}Files: None")
     fix = f"fix the branch ({ops.branch_fix(on)}), then " if in_round(task) else "fix the branch (launch says how), then "
     ops.say("stopped", f"{rel} is {where}, not {task_branch(tid)}; nothing committed; its uncommitted work stays there",
             stopped_next(tid, attempt, stopped, before=fix, task=task), attempt=attempt, session=sid)
@@ -563,8 +564,7 @@ def record_arrived(task, context, ops, attempt, result):
         model = None if model == "unknown" else model or (session_model(task, found) if found else None)
         ops.say("stuck", "filed earlier",
                 stuck_hint(found or "<sid>", "Waiting for: no prompt recorded" not in body, body.splitlines(),
-                           retry_next(tid, attempt, "stuck", task=task)) + pinned_hint(model),
-                attempt=attempt)
+                           retry_next(tid, attempt, "stuck", task=task)) + pinned_hint(model), attempt=attempt)
         return
     answered = ops.answered_decisions() if status == "BLOCKED" else []
     if answered:

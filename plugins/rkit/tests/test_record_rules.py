@@ -604,9 +604,9 @@ class VerdictTest(Case):
     def test_a_verdict_of_the_task_is_unclosed(self):
         t = task(verdict="verify-failed")
         first, v = self.verify(4, "Verdict: verify-failed"), self.verify(5, "Verdict: verify-failed")
-        log = self.report([first, v], t, unclosed_next="next", escalation_hint=None, premise_state=None)[1]
+        log = self.report([first, v], t, unclosed_next="next", escalation_hint=None, say_findings=None, premise_state=None)[1]
         self.assertEqual(log, [("unclosed_next", "verify-failed", 2), say("unclosed", "verdict verify-failed", "next", attempt=2),
-                               ("escalation_hint", 2, v), ("premise_state", [first, v])])
+                               ("escalation_hint", 2, v), ("say_findings", 2, [first, v]), ("premise_state", [first, v])])
         self.assertEqual(self.report([], task(verdict="check-only"), unclosed_next="n")[1],
                          [("unclosed_next", "check-only", 2), say("unclosed", "verdict check-only", "n", attempt=2)])
         self.assertEqual(self.report([self.verify(5, "no line")], task(verdict="check-only"), unclosed_next="n", escalation_hint=None)[1][-1][0],
@@ -1846,7 +1846,7 @@ class BoundaryTest(unittest.TestCase):
 
 # The shell methods that call a helper which prints: it is shared with other commands, or belongs to another family.
 SHELL_PRINTS = {"restore_sessions", "stop_kept", "stop_live", "verify_kind", "deliver_messages", "frozen_checks", "verifier_reasons",
-                "ci_evaluate", "say_verified", "escalation_hint", "unclosed_next", "follow_request", "check_hold", "merge_branch",
+                "ci_evaluate", "say_verified", "say_findings", "escalation_hint", "unclosed_next", "follow_request", "check_hold", "merge_branch",
                 "mark_merged", "finish_merged", "cleanup"}
 
 

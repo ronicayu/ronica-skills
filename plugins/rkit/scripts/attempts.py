@@ -18,7 +18,7 @@ import sys
 
 from adjust_rules import adjustment_rows
 from briefs import parse_notes, quote
-from lifecycle import (abandon_placeholder, awaiting, CLOSED, GAP_FIX, in_round, is_sha, is_worker_result, latest_worker,
+from lifecycle import (numbered, abandon_placeholder, awaiting, CLOSED, GAP_FIX, in_round, is_sha, is_worker_result, latest_worker,
                        OWNER, recorded_sessions, redo_text, refuse_merged, Refused, REVISE, revision_of, round_next, round_redo,
                        STATUS_LINE, stored_choice, task_branch, task_phase, task_rows, unmerged, verdict_of, verifier_filed,
                        verifier_rank, VERIFY_KINDS, wanted_attempt)
@@ -154,6 +154,16 @@ def revise_findings(task, rows):
     if not lines:
         return None, f"result #{row['id']} has no blocking: line"
     return row, lines
+
+
+def say_findings(run, task, attempt, rows=None):
+    """One `finding` line, `F<n>: <line>`, for each blocking line that `run.py revise` would send, so that the Manager can name
+    one in --drop; none when no revision is possible."""
+    rows = run.results_for(task["id"]) if rows is None else rows
+    if not revision_possible(run, task, rows)[0]:
+        return
+    for f, line in numbered(revise_findings(task, rows)[1]):
+        run.emit("finding", task["id"], attempt, None, f"{f}: {line if len(line) <= 300 else line[:300] + '…'}")
 
 
 def owner_sent_back(rows, task):

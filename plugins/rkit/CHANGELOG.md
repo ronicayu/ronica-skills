@@ -21,7 +21,7 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 - **A worker may dispute a finding.** It acks `F<n>: disputed: <evidence>` and changes nothing for it; the verifier tests the evidence and
   withdraws the finding or answers it. `run.py revise --drop F<n> "<why>"` lets the Manager leave a finding out (recorded, shown to the
-  verifier, never all of them). A `blocking:` line now names what it breaks: an ACCEPTANCE line, a gate or standing order, or a failing
+  verifier, never all of them). `close` and `record` print each line as `finding F<n>`. A `blocking:` line now names what it breaks: an ACCEPTANCE line, a gate or standing order, or a failing
   input or command.
 - **`[scope] adjacent` defaults to `["own-dependents"]`** (it was `[]`): a worker may change the callers, tests and docs that its change
   needs; `[]` restores the old rule. A `;` before "also" no longer ends the writable part of SCOPE, and `read-only:` does.

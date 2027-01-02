@@ -9,7 +9,7 @@ import typing
 import mailrows as mail
 from delivery_rules import DELIVERED
 from host import HostError, first_line
-from lifecycle import (REVISE, Refused, files_text, head_of, in_round, is_sha, latest_worker, newest_entry, recorded_sessions,
+from lifecycle import (numbered, REVISE, Refused, files_text, head_of, in_round, is_sha, latest_worker, newest_entry, recorded_sessions,
                        revision_marks, revision_of, session_model, stored_choice, task_phase, task_rows, turn_ended, verifier_rows,
                        wanted_attempt)
 
@@ -757,19 +757,17 @@ def stash_leftovers(task, ops: VerifyOps, attempt):
 def drop_findings(lines, drops):
     """([(F<n>, line)] to send, [(F<n>, line, reason)] that the Manager drops). F<n> is the n-th blocking line of the verdict.
     A revision needs one finding at least: a Manager never passes a failed change alone."""
-    numbered = {f"F{i}": line for i, line in enumerate(lines, 1)}
-    why = {}
+    found, why = dict(numbered(lines)), {}
     for finding, reason in drops:
         reason = " ".join(reason.split())
-        if finding not in numbered or finding in why or not reason:
-            raise Refused(f"--drop {finding}: give each dropped finding once, with a reason; the verdict has {', '.join(numbered)} "
+        if finding not in found or finding in why or not reason:
+            raise Refused(f"--drop {finding}: give each dropped finding once, with a reason; the verdict has {', '.join(found)} "
                           "(F<n> is its n-th blocking: line)")
         why[finding] = reason
-    if lines and len(why) == len(numbered):
+    if lines and len(why) == len(found):
         raise Refused("--drop names every finding, so nothing is left to fix, and a Manager does not pass a failed change: keep "
                       "one, or ask the owner with run.py decide")
-    return ([(f, line) for f, line in numbered.items() if f not in why],
-            [(f, numbered[f], reason) for f, reason in why.items()])
+    return ([(f, line) for f, line in found.items() if f not in why], [(f, found[f], reason) for f, reason in why.items()])
 
 
 def finding_steer(row, lines, number, premise=None, ids=None):
@@ -780,7 +778,7 @@ def finding_steer(row, lines, number, premise=None, ids=None):
     return (f"Steer: {count} of verify #{row['id']}; fix each, and ack this steer once with one line per finding\n"
             f"Kind: finding\nRevision: {number} (verify #{row['id']})\n"
             + (f"P0: premise: {premise}\n" if premise else "")
-            + "".join(f"{f}: {line}\n" for f, line in zip(ids or [f"F{i}" for i in range(1, len(lines) + 1)], lines)))
+            + "".join(f"{f}: {line}\n" for f, line in zip(ids or [f for f, _ in numbered(lines)], lines)))
 
 
 def revisable(task, ops: VerifyOps, args):

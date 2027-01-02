@@ -648,7 +648,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 
 ### Events
 
-`run.py` prints 145 events. A name that is not in `scripts/events.py` is refused.
+`run.py` prints 146 events. A name that is not in `scripts/events.py` is refused.
 
 | Event | Meaning |
 |---|---|
@@ -699,6 +699,7 @@ its task is in [Lifecycle](lifecycle.md#how-runpy-matches-a-session-to-its-task)
 | `unclosed` | A verdict exists and the task is not closed; the next step names the command. |
 | `override` | The Manager changed a verifier's verdict with `close --override-verifier`. |
 | `verdict` | `close` recorded a verdict that does not close the task. |
+| `finding` | One `blocking:` line of a verify-failed verdict that `revise` can send, numbered as `revise --drop` takes it. |
 | `revised` | A revision started: the blocking findings went to the attempt's own worker session. |
 | `premise-hint` | A task failed twice on the same blocking category, or reported ISSUES twice: `launch` and `revise` refuse until the Manager writes the shared premise down (`--premise`) or says why none applies (`--no-premise`). |
 | `arrived` | A worker result arrived for the attempt. |
