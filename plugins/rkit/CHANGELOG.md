@@ -24,6 +24,9 @@ Do these steps in order; the entries below give the details. A running Manager w
   the message rules and the list of refusals left the worker brief, the finding format left the three `verify-*` templates.
 - The workflow text moved to `playbooks/workflows.md` and the pr-manager text to `playbooks/pr-queue.md`. The Manager reads them only in a
   project that uses the feature.
+- **A `MERGE:` line that names the pr-manager lets only the pr-manager merge.** Before, only the exact line `MERGE: pr-manager` did;
+  the same line with a date or a reason after it let `record` merge too. A project with such a line now gets the narrower level at once.
+  If it meant the broader one, write a `MERGE:` line that does not name the pr-manager, and approve it.
 
 ## 0.61.0
 

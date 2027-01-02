@@ -3,7 +3,7 @@
 For a project that runs its merge queue through the `rkit:pr-manager` agent.
 
 - **PR manager.** When the project runs the merge queue through the `rkit:pr-manager`
-  agent (docs/merge.md, "A PR manager session"), `standing-orders.md` has no `MERGE:` line, or exactly `MERGE: pr-manager`, so
+  agent (docs/merge.md, "A PR manager session"), `standing-orders.md` has no `MERGE:` line, or only ones that name `pr-manager`, so
   `record` never merges; it records the pr-manager's merges at each drain. After a passing
   `close` (for a `held` change only after `hold-approved`), send `ready PR #<n> task <id>` to the address in `.rkit/pr-manager.addr`;
   before a fix or rebase round on a published request, send `fixing PR #<n>`. When a send fails,

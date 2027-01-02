@@ -102,10 +102,12 @@ class HitsTest(unittest.TestCase):
         self.assertEqual(self.edits(self.change("R", "src/x.py", "conftest.py"), deleted=0), ["conftest.py"])
         self.assertEqual(self.edits(self.change("M", "pyproject.toml"), self.change("M", "src/pytest_ini.py")), [])
 
-    def test_only_the_exact_line_is_the_level_of_the_pr_manager(self):
+    def test_a_line_that_names_the_pr_manager_takes_its_level(self):
         for lines, level in ((["MERGE: pr-manager"], "pr-manager"), (["3. MERGE: pr-manager"], "pr-manager"),
-                             (["MERGE: pr-manager may merge"], "any"), (["MERGE: pr-manager", "MERGE: any"], "any"),
-                             (["merge nothing"], "none")):
+                             (["MERGE: pr-manager (operator, 2027-01-02)"], "pr-manager"),
+                             (["MERGE: pr-manager may merge"], "pr-manager"), (["MERGE: only the PR manager."], "pr-manager"),
+                             (["MERGE: pr-manager", "MERGE: any"], "any"),
+                             (["MERGE: verified branches into main"], "any"), (["merge nothing"], "none")):
             with self.subTest(lines):
                 self.assertEqual(mrules.merge_level(lines), level)
 
@@ -549,6 +551,13 @@ class PrMergeTest(Base):
     def push_branch(self, wt, task=1):
         self.git("push", "-q", "-f", "origin", f"HEAD:task-{task}", cwd=wt)
         return self.git("rev-parse", "HEAD", cwd=wt)
+
+    def test_record_does_not_merge_under_a_pr_manager_line_that_has_its_date(self):
+        self.orders("MERGE: pr-manager (operator, 2027-01-02)\n")
+        task, wt, head = self.published(files=("a.txt",))
+        self.fake(head)
+        self.assertEqual(self.named(self.events("record"), "merged"), [])
+        self.assertEqual(self.merge_calls(), [])
 
     def test_a_clean_request_with_a_hold_is_not_merged_and_says_held(self):
         self.orders(MERGE)

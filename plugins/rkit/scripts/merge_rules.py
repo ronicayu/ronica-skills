@@ -28,15 +28,17 @@ LIMITS = ("max_files", "max_lines")
 SETS = ("hold_paths", "test_globs")
 LEVELS = ("none", "pr-manager", "any")  # who the standing orders let merge, from the strictest
 MERGE_LINE = re.compile(r"^(?:\d+\.\s*)?MERGE:\s*(.*)$")
+NAMES_PR_MANAGER = re.compile(r"\bpr[-_ ]?manager\b", re.IGNORECASE)
 
 
 def merge_level(lines):
-    """The level of the stripped lines of the standing orders: `any` with a MERGE: line, `pr-manager` when every one
-    is exactly `MERGE: pr-manager`, else `none`."""
+    """The level of the stripped lines of the standing orders: `pr-manager` when every MERGE: line names the pr-manager,
+    `any` when one does not, `none` without one. A line with more words than `MERGE: pr-manager` (a date, a reason)
+    takes the narrower level: the broader one would let `record` merge too."""
     found = [m.group(1) for line in lines if (m := MERGE_LINE.match(line))]
     if not found:
         return "none"
-    return "pr-manager" if set(found) == {"pr-manager"} else "any"
+    return "pr-manager" if all(NAMES_PR_MANAGER.search(value) for value in found) else "any"
 
 
 def expand_braces(pattern):
