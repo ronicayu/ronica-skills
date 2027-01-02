@@ -238,7 +238,7 @@ SCHEMA: dict[str, dict[str, tuple[str, object]]] = {
         "max_adjustments": ("nonneg", 2),
         "max_replacements": ("nonneg", 1),
     },
-    "scope": {"adjacent": ("adjacent", [])},
+    "scope": {"adjacent": ("adjacent", ["own-dependents"])},
     "report": {
         "require_ran": ("ranmap", {}),
         "checks": ("cmdlist", []),
@@ -487,7 +487,7 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
          "`\"moved-path\"`: change the code that a SCOPE path meant, when that path does not exist at the base and `git "
          "grep` finds that code in exactly one other place. When set, the worker brief's SCOPE gains one line that "
          "names the kinds, and the worker lists each such change under `Deviations:` as `adjacent: <kind>: <path>`. "
-         "The verifier brief names the same kinds and checks each `adjacent:` line."),
+         "The verifier brief names the same kinds and checks each `adjacent:` line. `[]` allows none."),
     },
     "report": {
         "require_ran": ("The line prefixes that a worker `PASS` report needs under `Ran:`, by verify kind (`code`, `schema`, "

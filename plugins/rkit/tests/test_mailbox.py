@@ -386,7 +386,7 @@ class MailboxTest(unittest.TestCase):
         steer = self.message("steer", self.FINDINGS)
         out = self.mb("inbox").stdout
         self.assertIn("    F2: blocking: src/b.py:2: two", out)
-        self.assertIn(f'ack {steer} --action "F1: <what you will change>" --action "F2: <what you will change>"', out)
+        self.assertIn(f'ack {steer} --action "F1: <what you will change, or disputed: evidence>" --action "F2: <what you will change, or disputed: evidence>"', out)
         for actions, why in (((), "missing F1, F2"), (("F1: fix a",), "missing F2"), (("fix both",), "not 'fix both'"),
                              (("F1: a", "F3: c"), "F3 is not a finding of steer"), (("F1: a", "F1: b"), "F1 is named twice")):
             if not actions:

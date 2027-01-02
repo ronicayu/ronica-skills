@@ -146,7 +146,8 @@ def fit_carried(parts, per_report, total, tg_cmd):
 SCOPE_TOKEN = re.compile(r"[A-Za-z0-9_./@+~-]+")  # ASCII only: a path in Chinese text must not take its neighbours
 PATH_EXTENSIONS = frozenset("py md toml json yaml yml txt sh js ts tsx jsx css html cfg ini lock sql rs go java c h cpp "
                             "csv xml rb php kt swift".split())
-NOT_WRITE = re.compile(r"[;；]|不改|不要改|\bdo not\b|\bnever\b|\bnot:", re.I)  # what follows names paths the task must not change
+# a `;` before "also" goes on with the paths to write
+NOT_WRITE = re.compile(r"[;；](?!\s*(?:and\s+|may\s+)?also\b(?!\s+not\b))|不改|不要改|\bdo not\b|\bnever\b|\bnot:|\bread[- ]only\s*:", re.I)  # what follows names paths the task must not change
 
 
 def strip_dot_slash(word):

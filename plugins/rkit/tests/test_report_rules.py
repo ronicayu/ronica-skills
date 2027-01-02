@@ -80,7 +80,8 @@ class ScopeTest(unittest.TestCase):
                                ("./src/a.py, Makefile", ("src/a.py", "Makefile")), ("Dockerfile", ("Dockerfile",)),
                                (".github/workflows/", (".github/workflows/ci.yml",)),
                                ("src/**/*.{ts,tsx}", ("src/a/b.ts", "src/c.tsx")), ("**", ("a.py", "deep/b.py")),
-                               ("scripts/*.py and tests", ("tests/t.py",)), ("src and its tests", ("src/a.py", "tests/b.py"))):
+                               ("scripts/*.py and tests", ("tests/t.py",)), ("src and its tests", ("src/a.py", "tests/b.py")),
+                               ("src/a.py; may also touch src/b.py", ("src/b.py",)), ("src/a.py; also src/b.py", ("src/b.py",))):
             with self.subTest(scope):
                 self.assertEqual(self.outside(scope, *changed), [])
 
@@ -90,7 +91,9 @@ class ScopeTest(unittest.TestCase):
                                       ("src/*.py", ("src/deep/a.py", "src/a.js"), ["src/a.js", "src/deep/a.py"]),
                                       ("src/; do not change src/api.py", ("src/api.py",), []),
                                       ("src/a.py; tests/b.py stays", ("tests/b.py",), ["tests/b.py"]),
-                                      ("Makefile", ("Makefile", "x.py"), ["x.py"]), ("* src/a.py", ("b.py",), ["b.py"]), ("the parser module", ("parser/a.py", "src/b.py"), ["src/b.py"])):
+                                      ("Makefile", ("Makefile", "x.py"), ["x.py"]),
+                                      ("src/a.py; also not src/b.py", ("src/b.py",), ["src/b.py"]),
+                                      ("src/a.py (read-only: src/b.py)", ("src/b.py",), ["src/b.py"]), ("* src/a.py", ("b.py",), ["b.py"]), ("the parser module", ("parser/a.py", "src/b.py"), ["src/b.py"])):
             with self.subTest(scope):
                 self.assertEqual(self.outside(scope, *changed), found)
 
@@ -149,11 +152,9 @@ class ProofTest(Case):
                 self.assertEqual(self.problems(body), [])
 
     def test_the_form_of_a_line(self):
-        test = "a test proof shows the red run at base and the green run at head"
         for line, found in (
                 ("- free text", [f"Proof line with no kind: `free text`; start it with one of {KINDS} and a colon"]),
-                ("test: Red then GREEN", []), ("test: red", [f"Proof line `test: red`: {test}"]),
-                ("test: green", [f"Proof line `test: green`: {test}"]), ("cli: red", []), ("url: https://x", []),
+                ("test: fails at base, passes at head", []), ("cli: red", []), ("url: https://x", []),
                 ("url: http://x", ["Proof line `url: http://x` has an http:// URL; use https://"]),
                 ("url: HTTP://x", ["Proof line `url: HTTP://x` has an http:// URL; use https://"]),
                 ("doc: `docs/a.md`", []), ("doc: `/p/a b`", [])):

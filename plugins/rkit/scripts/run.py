@@ -217,6 +217,8 @@ def build_parser():
     p = sub.add_parser("revise", help="after a verifier's verify-failed verdict, send its blocking findings to the same "
                                       "worker session, which fixes them in the same attempt (a revision)")
     p.add_argument("id", type=int, help="the task id")
+    p.add_argument("--drop", nargs=2, action="append", default=[], metavar=("F<n>", "REASON"),
+                   help="leave out the n-th blocking: line of the verdict, with the reason (repeatable; never all of them)")
     add_premise_flags(p)
 
     p = sub.add_parser("close", help="record the verdict and tokens, merge or open a request; done once merged")

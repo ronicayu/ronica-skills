@@ -7653,6 +7653,39 @@ class RevisionTest(Base):
         self.assertEqual(out.returncode, code, out.stdout + out.stderr)
         return out.stderr
 
+    def test_revise_drops_a_finding_and_the_verifier_is_told(self):
+        task, wt, head, _ = self.failed(lines=("src/a.py:1: a check fails", "README.md: wants more than ACCEPTANCE"))
+        self.assertIn("names every finding", self.refused("revise", str(task), "--drop", "F1", "a", "--drop", "F2", "b"))
+        out = self.one(self.events("revise", str(task), "--drop", "F2", "no ACCEPTANCE line asks it"), "revised")
+        self.assertIn("F2 dropped: no ACCEPTANCE line asks it", out["detail"])
+        steer = [r for r in self.results(task) if r["kind"] == "steer"][-1]["body"]
+        self.assertIn("F1: blocking: src/a.py", steer)
+        self.assertNotIn("README.md", steer)
+        row = [r for r in self.results(task) if r["kind"] == "revise"][-1]["body"]
+        self.assertIn("Dropped: F2: blocking: README.md", row)
+        self.second_pass(task, wt)
+        self.ok("record")
+        self.ok("verify", str(task))
+        with open(os.path.join(self.root, ".rkit", "briefs", f"task-{task}-1-verify-r1.md")) as fh:
+            text = fh.read()
+        self.assertIn("The Manager dropped these findings.", text)
+        self.assertIn("F2: blocking: README.md: wants more than ACCEPTANCE (the Manager: no ACCEPTANCE line asks it)", text)
+
+    def test_a_revision_that_only_disputes_goes_to_the_verifier_at_the_same_head(self):
+        task, wt, head, _ = self.revised()
+        self.add_result(task, "PASS", f"Task: 1\nStatus: PASS\nRevision: 1\nBranch: worktree-task-1\nHead: {head}\n"
+                        f"Worktree: {wt}\nDeviations: finding F1: disputed: the check passes, exit 0\nCheckpoint: {CHECKPOINT}\n",
+                        by="task-1-1")
+        rows = json.load(open(self.agents_file))
+        for row in rows:
+            if row["id"].startswith("sess-copy"):
+                row.update(status="idle", state="done")
+        self.agents(*rows)
+        self.ok("record")
+        self.ok("verify", str(task))
+        with open(os.path.join(self.root, ".rkit", "briefs", f"task-{task}-1-verify-r1.md")) as fh:
+            self.assertIn("finding F1: disputed: the check passes, exit 0", fh.read())
+
     def test_a_revise_that_died_after_the_resume_starts_no_second_worker(self):
         task, wt, head, _ = self.failed()
         out = self.run_cmd("revise", str(task), env=dict(self.env, FAKE_CLAUDE_RESUME_KILLS_CALLER="1"))

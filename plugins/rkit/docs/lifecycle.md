@@ -181,8 +181,8 @@ principle `rkit:blast-radius`: prove the one fact the change is safe because of 
 `design-doc` task always goes to `run.py verify`, whatever its `risk`. So does a task whose `arrived` line gives a reason: the
 model of its tier changed ([After a model change](operations.md#after-a-model-change)), it edits existing tests or test configuration ([Merge
 rules](merge.md#merge-rules)), or it changes files outside the task's SCOPE. The last one needs no setting. SCOPE is free text: a file is
-inside when SCOPE names it, names a directory above it or holds a glob that matches it; what follows a `;` or a "do not" names paths the task
-must not change. A SCOPE that names no path is not judged. The verifier decides whether a change outside SCOPE is right (`[scope] adjacent`
+inside when SCOPE names it, names a directory above it or holds a glob that matches it; what follows a `;` (unless "also" comes next), a "do not" or a
+"read-only:" names paths the task must not change. A SCOPE that names no path is not judged. The verifier decides whether a change outside SCOPE is right (`[scope] adjacent`
 names the kinds the project allows). The brief
 carries the method for the task's verify kind, names the base and head commits, and names the project verify skill (`.claude/skills/verify/SKILL.md` at the commit under review, else in the main checkout, else none). Only `artifact-verified` closes those two kinds. Then
 `run.py close` records the verdict and the token counts, stops the task's
@@ -332,11 +332,19 @@ sequence:
    steer of kind `finding` that lists every `blocking:` line as `F1` to `Fn`
    (see [Messaging](messaging.md#messaging), Finding steers), and wakes the same worker
    session (`claude --bg --resume <sessionId>` with the options of its launch, under the name `<name>-r<r>`).
+   `--drop F<n> "<why>"` leaves the n-th `blocking:` line out of the steer; the
+   `revise` row keeps it with the reason, and the verifier's brief lists it. A
+   revision keeps one finding at least, so the Manager cannot pass a failed
+   change alone.
 5. The worker acks the steer once, with one `F<n>: <action>` line per finding
    (`mailbox.py report` refuses while the ack does not name each finding),
    fixes each finding in the same worktree, runs VERIFY again and files a new,
    complete report in the same attempt, with each finding under `Deviations:`
-   as `finding F<n>: <what changed>`.
+   as `finding F<n>: <what changed>`. A finding that the worker can show is
+   wrong, or that asks for more than ACCEPTANCE, a gate or a standing order
+   does, it disputes: `F<n>: disputed: <evidence>` in the ack and under
+   `Deviations:`, with no change for it. The verifier tests the evidence and
+   withdraws the finding, or keeps it with an observation that answers it.
 6. `record` hints `run.py verify <id>`, which resumes the same verifier session
    with a short revision brief: the old and the new head, the diff, the worker's
    new report and the verifier's own findings. The verifier checks each

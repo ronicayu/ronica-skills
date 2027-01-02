@@ -16,8 +16,8 @@ from briefs import quote, SCRATCH_DIR
 from config import ADJACENT_KINDS, resolve_model
 from delivery_rules import Thread
 from effects import effect, PLUGIN_ROOT
-from lifecycle import (HEAD_LINE, in_round, is_sha, is_worker_result, latest_worker, Refused, stored_choice, strip_comments,
-                       tail_or_none, verifier_rows, wanted_attempt)
+from lifecycle import (HEAD_LINE, in_round, is_sha, is_worker_result, latest_worker, Refused, REVISE, stored_choice, strip_comments,
+                       tail_or_none, verifier_rows, wanted_attempt, task_rows)
 from mailfiles import report_path
 from report_rules import report_checks, short_field
 from roles import choose
@@ -292,6 +292,7 @@ def gather_brief(run, task, kind, attempt, session, ref, worker, base, retry, ca
         carried_report_bytes=config["brief"]["carried_report_bytes"],
         carried_total_bytes=config["brief"]["carried_total_bytes"], adjacent=adjacent_kinds(config),
         summary_lang=config["report"]["summary_lang"], external_users=bool(config["compat"]["external_users"]),
+        one_command=config["sessions"]["permission_mode"] not in ("auto", "bypassPermissions"),
         rounding=rounding, round_old_base=round_facts[0], round_overlap=round_facts[1], round_stale_base=round_facts[2])
     if kind == "verify":
         vkind = verify_kind(run, task)
@@ -361,7 +362,9 @@ def render_revision(run, task, attempt, revision, name, folder, old, new, worker
         check_script=os.path.join(PLUGIN_ROOT, "scripts", "launch.py"), mailbox_script=mailbox_script(), report_file=report,
         carried_report_bytes=run.config["brief"]["carried_report_bytes"],
         carried_total_bytes=run.config["brief"]["carried_total_bytes"], edited_tests=edited,
-        ci=gather_ci(run, task, attempt, new), summary_lang=run.config["report"]["summary_lang"]))
+        ci=gather_ci(run, task, attempt, new), summary_lang=run.config["report"]["summary_lang"],
+        dropped=tuple(line[len("Dropped: "):] for row in task_rows(run.results_for(task["id"]), attempt, REVISE, history=True)
+                      for line in (row.get("body") or "").splitlines() if line.startswith("Dropped: "))))
 
 
 def carried_text(rows, task, attempt):

@@ -754,7 +754,25 @@ def stash_leftovers(task, ops: VerifyOps, attempt):
             f"git -C .claude/worktrees/task-{tid} stash list shows it", attempt=attempt)
 
 
-def finding_steer(row, lines, number, premise=None):
+def drop_findings(lines, drops):
+    """([(F<n>, line)] to send, [(F<n>, line, reason)] that the Manager drops). F<n> is the n-th blocking line of the verdict.
+    A revision needs one finding at least: a Manager never passes a failed change alone."""
+    numbered = {f"F{i}": line for i, line in enumerate(lines, 1)}
+    why = {}
+    for finding, reason in drops:
+        reason = " ".join(reason.split())
+        if finding not in numbered or finding in why or not reason:
+            raise Refused(f"--drop {finding}: give each dropped finding once, with a reason; the verdict has {', '.join(numbered)} "
+                          "(F<n> is its n-th blocking: line)")
+        why[finding] = reason
+    if lines and len(why) == len(numbered):
+        raise Refused("--drop names every finding, so nothing is left to fix, and a Manager does not pass a failed change: keep "
+                      "one, or ask the owner with run.py decide")
+    return ([(f, line) for f, line in numbered.items() if f not in why],
+            [(f, numbered[f], reason) for f, reason in why.items()])
+
+
+def finding_steer(row, lines, number, premise=None, ids=None):
     """The body of a revision's one `finding` steer: a summary line, then each blocking line of the verifier's row as
     `F<n>: <line>`, after a `P0: premise: <sentence>` line when the Manager wrote a premise (the worker tests it before the fixes).
     The worker's one ack names each F<n> and P0 (mailbox.finding_ack_body)."""
@@ -762,7 +780,7 @@ def finding_steer(row, lines, number, premise=None):
     return (f"Steer: {count} of verify #{row['id']}; fix each, and ack this steer once with one line per finding\n"
             f"Kind: finding\nRevision: {number} (verify #{row['id']})\n"
             + (f"P0: premise: {premise}\n" if premise else "")
-            + "".join(f"F{i}: {line}\n" for i, line in enumerate(lines, 1)))
+            + "".join(f"{f}: {line}\n" for f, line in zip(ids or [f"F{i}" for i in range(1, len(lines) + 1)], lines)))
 
 
 def revisable(task, ops: VerifyOps, args):
@@ -799,6 +817,7 @@ def revise(task, ctx: VerifyContext, ops: VerifyOps, args):
     tid = task["id"]
     attempt, rows, premise_meta = revisable(task, ops, args)
     row, lines = ops.revise_findings(rows)
+    kept, dropped = drop_findings(lines, getattr(args, "drop", None) or [])
     number = revision_of(task) + 1
     worker = newest_entry(task, "task", attempt) or {}
     verifier = newest_entry(task, "verify", attempt) or {}
@@ -808,12 +827,17 @@ def revise(task, ctx: VerifyContext, ops: VerifyOps, args):
     head = head_of((latest_worker(rows, attempt) or {}).get("body") or "") or "None"
     mark = ops.add_row(REVISE, attempt, "manager", "OPEN",
                        f"Revision: {number}\nFrom: verify #{row['id']}\nHead: {head}\n"
-                       f"Verifier: {verifier.get('name') or verifier.get('id')}\nWorker: {worker.get('name') or worker.get('id')}\n")
+                       f"Verifier: {verifier.get('name') or verifier.get('id')}\nWorker: {worker.get('name') or worker.get('id')}\n"
+                       + "".join(f"Dropped: {f}: {line} (the Manager: {reason})\n" for f, line, reason in dropped))
     ops.transition("revise", unset=("verdict", "verdict_ref"), revision=number, **premise_meta)
     premise = premise_meta.get("premise")
     filed = ops.file_message(attempt, mail.STEER, "manager", "SENT",
-                             finding_steer(row, lines, number, None if not premise or premise.startswith(ctx.no_premise) else premise))
+                             finding_steer(row, [line for _, line in kept], number,
+                                           None if not premise or premise.startswith(ctx.no_premise) else premise,
+                                           ids=[f for f, _ in kept]))
     word = ops.deliver(filed, f"{worker.get('name') or f'task-{tid}-{attempt}'}-r{number}")
-    ops.say("revised", f"revision {number} (row #{mark['id']}): {len(lines)} finding{'s' * (len(lines) != 1)} "
-            f"(F1-F{len(lines)} in steer #{filed['id']}) sent to {worker.get('name') or worker.get('id')}; "
+    ops.say("revised", f"revision {number} (row #{mark['id']}): {len(kept)} finding{'s' * (len(kept) != 1)} "
+            f"({', '.join(f for f, _ in kept) if dropped else f'F1-F{len(kept)}'} in steer #{filed['id']}"
+            + "".join(f"; {f} dropped: {reason}" for f, _, reason in dropped)
+            + f") sent to {worker.get('name') or worker.get('id')}; "
             f"{DELIVERED[word]}", None if word == "died" else "run.py record", attempt=attempt)

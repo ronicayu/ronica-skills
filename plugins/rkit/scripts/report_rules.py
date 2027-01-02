@@ -188,9 +188,6 @@ def proof_problems(body, required, proof_dir, ops):
         if not kind:
             problems.append(f"Proof line with no kind: `{item}`; start it with one of {', '.join(PROOF_KINDS)} and a colon")
             continue
-        lowered = item.lower()
-        if kind.group(1) == "test" and not ("red" in lowered and "green" in lowered):
-            problems.append(f"Proof line `{item}`: a test proof shows the red run at base and the green run at head")
         for token in BACKTICKED.findall(item):
             path = PATH_LINE_SUFFIX.sub("", token)
             if proof_dir is None or not path.startswith("/") or not PATH_CHARS.fullmatch(path):

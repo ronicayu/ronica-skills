@@ -19,9 +19,17 @@ Do these steps in order; the entries below give the details. A running Manager w
 
 ## 0.62.0
 
+- **A worker may dispute a finding.** It acks `F<n>: disputed: <evidence>` and changes nothing for it; the verifier tests the evidence and
+  withdraws the finding or answers it. `run.py revise --drop F<n> "<why>"` lets the Manager leave a finding out (recorded, shown to the
+  verifier, never all of them). A `blocking:` line now names what it breaks: an ACCEPTANCE line, a gate or standing order, or a failing
+  input or command.
+- **`[scope] adjacent` defaults to `["own-dependents"]`** (it was `[]`): a worker may change the callers, tests and docs that its change
+  needs; `[]` restores the old rule. A `;` before "also" no longer ends the writable part of SCOPE, and `read-only:` does.
+- **Two form rules are gone.** The one-command-per-Bash-call rule is in a brief only when `sessions.permission_mode` is neither `auto`
+  nor `bypassPermissions`. `check-report` no longer asks for the words "red" and "green" in a `test:` proof line.
 - **A change outside SCOPE needs a verifier.** Before, only a verifier looked for one, and a `risk=low` code task went to none. Now `record`
   names the files and hints `run.py verify`, and `close` refuses a passing `--verdict` when no verifier judged the change. It needs no
-  setting. It refuses no report. Expect more verifier runs where a task's SCOPE is narrower than what its change needs; write the paths,
+  setting, and no `adjacent` kind exempts a file: the worker's own label is not evidence. It refuses no report. Expect more verifier runs where a task's SCOPE is narrower than what its change needs; write the paths,
   directories or globs the task may write. A SCOPE that names no path is not judged.
 
 ## 0.61.1

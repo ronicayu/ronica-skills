@@ -61,7 +61,9 @@ critical section (a launch, a verification, a decision, a plan change), before e
    - `deliver-fallback`: the socket post did not work, or was not acked; the line says why, and whether `run` resumed the session or tries again at the next `record`.
    - A `verdict` or `unclosed` line for `verify-failed` whose `next:` is `revise: run.py revise <id>`: run
      `"${CLAUDE_PLUGIN_ROOT}/scripts/run" revise <id>` first, before any fix round. It sends each blocking finding to
-     the same worker session, in the same worktree and attempt (a revision). `revised` needs nothing more: drain on
+     the same worker session, in the same worktree and attempt (a revision). Read the verdict's
+     `blocking:` lines first: drop one with `--drop F<n> "<why>"` only when it names no broken ACCEPTANCE line, gate or failing
+     input, or the worker disputed it with evidence that the verifier did not answer. `revised` needs nothing more: drain on
      the next wake; the worker's new `PASS` hints `run.py verify <id>`, which resumes the same verifier on the new
      head. Only when the hint names `fix round: run.py launch <id>` (over the cap, a session gone, a CI or a Manager
      verdict) start a fix round. In a round the order is the same: `revise` before `round --cancel`.
